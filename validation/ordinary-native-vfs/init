@@ -12,7 +12,7 @@ exec </dev/console >/dev/console 2>&1
 signal() {
     case "$1" in
         M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
-        M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
+        M3:ordinary-dirfault-cut|M3:ordinary-grouped-unlink-fenced|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
         M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut|M3:ordinary-crosssyncpendingfault-cut)
@@ -81,6 +81,43 @@ check_entries() {
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
 create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
+groupedold|groupedunlink|groupedfault|groupedrepair|groupednew)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    count=$($bb sed -n 's/.* tidefs_grouped_count=\([23]\).*/\1/p' /proc/cmdline)
+    case "$count" in 2|3) ;; *) exit 2 ;; esac
+    [ "$($bb cat /sys/block/vda/size)" = 196608 ]
+    $bb insmod /vfs.ko
+    access=read-only
+    case "$phase" in groupedunlink|groupedfault|groupedrepair) access=range-writes;; esac
+    tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+    $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+    group_file() {
+        [ "$($bb sha256sum "/native/file$1" | $bb cut -d ' ' -f1)" = "$2" ]
+    }
+    check_group_survivors() {
+        group_file 1 4fdd600892f7d61608383a6f94b6b68a8630b65c0976dea3f5e410d4c4ff0bbd
+        if [ "$count" = 3 ]; then group_file 2 c4e4416b00b3648466f272e781d2bbc5d7b2ef19a55ec3a565417f599ba1ae79; else [ ! -e /native/file2 ]; fi
+    }
+    check_group_survivors
+    case "$phase" in groupedold|groupedunlink|groupedfault) group_file 0 1d05a1711752d58cd7b1a0fc3b865510186533adc6b73b84fba762884acfa52d;; esac
+    case "$phase" in
+        groupedunlink)
+            $bb rm /native/file0
+            [ ! -e /native/file0 ]
+            check_group_survivors
+            signal M3:ordinary-grouped-unlink-ack
+            while :; do $bb sleep 1; done;;
+        groupedfault)
+            if $bb rm /native/file0 >/unlink-fault 2>&1; then exit 90; fi
+            $bb grep -F 'Structure needs cleaning' /unlink-fault
+            signal M3:ordinary-grouped-unlink-fenced
+            while :; do $bb sleep 1; done;;
+        groupedrepair|groupednew) [ ! -e /native/file0 ];;
+    esac
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    echo "M3:ordinary-named-$phase-verified";;
 linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeafter|linkfuseafter|linkfenced|linkunlink|linkunlinkfault|linkunlinknative|linkunlinkfuse|linkunlinkrepair|linkunlinkdamaged)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     [ "$($bb cat /sys/block/vda/size)" = 262144 ]

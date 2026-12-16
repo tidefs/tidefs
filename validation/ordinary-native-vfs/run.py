@@ -15,6 +15,10 @@ from pathlib import Path
 RAW_CHOICE_BYTES = 216
 FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
 
+grouped_seed = None
+if len(sys.argv) > 2 and sys.argv[-2] == '--grouped-unlink-seed':
+    grouped_seed = Path(sys.argv[-1]).resolve(strict=True)
+    del sys.argv[-2:]
 symlink_unlink_only = sys.argv[-1] == '--symlink-unlink-only'
 times_only = sys.argv[-1] == '--explicit-times-only'
 symlink_only = sys.argv[-1] == '--symlink-only'
@@ -31,7 +35,7 @@ read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-p
 if symlink_only or symlink_unlink_only or times_only or live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--grouped-unlink-seed DIR]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -92,6 +96,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'dircreate': 'M3:ordinary-dircreate-cut',
               'dirsync': 'M3:ordinary-dirsync-cut',
               'linkupdate': 'M3:ordinary-symlink-update-ack',
+              'groupedunlink': 'M3:ordinary-grouped-unlink-ack',
+              'groupedfault': 'M3:ordinary-grouped-unlink-fenced',
               'linkunlink': 'M3:ordinary-symlink-unlink-ack',
               'linkunlinkfault': 'M3:ordinary-symlink-unlink-fenced',
               'timewrite': 'M3:ordinary-times-ack',
@@ -159,7 +165,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
-        faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
+        faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault', 'linkunlinkfault', 'groupedfault', 'timefault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
@@ -2046,6 +2052,64 @@ def explicit_file_times():
         path.unlink()
     seed.unlink()
     print('PASS explicit ordinary regular-file times and exact cold handback')
+
+
+def grouped_unlink(seed_directory):
+    slots = (282624, 286720, 290816)
+
+    def selectors(path):
+        with path.open('rb') as f:
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, slot) for slot in slots]
+
+    def digest(path):
+        with path.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').digest()
+
+    def same_media(path, phase, label, count):
+        before = digest(path)
+        boot(path, 'inline', phase, label, extra=f'tidefs_grouped_count={count}')
+        assert digest(path) == before
+
+    for count in (2, 3):
+        seed = seed_directory / f'members-{count}' / 'member.img'
+        assert not seed.is_symlink() and seed.is_file() and seed.stat().st_size == 96 << 20
+        original_media = digest(seed)
+        old = selectors(seed)
+        assert old == [old[0]] * 3 and u64(old[0], 0) and u64(old[0], 8)
+        first = (u64(old[0], 0) + 1) & 1
+        for arm in ('ack', 'prepared'):
+            label = f'grouped-{count}-{arm}'
+            disk = work / f'{label}.raw'
+            # Never give QEMU the original image, even for read-only checks.
+            assert not disk.exists() and not disk.is_symlink()
+            sp.run(['cp', '--sparse=always', seed, disk], check=True)
+            if arm == 'ack':
+                same_media(disk, 'groupedold', f'{label}-read-old', count)
+                boot(disk, 'inline', 'groupedunlink', label, extra=f'tidefs_grouped_count={count}')
+            else:
+                config = evidence / f'{label}.conf'
+                config.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                                  f'sector = "{slots[first] // 512}"\n')
+                boot(disk, 'inline', 'groupedfault', label, fault=f'blkdebug:{config}:{disk}',
+                     extra=f'tidefs_grouped_count={count}')
+            staged = selectors(disk)
+            successor = staged[2]
+            assert u64(successor, 0) == u64(old[0], 0) + 1
+            assert u64(successor, 8) > u64(old[0], 8)
+            if arm == 'prepared':
+                assert staged[:2] == old[:2]
+                same_media(disk, 'groupedold', f'{label}-read-old', count)
+                boot(disk, 'inline', 'groupedrepair', f'{label}-repair',
+                     extra=f'tidefs_grouped_count={count}')
+            assert selectors(disk) == [successor] * 3
+            same_media(disk, 'groupednew', f'{label}-read-new', count)
+            assert digest(seed) == original_media
+            print(f'PASS native grouped unlink members={count} arm={arm}')
+
+
+if grouped_seed is not None:
+    grouped_unlink(grouped_seed)
+    raise SystemExit(0)
 
 
 if symlink_only:
