@@ -33017,6 +33017,10 @@ In the [mounted comparison](../validation/owner-cache-scan/README.md#check-writa
 filled neither build's cache and left the original hot set intact.
 The comparison does not establish a latency or throughput gain.
 
+**Taken — session 1550, fence the daemon read cache after published FUSE SETATTR size changes.**
+Check errors after a successful size publication, before the final metadata reply.
+This leaves raw refill and truncate allocation policy unchanged.
+
 **Keep clean daemon data after a local buffered writer closes.**
 The [mounted close comparison](../validation/owner-cache-scan/README.md#check-owner-cache-retention-after-a-writable-close)
 turned eight reopen misses into hits after clean closes and synced
