@@ -42,7 +42,8 @@ ssize_t read(int fd, void *buf, size_t count) {
     if (path) {
         struct fuse_in_header header;
         memcpy(&header, buf, sizeof header);
-        if (header.len == (size_t)n && (header.opcode == FUSE_WRITE || header.opcode == FUSE_FSYNC)
+        if (header.len == (size_t)n && (header.opcode == FUSE_WRITE || header.opcode == FUSE_FSYNC ||
+                (header.opcode == FUSE_READ && getenv("TIDEFS_TEST_TRACE_READ_INGRESS")))
             && matches_member(fd, "/dev/fuse")) {
             int log = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
             if (log < 0 || dprintf(log, "%u %u %llu\n", header.pid, header.opcode,
@@ -94,6 +95,23 @@ int fsync(int fd) {
     return real(fd);
 }
 
+/* The historical provider syncs each selector copy separately. Take the
+ * actual next fdatasync on the same thread after its second normal write. */
+static _Thread_local off64_t selector_sync_offset;
+
+int fdatasync(int fd) {
+    int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
+    if (!real) _exit(196);
+    if (selector_sync_offset) {
+        off64_t offset = selector_sync_offset;
+        selector_sync_offset = 0;
+        if (!matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER"))) _exit(202);
+        wait_gate(getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_READY"),
+                  getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_RELEASE"), offset, 0);
+    }
+    return real(fd);
+}
+
 /* Stop one large raw record, not its header or placement receipt. */
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
@@ -132,7 +150,22 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             }
         }
     }
-    return real(fd, buf, count, offset);
+    ssize_t n = real(fd, buf, count, offset);
+    int saved = errno;
+    const char *tag = getenv("TIDEFS_TEST_OBSERVE_READ_TAG");
+    const char *done = getenv("TIDEFS_TEST_OBSERVE_READ_DONE");
+    const char *held = getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_READY");
+    if (n > 0 && tag && done && held && !access(held, F_OK) &&
+        matches_member(fd, getenv("TIDEFS_TEST_STALL_MEMBER")) &&
+        memmem(buf, (size_t)n, tag, strlen(tag))) {
+        char name[16];
+        if (!prctl(PR_GET_NAME, name) && !strncmp(name, "tidefs-read-", 12)) {
+            int marker = open(done, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            if (marker >= 0 ? close(marker) : errno != EEXIST) _exit(203);
+        }
+    }
+    errno = saved;
+    return n;
 }
 
 /* Stop the actual delegated append, not the submitting FUSE process. */
@@ -183,19 +216,22 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
         int marker = open(selected, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
         if (marker >= 0 ? close(marker) : errno != EEXIST) _exit(197);
     }
-    static unsigned copies;
+    static atomic_uint copies;
+    unsigned copy = 0;
+    const int sync_hold = getenv("TIDEFS_TEST_STALL_SECOND_SELECTOR_SYNC") != NULL;
     if (selector_write) {
-        unsigned copy = ++copies;
+        copy = ++copies;
         if (copy == (unsigned)atoi(selector)) stall_member(fd, offset, count);
         const char *again = getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_READY");
         const char *next_copy = getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_COPY");
-        if (again && copy == (next_copy ? (unsigned)atoi(next_copy) : 3))
+        if (!sync_hold && again && copy == (next_copy ? (unsigned)atoi(next_copy) : 3))
             wait_gate(again, getenv("TIDEFS_TEST_STALL_NEXT_SELECTOR_RELEASE"), offset, count);
     }
     if (tag ? match != NULL : count >= 4096)
         stall_member(fd, offset, count);
     ssize_t n = real(fd, buf, count, offset);
-    if (selector_write && copies == 2 && n == 80 && getenv("TIDEFS_TEST_LOSE_FIRST_SELECTOR")) {
+    if (sync_hold && copy == 2 && n == 80) selector_sync_offset = offset;
+    if (copy == 2 && n == 80 && getenv("TIDEFS_TEST_LOSE_FIRST_SELECTOR")) {
         static const char zero[80];
         off64_t first = offset == 282624 ? 286720 : 282624;
         if (real(fd, zero, sizeof zero, first) != sizeof zero) _exit(199);
