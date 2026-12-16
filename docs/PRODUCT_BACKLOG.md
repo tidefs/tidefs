@@ -36806,11 +36806,21 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, offline install of one integrated `master` revision.**
-Pin a clean `master` commit after the producer and recent product changes.
-Run the shared producer and disconnected installer for that exact revision.
-Do not inherit previous fault or performance passes, and do not sign for
-release. This slice owns the package identity and installation baseline.
+**Disconnected QA installation passed on `220dd99e4`.** The shared
+producer packaged the workspace, native VFS and block modules, and Linux
+7.3.8 from the clean pinned tree with no overlays. The disconnected
+receiver verified all 42 imported paths, ran the installed CLI, and matched
+both modules to the kernel release. Unsigned input and a valid QA signature
+for an unselected revision left the empty store and profile untouched.
+
+Evidence is under `m7-b851-integrated-offline.uTP3bj`. The manifest SHA-256 is
+`5a8e43046c42d8a76851d2935921227300f8146c3667b806dce759313dd56a68`;
+`bundle.sha256` and `checks.sha256` hash to
+`48ba0de1e947bee67cdcb80059db8d2b07c13d4278c4540da3e249a09c367b6e` and
+`3ff28858c11fda54a874333818addd9d4abfae6129b6ad647255c4685cb796c8`.
+This is a package and installation baseline only. Earlier fault and
+performance passes have not been carried forward; the package has a
+QA signature, not a release signature.
 
 The manual Release Candidate Nix job now builds the default runtime, both
 native modules and their pinned kernel, and exports an unsigned installer
