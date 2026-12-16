@@ -36727,6 +36727,10 @@ native write/flush and cold ublk readback, and writable native VFS/FUSE
 handoff. Then run the existing supervised replacement and rebuild matrix
 with real loop devices, FUSE and ublk. This does not cover new read-only
 inventory work or performance.
+The native live-fold row hit a false failure: kernel I/O diagnostics split
+userspace's EUCLEAN text on ttyS0 after the guest's refusal check passed.
+This slice also owns the live-fold fixture fix, using its separate cut
+signal without dropping the independent kernel I/O check.
 
 **Supervised device lifecycle passed on `1e5f9d063`.** The QA-signed
 candidate installed into an empty disconnected Nix store. On packaged
