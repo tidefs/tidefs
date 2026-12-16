@@ -4502,6 +4502,9 @@ fn replay_intent_log_data(data: &[u8], recovery_txg: u64) -> Result<u64, String>
 // Tests
 // ---------------------------------------------------------------------------
 
+#[cfg(all(test, target_os = "linux"))]
+mod trim_custody_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4601,7 +4604,7 @@ mod tests {
     }
 
     /// Write a valid TideFS pool label at the start of a file.
-    fn write_test_label(file: &mut File, pool_name: &str) {
+    pub(super) fn write_test_label(file: &mut File, pool_name: &str) {
         write_test_label_with_authority(
             file,
             [0xAAu8; 16],
