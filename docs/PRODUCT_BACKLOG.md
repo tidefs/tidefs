@@ -37511,19 +37511,42 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
-**Taken — session b851, installed recovery after the native directory change.**
-Build the CLI and both native modules from one `master` tree, authenticate
-and install the package in an empty disconnected store, then run the
-installed FUSE/ublk crash and native handoff gates and the existing emulated
-NVMe cold-boot rehearsal. This does not claim the physical cut or change
-format, fencing, or the timed carrier workloads.
+**Pinned native block packaging fixed.** Commit `27d6fd980` supplies the
+shared AVX2 verifier with the pinned Clang builtin headers without changing
+hashing or dispatch. The Linux 7.3.8 kernel and both module derivations and
+output paths match the built candidate `e906da95010264067d64a28ade71bc02d1f3e0dc`.
+The candidate's QA-signed closure (42 paths) installed from an empty
+network-isolated store after rejecting eight controls. Canonical FUSE and
+ublk survived two VM cuts and denied damaged reads. FUSE reopened on native
+VFS after the backup descriptor cut; native block took over from ublk and
+replayed a pending height-growing write after a second cut. The emulated
+NVMe cold-boot run refused a wrong UUID and a missing device without writes,
+then recovered and rejected damaged data. Four ordinary cut rows and the
+mounted native split-backing read/damage row also passed. This is not a
+qualification of the later integrated workspace or a physical power cut.
 
-The archived `fb257356c` Nix build reached the native block module but
-failed compiling its shared AVX2 verifier: the pinned Clang binary output
-cannot find `immintrin.h`. Retrying with more scratch space reproduced the
-same error. This claim also covers passing that compiler's builtin header
-path to the block package and retesting the exact installed binaries. The
-verifier and runtime CPU dispatch remain unchanged.
+The archived `fb257356c48dff9888dfb83e31046f8c976f698c` correspondence run
+checked the local rotation and acknowledgement proofs, Verus's two
+negative controls, and scheduled Kôika replay against file-backed receipts.
+The packaging fix does not change those proof or circuit inputs.
+
+| VM102 evidence | SHA-256 |
+| --- | --- |
+| Package manifest, signature and evidence index | `61f9140f1ef9bf7fdf04ec5b86473d9ffa6307be529838eadf1937003c8212f3` |
+| Installed software histories and compressed NVMe captures | `dca78bf25871e4f3dceda82ab9e31ca3da8b5bcb1f58b8a33992e6baa3ab3fe9` |
+| Rebased native derivation and output path comparison | `541789f9d864d7b6eaeee97a8949252d6df17f5a57198017bbcff0fd704cdf93` |
+| Software and circuit correspondence index | `8bdcafa514cea21f91769c9a29632096ef8fbd48c2e342e87df0b9d215a38315` |
+
+**Taken — session b851, installed mirrored cut and native lower read fault.**
+The ordinary mixed replay passed file-first, but the volume-first edit
+acknowledged without hitting the payload cut hook. Re-run both orders at
+the durable prepare and selector boundaries; check whether the old hook
+missed the active path or a persistence invariant failed. The native
+lower-I/O row reported no returned bytes and exact recovery, but a printk
+split the required console line. Make that observation unambiguous without
+relaxing the host's exact marker or byte checks, then repeat against the
+installed module. This does not claim the separate wide ublk handoff or
+alter any timed carrier test.
 
 **Installed M2 recovery on Linux 7.3.8.** An empty disconnected Nix store
 accepted the signed `tidefs/tidefs@3e08348993be4b33e0ed40da8c5154d4d27692e7`
