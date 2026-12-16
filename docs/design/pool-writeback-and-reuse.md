@@ -1864,6 +1864,58 @@ owner that selects the current root and queue, and account for a durable
 intent before considering its payload abandoned. Require an observable
 owned birth on the mounted path before comparing latency or refill below.
 
+##### Account for the births that still need a historical envelope
+
+At private revision `d9816a0dae`, the old attempt still had four covered
+receipts after the exact queued inode retired. The detached transaction
+independently authenticated two of them; the other two were the old manifest
+and superblock. The attempted-root tag says where the birth came from, not
+whether the old envelope is still its only evidence. Conversely, an older
+manifest only describes the records it signed. It cannot prove that no
+other payload, metadata, or interrupted handoff needs that envelope.
+
+Test a resumable receipt census before adding a new index format. Use the
+singleton's exact receipt-key range, not a scan of payloads. Take a short
+member pin to copy one bounded batch of receipt locations, release the
+index lock before reading bodies, and drop the pin before taking the Pool
+owner. Start with one batch of at most 16 slots and a separate byte limit
+per turn, using the existing worker budget. For the first trial, track only
+one detached identity and one historical attempt. Classify each exact birth
+as an envelope record, independently authenticated by the detached root,
+or unresolved. Unknown roles, missing authority, unreadable slots, and
+unfinished handoffs are unresolved. Keep only a cursor and counts, not a
+roster-sized set of keys. Compare the completed census with the existing
+read-only fixture inspection. The census alone cannot authorize deletion.
+
+A future handoff also needs a closed birth domain: no writer, replay, or
+relocation can add a birth for the detached identity behind the cursor.
+Prove that from admission or invalidate the census on a relevant change.
+Unrelated appends must not restart it indefinitely. A same-key replacement
+is a different birth; a raw relocation may require a new pin or restart,
+even if the receipt is unchanged. At handoff, recheck the selected detached
+root, queue, and envelope births under the Pool owner. A covered count of
+zero does not establish absence of pending handoffs or of legacy, untagged
+debt. Keep the frontier and detached row selected until those obligations
+are independently accounted for. After owner loss, restart the census
+from the selected state; do not persist a partial cursor as proof.
+
+This trial adds no foreground barrier or per-write reverse index, but total
+work is linear in the Pool's current receipt slots. That is a poor trade if
+paid once per historical attempt. Do not adopt repeated walks; if one small
+pass cannot progress under paced writes or stays too expensive on a nearly
+full member, test an owner-keyed summary maintained at existing receipt and
+inventory barriers instead. That alternative must charge its bytes and
+memory and preserve exact ownership on replay. A forever-retained frontier
+is not completion, and neither path changes append geometry or grants space.
+
+On the existing Linux FUSE owner-loss pair, the census must agree with the
+read-only inspection and keep the replacement exact. Insert an extra
+same-attempt receipt outside the historical manifest and cut after a partial
+pass; neither case may authorize envelope retirement. Exercise unrelated
+foreground writes and a stale receipt replacement before any handoff test.
+Only pursue completion if that trial also fits the per-turn budget. A later
+delivery still needs the matched refill and foreground p95 gate below.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

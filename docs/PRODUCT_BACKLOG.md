@@ -7205,6 +7205,9 @@ transaction. The other two were the old manifest and superblock. The old
 manifest's queued inode row was strictly absent. The read-only probe
 `d9816a0dae` found the same roles in both arms. This small fixture does not
 prove that a manifest walk accounts for every birth; no deletion changed.
+The next opt-in check is a [bounded receipt census](design/pool-writeback-and-reuse.md#account-for-the-births-that-still-need-a-historical-envelope)
+against the saved images and an extra-birth control. Keep the envelope and
+frontier selected; this check does not claim completion or reusable bytes.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
