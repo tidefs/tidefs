@@ -22095,6 +22095,12 @@ or meet the OpenZFS target. Keep these prototypes off `master`. Queue overload,
 bounded large-file replay, grant conversion, and power-loss recovery
 remain open.
 
+**Taken — snajpagent, verify plain leaves without copying them in the hosted mapping trial.**
+Keep both retained-leaf observations, receipt checks, the existing mapping
+format, and both publication barriers. Compare the mounted pair against
+its original verifier and test damaged retained bytes. This does not
+claim the new-format overwrite, redo, or stock allocation paths.
+
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)
 put root persistence at 146 ms in a 211 ms median first `fsync()` for
