@@ -13891,45 +13891,43 @@ impl PoolDatasetOwner {
         let mut bytes = reader.read_chunk(old.inode_id, &base.chunks[index])?.bytes;
         bytes[start..start + patch.bytes.len()].copy_from_slice(patch.bytes);
         let retained = reader.small_map_birth(old.inode_id, &base.chunks[1 - index])?;
-        let (leaf_price, map_price, root_price) = self.small_mapping_price()?;
+        let (leaf_price, map_price, _) = self.small_mapping_price()?;
         let held = self.filesystem.buffered_space.get(&old.inode_id).ok_or(StoreError::NoSpace)?;
-        let Some(selected) = self.store.pool().raw_canonical_selection() else {
-            eprintln!("TIDEFS_SMALL_MAP refused=no-settled-predecessor");
-            return Err(StoreError::NoSpace.into());
-        };
+        let selected = self.store.pool().raw_canonical_selection().ok_or(StoreError::NoSpace)?;
         let keyspace = self.object_keyspace();
         let leaf_key = keyspace.content_chunk(next.inode_id, next.data_version, index as u64);
         let map_key = keyspace.content(next.inode_id, next.data_version);
         let pool_guid = self.store.pool().pool_guid();
         let leaf = encoding::encode_content_chunk(next, index as u64, &bytes, &self.filesystem.content_compression_policy)?;
-        let grant = |price| ReplacementCommitCredit {
+        let mut grant = ReplacementCommitCredit {
             read: ReplacementReadCredit { reads: 32, bytes: 512 << 10 },
-            writes: 1, write_bytes: price + 96, data_barriers: 1,
-        };
-        let Some(sealed) = self.store.stage_mounted_mapping_object(&held.claim, selected, leaf_key, &leaf,
-            0, map_price + root_price, &mut grant(leaf_price))? else {
-            eprintln!("TIDEFS_SMALL_MAP refused=leaf-stage");
-            return Err(StoreError::NoSpace.into());
+            writes: 1, write_bytes: leaf_price + map_price + 96, data_barriers: 1,
         };
         let mut manifest = base.clone();
         manifest.data_version = next.data_version;
         manifest.chunks[1 - index].small_map_birth = Some(retained);
-        manifest.chunks[index] = ContentChunkRef {
-            chunk_index: index as u64, data_version: next.data_version, len: base.chunk_size,
-            checksum: sealed.payload_checksum, placement_receipt_generation: sealed.receipt_generation,
-            small_map_birth: Some(records::SmallMapBirth {
-                pool: pool_guid, member: sealed.member, topology: sealed.topology, payload_sequence: sealed.payload_sequence,
-                receipt_sequence: sealed.receipt_sequence, digest: sealed.payload_digest,
-            }),
+        let mut leaf_sequence = 0;
+        let Some(pair) = self.store.stage_mounted_mapping_pair(&held.claim, selected, (leaf_key, &leaf),
+            map_key, encoding::SMALL_MAP_WIRE_BYTES as usize, &mut grant, |birth| {
+                leaf_sequence = birth.payload_sequence;
+                manifest.chunks[index] = ContentChunkRef {
+                    chunk_index: index as u64, data_version: next.data_version, len: base.chunk_size,
+                    checksum: birth.payload_checksum, placement_receipt_generation: birth.receipt_generation,
+                    small_map_birth: Some(records::SmallMapBirth {
+                        pool: pool_guid, member: birth.member, topology: birth.topology, payload_sequence: birth.payload_sequence,
+                        receipt_sequence: birth.receipt_sequence, digest: birth.payload_digest,
+                    }),
+                };
+                encoding::encode_content_manifest_sparse(&manifest)
+            })? else { return Err(StoreError::NoSpace.into()); };
+        let [leaf_receipt, map_receipt] = pair.placements.as_slice() else {
+            return Err(FileSystemError::CorruptState { reason: "funded mapping seal returned the wrong number of receipts" });
         };
-        let wire = encoding::encode_content_manifest_sparse(&manifest);
-        if wire.len() as u64 != encoding::SMALL_MAP_WIRE_BYTES {
-            return Err(FileSystemError::CorruptState { reason: "small mapping price differs from encoded layout" });
+        if leaf_receipt.object_key != leaf_key || map_receipt.object_key != map_key {
+            return Err(FileSystemError::CorruptState { reason: "funded mapping seal returned the wrong keys" });
         }
-        let map = self.store.stage_mounted_mapping_object(&held.claim, selected, map_key, &wire,
-            leaf_price, root_price, &mut grant(map_price))?.ok_or(StoreError::NoSpace)?;
-        eprintln!("TIDEFS_SMALL_MAP sealed leaf={} root={}", sealed.payload_sequence, map.payload_sequence);
-        Ok(Some(content::ContentWriteOutcome::chunked_with_generation(manifest, map.receipt_generation)))
+        eprintln!("TIDEFS_SMALL_MAP sealed leaf={leaf_sequence} pair_barriers={}", 1 - grant.data_barriers);
+        Ok(Some(content::ContentWriteOutcome::chunked_with_generation(manifest, map_receipt.generation)))
     }
 
     fn allows_detached_file_encoding(&self) -> bool {

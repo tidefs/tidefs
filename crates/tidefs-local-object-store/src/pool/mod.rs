@@ -969,10 +969,11 @@ pub struct IngestDependencyIdentity {
     pub receipt_digest: [u8; 32],
 }
 
-/// Stable identity of one strictly verified, funded singleton stage.
-/// The member and topology qualify the birth. No offset grants access.
+/// Offset-free identity of one plain singleton payload and receipt.
+/// A planned birth is available to the encoder, but only the completed seal
+/// lets a caller use it in a published root.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SealedRawDependency {
+pub struct RawDependencyBirth {
     pub key: ObjectKey,
     pub member: [u8; 16],
     pub topology: u64,
@@ -2312,12 +2313,18 @@ pub struct PrepublicationLeaf {
     pub checksum: IntegrityDigest64,
 }
 
-type EncodeBatchParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
+type EncodeReceiptParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
+type EncodeRawBirthParent<'a> = dyn FnMut(RawDependencyBirth) -> Vec<u8> + 'a;
+
+enum EncodeBatchParent<'a> {
+    Receipt(&'a mut EncodeReceiptParent<'a>),
+    RawBirth { len: usize, encode: &'a mut EncodeRawBirthParent<'a> },
+}
 
 enum BatchParent<'a, 'external> {
     Immutable {
         parents: &'a [PrepublicationParent],
-        encode: &'a mut EncodeBatchParent<'a>,
+        encode: EncodeBatchParent<'a>,
         protected_data: Option<u64>,
     },
     Checkpoint {
@@ -11312,6 +11319,7 @@ impl Pool {
 
         let mut planned_generations = BTreeMap::new();
         let mut dependent_keys = Vec::new();
+        let mut planned_birth = None;
         if let Some(BatchParent::Immutable { parents, encode, protected_data }) = parent.as_mut() {
             let mut payload_bytes = entries.iter().fold(0usize, |n, (_, bytes)| n.saturating_add(bytes.len()));
             let mut keys = BTreeSet::new();
@@ -11358,7 +11366,36 @@ impl Pool {
                         PrepublicationLeaf { generation, checksum: expected_payloads[key].1 }
                     })
                     .collect::<Vec<_>>();
-                let payload = encode(index, &leaves);
+                let payload = match encode {
+                    EncodeBatchParent::Receipt(encode) => encode(index, &leaves),
+                    EncodeBatchParent::RawBirth { len, encode } => {
+                        if staging.is_none() || authority_indices != [0] || dependencies.len() != 1 || parents.len() != 1 {
+                            return Err(StoreError::InvalidOptions { reason: "raw birth requires one funded singleton pair" });
+                        }
+                        let (key, bytes) = dependencies[0];
+                        let (payload_sequence, receipt_sequence, payload_digest) =
+                            if let Some(receipt) = expected_receipts.get(&key) {
+                                let Some(pair) = self.raw_replacement_pair(key) else { return Ok(None); };
+                                (pair.payload.sequence, pair.receipt.sequence, receipt.payload_digest)
+                            } else {
+                                // The only fresh leaf is first in issue_funded_replacement_stage.
+                                // The parent is appended after the leaf and its receipt.
+                                let Some(first) = self.raw_primary_store().raw_member_next_record() else { return Ok(None); };
+                                (first, first.checked_add(1).ok_or(StoreError::NoSpace)?, digest32(bytes))
+                            };
+                        let birth = RawDependencyBirth {
+                            key, member: self.device_guids[0], topology: self.placement_epoch,
+                            payload_sequence, receipt_sequence, receipt_generation: leaves[0].generation,
+                            payload_digest, payload_checksum: leaves[0].checksum, payload_len: bytes.len() as u64,
+                        };
+                        let payload = encode(birth);
+                        if payload.len() != *len {
+                            return Err(StoreError::InvalidOptions { reason: "raw birth parent length differs from funding" });
+                        }
+                        planned_birth = Some(birth);
+                        payload
+                    }
+                };
                 if protected_data.is_some() {
                     payload_bytes = payload_bytes.saturating_add(payload.len());
                     if payload_bytes > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES {
@@ -11529,7 +11566,7 @@ impl Pool {
                 if !staging.as_deref_mut().expect("protected stage budget").charge(cost) {
                     return Ok(None);
                 }
-                let result = self.issue_funded_replacement_stage(start, spent, planned, &mut expected_receipts);
+                let result = self.issue_funded_replacement_stage(start, spent, planned, &mut expected_receipts, planned_birth);
                 // No append below this branch: the optional stage never enters
                 // ordinary tail repair, rollback, or readback fallback.
                 if let Err(error) = result {
@@ -11749,6 +11786,7 @@ impl Pool {
         bytes: u64,
         planned: Vec<(ObjectKey, &[u8], IntegrityDigest64, PlacementReceipt)>,
         receipts: &mut BTreeMap<ObjectKey, PlacementReceipt>,
+        birth: Option<RawDependencyBirth>,
     ) -> Result<()> {
         let first = self.raw_primary_store().raw_member_next_record().expect("funded singleton");
         let end = first.checked_add(2 * planned.len() as u64).ok_or(StoreError::NoSpace)?;
@@ -11766,6 +11804,13 @@ impl Pool {
             receipt.payload_digest = digest32(payload);
             receipt.targets[0].stored_digest = receipt.payload_digest;
             self.validate_placement_receipt_publication(&receipt, ReceiptPublicationDurability::PreflightedAbsentBatch)?;
+            if let Some(birth) = birth.filter(|birth| birth.key == key) {
+                if i != 0 || birth.payload_sequence != first || Some(birth.receipt_sequence) != first.checked_add(1)
+                    || birth.receipt_generation != generation || birth.payload_digest != receipt.payload_digest
+                {
+                    return Err(StoreError::InvalidOptions { reason: "raw birth changed before funded append" });
+                }
+            }
             let wire = receipt.encode()?;
             encoded.push((key, payload, checksum, receipt, wire));
         }
@@ -11786,6 +11831,12 @@ impl Pool {
                 return Err(StoreError::InvalidOptions { reason: "funded replacement did not verify its exact payload and receipt" });
             }
             receipts.insert(key, receipt);
+        }
+        if let Some(birth) = birth {
+            let observed = self.raw_replacement_pair(birth.key).map(|pair| pair.stable_coordinates());
+            if observed != Some((birth.member, birth.topology, birth.payload_sequence, birth.receipt_sequence)) {
+                return Err(StoreError::InvalidOptions { reason: "raw birth changed after funded readback" });
+            }
         }
         Ok(())
     }
@@ -12166,7 +12217,7 @@ impl Pool {
         object: (ObjectKey, &[u8]),
         protected_data: u64,
         credit: &mut ReplacementCommitCredit,
-    ) -> Result<Option<SealedRawDependency>> {
+    ) -> Result<Option<RawDependencyBirth>> {
         let Some(sealed) = self.stage_canonical_replacement_dependencies(
             expected, &[object], protected_data, credit,
         )? else { return Ok(None); };
@@ -12186,7 +12237,7 @@ impl Pool {
                 reason: "funded mapping stage lost its verified raw birth",
             });
         };
-        Ok(Some(SealedRawDependency {
+        Ok(Some(RawDependencyBirth {
             key,
             member: pair.member,
             topology: pair.topology,
@@ -12226,7 +12277,37 @@ impl Pool {
             &[leaf],
             BatchParent::Immutable {
                 parents: &parents,
-                encode: &mut |_, leaves| encode(leaves[0]),
+                encode: EncodeBatchParent::Receipt(&mut |_, leaves| encode(leaves[0])),
+                protected_data: Some(protected_data),
+            },
+            credit,
+        )
+    }
+
+    /// Seal a changed leaf and its sole mapping object in one funded append.
+    /// Both names remain unreachable until the normal filesystem checkpoint.
+    pub fn stage_canonical_mapping_pair(
+        &mut self,
+        expected: RawCanonicalSelection,
+        leaf: (ObjectKey, &[u8]),
+        parent: ObjectKey,
+        parent_len: usize,
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+        mut encode: impl FnMut(RawDependencyBirth) -> Vec<u8>,
+    ) -> Result<Option<SealedReplacementDependencies>> {
+        let canonical = Self::canonical_root_key();
+        if leaf.0 == canonical || parent == canonical || parent == leaf.0
+            || leaf.1.len().saturating_add(parent_len) > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
+        {
+            return Err(StoreError::InvalidOptions { reason: "invalid funded mapping pair" });
+        }
+        self.seal_canonical_replacement_batch(
+            expected,
+            &[leaf],
+            BatchParent::Immutable {
+                parents: &[PrepublicationParent { key: parent, leaves: 0..1 }],
+                encode: EncodeBatchParent::RawBirth { len: parent_len, encode: &mut encode },
                 protected_data: Some(protected_data),
             },
             credit,
@@ -22156,7 +22237,7 @@ impl<'a> PoolStoreMut<'a> {
             .put_prepublication_batch_and_dependent(
                 IoClass::Data,
                 entries,
-                Some(BatchParent::Immutable { parents, encode: &mut encode_parent, protected_data: None }),
+                Some(BatchParent::Immutable { parents, encode: EncodeBatchParent::Receipt(&mut encode_parent), protected_data: None }),
             )
             .map(|batch| {
                 batch
@@ -42001,6 +42082,83 @@ mod tests {
             assert_eq!(reopened.next_placement_receipt_generation, next + 4);
             assert!(!reopened.has_reserved_replacement_generation());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn funded_mapping_pair_exposes_only_the_sealed_leaf_birth() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "mapping-pair", 64 << 20);
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let selected = pool.raw_canonical_selection().unwrap();
+        let leaf = (ObjectKey::from_name(b"mapping pair leaf"), b"replacement".as_slice());
+        let parent = ObjectKey::from_name(b"mapping pair parent");
+        let encode = |birth: RawDependencyBirth| [birth.payload_sequence, birth.receipt_sequence, birth.receipt_generation]
+            .into_iter().flat_map(u64::to_le_bytes).chain(birth.payload_digest).collect::<Vec<_>>();
+        let len = 56;
+        let prefix: u64 = [leaf.1.len(), len].into_iter().map(|size| {
+            pool.raw_primary_store().payload_append_cost(size as u64) + pool.placement_receipt_record_bytes().unwrap()
+        }).sum();
+        let bytes = LocalObjectStore::replacement_stage_bytes(prefix);
+        let full = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+            writes: 1, write_bytes: bytes, data_barriers: 1,
+        };
+        let first = pool.raw_member_next_records();
+        let generation = pool.next_placement_receipt_generation;
+        let mut short = ReplacementCommitCredit { write_bytes: bytes - 1, ..full };
+        assert!(pool.stage_canonical_mapping_pair(selected, leaf, parent, len, 1 << 20, &mut short, encode)
+            .unwrap().is_none());
+        assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, bytes - 1, 1));
+        let mut wrong_len = full;
+        assert!(pool.stage_canonical_mapping_pair(selected, leaf, parent, len + 1, 1 << 20, &mut wrong_len, encode).is_err());
+        assert_eq!(pool.raw_member_next_records(), first);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert!(pool.absent_data_has_no_raw_retirement(leaf.0));
+        assert!(pool.absent_data_has_no_raw_retirement(parent));
+        let mut exact = full;
+        let mut captured = None;
+        let seal = pool.stage_canonical_mapping_pair(selected, leaf, parent, len, 1 << 20, &mut exact, |birth| {
+            captured = Some(birth);
+            encode(birth)
+        }).unwrap().unwrap();
+        let birth = captured.unwrap();
+        assert_eq!(seal.placements[0].generation, generation);
+        assert_eq!(seal.placements[1].object_key, parent);
+        assert_eq!(birth.payload_sequence, first[&birth.member]);
+        assert_eq!(birth.receipt_sequence, birth.payload_sequence + 1);
+        assert_eq!(pool.raw_member_next_records()[&birth.member], birth.payload_sequence + 4);
+        assert_eq!((exact.writes, exact.write_bytes, exact.data_barriers), (0, 0, 0));
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+        let mut reuse = ReplacementCommitCredit { writes: 0, write_bytes: 0, ..full };
+        let retry = pool.stage_canonical_mapping_pair(selected, leaf, parent, len, 1 << 20, &mut reuse, |again| {
+            assert_eq!(again, birth);
+            encode(again)
+        }).unwrap().unwrap();
+        assert_eq!(retry.placements, seal.placements);
+        assert_eq!(reuse.data_barriers, 0);
+
+        let failed_leaf = (ObjectKey::from_name(b"failed mapping leaf"), leaf.1);
+        let failed_parent = ObjectKey::from_name(b"failed mapping parent");
+        let mut fault = full;
+        crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+        assert!(matches!(pool.stage_canonical_mapping_pair(
+            selected, failed_leaf, failed_parent, len, 1 << 20, &mut fault, encode,
+        ), Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure"));
+        assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
+        assert!(pool.mutation_requires_reopen());
+        assert!(pool.stage_canonical_mapping_pair(
+            selected, failed_leaf, failed_parent, len, 1 << 20, &mut { full }, encode,
+        ).unwrap().is_none());
+        drop(pool);
+        let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(reopened.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, parent).unwrap().unwrap().0, encode(birth));
     }
 
     #[test]
