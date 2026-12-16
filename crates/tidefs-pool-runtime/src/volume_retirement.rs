@@ -209,7 +209,7 @@ pub(super) fn checkpoint(
         caller == CheckpointCaller::Mounted,
         match caller {
             CheckpointCaller::Mounted => RawNamedHistoryPressure::MountedMirror,
-            CheckpointCaller::Standalone => RawNamedHistoryPressure::StandaloneSingleton,
+            CheckpointCaller::Standalone => RawNamedHistoryPressure::Standalone,
             CheckpointCaller::OfflineRollback => RawNamedHistoryPressure::Bytes,
         },
         root_birth_limit,

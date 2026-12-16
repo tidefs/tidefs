@@ -5174,7 +5174,7 @@ impl RawBirthCheckpointAttempt {
 pub enum RawNamedHistoryPressure {
     Bytes,
     MountedMirror,
-    StandaloneSingleton,
+    Standalone,
 }
 
 /// An authenticated canonical retirement scan, tied to the Pool that supplied it.
@@ -19101,16 +19101,17 @@ impl Pool {
         self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::MountedMirror).is_some()
     }
 
-    /// The standalone singleton can retire old roots before append pressure
-    /// arrives after the history scan's hard limit.
+    /// A complete standalone singleton or mirror can retire old roots
+    /// before byte pressure arrives after the history scan's hard limit.
     pub fn has_raw_standalone_birth_checkpoint_work(&self, limit: usize) -> bool {
-        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::StandaloneSingleton).is_some()
+        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::Standalone).is_some()
     }
 
     fn raw_birth_checkpoint_attempt(&self, limit: usize, pressure: RawNamedHistoryPressure) -> Option<RawBirthCheckpointAttempt> {
         let members = match pressure {
-            RawNamedHistoryPressure::StandaloneSingleton if self.has_single_raw_checkpoint_inventory() => 1,
-            RawNamedHistoryPressure::MountedMirror if self.has_complete_raw_protection_mirror() => 2,
+            RawNamedHistoryPressure::Standalone if self.has_single_raw_checkpoint_inventory() => 1,
+            RawNamedHistoryPressure::MountedMirror | RawNamedHistoryPressure::Standalone
+                if self.has_complete_raw_protection_mirror() => 2,
             _ => return None,
         };
         if !self.raw_checkpoint_roster_ready() || self.mutation_requires_reopen() {

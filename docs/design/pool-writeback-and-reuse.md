@@ -2287,10 +2287,12 @@ history against a 1,024-birth scan limit. The resulting retaining attempt
 could not retire those births. Eventually a 2.61 MB inventory had only
 2.08 MB of safe staging and ext4 aborted its journal on a lower write.
 
-For ordinary standalone singleton ublk, use the same early window and
-retry spacing as the mounted mirror: start at 896 births in the longer
-history, never scan more than 1,024, and wait for 32 more births after a
-failed attempt on the same inventory. Keep the existing byte pressure
+For ordinary standalone ublk on a singleton or complete mirror, use the
+same early window and retry spacing as the mounted mirror: start at 896
+births in the longest root or receipt history, never scan more than 1,024,
+and wait for 32 more births after a failed attempt on the same inventory.
+On a mirror, the existing early path must plan valid successors on both
+members before writing either inventory. Keep the existing byte pressure
 path for large writes. The hint is constant work in the history length.
 Only the complete authenticated scan can nominate an omission. The Store
 still verifies the exact current root, disjoint staging, a funded successor

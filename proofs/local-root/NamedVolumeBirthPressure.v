@@ -53,3 +53,29 @@ Print Assumptions early_turn_before_cap.
 Print Assumptions no_same_epoch_retry_without_progress.
 Print Assumptions hint_does_not_authorize_reuse.
 Print Assumptions before_selection_preserves_predecessor.
+
+(* For a complete mirror, the same history budget covers the longer
+   of either member's root or receipt histories. The existing mirror
+   planner must fund both members before starting an early install. *)
+Definition pair_births root_a receipt_a root_b receipt_b :=
+  Nat.max (Nat.max root_a receipt_a) (Nat.max root_b receipt_b).
+
+Theorem mirror_hint_keeps_both_histories_bounded limit lead retry epoch a b c d last :
+  due limit lead retry epoch (pair_births a b c d) last = true ->
+  a <= limit /\ b <= limit /\ c <= limit /\ d <= limit.
+Proof.
+  intro H. apply due_within_scan_limit in H.
+  unfold pair_births in H. now rewrite !Nat.max_lub_iff in H.
+Qed.
+
+Theorem mirror_missing_either_plan_preserves_both_predecessors
+    (a b first second : bool) (old_a old_b kept_a kept_b : list nat) :
+  (a = false \/ b = false) ->
+  surviving (a && b && first) old_a kept_a = old_a /\
+  surviving (a && b && second) old_b kept_b = old_b.
+Proof.
+  intros [A | B]; subst; cbn [andb surviving]; try rewrite andb_false_r; auto.
+Qed.
+
+Print Assumptions mirror_hint_keeps_both_histories_bounded.
+Print Assumptions mirror_missing_either_plan_preserves_both_predecessors.
