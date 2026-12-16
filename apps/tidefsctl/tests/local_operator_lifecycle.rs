@@ -3770,21 +3770,24 @@ fn mount_feature_compatibility_is_resolved_before_writer_activation() {
     let member = pool.member.clone();
     let metadata = work.path().join("feature-fixture");
     fs::create_dir(&metadata).unwrap();
-    let put_feature = |class| {
+    let open_fixture = || {
         assert!(!claim.exists());
-        let mut runtime = PoolRuntime::open_block_devices(
+        PoolRuntime::open_block_devices(
             &metadata, std::slice::from_ref(&member), &name,
             PoolRedundancyPolicy::default(), &StoreOptions::default(),
-        ).unwrap();
+        ).unwrap()
+    };
+    let put_feature = |feature: Option<(&str, FeatureClass)>| {
+        let mut runtime = open_fixture();
         let key = tidefs_local_filesystem::feature_flags_roots_object_key();
         let store = runtime.pool_mut();
         let selected = store.get(DeviceIoClass::Data, key).unwrap().map_or_else(Default::default, |bytes| {
             tidefs_types_dataset_feature_flags_core::DatasetFeatureFlagsV1::decode(&bytes).unwrap()
         });
         let mut flags = FeatureFlags::new();
-        flags.insert_unchecked_for_test(
-            FeatureName::from_str("com.example:future_feature").unwrap(), class, FeatureFlagValueV1::Enabled,
-        );
+        if let Some((name, class)) = feature {
+            flags.insert_unchecked_for_test(FeatureName::from_str(name).unwrap(), class, FeatureFlagValueV1::Enabled);
+        }
         let flags = flags.stage_next_for_dataset(store, *ROOT_DATASET_ID.as_bytes(), &selected).unwrap();
         store.sync_all().unwrap();
         store.put(DeviceIoClass::Data, key, &flags.encode()).unwrap();
@@ -3795,7 +3798,7 @@ fn mount_feature_compatibility_is_resolved_before_writer_activation() {
         fs::metadata(&member).unwrap().modified().unwrap(),
     );
 
-    put_feature(FeatureClass::RoCompat);
+    put_feature(Some(("com.example:future_feature", FeatureClass::RoCompat)));
     let before = stamp();
     pool.mount_again(&[]);
     let status = json(ctl().args(["pool", "status", &pool.name]));
@@ -3807,16 +3810,38 @@ fn mount_feature_compatibility_is_resolved_before_writer_activation() {
     assert!(!claim.exists());
     assert_eq!(stamp(), before);
 
-    put_feature(FeatureClass::Incompat);
-    let before = stamp();
-    fs::create_dir_all(&pool.mount).unwrap();
-    let failure = ctl()
-        .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
-        .arg(&pool.mount).arg("--devices").arg(&member).output().unwrap();
-    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
-    assert!(String::from_utf8_lossy(&failure.stderr).contains("dataset feature flags refused mount: unknown incompat features"), "{failure:?}");
-    assert!(!claim.exists());
-    assert_eq!(stamp(), before);
+    let assert_refused = |diagnostic: &str| {
+        let before = stamp();
+        fs::create_dir_all(&pool.mount).unwrap();
+        let failure = ctl()
+            .args(["pool", "import", &pool.name, "--foreground", "--mountpoint"])
+            .arg(&pool.mount).arg("--devices").arg(&member).output().unwrap();
+        assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+        let stderr = String::from_utf8_lossy(&failure.stderr);
+        assert!(stderr.contains("probe mounted access.readonly:") && stderr.contains(diagnostic), "{stderr}");
+        assert!(!claim.exists());
+        assert_eq!(stamp(), before);
+    };
+    put_feature(Some(("com.example:future_feature", FeatureClass::Incompat)));
+    assert_refused("dataset feature flags refused mount: unknown incompat features");
+
+    #[cfg(not(feature = "data-policy"))]
+    {
+        for name in ["org.tidefs:compression_zstd", "org.tidefs:dedup"] {
+            put_feature(Some((name, FeatureClass::RoCompat)));
+            assert_refused("compression and dedup feature flags require the data-policy feature");
+        }
+        // Clear only the fixture flags so the next refusal is due to the Pool property.
+        put_feature(None);
+        {
+            use tidefs_dataset_properties::{PropertyKey, PropertyValue};
+            let mut runtime = open_fixture();
+            let mut props = runtime.pool_properties().clone();
+            props.set_local(PropertyKey::new("compression.algorithm"), PropertyValue::String("zstd".into()));
+            runtime.replace_pool_properties(props).unwrap();
+        }
+        assert_refused("compression properties require the data-policy feature");
+    }
 }
 
 #[test]
