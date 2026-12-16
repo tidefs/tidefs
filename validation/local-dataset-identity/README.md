@@ -595,6 +595,18 @@ Wrong-dataset, non-older, over-budget, and wrong-subject checks returned no
 candidate; the append position stayed unchanged. This test does not hand
 the verified receipt back to the worker for deletion.
 
+The private follow-up (`9e0d4510d3`, regression `b55096fcc9`) rechecks the
+exact queue-page receipt and all four records before handing off the inode.
+Rewriting the queue page with identical bytes and a new receipt caused no
+append at handoff. Disabling the exact-page check retired the inode on that
+same stale evidence. The first mounted run retired the inode but left three
+tagged writes pending after 20 seconds. Prioritizing pending writes and
+skipping historical checks for non-inodes (`2a90de8825`) kept the original
+worker cadence: both arms reopened with seven covered receipts and no
+pending receipts. The old inode was gone; its manifest and superblock still
+authenticated, and the same-named replacement stayed exact. No refill was
+measured.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux
