@@ -3313,7 +3313,7 @@ pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     parked_file_sync: Option<ParkedFileSync>,
     #[cfg(target_os = "linux")]
-    host_read: Option<tidefs_local_object_store::HostReadClient>,
+    host_read: Option<(tidefs_local_object_store::HostReadClient, bool)>,
     #[cfg(target_os = "linux")]
     parked_host_read: Option<ParkedHostRead>,
     #[cfg(target_os = "linux")]
@@ -7999,7 +7999,7 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn with_native_foreground(
         mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner, park_native_selector: bool,
-        host_read: Option<tidefs_local_object_store::HostReadClient>,
+        host_read: Option<(tidefs_local_object_store::HostReadClient, bool)>,
     ) -> Self {
         self.native_owner = Some(owner);
         self.park_native_selector = park_native_selector;
@@ -8026,7 +8026,7 @@ impl FuseVfsAdapter {
             {
                 return Ok(None);
             }
-            let (Some(client), Some(owner)) = (&self.host_read, &self.native_owner) else { return Ok(None); };
+            let (Some((client, retain_manifest)), Some(owner)) = (&self.host_read, &self.native_owner) else { return Ok(None); };
             let entry = self.file_handles.lock().unwrap().handles.get(&fh).copied().ok_or(Errno::EBADF)?;
             let handle = entry.engine_handle(ino, lock_owner.unwrap_or(0))?;
             if entry.fuse_open_flags & fuser::consts::FOPEN_DIRECT_IO == 0
@@ -8036,7 +8036,7 @@ impl FuseVfsAdapter {
                 return Ok(None);
             }
             let Some(generation) = entry.native_generation else { return Ok(None); };
-            owner.post_host_open_read(client, &handle, generation, offset as u64).map_err(|_| Errno::EIO)
+            owner.post_host_open_read(client, &handle, generation, offset as u64, *retain_manifest).map_err(|_| Errno::EIO)
         })();
         match post {
             Ok(Some(read)) => self.parked_host_read = Some(ParkedHostRead { unique: req.unique(), read, reply: reply.take() }),
@@ -8068,7 +8068,7 @@ impl FuseVfsAdapter {
             // pin, even if the worker has not dequeued this operation yet.
             return;
         } else {
-            let result = match pending.read.collect(self.host_read.as_ref().expect("posted host READ")) {
+            let result = match pending.read.collect(&self.host_read.as_ref().expect("posted host READ").0) {
                 Ok(None) => return,
                 Ok(Some(bytes)) => Ok(bytes),
                 Err(_) if pending.read.terminal() => Err(Errno::EIO),

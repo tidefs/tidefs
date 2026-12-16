@@ -159,3 +159,20 @@ Example oversized_leaf_and_ambiguous_leaf_refuse :
   lookup (retain 2 (Page (select_key 1 7 first_range) [first_ref; first_ref]) true)
     1 (Some 7) first_range true = None.
 Proof. split; reflexivity. Qed.
+
+(* The hosted manifest cache checks the captured source and both selected
+   record births. The cached mapping never certifies data bytes. *)
+Definition hosted_manifest_hit source view manifest receipt admitted :=
+  source && view && manifest && receipt && admitted.
+
+Theorem hosted_manifest_hit_needs_both_births source view manifest receipt admitted :
+  hosted_manifest_hit source view manifest receipt admitted = true ->
+  manifest = true /\ receipt = true.
+Proof. destruct source, view, manifest, receipt, admitted; simpl; intuition discriminate. Qed.
+
+Theorem hosted_manifest_hit_needs_a_fresh_data_proof source view manifest receipt admitted data :
+  hosted_manifest_hit source view manifest receipt admitted && data = true -> data = true.
+Proof. now rewrite andb_true_iff. Qed.
+
+Print Assumptions hosted_manifest_hit_needs_both_births.
+Print Assumptions hosted_manifest_hit_needs_a_fresh_data_proof.

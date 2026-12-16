@@ -2894,58 +2894,68 @@ impl Drop for CachedDirectManifest {
 impl OpenFileRead {
     const MAX_CACHED_MANIFEST_BYTES: usize = 32 * 1024;
 
-    fn with_pinned_manifest<T>(
+    fn cached_manifest<T>(
         &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
-        stats: &Arc<Mutex<DirectManifestCacheReport>>,
-        use_bytes: impl FnOnce(&[u8]) -> Result<Option<T>>,
-    ) -> Result<Option<T>> {
-        let credit = &self.charge.credit;
-        let dataset = credit.partition.expect("open read credit is dataset-scoped");
-        {
-            let mut slot = self.manifest.lock().unwrap();
-            if let Some(entry) = slot.as_ref().filter(|entry| reader.metadata_matches(key, &entry.stamp)) {
-                stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
-                    stats.hits = stats.hits.saturating_add(1);
-                });
-                return use_bytes(&entry.bytes);
-            }
-            *slot = None;
+        stats: &Arc<Mutex<DirectManifestCacheReport>>, use_bytes: impl FnOnce(&[u8]) -> T,
+    ) -> Option<T> {
+        let dataset = self.charge.credit.partition.expect("open read credit is dataset-scoped");
+        let mut slot = self.manifest.lock().unwrap();
+        if let Some(entry) = slot.as_ref().filter(|entry| reader.metadata_matches(key, &entry.stamp)) {
+            stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+                stats.hits = stats.hits.saturating_add(1);
+            });
+            return Some(use_bytes(&entry.bytes));
         }
+        *slot = None;
         stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
             stats.misses = stats.misses.saturating_add(1);
         });
+        None
+    }
+
+    fn retain_manifest(&self, bytes: Vec<u8>, stamp: Option<tidefs_local_object_store::pool::DetachedMetadataStamp>,
+        stats: &Arc<Mutex<DirectManifestCacheReport>>,
+    ) {
+        let credit = &self.charge.credit;
+        let dataset = credit.partition.expect("open read credit is dataset-scoped");
+        if bytes.capacity() > Self::MAX_CACHED_MANIFEST_BYTES {
+            stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+                stats.size_bypasses = stats.size_bypasses.saturating_add(1);
+            });
+            return;
+        }
+        let Some(stamp) = stamp else { return; };
+        let governor = &self.charge.governor;
+        let Ok(credit) = governor.admit_for_partition(dataset, credit.category, bytes.capacity() as u64) else {
+            stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+                stats.budget_refusals = stats.budget_refusals.saturating_add(1);
+            });
+            return;
+        };
+        let mut slot = self.manifest.lock().unwrap();
+        *slot = None;
+        stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
+            stats.fills = stats.fills.saturating_add(1);
+            stats.retained_entries += 1;
+            stats.retained_bytes += credit.size;
+        });
+        *slot = Some(CachedDirectManifest {
+            stamp, bytes, _charge: OpenFileReadCharge { governor: governor.clone(), credit },
+            stats: Arc::clone(stats),
+        });
+    }
+
+    fn with_pinned_manifest<T>(
+        &self, reader: &tidefs_local_object_store::pool::DetachedMemberRead, key: ObjectKey,
+        stats: &Arc<Mutex<DirectManifestCacheReport>>,
+        use_bytes: impl Fn(&[u8]) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        if let Some(hit) = self.cached_manifest(reader, key, stats, &use_bytes) { return hit; }
         let Some((bytes, stamp)) = reader.observe_metadata(key, Self::MAX_CACHED_MANIFEST_BYTES)? else {
             return Ok(None);
         };
         let projected = use_bytes(&bytes)?;
-        if projected.is_some() && bytes.capacity() > Self::MAX_CACHED_MANIFEST_BYTES {
-            stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
-                stats.size_bypasses = stats.size_bypasses.saturating_add(1);
-            });
-        } else if let Some(stamp) = stamp.filter(|_| projected.is_some()) {
-            let governor = &self.charge.governor;
-            // The slot and its inline stamp are part of the view charge.
-            if let Ok(credit) = governor.admit_for_partition(
-                dataset, credit.category, bytes.capacity() as u64,
-            ) {
-                let mut slot = self.manifest.lock().unwrap();
-                // A concurrent replacement drops its accounting first.
-                *slot = None;
-                stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
-                    stats.fills = stats.fills.saturating_add(1);
-                    stats.retained_entries += 1;
-                    stats.retained_bytes += credit.size;
-                });
-                *slot = Some(CachedDirectManifest {
-                    stamp, bytes, _charge: OpenFileReadCharge { governor: governor.clone(), credit },
-                    stats: Arc::clone(stats),
-                });
-            } else {
-                stats.lock().unwrap().record(dataset.as_bytes(), |stats| {
-                    stats.budget_refusals = stats.budget_refusals.saturating_add(1);
-                });
-            }
-        }
+        if projected.is_some() { self.retain_manifest(bytes, stamp, stats); }
         Ok(projected)
     }
 }
@@ -3623,12 +3633,12 @@ impl SharedPoolDatasetOwner {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn post_host_open_read(&self, client: &tidefs_local_object_store::HostReadClient,
-        file: &tidefs_vfs_engine::EngineFileHandle, generation: u64, offset: u64,
+        file: &tidefs_vfs_engine::EngineFileHandle, generation: u64, offset: u64, retain_manifest: bool,
     ) -> Result<Option<PostedOpenRead>> {
         let Some((view, reader)) = self.pin_open_range(file.inode_id, file.fh_id.0, generation)
         else { return Ok(None); };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
-        PostedOpenRead::post(client, reader, view, keyspace, offset)
+        PostedOpenRead::post(client, reader, view, keyspace, offset, retain_manifest.then_some(&self.direct_manifest_stats))
     }
 
     fn read_open_range(

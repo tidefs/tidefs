@@ -2540,6 +2540,15 @@ impl PostedDetachedObject {
     }
 }
 
+/// A whole verified host result; the optional stamp came from that result.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct CollectedHostObject {
+    pub bytes: Vec<u8>,
+    pub checksum: IntegrityDigest64,
+    pub stamp: Option<DetachedMetadataStamp>,
+}
+
 /// Exact indexed copies that backed a checked detached metadata read.
 pub struct DetachedMetadataStamp {
     source: std::sync::Weak<DetachedMemberSource>,
@@ -2583,8 +2592,8 @@ impl DetachedMemberRead {
     /// Check the exact raw frames, placement digest and still-current births.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
-    pub fn collect_host_object(&self, posted: &mut PostedDetachedObject)
-        -> Result<Option<(Vec<u8>, IntegrityDigest64)>>
+    pub fn collect_host_object(&self, posted: &mut PostedDetachedObject, stamp_metadata: bool)
+        -> Result<Option<CollectedHostObject>>
     {
         let Some([(payload, checksum), (copy, _)]) = self.lease.collect_read_frames(&mut posted.pending, posted.pair)?
         else { return Ok(None); };
@@ -2600,7 +2609,11 @@ impl DetachedMemberRead {
             return Err(StoreError::InvalidOptions { reason: "host READ lost its exact placement" });
         }
         verify_detached_payload(&payload, &receipt)?;
-        Ok(Some((payload, checksum)))
+        let stamp = stamp_metadata.then(|| DetachedMetadataStamp {
+            source: Arc::downgrade(&self.source), key: posted.key,
+            payload: posted.pair[0], receipt: posted.pair[1],
+        });
+        Ok(Some(CollectedHostObject { bytes: payload, checksum, stamp }))
     }
 
     fn select(&self, key: ObjectKey) -> Result<Option<PreparedMemberRead>> {

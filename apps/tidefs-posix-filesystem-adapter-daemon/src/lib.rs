@@ -2038,8 +2038,10 @@ fn prepare_mount(
                 }
                 let claim = import_owner.as_deref().expect("admitted import owner").retain_member_io()
                     .map_err(|error| format!("retain mounted import for host READ: {error}"))?;
-                host_read = Some(tidefs_local_object_store::HostReadClient::new(directory.into(), claim)
-                    .map_err(|error| format!("configure host READ: {error}"))?);
+                let client = tidefs_local_object_store::HostReadClient::new(directory.into(), claim)
+                    .map_err(|error| format!("configure host READ: {error}"))?;
+                let retain_manifest = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_MANIFEST").is_some();
+                host_read = Some((client, retain_manifest));
             }
         }
 

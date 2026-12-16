@@ -1967,9 +1967,9 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-use tidefs_local_object_store::{pool::{DetachedMemberRead, PostedDetachedObject}, HostReadClient};
+use tidefs_local_object_store::{pool::{CollectedHostObject, DetachedMemberRead, PostedDetachedObject}, HostReadClient};
 
-/// The two immutable object reads required for one aligned FUSE page.
+/// One aligned FUSE page and its exact, physically pinned input.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub struct PostedOpenRead {
@@ -1979,19 +1979,32 @@ pub struct PostedOpenRead {
     offset: u64,
     pending: PostedDetachedObject,
     chunk: Option<(ContentChunkRef, u32)>,
+    retain: Option<std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>>,
 }
 
 #[cfg(target_os = "linux")]
 impl PostedOpenRead {
     pub(crate) fn post(client: &HostReadClient, reader: DetachedMemberRead,
         view: std::sync::Arc<super::OpenFileRead>, keyspace: FilesystemObjectKeyspace, offset: u64,
+        stats: Option<&std::sync::Arc<std::sync::Mutex<super::DirectManifestCacheReport>>>,
     ) -> Result<Option<Self>> {
         if offset % 4096 != 0 || offset.checked_add(4096).is_none_or(|end| end > view.file.size) {
             return Ok(None);
         }
         let key = keyspace.scope(content_object_key_for_version(view.file.inode, view.file.data_version));
-        let Some(pending) = reader.post_host_object(client, key, None)? else { return Ok(None); };
-        Ok(Some(Self { reader, view, keyspace, offset, pending, chunk: None }))
+        let retain = stats.cloned();
+        let chunk = if let Some(stats) = &retain {
+            match view.cached_manifest(&reader, key, stats, |bytes| Self::chunk_at(view.file, bytes, offset)) {
+                Some(result) => Some(result?),
+                None => None,
+            }
+        } else { None };
+        let (target, expected) = match &chunk {
+            Some((chunk, _)) => Self::chunk_target(keyspace, view.file, chunk),
+            None => (key, None),
+        };
+        let Some(pending) = reader.post_host_object(client, target, expected)? else { return Ok(None); };
+        Ok(Some(Self { reader, view, keyspace, offset, pending, chunk, retain }))
     }
 
     pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
@@ -2009,7 +2022,9 @@ impl PostedOpenRead {
 
     /// Advance at most one stage, with no fallback reads or Pool lock.
     pub fn collect(&mut self, client: &HostReadClient) -> Result<Option<Vec<u8>>> {
-        let Some((bytes, checksum)) = self.reader.collect_host_object(&mut self.pending)? else { return Ok(None); };
+        let retain_metadata = self.chunk.is_none() && self.retain.is_some();
+        let Some(CollectedHostObject { bytes, checksum, stamp }) = self.reader.collect_host_object(&mut self.pending, retain_metadata)?
+        else { return Ok(None); };
         let file = self.view.file;
         if let Some((chunk, grain)) = &self.chunk {
             let payload = decode_plain_member_chunk(file.inode, chunk, &bytes, checksum)
@@ -2020,18 +2035,35 @@ impl PostedOpenRead {
             })?;
             return Ok(Some(page.to_vec()));
         }
-        let unavailable = || FileSystemError::Unsupported { operation: "host READ", reason: "not one plain, pinned page" };
-        let manifest = decode_detached_manifest_window(file, &bytes, self.offset, 4096)?.ok_or_else(unavailable)?;
-        let [chunk] = manifest.chunks.as_slice() else { return Err(unavailable()); };
-        if chunk.is_hole() || manifest.chunk_size < 4096 || manifest.chunk_size > 128 * 1024 {
-            return Err(unavailable());
+        let (chunk, grain) = Self::chunk_at(file, &bytes, self.offset)?;
+        let (key, expected) = Self::chunk_target(self.keyspace, file, &chunk);
+        let pending = self.reader.post_host_object(client, key, expected)?.ok_or_else(Self::unavailable)?;
+        if let Some(stats) = &self.retain {
+            self.view.retain_manifest(bytes, stamp, stats);
         }
-        let key = self.keyspace.scope(content_chunk_object_key_for_version(file.inode, chunk.data_version, chunk.chunk_index));
-        self.pending = self.reader.post_host_object(client, key,
-            Some((chunk.placement_receipt_generation, plain_content_frame_len(chunk))))?
-            .ok_or_else(unavailable)?;
-        self.chunk = Some((chunk.clone(), manifest.chunk_size));
+        self.pending = pending;
+        self.chunk = Some((chunk, grain));
         Ok(None)
+    }
+
+    fn unavailable() -> FileSystemError {
+        FileSystemError::Unsupported { operation: "host READ", reason: "not one plain, pinned page" }
+    }
+
+    fn chunk_at(file: FileContentIdentity, bytes: &[u8], offset: u64) -> Result<(ContentChunkRef, u32)> {
+        let manifest = decode_detached_manifest_window(file, bytes, offset, 4096)?.ok_or_else(Self::unavailable)?;
+        let [chunk] = manifest.chunks.as_slice() else { return Err(Self::unavailable()); };
+        if chunk.is_hole() || !(4096..=128 * 1024).contains(&manifest.chunk_size) {
+            return Err(Self::unavailable());
+        }
+        Ok((chunk.clone(), manifest.chunk_size))
+    }
+
+    fn chunk_target(keyspace: FilesystemObjectKeyspace, file: FileContentIdentity,
+        chunk: &ContentChunkRef,
+    ) -> (ObjectKey, Option<(u64, u64)>) {
+        (keyspace.scope(content_chunk_object_key_for_version(file.inode, chunk.data_version, chunk.chunk_index)),
+         Some((chunk.placement_receipt_generation, plain_content_frame_len(chunk))))
     }
 }
 
