@@ -7107,6 +7107,11 @@ the existing receipt validation pass and stores one counter per observed
 frontier. Private commits `dc3e6b0bff` and `d64d7b822c` do not authorize
 completion or change stock behavior.
 
+**Taken — snajpagent a013, measure covered receipts left after detached retirement.**
+Extend the private singleton's mounted abandoned-write fixture to count
+covered and pending receipts before and after the worker runs. Do not
+change nomination, publication, append geometry, or the worker budget.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
