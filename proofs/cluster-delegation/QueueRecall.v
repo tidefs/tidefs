@@ -264,6 +264,35 @@ Proof.
   destruct confirmed, p, stopping; simpl; intuition congruence.
 Qed.
 
+(* A stopped FUSE waiter can present only its original queue sequence.
+   The arm and the exclusive lock come from the original node; quorum and
+   enrollment are checked by the existing withdrawal exchange. The result
+   is not an acquisition reply, even when activation raced withdrawal. *)
+Definition stopped_queue_report queued_arm exclusive enrolled majority phase lost :=
+  withdrawal_report phase lost (queued_arm && exclusive && enrolled && majority).
+
+Theorem stopped_queue_report_withdrawn queued exclusive enrolled majority phase lost :
+  stopped_queue_report queued exclusive enrolled majority phase lost = Withdrawn ->
+  queued = true /\ exclusive = true /\ enrolled = true /\ majority = true /\
+  queue_step phase Withdraw = Abandoned.
+Proof.
+  unfold stopped_queue_report, withdrawal_report. rewrite retry_withdrawal_exact.
+  destruct queued, exclusive, enrolled, majority, phase; simpl; intuition congruence.
+Qed.
+
+Theorem stopped_queue_report_serial queued exclusive enrolled majority phase lost g :
+  stopped_queue_report queued exclusive enrolled majority phase lost = HistoricalSerial g ->
+  queued = true /\ exclusive = true /\ enrolled = true /\ majority = true /\ phase = Issued g.
+Proof.
+  unfold stopped_queue_report, withdrawal_report. rewrite retry_withdrawal_exact.
+  destruct queued, exclusive, enrolled, majority, phase; simpl; intuition congruence.
+Qed.
+
+Theorem stopped_queue_report_cannot_attach queued exclusive enrolled majority phase lost stopping :
+  attach_after_response stopping
+    (stopped_queue_report queued exclusive enrolled majority phase lost) = None.
+Proof. unfold stopped_queue_report. apply withdrawal_retry_never_offers. Qed.
+
 (* The launcher still owns the same attempt when the progress write
    returns, including when it returns an error. Neither result is a vote
    or permission to attach. *)

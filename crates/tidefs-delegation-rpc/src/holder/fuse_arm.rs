@@ -5,6 +5,7 @@ use rustix::fs::{flock, open, FlockOperation, Mode, OFlags};
 use std::io::Read;
 
 const SUFFIX: &str = "linux-fuse-writer";
+const QUEUED: &[u8] = b":queue";
 
 fn binding(scope: Scope, seed: [u8; 32]) -> Vec<u8> {
     // The full scoped name separates this record from other authenticated
@@ -25,11 +26,14 @@ pub struct FuseWriterArm<'a> {
 impl Holder {
     /// Before requesting a grant, durably bind the single-use Linux FUSE
     /// incarnation on its original node. It may never receive an offer.
-    pub fn arm_fuse_writer(&self, seed: [u8; 32]) -> io::Result<FuseWriterArm<'_>> {
+    pub fn arm_fuse_writer(&self, seed: [u8; 32], queued: bool) -> io::Result<FuseWriterArm<'_>> {
         if seed == [0; 32] {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let bytes = binding(self.scope, seed);
+        let mut bytes = binding(self.scope, seed);
+        if queued {
+            bytes.extend(QUEUED);
+        }
         let mut file = tempfile::NamedTempFile::new_in(&self.outbox.dir)?;
         flock(file.as_file(), FlockOperation::NonBlockingLockExclusive)?;
         file.write_all(&bytes)?;
@@ -68,33 +72,7 @@ impl StoppedFuseWriter {
     ) -> io::Result<Self> {
         let leaf = chain.first().ok_or(io::ErrorKind::InvalidInput)?.clone();
         let outbox = Arc::new(Outbox::new(state_dir.canonicalize()?, &leaf, &key));
-        outbox.marker(scope)?;
-        let mut file = File::from(open(
-            outbox.dir.join(outbox::name(scope, SUFFIX)),
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )?);
-        let mut expected = binding(scope, seed);
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Linux FUSE writer binding");
-        let meta = file.metadata()?;
-        // Old arms were written after acquisition and included the serial.
-        if meta.len() == (expected.len() + 8 + 32) as u64 {
-            expected.extend(grant.get().to_le_bytes());
-        }
-        if !meta.is_file() || meta.len() != (expected.len() + 32) as u64 {
-            return Err(invalid());
-        }
-        flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|e| {
-            io::Error::new(io::Error::from(e).kind(), format!("Linux FUSE writer recovery needs exclusive custody: {e}"))
-        })?;
-        let mut record = vec![0; expected.len()];
-        let mut tag = [0; 32];
-        file.read_exact(&mut record)?;
-        file.read_exact(&mut tag)?;
-        if record != expected || file.read(&mut [0])? != 0 {
-            return Err(invalid());
-        }
-        hmac::verify(&outbox.key, &record, &tag).map_err(|_| invalid())?;
+        let file = lock_arm(&outbox, scope, seed, Some(grant))?;
         let tls = tls_client(roots, chain, key, ALPN)?;
         Ok(Self { _lock: file, outbox, scope, seed, grant, leaf, tls })
     }
@@ -132,4 +110,69 @@ impl StoppedFuseWriter {
         self.outbox.save(&permit.record, false)?;
         Ok(permit)
     }
+}
+
+/// Exclusive custody of the original Linux FUSE queue attempt, without a
+/// holder gate or authority to install its offer.
+pub struct StoppedFuseWaiter {
+    _lock: File,
+    scope: Scope,
+    seed: [u8; 32],
+    leaf: CertificateDer<'static>,
+}
+
+impl StoppedFuseWaiter {
+    /// Requires the original private, non-rollback holder directory and key.
+    pub fn recover(
+        state_dir: &Path,
+        scope: Scope,
+        seed: [u8; 32],
+        chain: &[CertificateDer<'static>],
+        key: &PrivateKeyDer<'static>,
+    ) -> io::Result<Self> {
+        let leaf = chain.first().ok_or(io::ErrorKind::InvalidInput)?.clone();
+        let outbox = Outbox::new(state_dir.canonicalize()?, &leaf, key);
+        let file = lock_arm(&outbox, scope, seed, None)?;
+        Ok(Self { _lock: file, scope, seed, leaf })
+    }
+
+    pub fn binding(&self) -> (Scope, [u8; 32], &CertificateDer<'static>) {
+        (self.scope, self.seed, &self.leaf)
+    }
+}
+
+fn lock_arm(outbox: &Outbox, scope: Scope, seed: [u8; 32], grant: Option<NonZeroU64>) -> io::Result<File> {
+    outbox.marker(scope)?;
+    let mut file = File::from(open(
+        outbox.dir.join(outbox::name(scope, SUFFIX)),
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )?);
+    let mut expected = binding(scope, seed);
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid Linux FUSE writer binding");
+    let meta = file.metadata()?;
+    // Withdrawal requires a queue-specific arm. Grant recovery also
+    // accepts earlier forms: a direct/unspecified arm or one with a serial.
+    if grant.is_none() || meta.len() == (expected.len() + QUEUED.len() + 32) as u64 {
+        expected.extend(QUEUED);
+    } else if let Some(grant) = grant {
+        if meta.len() == (expected.len() + 8 + 32) as u64 {
+            expected.extend(grant.get().to_le_bytes());
+        }
+    }
+    if !meta.is_file() || meta.len() != (expected.len() + 32) as u64 {
+        return Err(invalid());
+    }
+    flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|e| {
+        io::Error::new(io::Error::from(e).kind(), format!("Linux FUSE writer recovery needs exclusive custody: {e}"))
+    })?;
+    let mut record = vec![0; expected.len()];
+    let mut tag = [0; 32];
+    file.read_exact(&mut record)?;
+    file.read_exact(&mut tag)?;
+    if record != expected || file.read(&mut [0])? != 0 {
+        return Err(invalid());
+    }
+    hmac::verify(&outbox.key, &record, &tag).map_err(|_| invalid())?;
+    Ok(file)
 }

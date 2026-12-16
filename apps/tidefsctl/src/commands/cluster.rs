@@ -133,6 +133,10 @@ pub enum ClusterCommand {
     #[cfg(target_os = "linux")]
     FilesystemRecoverReturn(filesystem_mount::RecoverReturnArgs),
 
+    /// Withdraw the original queue attempt of a stopped Linux FUSE waiter
+    #[cfg(target_os = "linux")]
+    FilesystemRecoverHandoff(filesystem_mount::RecoverHandoffArgs),
+
     /// Attach the quorum-backed canonical filesystem to an authorized virtiofs peer.
     #[cfg(target_os = "linux")]
     FilesystemGuest(filesystem_guest::Args),
@@ -430,6 +434,15 @@ pub fn handle_cluster(cmd: ClusterCommand) {
             Err(e) => {
                 cluster_message(format_args!("cluster filesystem-recover-return: {e}"));
                 process::exit(1);
+            }
+        },
+        #[cfg(target_os = "linux")]
+        ClusterCommand::FilesystemRecoverHandoff(args) => match filesystem_mount::recover_handoff(args) {
+            Ok(true) => (),
+            Ok(false) => process::exit(2),
+            Err(e) => {
+                cluster_message(format_args!("cluster filesystem-recover-handoff: {e}"));
+                process::exit(1)
             }
         },
         #[cfg(target_os = "linux")]

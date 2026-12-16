@@ -108,3 +108,23 @@ exit `2` means unconfirmed, so preserve the state and retry after quorum
 returns. Exit `1` reports a local error. This command never unmounts a
 path. Inspect and remove any disconnected mount separately, at its
 verified location.
+
+## Recover a killed Linux FUSE waiter
+
+If a Linux FUSE mount started with `--handoff-timeout` died while waiting,
+run `tidefsctl cluster filesystem-recover-handoff` on the original node
+with the same pool, dataset, root, holder ID and incarnation, voter
+service flags, private `--state-dir`, certificate, and key. Omit the
+mountpoint and `--handoff-timeout`. No ticket number is needed, even if
+the holder died before it received the ticket. This requires a waiter
+started by a version that records its queue attempt before contacting
+quorum. Do not copy or roll back its state.
+
+| Exit | What you know |
+| --- | --- |
+| `0` | Quorum confirmed withdrawal of the original queue attempt. That attempt cannot later activate. A recall already requested from its predecessor stays in effect. |
+| `2` | Withdrawal is unconfirmed. Restore quorum and retry with the same state. If the command reports an issued grant serial, use `filesystem-recover-return --stopped-fuse --grant SERIAL` instead. |
+| `1` | The state is invalid or still locked by a live process, or there was a local error. If reporting failed, retry with working stdout and the original state. |
+
+The command never mounts, installs an offer, or returns any grant. A
+successor must still acquire its own grant after existing grants return.

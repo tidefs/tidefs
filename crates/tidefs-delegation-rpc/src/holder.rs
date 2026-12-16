@@ -3,7 +3,7 @@ use super::{tls_client, Recall, Until, ALPN};
 #[cfg(target_os = "linux")]
 mod fuse_arm;
 #[cfg(target_os = "linux")]
-pub use fuse_arm::{FuseWriterArm, StoppedFuseWriter};
+pub use fuse_arm::{FuseWriterArm, StoppedFuseWaiter, StoppedFuseWriter};
 mod outbox;
 use outbox::Outbox;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};

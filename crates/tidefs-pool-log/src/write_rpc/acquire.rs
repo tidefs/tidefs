@@ -591,8 +591,37 @@ impl Client {
     /// identifies a decision already made and conveys no IO authority. Retry
     /// this same withdrawal after an ambiguous reply, not the queue request.
     pub async fn withdraw_writer(&self, id: u64, h: &Holder, seq: Nz) -> io::Result<QueueResult> {
-        self.acquire_call(id, h, Op::Withdraw, seq).await
+        self.withdraw_queue(id, self.holder_scope(h)?, seq).await
     }
+
+    /// Withdraw the original single-use FUSE queue sequence. An issued
+    /// serial is historical information; this cannot install an offer.
+    #[cfg(target_os = "linux")]
+    pub async fn withdraw_stopped_fuse(
+        &self,
+        id: u64,
+        stopped: &tidefs_delegation_rpc::StoppedFuseWaiter,
+    ) -> io::Result<QueueResult> {
+        let (scope, seed, leaf) = stopped.binding();
+        if !self.domain.filesystem || self.domain.root != seed
+            || (scope.pool, scope.dataset, leaf) != (self.domain.pool, self.domain.dataset, &self.leaf)
+        {
+            return Err(denied());
+        }
+        self.withdraw_queue(id, scope, Nz::MIN).await
+    }
+
+    async fn withdraw_queue(&self, id: u64, scope: Scope, seq: Nz) -> io::Result<QueueResult> {
+        let b = self.acquire_exchange(id, scope, Op::Withdraw.byte(), seq.get(), None).await?;
+        match b[32] {
+            6 if b[41..].iter().all(|&x| x == 0) => Ok(QueueResult::Issued(nz(&b, 33)?)),
+            5 if b[33..].iter().all(|&x| x == 0) => Ok(QueueResult::Cancelled),
+            2 if b[33..].iter().all(|&x| x == 0) => Ok(QueueResult::Busy),
+            3 if b[33..].iter().all(|&x| x == 0) => Ok(QueueResult::Stale),
+            _ => Err(bad()),
+        }
+    }
+
     async fn acquire_call(&self, id: u64, h: &Holder, op: Op, seq: Nz) -> io::Result<QueueResult> {
         let scope = self.holder_scope(h)?;
         let b = self
@@ -615,10 +644,7 @@ impl Client {
             4 if op == Op::Queue && b[41..].iter().all(|&x| x == 0) => {
                 Ok(QueueResult::Waiting(nz(&b, 33)?))
             }
-            6 if op == Op::Withdraw && b[41..].iter().all(|&x| x == 0) => {
-                Ok(QueueResult::Issued(nz(&b, 33)?))
-            }
-            5 if matches!(op, Op::Cancel | Op::Withdraw) && b[33..].iter().all(|&x| x == 0) => {
+            5 if op == Op::Cancel && b[33..].iter().all(|&x| x == 0) => {
                 Ok(QueueResult::Cancelled)
             }
             2 | 3 if b[33..].iter().all(|&x| x == 0) => Ok(if b[32] == 2 {

@@ -58,7 +58,8 @@ set -- "$@" inode_rechecks_strictly_before_deadline edit_check_bounded_and_fresh
 set -- "$@" interrupted_edit_keeps_pending interrupted_edit_exact
 set -- "$@" first_write_failure_sticks write_report_pending_exact
 set -- "$@" unmount_retries_need_exact_receipt card_return_requires_drained_lanes_platform_and_receipt unused_card_return_requires_no_exposure prepared_card_return_requires_no_boot card_file_start_requires_prepared_block card_recovery_requires_exact_drain_and_advancing_receipt
-set -- "$@" retry_withdrawal_exact withdrawal_retry_never_offers
+set -- "$@" retry_withdrawal_exact withdrawal_retry_never_offers \
+  stopped_queue_report_withdrawn stopped_queue_report_serial stopped_queue_report_cannot_attach
 set -- "$@" overwrite_requires_fresh_inode retained_read_exact lookup_after_cut_needs_verified_view rename_check_needs_fresh_pair retained_listing_needs_fresh_majority fresh_capture_needs_majority mount_after_cut_needs_majority mounted_inode_size_needs_fresh_inode ordinary_open_needs_fresh_inode
 set -- "$@" native_mount_after_cut_needs_majority native_mount_final_recheck
 set -- "$@" no_capacity_without_verified_result reported_capacity_requires_verified_result
