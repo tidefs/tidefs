@@ -7218,10 +7218,22 @@ across a sibling's tagged write. It invalidated the watch on a watched
 receipt inserted behind the cursor, retirement and recreation with identical
 payload bytes, raw inventory relocation, and owner reopen. Removing the
 write-side invalidation reproduced the missed receipt. Private commits
-`4efc0e89b2` and `7100c7270b` cover the watch and test. The
-[live census gate](design/pool-writeback-and-reuse.md#account-for-the-births-that-still-need-a-historical-envelope)
-still needs paced FUSE validation and a join to the exact selected detached
-root, queue, and envelope. No retirement authority or reusable capacity changed.
+`4efc0e89b2` and `7100c7270b` cover the watch and test.
+
+**The mounted receipt census kept its evidence but missed the runtime gate.**
+On two Linux FUSE copies, 120 paced syncs each left the selected detached
+root, queue index, historical envelope, and independently authenticated
+records current. The scans observed 46 and 47 unrelated Pool selections
+and visited 1,656 and 1,908 receipt slots. All synced files and the
+same-named replacement reopened exact. An idle control still reported the
+extra same-attempt receipt as unresolved. The first two paced runs did not
+finish within 10 seconds after the last sync. With a longer observation
+window both completed, but one page took 11.3 ms against a 10 ms planning
+budget. The idle original visited 87 slots. Private commits `24e67606cc`
+and `2eecff0708` do not qualify this scan for retirement. The
+[next design step](design/pool-writeback-and-reuse.md#account-for-the-births-that-still-need-a-historical-envelope)
+is to compare a bounded owner-keyed summary, not to extend the scan deadline.
+No retirement authority or reusable capacity changed.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

@@ -1916,6 +1916,18 @@ foreground writes and a stale receipt replacement before any handoff test.
 Only pursue completion if that trial also fits the per-turn budget. A later
 delivery still needs the matched refill and foreground p95 gate below.
 
+The private mounted diagnostic rechecked the exact selected root, queue
+index, and envelope and observed unrelated selections without restarting.
+But appends extended the receipt range: the two paced runs visited roughly
+1,700–1,900 slots rather than the idle fixture's 87. The short deadline
+failed twice; a longer observation also found a page over the 10 ms budget.
+Do not use the census to release envelopes. Compare an owner-keyed summary
+that counts unresolved births and changes with the receipt at the existing
+barriers. A per-dataset total alone cannot identify which attempt still
+needs its envelope. Price the added append bytes, memory, and replay work
+before choosing how much detail to keep. Keep the existing retirement and
+placement rules unchanged during that comparison.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)
