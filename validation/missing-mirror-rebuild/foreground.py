@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Measure service during a read-only missing-mirror rebuild, not parity."""
+import argparse
+import errno
+import hashlib
+import json
+import os
+import random
+import secrets
+import subprocess as sp
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('cli', type=Path)
+p.add_argument('scratch', type=Path)
+p.add_argument('log', type=Path)
+p.add_argument('--hold', action='store_true', help="hold one rebuild thread after the 16th candidate fsync")
+p.add_argument('--require-progress', action='store_true', help="require exact read completion while the rebuild thread is held")
+a = p.parse_args()
+if a.require_progress and not a.hold:
+    p.error('--require-progress needs --hold')
+if not __debug__:
+    p.error('run without -O: assertions perform and verify real I/O')
+cli = a.cli.resolve(strict=True)
+a.scratch = a.scratch.resolve(strict=True)
+assert a.log.is_dir() and not any(a.log.glob('*.ctl.log')), 'need a fresh evidence directory'
+if a.hold:
+    shim = (a.log / 'hold.so').resolve()
+    sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC', '-shared',
+            '-o', shim, Path(__file__).with_name('hold.c'), '-ldl'], check=True, timeout=30)
+assert os.geteuid() == 0 and not os.getenv('LD_PRELOAD')
+DATA = hashlib.shake_256(b'tidefs-rebuild-load-live-v1').digest(8 * 2**20)
+OLD = hashlib.shake_256(b'tidefs-rebuild-load-snapshot-v1').digest(len(DATA))
+NEW = hashlib.shake_256(b'tidefs-rebuild-load-resumed-v1').digest(8192)
+PERIOD = 2_000_000  # 500 offered reads/s; do not skip missed arrivals.
+ENV = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
+
+
+def now():
+    return time.monotonic_ns()
+
+
+def measure(idx, loaded):
+    with tempfile.TemporaryDirectory(prefix='rebuild-', dir=a.scratch) as root:
+        row = Path(root)
+        mnt = row / 'mounted'
+        mnt.mkdir()
+        original, survivor, replacement = [row / n for n in ('original', 'survivor', 'replacement')]
+        for path in (original, survivor, replacement):
+            with path.open('xb') as f:
+                f.truncate(128 * 2**20)
+        pool = 'rebuildload' + secrets.token_hex(5)
+        owner = None
+        worker = None
+        rebuild = None
+        gate = row / 'release.fifo'
+        if a.hold:
+            os.mkfifo(gate, 0o600)
+        stop = threading.Event()
+        ready = threading.Event()
+        reads, failure = [], []
+        start_reads = threading.Event()
+        scheduled_start = None
+
+        def mounted():
+            target = str(mnt).replace('\\', '\\134').replace(' ', '\\040').replace('\t', '\\011').replace('\n', '\\012')
+            return any(line.split()[4] == target for line in Path('/proc/self/mountinfo').read_text().splitlines())
+        owner_log = a.log / f'{idx}.owner.log'
+        run_log = a.log / f'{idx}.ctl.log'
+
+        def ctl(*args):
+            pr = sp.run([cli, *args], env=ENV, capture_output=True, text=True, timeout=120)
+            with run_log.open('a') as f:
+                print(args, pr.returncode, pr.stdout, pr.stderr, sep='\n', file=f)
+            pr.check_returncode()
+            return pr.stdout
+
+        def mount(members, *flags):
+            nonlocal owner
+            assert owner is None and not mounted()
+            with owner_log.open('a') as out:
+                env = ENV
+                if a.hold and '--rebuild-only' in flags:
+                    env = dict(ENV, LD_PRELOAD=str(shim), TIDEFS_TEST_HOLD_FIFO=str(gate),
+                               TIDEFS_TEST_HOLD_CANDIDATE=str(replacement))
+                owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mnt,
+                                  *flags, '--devices', *members], env=env, stdin=sp.DEVNULL,
+                                 stdout=out, stderr=sp.STDOUT)
+            deadline = time.monotonic() + 30
+            while not mounted() and owner.poll() is None and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert owner.poll() is None and mounted(), owner_log.read_text()
+            fs, opts = sp.check_output(['findmnt','-n','-o','FSTYPE,OPTIONS','-M',mnt], text=True, timeout=5).split()
+            assert fs.startswith('fuse') and ('ro' if '--read-only' in flags else 'rw') in opts.split(',')
+
+        def export():
+            nonlocal owner
+            ctl('pool', 'export', pool)
+            assert owner.wait(timeout=30) == 0 and not mounted()
+            owner = None
+
+        def sync_write(name, data, mode):
+            with (mnt / name).open(mode) as f:
+                assert f.write(data) == len(data)
+                f.flush()
+                os.fsync(f.fileno())
+            fd = os.open(mnt, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+        def caller(entered_gate=None):
+            rng = random.Random(9125)
+            try:
+                fd = os.open(mnt / 'payload', os.O_RDONLY)
+                try:
+                    ready.set()
+                    assert start_reads.wait(30), 'rebuild never reached the candidate sync'
+                    if stop.is_set():
+                        return
+                    scheduled = scheduled_start
+                    while not stop.is_set():
+                        dt = scheduled - now()
+                        if dt > 0 and stop.wait(dt / 1e9):
+                            break
+                        offset = rng.randrange(len(DATA) // 16384) * 16384
+                        entered = now()
+                        if entered_gate:
+                            entered_gate.set()
+                        actual = os.pread(fd, 16384, offset)
+                        returned = now()
+                        assert actual == DATA[offset:offset+16384], offset
+                        reads.append((scheduled, entered, returned))
+                        scheduled += PERIOD
+                finally:
+                    os.close(fd)
+            except BaseException as e:
+                failure.append(e)
+                ready.set()
+
+        try:
+            ctl('pool', 'create', pool, '--file-devices', '--no-mount', '--redundancy',
+                'replicated=2', '--devices', original, survivor)
+            mount((original, survivor))
+            sync_write('payload', OLD, 'xb')
+            ctl('snapshot', 'create', pool+'@retained')
+            sync_write('payload', DATA, 'wb')
+            devices = json.loads(ctl('device', 'status', pool, '--json'))['members']
+            known = {Path(d['runtime_locator']).resolve(): d['device_guid'] for d in devices}
+            assert set(known) == {original, survivor}, devices
+            export()
+            original.rename(row/'detached')
+            mount((survivor,), '--read-only', '--rebuild-only')
+            try:
+                sync_write('forbidden', b'bad', 'xb')
+            except OSError as e:
+                assert e.errno == errno.EROFS, e
+            else:
+                raise AssertionError('degraded durable write unexpectedly succeeded')
+            # Equal warm-up in both arms. Results describe the warm profile.
+            assert (mnt/'payload').read_bytes() == DATA
+            def begin_reader(entered=None):
+                nonlocal worker
+                worker = threading.Thread(target=caller, args=(entered,), daemon=True)
+                worker.start()
+                assert ready.wait(5) and not failure, failure
+
+            request = [cli, 'device', 'rebuild', pool, known[original], replacement, '--json']
+            entered = threading.Event() if a.hold else None
+            if loaded:
+                begin_reader(entered)
+            if loaded and not a.hold:
+                scheduled_start = now() + PERIOD
+                start_reads.set()
+            begin = now()
+            hold_begin = hold_released = None
+            rebuild = sp.Popen(request, env=ENV, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
+            if a.hold:
+                # Nonblocking FIFO open succeeds only after the actual fsync caller
+                # enters the handoff. No process-wide stop or artificial read delay.
+                deadline = time.monotonic() + 10
+                while True:
+                    assert rebuild.poll() is None and owner.poll() is None
+                    try:
+                        release_fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+                        break
+                    except OSError as e:
+                        assert e.errno == errno.ENXIO and time.monotonic() < deadline, e
+                        time.sleep(.002)
+                with os.fdopen(release_fd, 'wb', buffering=0) as release_file:
+                    hold_begin = now()
+                    scheduled_start = now() + PERIOD
+                    start_reads.set()
+                    try:
+                        assert entered.wait(5) and not failure, failure
+                        time.sleep(.25)
+                    finally:
+                        hold_released = now()
+                        assert release_file.write(b'R') == 1
+            stdout, stderr = rebuild.communicate(timeout=120)
+            rebuilt = now()
+            stop.set()
+            with run_log.open('a') as f:
+                print(request[1:], rebuild.returncode, stdout, stderr, sep='\n', file=f)
+            assert rebuild.returncode == 0, (stdout, stderr)
+            outcome = json.loads(stdout)
+            if worker:
+                worker.join(20)
+                assert not worker.is_alive() and not failure, failure
+            if loaded and not a.hold:
+                assert any(begin <= s <= t <= rebuilt for s, _, t in reads), 'no checked read completed during rebuild'
+            if a.hold:
+                assert any(hold_begin <= t < hold_released for _, t, _ in reads), 'read did not enter in hold window'
+            assert outcome['status'] == 'completed' and outcome['topology_committed'] is True
+            assert outcome['namespace_read_only'] is True and outcome['objects_failed'] == 0
+            assert outcome['objects_rebuilt'] == outcome['verified_receipt_count'] == outcome['objects_total'] > 0
+            assert (mnt/'payload').read_bytes() == DATA and not (mnt/'forbidden').exists()
+            export()
+            mount((survivor, replacement))
+            sync_write('first-after-rebuild', NEW, 'xb')
+            durable = now()
+            status = json.loads(ctl('device', 'status', pool, '--json'))
+            assert status['health'] == 'Online' and status['access'] == 'ReadWrite'
+            assert {d['device_guid'] for d in status['members']} == {known[survivor], outcome['new_device_guid']}
+            scrub = json.loads(ctl('pool', 'scrub', pool, '--json'))
+            assert scrub['pass'] and scrub['blocks_scanned'] > 0
+            export()
+            mount((survivor, replacement), '--read-only')
+            assert (mnt/'payload').read_bytes() == DATA and (mnt/'first-after-rebuild').read_bytes() == NEW
+            ctl('snapshot', 'extract', pool+'@retained', 'payload', '-o', row/'retained')
+            assert (row/'retained').read_bytes() == OLD
+            export()
+            stats = dict(index=idx, loaded=loaded, period_ns=PERIOD, rebuild_begin_ns=begin,
+                         rebuild_done_ns=rebuilt, durable_write_ns=durable,
+                         object_receipts=outcome['verified_receipt_count'], reads=reads,
+                         hold_begin_ns=hold_begin, hold_release_ns=hold_released,
+                         seed_live_bytes=len(DATA), seed_retained_bytes=len(OLD),
+                         nominal_member_bytes=128 * 2**20,
+                         live_sha256=hashlib.sha256(DATA).hexdigest(),
+                         snapshot_sha256=hashlib.sha256(OLD).hexdigest())
+            (a.log / f'{idx}.json').write_text(json.dumps(stats)+'\n')
+            print(idx, 'paced' if loaded else 'idle', (rebuilt-begin)/1e6,
+                  (durable-begin)/1e6, len(reads), flush=True)
+            if a.hold:
+                completed = sum(hold_begin <= t < hold_released for _, _, t in reads)
+                print('exact_reads_completed_while_held=', completed, flush=True)
+                if a.require_progress:
+                    assert completed, 'foreground read did not complete while rebuild caller was held'
+        finally:
+            stop.set()
+            start_reads.set()
+            if rebuild is not None and rebuild.poll() is None:
+                rebuild.kill()
+                rebuild.wait(timeout=20)
+            if owner is not None:
+                if owner.poll() is None:
+                    owner.kill()
+                owner.wait(timeout=20)
+            if mounted():
+                sp.run(['fusermount3','-u',mnt], check=True, timeout=15)
+            if worker:
+                worker.join(20)
+            assert not mounted() and (worker is None or not worker.is_alive())
+
+
+for idx, loaded in enumerate((True,) if a.hold else (False, True, True, False, False, True)):
+    measure(idx, loaded)

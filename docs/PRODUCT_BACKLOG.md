@@ -36539,15 +36539,14 @@ checks correspondence, not electrical loss or execution on an FPGA.
 
 ### M2: mirror replacement after VM loss on the installed guest-carrier package
 
-**Taken — session b851, foreground service during local mirror rebuild.**
-Use the installed `220dd99e4` bundle to measure exact foreground reads,
-rebuild completion and time to the first successful durable write. The
-single-survivor recovery mount deliberately refuses writes; do not score
-that interval as durable write throughput or compare it to a writable
-degraded baseline at weaker copy width. Compare no scheduled reader and a
-paced reader on identically seeded fresh mirrors; assess a matched reference
-only if it enforces the same service and durability. No physical or
-near-full performance claim from this first probe.
+**Taken — session b851, foreground reads during local mirror rebuild.**
+The installed `220dd99e4` bundle reproduces a copy-long read stall. The
+[foreground fixture](../validation/missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
+rejects that baseline while verifying the cold successor and retained
+snapshot. The next slice is the [owner split](design/locking-audit-maintenance-and-control.md#serve-the-selected-survivor-during-mirror-copy)
+for the exact two-member, recovery-only FUSE carrier. Keep namespace writes
+refused until the verified successor is durably published and reimported.
+Near-full and matched-reference measurements remain open.
 
 **Both mirror rebuild cuts passed on `220dd99e4`.** The QA bundle's
 kernel reopened after a blank replacement and a separate durable-prefix

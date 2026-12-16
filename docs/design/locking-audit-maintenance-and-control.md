@@ -28,6 +28,75 @@ reclaim entries but ran out of an aligned append window; transaction metadata
 retirement is independently tracked. Do not treat all exhaustion as starvation
 or try to solve it only by raising scheduler priority.
 
+## Serve the selected survivor during mirror copy
+
+Scope: one mounted, recovery-only, two-copy Pool with exactly one survivor.
+Do not enable degraded writes. Keep the existing on-media recovery authority
+and the requirement to export and reimport after publication. The user outcome
+is exact live reads during copy and an exact writable successor that retains
+its snapshots. The reference profile must enforce the same degraded write
+refusal and final copy width; a baseline that accepts writes at width one is
+not a matched durability comparison.
+
+On installed `220dd99e4`, `live_device_rebuild_response` takes the engine's
+mutable owner through `complete_mounted_missing_member_rebuild`. That scope
+includes receipt discovery and reconstruction, candidate barriers, filesystem
+and snapshot root reconciliation, and final topology publication. Dividing
+the rebuild into calls without dropping the owner around media waits does
+not help. The [foreground fixture](../../validation/missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
+shows that holding just the rebuild caller after a candidate sync blocks an
+already-open FUSE read on an otherwise idle memory-backed lab.
+
+Keep one fenced lifecycle permit for the operation. Separate the selected
+read view from candidate preparation and reserve bounded work for each:
+
+1. Under the owner, bind the job to the Pool, original roster and canonical
+   selection, exact replacement identity and topology epoch. Capture only
+   authority that the existing rebuild admits. A read uses the authenticated
+   survivor and exact selected receipt and physical birth, with the read pin
+   keeping those locations from reuse. A checksum-valid candidate is not a
+   read authority. Reject the operation if the predecessor cannot stay pinned
+   within the configured budget; do not make a whole-dataset copy or keep
+   unbounded per-file state in RAM to make this work.
+2. During copy, give a bounded worker batch exclusive writes to authorized
+   candidate ranges. It may read the pinned predecessor, not resolve newer
+   roots or mutate survivor selectors. Keep the foreground admission
+   independent from candidate I/O and reserve service for both lanes. Do not
+   lend a mutable Pool or Store handle off-owner. Reserve enough recovery
+   capacity for a batch, and leave the old selection and its ancestry intact
+   on refusal or loss. Where source repair or rotation is required, route it
+   through checked owner publication; it is not an ordinary off-owner copy.
+3. Rejoin using the exact durable job binding. Confirm the candidate payloads,
+   publish receipts/roots in the existing ordered authority, and keep final
+   roster publication behind the existing complete-root and durable-pair
+   checks. Hold cutover exclusion only for the work that changes visible
+   authority. A read already admitted on the survivor either finishes from
+   its retained exact view or fails verification; timeout never authorizes
+   reuse or takeover. Stop and export must account for workers and pins;
+   a resumed job starts from durable lifecycle and selector evidence, not
+   from the previous process's completion queue. Use the existing publisher
+   direction rather than add another selection mechanism.
+
+The first implementation slice must pass the candidate-sync hold with exact
+FUSE read progress, both existing blank/prefix cut rows, wrong-target refusal
+without extra media changes, and exact snapshot/live/first durable-write
+readback after cold reopen. Extend the hold to a fresh open and a read through
+reconciliation before claiming general foreground service. Model scoped
+mutation and read authority in `MissingRebuildStoreScope.v` and
+`MissingRebuildRead.v`; extend them for worker custody, published predecessor
+pins, rejection on identity change, and handover after crash. Existing proof
+of matching payload across a valid successor receipt is not a license to
+return data from an unselected candidate.
+
+On low-memory hosts, a bounded batch and foreground budget must fit even
+with one worker; at scale, measure shared survivor queue saturation and the
+cost of the final join separately. Reject this design if it achieves progress
+only from page cache, copies an unbounded inventory, releases reproducible
+read authority before publication, simply moves the full-copy stall to the
+join, or starves repair. Measure near-full and cold/warm runs with equal
+retention and degradation policy before claiming parity. There is no measured
+media or scheduler deadline for the cutover at this point.
+
 ## Stop, cancellation, and ownership return
 
 - **Mounted export.** `request_shutdown` holds the unmount/secondary inventory

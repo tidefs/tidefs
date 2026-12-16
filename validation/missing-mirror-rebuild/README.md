@@ -26,6 +26,50 @@ the same GUID. A normal writable mount must verify the live bytes, extract
 exact retained snapshot bytes, pass scrub, and preserve a new write on reopen.
 The harness leaves sparse members and logs in the scratch directory.
 
+## Foreground reads during rebuild
+
+Use disposable Linux and a new private scratch directory as above. Give
+`foreground.py` a fresh result directory for each run. It creates fresh
+128 MiB regular-file members; `--hold` also needs a C compiler and a
+CLI that dynamically links `fsync`.
+
+```sh
+python3 validation/missing-mirror-rebuild/foreground.py "$cli" "$scratch" "$paced_log"
+python3 validation/missing-mirror-rebuild/foreground.py "$cli" "$scratch" "$hold_log" --hold --require-progress
+```
+
+The paced probe alternates three idle and three loaded rebuilds and checks
+every returned 16 KiB read against seeded bytes. It records intended
+2 ms arrivals, syscall entry and return without hiding time spent waiting on
+an earlier read. There is one outstanding read; the offered schedule is not
+an independently saturated queue. Both arms warm 8 MiB of live data and
+retain a different 8 MiB snapshot, a nominal payload of 12.5% of each
+member's size before storage overhead. The probe checks write refusal in
+recovery and times from rebuild invocation to a file and directory `fsync`
+on a fresh writable successor. It then verifies scrub, live and retained
+bytes and the new write after cold reopen.
+
+The hold probe pauses only the calling thread after the candidate's 16th
+successful `fsync`. It does not stop the owner, FUSE threads or survivor
+I/O. A pre-opened foreground read enters during the hold. `--require-progress`
+rejects a run with no exact read returned before release, even if all later
+recovery checks pass. The 250 ms hold is a diagnostic window, not an SLO.
+
+On `220dd99e4` installed offline on VM102, all six unmodified rebuilds
+completed in 0.810–0.819 s; the first successful durable write took
+1.020–1.024 s from rebuild invocation. In each loaded run, a single
+`pread` was blocked for 0.784–0.790 s. In the separate 252 ms thread hold,
+no read finished during the hold; the read completed correctly after
+941 ms, and the successor still passed all exact checks. The progress
+gate rejected the baseline as intended. This is a read availability defect,
+not a demonstrated durability failure. The members were files on a loop
+ext4 filesystem backed by tmpfs on Linux `7.0.0-44-generic`. These small
+warm tests establish neither a tail distribution nor parity with a
+reference system.
+
+The manifest for `m7-b851-integrated-offline.uTP3bj/rebuild-load-acceptance`
+is `35cf4ae5373bc15729aa73cba2426e6ea690de1a8303cb8a7d6a8d7ebd5962b5`.
+
 ## Signed FUSE repeat on 333038d3e
 
 Both owner cuts passed with the CLI from the [signed, disconnected receiver](../offline-transfer/README.md#offline-verified-333038d3e)
