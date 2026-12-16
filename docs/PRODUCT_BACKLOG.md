@@ -9454,14 +9454,16 @@ A distinct writer then verified the original two blocks, synced a third,
 read all three back, and returned its grant. The [test](../validation/clustered-ublk-cut/README.md#refuse-an-incompatible-writer-before-acquisition)
 does not cover failures after preflight or change the drain requirement.
 
-**Taken — session three, recover an admitted managed ublk writer after its node reboots.**
-Use durable original-holder boot evidence and the exact quorum recall to
-recover a writer after loss of its Linux kernel without a saved drain.
-Prove that a same-boot process death, wrong grant, or state from a different
-holder cannot release it. On a real Linux guest, cut a writer with its ublk
-disk open, reboot on the same state, and verify a distinct writer sees the
-exact committed bytes and can sync and return. Do not recover a lost node,
-external caches, guest/native/card carriers, readers, or pending tickets.
+**Fixed — recover an admitted managed ublk writer after its node reboots.**
+`volume-recover-return --rebooted-ublk` uses the original holder's
+stable admission record and a fresh exact quorum recall. A killed
+launcher in the same Linux boot, an unavailable node, and a minority
+cannot release the grant by this route. On [VM 104](../validation/clustered-ublk-cut/README.md#recover-after-the-original-ublk-node-reboots),
+all three original voter disks and the original holder disk reopened after
+separate kernel cuts. The saved return was confirmed at index 8 after a
+lost report; a distinct writer recovered both guarded blocks, synced a
+third, verified all three, and returned at index 12. This is not a
+physical power-loss test or forced replacement on another node.
 
 **Fixed — recover a managed ublk writer killed before device admission.**
 On VM 104 (Linux `7.0.0-44-generic`), the prior build left a writer grant

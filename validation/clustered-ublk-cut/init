@@ -1124,6 +1124,52 @@ create|seed-interrupt|seed-resume|reopen|reopen-joint|reopen-minority|reopen-exp
     (voter "$@") || fail 'voter exited before scheduled cut'
     fail 'unexpected clean voter exit'
     ;;
+recover-rebooted-writer)
+    grant=
+    for arg in $(cat /proc/cmdline); do case "$arg" in tfs_journal=*) grant=${arg#*=};; esac; done
+    [ "$grant" -gt 0 ] || fail 'missing original grant serial'
+    reboot_return() { tidefsctl cluster volume-recover-return --deployment /deployment.toml \
+        --holder "$writer_holder" --private-key /cert/writer.key --rebooted-ublk "$@"; }
+    no_device() {
+        [ ! -e /sys/class/block/ublkb0 ] || fail 'recovery opened a new block device'
+    }
+    rc=0
+    reboot_return --state-dir /state/private --grant "$((grant + 1))" >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq 'admitted ublk record binds a different grant' /wrong.log ||
+        { cat /wrong.log; fail 'wrong grant was not refused'; }
+    mkdir -m 700 /damaged || fail 'make private damaged state'
+    busybox cp /state/private/*.once /state/private/*.linux-ublk-unused-writer /damaged/ || fail 'copy arm'
+    printf X >> /damaged/$(busybox basename /state/private/*.linux-ublk-unused-writer) || fail 'damage copied arm'
+    rc=0
+    reboot_return --state-dir /damaged --grant "$grant" >/wrong.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq 'no valid admitted ublk writer record' /wrong.log ||
+        { cat /wrong.log; fail 'damaged arm was not refused'; }
+    rc=0
+    reboot_return --state-dir /state/private --grant "$grant" >/minority.log 2>&1 || rc=$?
+    cat /minority.log
+    set -- /state/private/*.returned
+    [ "$rc" = 2 ] && [ ! -e "$1" ] || fail 'minority did not leave the return unknown'
+    no_device
+    echo CUT-REBOOTED-WRITER-MINORITY-REFUSED
+    IFS= read -r action </dev/ttyS0 && [ "$action" = RECOVER-WRITER ] || fail 'missing majority recovery command'
+    rc=0
+    tidefsctl cluster volume-recover-return --deployment /deployment.toml --holder "$writer_holder" \
+        --private-key /cert/writer.key --state-dir /state/private --grant "$grant" \
+        >/ordinary.log 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -Fq 'no valid checkpoint' /ordinary.log ||
+        { cat /ordinary.log; fail 'ordinary recovery saw a drain that was never saved'; }
+    echo CUT-REBOOTED-WRITER-ORDINARY-REFUSED
+    rc=0
+    reboot_return --state-dir /state/private --grant "$grant" >/dev/full 2>/first.log || rc=$?
+    [ "$rc" = 1 ] && grep -iq 'no space left on device' /first.log || { cat /first.log; fail 'lost return report'; }
+    cat /first.log
+    for retry in 1 2; do
+        reboot_return --state-dir /state/private --grant "$grant" || fail 'replay exact reboot return'
+        no_device
+    done
+    echo CUT-REBOOTED-WRITER-RETURNED
+    poweroff -f
+    ;;
 recover-return)
     recovery_holder=$writer_holder recovery_key=/cert/writer.key grant=1 wrong_grant=2
     if [ "$reader_return_reissue" = 1 ]; then
@@ -2291,6 +2337,21 @@ write|write-host-refusal|write-late-host-refusal|write-late-pipe|write-return-cr
         cat /status.log
         kill -0 "$pid" && [ -b /proc/$$/fd/3 ] && [ -S "$socket" ] &&
             ! grep -Fq 'writer grant returned' /holder.log || fail 'writer not live with a retained opener'
+        if [ "$writer_reboot_recovery" = 1 ]; then
+            # SIGKILL releases the process lock, but not the boot or this opener.
+            kill -KILL "$pid" || fail 'kill original launcher'
+            wait "$pid" 2>/dev/null || :
+            [ -b /proc/$$/fd/3 ] || fail 'old consumer did not hold the disk'
+            grant=$(busybox sed -n 's/.*"serial":\([0-9][0-9]*\).*/\1/p' /status.log)
+            [ "$grant" -gt 0 ] || fail 'missing original grant'
+            rc=0
+            tidefsctl cluster volume-recover-return --deployment /deployment.toml --holder "$writer_holder" \
+                --private-key /cert/writer.key --state-dir /state/private --rebooted-ublk --grant "$grant" \
+                >/same-boot.log 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -Fq 'belongs to the current Linux boot' /same-boot.log ||
+                { cat /same-boot.log; fail 'same-boot killed writer was not refused'; }
+            echo CUT-REBOOTED-WRITER-SAME-BOOT-REFUSED
+        fi
         echo CUT-WRITER-MACHINE-ARM
         while :; do sleep 1; done
     fi

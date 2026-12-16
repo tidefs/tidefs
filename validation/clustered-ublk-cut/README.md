@@ -3262,6 +3262,40 @@ This verifies refusal without fence evidence. It does not import an external
 fence, recover the dead writer's attachment, or verify post-cut data through
 an admitted successor.
 
+## Recover after the original ublk node reboots
+
+Add `--writer-reboot-recovery` to `--writer-machine-cut --blocks 2
+--member-mib 192`. After the direct readback, the fixture kills the
+launcher but retains the disk opener. The reboot-only command refuses
+in the original kernel. Cutting the writer VM does not release the grant:
+a different enrolled writer still gets a committed `Busy` reply.
+
+On VM 104, Linux `7.0.0-44-generic` in KVM guests, the original writer
+booted again on its unchanged ext4 state disk. Wrong serial, damaged arm,
+and a lone voter refused, and no return checkpoint or device was created.
+All three voters reopened their original members and journals. Ordinary
+recovery still found no saved drain. Reboot recovery committed grant 1's
+return at index 8; with stdout pointed at `/dev/full`, the first report
+failed, and two retries confirmed the same index without opening a device.
+A different managed writer read both exact original 4 KiB blocks, synced
+one new block, read all three byte-exact and returned at index 12. The
+controller checked ten distinct kernel boots and one successor write RPC.
+
+The direct and queued lost-offer cases and the spent-arm refusal also
+passed with the same CLI on the Linux host. `RebootedUblk.v` checks the
+abstract exact local evidence, recall, and prefix-preservation rule. It
+assumes the original private state remains on one node and that the old
+kernel cannot resume; it does not prove Linux, Rust, or physical media.
+
+| Artifact | SHA-256 or tested tree |
+| --- | --- |
+| Optimized CLI | `fdbd7ff274a2c3ff02aa8a31dcbee72f5e24cf93f79f095b50d78f3a991f965d` |
+| VM build tree | `03e58cc23c800bc96977c13f50dd58b63248d166` |
+| Runtime diff | `e56a364aa7811aa9982bd8e506a7baa0f4fc2a0292331646572fe6c33ff12edb` |
+| KVM controller log | `32edba4a32f00e4673aee6fc6d330bfc13acc1bb20140cc744effb73a7968015` |
+| Rebooted holder console | `3349bbd03dafc417a9a81cd3f9872f99d37c169c7b63b2aee985eb62be348f6b` |
+| Prior unused-grant regression log | `1480f7ddc9da9f8a3b133020b94ad42ee211cee0a0f0bb06a425f5cf86329dd4` |
+
 ## Check Linux zeroout and discard admission
 
 Run `--linux-zeroout --blocks 2 --member-mib 192` without `--rxe-root` or

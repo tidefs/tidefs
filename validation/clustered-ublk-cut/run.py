@@ -493,6 +493,7 @@ def stage(opts, report, tmp):
             shutil.copyfile(certs / 'offline/promoted-alternate-original/leaf.der', role / 'cert/promoted-alternate-original.der')
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
+                                      f'writer_reboot_recovery={int(opts.writer_reboot_recovery)}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
                                       f'rxe_driver={opts.rxe_driver}\n'
                                       f'measure_read={int(opts.measure_read and slot == 6)}\n'
@@ -693,7 +694,8 @@ class Lab:
             self.wire[slot] = self.stack.enter_context(switch)
             switch.setblocking(False)
             args = ['qemu-system-x86_64', '-machine', f'q35,accel={self.opts.accel}',
-                    '-cpu', 'host' if self.opts.accel == 'kvm' else 'max', '-smp', '2', '-m', '1152',
+                    '-cpu', 'host' if self.opts.accel == 'kvm' else 'max', '-smp', '2', '-m',
+                    '256' if self.opts.writer_reboot_recovery else '1152',
                     '-no-user-config', '-nodefaults', '-display', 'none', '-monitor', 'none',
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
@@ -726,7 +728,7 @@ class Lab:
                 'write-late-host-refusal', 'write-late-pipe',
                 'write-return-crash', 'read-return-crash', 'read-source-drain', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
                 'write-zeroout', 'operator-reissued-minority', 'operator-reissued-majority',
-                'cancel-writer-ticket', 'check-abandoned-ticket')
+                'cancel-writer-ticket', 'check-abandoned-ticket', 'recover-rebooted-writer')
             serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             serial_input |= (self.opts.live_service_expiry or self.opts.live_consensus_leader_expiry) and mode in ('create', 'write-after-recovery')
             serial_input |= (self.opts.client_service_expiry or self.opts.saved_successor_route) and mode == 'write-after-recovery'
@@ -877,7 +879,7 @@ class Lab:
     def observe_successor_write(self, slot, dest, tcp):
         src, dst, _, payload = tcp
         successor = 6 if (self.opts.cancel_writer_ticket or self.opts.writer_host_refusal or
-                          self.opts.late_writer_host_refusal or self.opts.source_port_busy) else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
+                          self.opts.late_writer_host_refusal or self.opts.writer_reboot_recovery or self.opts.source_port_busy) else 5 if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                           self.opts.consensus_expiry or self.opts.service_expiry or self.opts.consensus_reissue or self.opts.service_reissue or self.opts.source_route_expiry or
@@ -1144,6 +1146,7 @@ class Lab:
                             if self.opts.minority_write or self.opts.writer_leader_cut:
                                 self.observe_write_call(slot, dest, tcp)
                             if (self.opts.writer_host_refusal or self.opts.late_writer_host_refusal or self.opts.cancel_writer_ticket or
+                                self.opts.writer_reboot_recovery or
                                 self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or self.opts.return_reissue or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
@@ -1309,6 +1312,9 @@ def writer_machine_cut(lab, votes, leader):
     lab.take_down(4, cut=True)
     print('HOST: SIGKILL QEMU writer while the grant and Linux opener were held', flush=True)
     before_restart = probe(5, original)
+    if lab.opts.writer_reboot_recovery:
+        writer_reboot_recovery(lab, votes, leader, original)
+        return
     for slot in votes:
         lab.take_down(slot, cut=True)
     for slot in votes:
@@ -1323,6 +1329,37 @@ def writer_machine_cut(lab, votes, leader):
           f"retained across writer and voter cuts (index {original['applied_index']} -> "
           f"{before_restart['applied_index']} -> {after_restart['applied_index']}); no successor device",
           flush=True)
+
+
+def writer_reboot_recovery(lab, votes, leader, original):
+    require(lab.has(4, 'CUT-REBOOTED-WRITER-SAME-BOOT-REFUSED'), 'missing same-kernel negative')
+    serial = original['grants'][0]['serial']
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+    lab.spawn(votes[0], 'reopen')
+    lab.wait('single original voter reopens', lambda: lab.has(votes[0], 'holder service on'), 90)
+    lab.spawn(4, 'recover-rebooted-writer', journal=str(serial))
+    lab.wait('new writer boot cannot return to a minority',
+             lambda: lab.has(4, 'CUT-REBOOTED-WRITER-MINORITY-REFUSED'), 60, holders=(4,))
+    for slot in votes[1:]:
+        lab.spawn(slot, 'reopen')
+    lab.wait('existing voters reelect from unchanged disks', lambda: leader() and
+             all(lab.has(slot, 'holder service on') for slot in votes), 120, holders=(4,))
+    lab.vm[4].stdin.write(b'RECOVER-WRITER\n')
+    lab.vm[4].stdin.flush()
+    lab.wait('rebooted original writer confirms the saved return twice', lambda: 4 not in lab.vm, 90, holders=(4,))
+    indices = [m.group(1) for line in lab.lines[4]
+               if (m := re.match(rf'return confirmed: .* grant {serial} committed at index (\d+)', line))]
+    missed, = [m.group(1) for line in lab.lines[4]
+               if (m := re.search(rf'grant {serial} committed at index (\d+).*could not deliver', line))]
+    require(lab.has(4, 'CUT-REBOOTED-WRITER-ORDINARY-REFUSED') and
+            lab.has(4, 'CUT-REBOOTED-WRITER-RETURNED') and indices == [missed, missed],
+            'missing exact repeated return receipt')
+    lab.spawn(6, 'write-after-recovery')
+    lab.wait('distinct writer reads the old bytes and syncs new bytes', lambda: 6 not in lab.vm, 90, holders=(6,))
+    check_successor(lab, 6, 'write-after-recovery', lab.opts.blocks)
+    require(len(lab.boot_ids) == 10, 'missing a distinct boot across holder and voter cuts')
+    print(f'PASS: rebooted original Linux writer returned grant {serial} at index {indices[0]}; exact successor', flush=True)
 
 
 def check_successor(lab, slot, mode, blocks):
@@ -4514,6 +4551,8 @@ def main():
                         help='return an unused writer grant when ublk control fails after acquisition')
     parser.add_argument('--writer-machine-cut', action='store_true',
                         help='cut the writer VM with its grant held; refuse another writer before and after voter reopen')
+    parser.add_argument('--writer-reboot-recovery', action='store_true',
+                        help='with --writer-machine-cut, reboot the original holder and require exact return and successor')
     parser.add_argument('--live-writer-pipe-full', action='store_true',
                         help='with --writer-handoff, fill writer stderr after syncing data')
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
@@ -4789,6 +4828,8 @@ def main():
             '--live-writer-pipe-full requires --writer-handoff')
     require(not opts.planned_recall_stdout_full or opts.planned_recall,
             '--planned-recall-stdout-full requires --planned-recall')
+    require(not opts.writer_reboot_recovery or opts.writer_machine_cut,
+            '--writer-reboot-recovery requires --writer-machine-cut')
     if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket:
         selected = next(name for name in ('writer_handoff', 'planned_recall', 'writer_machine_cut', 'cancel_writer_ticket')
                         if getattr(opts, name))
@@ -4798,6 +4839,8 @@ def main():
             allowed.add('cancel_after_expiry')
         if selected == 'planned_recall':
             allowed.add('planned_recall_stdout_full')
+        if selected == 'writer_machine_cut':
+            allowed.add('writer_reboot_recovery')
         if selected == 'writer_handoff':
             allowed.add('live_writer_pipe_full')
         conflicting = {name for name, value in vars(opts).items()
@@ -4911,7 +4954,8 @@ def main():
     # Account for guest state, retained trial members and staging.
     member_images = (3 + 2 * int(opts.block_learner or opts.block_replace) +
                      int(opts.member_rebuild or opts.rebuild_promoted_member or opts.rebuild_after_expiry))
-    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * 384 + member_images * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
+    state_mib = 128 if opts.writer_reboot_recovery else 384
+    estimate = (((opts.guests + int(opts.block_learner or opts.block_replace)) * state_mib + member_images * opts.member_mib + 128) << 20) + 10 * opts.cli.stat().st_size
     require(shutil.disk_usage(opts.out.parent).free > estimate, 'insufficient space for private VM images')
     os.umask(0o077)
     opts.out.mkdir(mode=0o700)
@@ -4957,7 +5001,7 @@ def main():
         for slot in range(1, opts.guests + 1):
             state = opts.out / f'state-{slot}.raw'
             with state.open('xb') as f:
-                f.truncate(384 << 20)
+                f.truncate(state_mib << 20)
             quiet('mkfs.ext4', '-q', '-F', state)
             if slot <= 3 or ((opts.block_learner or opts.block_replace) and slot == 6):
                 pool_disk = opts.out / f'pool-{slot}.raw'

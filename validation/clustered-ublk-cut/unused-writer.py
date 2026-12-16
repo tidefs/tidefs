@@ -231,7 +231,7 @@ def main():
 
         wrong = list(unused)
         wrong[wrong.index('--grant') + 1] = str(int(serial) + 1)
-        refuse(wrong, 2, 'no exact committed unused ublk writer grant')
+        refuse(wrong, 2, 'no exact committed stopped ublk writer grant')
         inode, exact = saved
         arm.write_bytes(exact[:-1] + bytes([exact[-1] ^ 1]))
         try:
