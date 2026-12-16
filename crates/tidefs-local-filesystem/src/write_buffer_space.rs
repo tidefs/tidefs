@@ -266,7 +266,8 @@ impl PoolDatasetOwner {
         if first && converted == 0 && end.checked_sub(offset) == Some(4096) {
             if layout.is_some_and(|layout| self.uses_small_map(base.size, size, offset, layout)) {
                 let (leaf, map, root) = self.small_mapping_price()?;
-                let next = leaf.checked_add(map).and_then(|n| n.checked_add(root)).ok_or(StoreError::NoSpace)?;
+                let next = leaf.checked_add(map).and_then(|n| n.checked_add(root))
+                    .and_then(|n| n.checked_add(Pool::funded_receipt_marker_append_bytes())).ok_or(StoreError::NoSpace)?;
                 self.change_buffered_claim(id, next, chunk_size, credit)?;
                 eprintln!("TIDEFS_SMALL_MAP funded={next}");
                 return Ok(());

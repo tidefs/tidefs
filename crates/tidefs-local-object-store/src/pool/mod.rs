@@ -5695,6 +5695,9 @@ impl Pool {
         self.reserved_placement_receipt_generation_through = through;
         self.receipt_generation_authority_state = ReceiptGenerationAuthorityState::Converged;
         self.refresh_raw_store_mutation_gate();
+        if std::env::var_os("TIDEFS_EXPERIMENT_TRACE_MAPPING_RENEWAL").is_some() {
+            eprintln!("TIDEFS_MAPPING_RENEWAL ordinary from={from} through={through}");
+        }
         Ok(())
     }
 
@@ -13361,6 +13364,11 @@ impl Pool {
         Ok(Some((count, framed)))
     }
 
+    #[doc(hidden)]
+    pub fn funded_receipt_marker_append_bytes() -> u64 {
+        LocalObjectStore::checked_record_total_len_u64(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
+    }
+
     /// Fund the receipt ceiling for one serial replacement before staging.
     /// The caller holds exclusive member custody and supplies an upper bound
     /// on the remaining framed appends, including the final selector's root
@@ -13373,6 +13381,33 @@ impl Pool {
         remaining_append_bytes: u64,
         protected_data: u64,
         credit: &mut ReplacementCommitCredit,
+    ) -> Result<bool> {
+        self.reserve_replacement_receipts(selected, receipts, remaining_append_bytes, protected_data, credit, false)
+    }
+
+    /// Use the ordinary durable reservation window on the same funded path.
+    /// A valid existing window costs nothing. Widening changes only the
+    /// marker value, not the framed extent, roster or selection protocol.
+    #[doc(hidden)]
+    pub fn reserve_mounted_mapping_receipts(
+        &mut self,
+        selected: RawCanonicalSelection,
+        receipts: usize,
+        remaining_append_bytes: u64,
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+    ) -> Result<bool> {
+        self.reserve_replacement_receipts(selected, receipts, remaining_append_bytes, protected_data, credit, true)
+    }
+
+    fn reserve_replacement_receipts(
+        &mut self,
+        selected: RawCanonicalSelection,
+        receipts: usize,
+        remaining_append_bytes: u64,
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+        use_window: bool,
     ) -> Result<bool> {
         if !cfg!(target_os = "linux")
             || !(1..=Self::MAX_REPLACEMENT_STAGING_OBJECTS + 3).contains(&receipts)
@@ -13392,6 +13427,8 @@ impl Pool {
         if last <= from {
             return Ok(true);
         }
+        // Never burn the exhaustion sentinel just to reserve optional slack.
+        let last = if use_window { pool_keys_wire::generation_reservation_end(last).min(u64::MAX - 1) } else { last };
         let marker = encode_receipt_generation_high_water(ReceiptGenerationHighWater {
             pool_guid: self.pool_guid,
             reserved_through: last,
@@ -42082,6 +42119,61 @@ mod tests {
             assert_eq!(reopened.next_placement_receipt_generation, next + 4);
             assert!(!reopened.has_reserved_replacement_generation());
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn funded_mapping_receipt_window_preserves_floor_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "mapping-window", 64 << 20);
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        drop(pool);
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let selected = pool.raw_canonical_selection().unwrap();
+        let first = pool.next_placement_receipt_generation;
+        let frontier = pool.raw_member_next_records();
+        let marker = Pool::funded_receipt_marker_append_bytes();
+        let write_bytes = LocalObjectStore::replacement_stage_bytes(marker);
+        let full = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+            writes: 1, write_bytes, data_barriers: 1,
+        };
+        let prefix = 16 << 10;
+        let (capacity, free) = pool.raw_primary_store().pool_member_append_capacity().unwrap();
+        let protected = data_append_credit(capacity, free) - prefix - marker;
+        let mut short = ReplacementCommitCredit { write_bytes: write_bytes - 1, ..full };
+        assert!(!pool.reserve_mounted_mapping_receipts(selected, 3, prefix, protected, &mut short).unwrap());
+        assert!(!pool.reserve_mounted_mapping_receipts(selected, 3, prefix, protected + 1, &mut { full }).unwrap());
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.reserved_placement_receipt_generation_through, first - 1);
+        let mut exact = full;
+        assert!(pool.reserve_mounted_mapping_receipts(selected, 3, prefix, protected, &mut exact).unwrap());
+        assert_eq!((exact.writes, exact.write_bytes, exact.data_barriers), (0, 0, 0));
+        let new_ceiling = first + 2 + RECEIPT_GENERATION_RESERVATION_SIZE - 1;
+        assert_eq!(pool.reserved_placement_receipt_generation_through, new_ceiling);
+        assert_eq!(pool.next_placement_receipt_generation, first);
+        assert!(pool.reserve_mounted_mapping_receipts(selected, 3, prefix, protected, &mut Default::default()).unwrap());
+        let mut stage = ReplacementCommitCredit { write_bytes: prefix, ..full };
+        let key = ObjectKey::from_name(b"mapping-window dependency");
+        let receipt = &pool.stage_canonical_replacement_dependencies(selected, &[(key, b"staged")], 0, &mut stage)
+            .unwrap().unwrap().placements[0];
+        assert_eq!(receipt.generation, first);
+        drop(pool);
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+        assert_eq!(pool.reserved_placement_receipt_generation_through, new_ceiling);
+        assert_eq!(pool.next_placement_receipt_generation, new_ceiling + 1);
+        let mut fault = full;
+        crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+        assert!(pool.reserve_mounted_mapping_receipts(selected, 3, prefix, 0, &mut fault).is_err());
+        assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
+        assert!(pool.mutation_requires_reopen());
+        assert_eq!(pool.next_placement_receipt_generation, new_ceiling + 1);
     }
 
     #[test]

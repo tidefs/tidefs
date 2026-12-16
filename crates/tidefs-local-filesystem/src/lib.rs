@@ -13908,7 +13908,8 @@ impl PoolDatasetOwner {
         manifest.chunks[1 - index].small_map_birth = Some(retained);
         let mut leaf_sequence = 0;
         let Some(pair) = self.store.stage_mounted_mapping_pair(&held.claim, selected, (leaf_key, &leaf),
-            map_key, encoding::SMALL_MAP_WIRE_BYTES as usize, &mut grant, |birth| {
+            map_key, encoding::SMALL_MAP_WIRE_BYTES as usize, &mut grant,
+            std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW").as_deref() == Some(std::ffi::OsStr::new("1")), |birth| {
                 leaf_sequence = birth.payload_sequence;
                 manifest.chunks[index] = ContentChunkRef {
                     chunk_index: index as u64, data_version: next.data_version, len: base.chunk_size,

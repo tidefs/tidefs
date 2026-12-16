@@ -4311,7 +4311,7 @@ impl PoolRuntime {
     pub fn stage_mounted_mapping_pair(
         &mut self, claim: &PayloadClaim, selected: RawCanonicalSelection,
         leaf: (ObjectKey, &[u8]), parent: ObjectKey, parent_len: usize,
-        credit: &mut ReplacementCommitCredit,
+        credit: &mut ReplacementCommitCredit, use_window: bool,
         encode: impl FnMut(tidefs_local_object_store::pool::RawDependencyBirth) -> Vec<u8>,
     ) -> Result<Option<tidefs_local_object_store::pool::SealedReplacementDependencies>> {
         claim.check_owner(self, ROOT_DATASET_ID)?;
@@ -4320,7 +4320,9 @@ impl PoolRuntime {
             .checked_add(self.pool.data_object_append_cost(parent_len as u64)?)
             .ok_or(StoreError::NoSpace)?;
         let funded = price.checked_add(self.canonical_root_append_cost()).ok_or(StoreError::NoSpace)?;
-        if funded > claim.reserved_bytes() || self.pending_metadata.is_some()
+        let marker = Pool::funded_receipt_marker_append_bytes();
+        let total = funded.checked_add(marker).ok_or(StoreError::NoSpace)?;
+        if total > claim.reserved_bytes() || self.pending_metadata.is_some()
             || self.pool.raw_canonical_selection() != Some(selected)
         {
             return Ok(None);
@@ -4329,12 +4331,19 @@ impl PoolRuntime {
             read: tidefs_local_object_store::pool::ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
             writes: 1, write_bytes: 4096, data_barriers: 1,
         };
-        if !self.pool.reserve_cold_replacement_receipts(selected, 3, funded,
-            held.checked_sub(funded).ok_or(StoreError::NoSpace)?, &mut marker_credit)?
-        {
-            return Ok(None);
+        let marker_protected = held.checked_sub(total).ok_or(StoreError::NoSpace)?;
+        let admitted = if use_window {
+            self.pool.reserve_mounted_mapping_receipts(selected, 3, funded, marker_protected, &mut marker_credit)?
+        } else {
+            self.pool.reserve_cold_replacement_receipts(selected, 3, funded, marker_protected, &mut marker_credit)?
+        };
+        if !admitted { return Ok(None); }
+        let marker_barriers = 1 - marker_credit.data_barriers;
+        if std::env::var_os("TIDEFS_EXPERIMENT_TRACE_MAPPING_RENEWAL").is_some() {
+            eprintln!("TIDEFS_MAPPING_RENEWAL stable window={use_window} marker_barriers={marker_barriers}");
         }
-        let protected = held.checked_sub(price).ok_or(StoreError::NoSpace)?;
+        let spent = price.checked_add(marker * marker_barriers).ok_or(StoreError::NoSpace)?;
+        let protected = held.checked_sub(spent).ok_or(StoreError::NoSpace)?;
         Ok(self.pool.stage_canonical_mapping_pair(selected, leaf, parent, parent_len, protected, credit, encode)?)
     }
 
