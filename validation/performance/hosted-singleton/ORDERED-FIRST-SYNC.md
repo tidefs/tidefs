@@ -252,3 +252,30 @@ or timing result follows from these checks.
 | Offline and extent-map Linux tests | `b13dc6c1117e9b2abc4179abc6ba3ab568cde3f69ea8e486da1cb3911750ca43` |
 | Recovery Linux tests | `c108d93bb93142e4dc277275cb212fb7b480d3c541fea6ba0103c5809a64863a` |
 | Linux test binary | `433a0f9ff8d3add3ed35a68d086fbb0258bcc0631498e74ef9ecc0119efcb2ca` |
+
+
+### Preserve grouped pages across full and incremental receive
+
+Receive now stages the exact extent objects named by the validated
+stream manifest, in manifest order. Re-encoding the decoded maps would
+replace a shared page with standalone objects. The receiver checks the
+key in its destination dataset keyspace and verifies the staged graph
+under its own signing key before the existing Pool root selection.
+
+The Linux test built signed streams with a grouped page, then used the
+full and incremental receive APIs on disposable file-backed media.
+After full receive, the destination reopened with both files and the
+exact grouped-page key and bytes. A truncated update was refused; the
+previous page and files reopened unchanged. A valid incremental update
+changed one file and preserved its sibling. The destination reopened
+with the exact replacement page. All 34 send/receive tests passed.
+The fixture supplied the pages; no mounted writer emitted them.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Receive prototype | `f55856bd5b` |
+| Full and incremental test | `87c492a250b8be28345db51309e823c79680ff71` |
+| Rocq page-identity check | `cd49cfde605b72a555c34feebdb0c39678afa61727e78622d5f39dd9c6bdcbac` |
+| Focused Linux tests | `e2a6b4089ab6af8654c7bb038020e038ea126fdbc7e357ee830ff35f0a2608a6` |
+| Send/receive Linux suite | `4ab045995da91a6bc68d2ed6a2965a58b41db669abc80b015dfad721bee89301` |
+| Linux test binary | `0c92b67488244a1f459e8950a133f95e4aac51d590d24dcfc93dda5677fdf376` |
