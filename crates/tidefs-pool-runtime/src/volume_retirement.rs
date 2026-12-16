@@ -231,9 +231,9 @@ pub(super) fn checkpoint(
 }
 
 /// Spend named nomination history only after the same complete semantic
-/// scan as the idle worker. There is no mounted file retirement authority
-/// at this ingress boundary, and a detached pin parks the attempt.
-pub(super) fn checkpoint_for_mounted_volume_claim(runtime: &mut PoolRuntime, demand: u64) -> Result<bool> {
+/// scan as the idle worker. This ingress has no file retirement authority
+/// and a detached pin parks the attempt.
+pub(super) fn checkpoint_for_volume_claim(runtime: &mut PoolRuntime, demand: u64) -> Result<bool> {
     match select(runtime, false, RawNamedHistoryPressure::Bytes, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
         Ok(Some((bytes, _))) if bytes != 0 => Ok(true),
         Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(false),

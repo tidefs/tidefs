@@ -3664,13 +3664,13 @@ impl PoolRuntime {
             || (!self.raw_mirror_checkpoint_waits_for_payload_claims() && self.mounted_mirror_near_scan_limit())
     }
 
-    pub fn has_mounted_raw_idle_consolidation_work(&self) -> bool {
+    pub fn has_raw_idle_consolidation_work(&self) -> bool {
         self.may_drain_mounted_volume() && self.pending_payload.total() == 0
             && self.root.file_reservations.total == 0 && self.pool.raw_idle_consolidation_due()
     }
 
-    pub fn consolidate_mounted_raw_idle_window(&mut self) -> Result<u64> {
-        if !self.has_mounted_raw_idle_consolidation_work() {
+    pub fn consolidate_raw_idle_window(&mut self) -> Result<u64> {
+        if !self.has_raw_idle_consolidation_work() {
             return Ok(0);
         }
         self.ensure_publishable()?;
@@ -3779,12 +3779,15 @@ impl PoolRuntime {
 
     /// A grant-preserving checkpoint may only run without dirty claims.
     pub fn mounted_volume_grant_checkpoint_eligible(&self) -> bool {
-        self.root.file_reservations.total != 0
-            && self.root.replicated_volume.is_none()
-            && self.external_mutation_deadline.is_none()
-            && self.pending_metadata.is_none()
-            && self.pending_payload.total() == 0
-            && !self.publication_requires_reopen()
+        self.root.file_reservations.total != 0 && self.volume_claim_checkpoint_eligible()
+    }
+
+    pub fn has_quiescent_raw_singleton_without_file_grants(&self) -> bool {
+        self.root.file_reservations.total == 0 && self.volume_claim_checkpoint_eligible()
+    }
+
+    fn volume_claim_checkpoint_eligible(&self) -> bool {
+        self.may_drain_mounted_volume() && self.pending_payload.total() == 0
             && self.pool.has_single_raw_checkpoint_inventory()
     }
 
@@ -5142,13 +5145,33 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     /// A clean mounted refusal may ask for a larger raw window without
     /// converting a file grant. The caller must retry ordinary admission.
     pub fn make_mounted_volume_grant_room(&self, runtime: &mut PoolRuntime) -> Result<bool> {
-        let Some(claim) = self.refused_claim else { return Ok(false); };
         if !runtime.mounted_volume_grant_checkpoint_eligible() { return Ok(false); }
-        runtime.ensure_writable_owner("prepare mounted volume admission")?;
+        self.make_volume_claim_room(runtime)
+    }
+
+    /// At a clean singleton discard refusal, ask the existing checkpoint for
+    /// this exact demand even if the ordinary attempt at this frontier was
+    /// spent. Neither publishing the edit nor borrowing from Data is allowed.
+    pub fn make_volume_discard_room(&self, runtime: &mut PoolRuntime) -> Result<bool> {
+        if !runtime.has_quiescent_raw_singleton_without_file_grants() || !self.can_prepare_volume_discard_room()
+        {
+            return Ok(false);
+        }
+        self.make_volume_claim_room(runtime)
+    }
+
+    pub fn can_prepare_volume_discard_room(&self) -> bool {
+        self.refused_claim.is_some()
+            && matches!(self.operation, VolumeEdit::Zero { preserve_mappings: false, bounded: true, .. })
+    }
+
+    fn make_volume_claim_room(&self, runtime: &mut PoolRuntime) -> Result<bool> {
+        let Some(claim) = self.refused_claim else { return Ok(false); };
+        runtime.ensure_writable_owner("prepare volume admission")?;
         let floor = runtime.volume_write_file_floor()?;
         let Some(demand) = floor.checked_add(claim) else { return Ok(false); };
         let select = (|| {
-            if volume_retirement::checkpoint_for_mounted_volume_claim(runtime, demand)? {
+            if volume_retirement::checkpoint_for_volume_claim(runtime, demand)? {
                 return Ok(true);
             }
             runtime.pool.make_raw_grant_append_room(demand).map_err(Into::into)

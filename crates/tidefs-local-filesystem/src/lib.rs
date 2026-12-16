@@ -3153,6 +3153,16 @@ impl SharedPoolOwnerGuard<'_> {
             return Ok(false);
         }
         let open_reads = self.open_reads;
+        if edit.can_prepare_volume_discard_room() && owner.store.has_quiescent_raw_singleton_without_file_grants() {
+            open_reads.lock().unwrap().fill(None);
+            let result = edit.make_volume_discard_room(&mut owner.store);
+            if owner.store.publication_requires_reopen() {
+                owner.arm_mutation_reopen_fence();
+            }
+            if result? {
+                return Ok(true);
+            }
+        }
         if !owner.store.mounted_singleton_write_retry_needed() {
             // Withdrawal affects cached read leases only. A detached read
             // pin must still prevent the raw Store from selecting a window.
@@ -9249,7 +9259,7 @@ impl PoolDatasetOwner {
             && (self.reclaim_queue_depth() != 0
                 || self.has_raw_checkpoint_work_for(trigger)
                 || (matches!(trigger, IdleReclaimTrigger::MountedScheduler)
-                    && self.store.has_mounted_raw_idle_consolidation_work())
+                    && self.store.has_raw_idle_consolidation_work())
                 || self.store.has_mounted_volume_reclaim_work())
             && self
                 .store
@@ -9332,7 +9342,7 @@ impl PoolDatasetOwner {
         let generation = self.store.generation();
         let queue_pending = self.reclaim_queue_depth() != 0;
         let consolidate = !queue_pending && matches!(trigger, IdleReclaimTrigger::MountedScheduler)
-            && self.store.has_mounted_raw_idle_consolidation_work();
+            && self.store.has_raw_idle_consolidation_work();
         let file_retirement = singleton || pool.has_complete_raw_protection_mirror();
         let checkpoint_due = self.has_raw_checkpoint_work_for(trigger)
             || (queue_pending && singleton && pool.has_raw_checkpoint_work_for_files());
@@ -9384,7 +9394,7 @@ impl PoolDatasetOwner {
             }
             before_mutation();
             let checkpoint = if consolidate {
-                self.store.consolidate_mounted_raw_idle_window().map(|bytes| (bytes, Vec::new()))
+                self.store.consolidate_raw_idle_window().map(|bytes| (bytes, Vec::new()))
             } else {
                 self.store.checkpoint_mounted_raw_retirement(
                     Some(queue_key),

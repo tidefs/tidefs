@@ -1404,7 +1404,15 @@ fn apply_standalone_volume_edit(
         }
     };
     admit_with_checkpoint_turn(runtime, guard, |guard| {
-        edit.stage_releasing_owner(guard, |guard| guard)
+        let (mut owner, refusal) = match edit.stage_releasing_owner(guard, |guard| guard) {
+            Err((owner, refusal @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })) => (owner, refusal),
+            result => return result,
+        };
+        match edit.make_volume_discard_room(&mut owner) {
+            Ok(true) => edit.stage_releasing_owner(owner, |guard| guard),
+            Ok(false) => Err((owner, refusal)),
+            Err(error) => Err((owner, error)),
+        }
     })
 }
 
