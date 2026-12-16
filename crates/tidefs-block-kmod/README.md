@@ -87,9 +87,11 @@ volume size limit. If the selected serial history exceeds it, attach fails
 with `EOPNOTSUPP`; the kernel log names the replay limit. A clean ublk
 detach alone does not shorten the selected history.
 
-To prepare an oversized serial history, first recover through ordinary
-`block attach` if necessary, flush, and detach. With the Pool exported and
-no live owner, run this command before loading the module:
+Native also limits replay of the append suffix after a selected inventory
+to 16 MiB. If subsequent ublk writes exceed that limit, prepare the Pool
+again. First recover through ordinary `block attach` if necessary, flush,
+and detach. With the Pool exported and no live owner, run this command
+before loading the module:
 
 ```sh
 tidefsctl block prepare-native-readonly "$pool/$volume_path" --devices "$member_device"

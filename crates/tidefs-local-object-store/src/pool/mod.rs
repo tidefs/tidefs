@@ -19513,7 +19513,7 @@ impl Pool {
         Ok(bytes != 0)
     }
 
-    /// Fold a settled singleton's serial Store into a verified inventory.
+    /// Fold a settled singleton's raw Store prefix into a verified inventory.
     /// Does not publish a root or grant custody to the next carrier.
     pub fn checkpoint_raw_for_readonly_handoff(&mut self) -> Result<u64> {
         if !self.has_single_raw_checkpoint_inventory() || !self.raw_checkpoint_roster_ready()

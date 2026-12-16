@@ -1502,10 +1502,14 @@ check the kernel decoder, authenticate payloads or simulate barriers.
 **Ordinary named block, explicit read-only preparation.** An operator
 can request a retaining inventory after ordinary ublk recovery and clean
 export. The fixed-roster owner verifies the named volume, reacquires the
-selected serial view under its own claim, and uses the existing direct
-inventory publication. It checks the current index, protects the exact
-root/receipt pair, and enforces the native inventory byte and row limits
-without extending native serial replay. The Store compares the held
+selected view under its own claim, and uses the existing direct inventory
+publication. An earlier inventory is not a permanent handoff: subsequent
+ublk writes can push its active suffix past the native replay limit. The
+same publication can fold that suffix into a new inventory, staging
+outside the old descriptor and inventory, active prefix through the stop
+header, and retained record ranges. Preparation checks the current index,
+protects the exact root/receipt pair, and applies the native inventory byte
+and row limits without extending the replay limit. The Store compares the held
 predecessor before staging and checks both selector copies after their
 ordered barriers. There are no payload relocations, volume publications,
 or new write grants. The successor may start on a stale predecessor
@@ -1518,9 +1522,10 @@ not part of ordinary detach or any timed data path.
 [`OrdinaryVolumeReadonlyHandoff.v`](../../proofs/local-root/OrdinaryVolumeReadonlyHandoff.v)
 checks the logical view across old, split and settled selections, given
 retention of the receipt, root, next birth and current locations. It also
-checks that the operator result does not credit a split or uncertain
-publication. Media flushes, the selected receipt and inventory decoders,
-and the Linux exclusions remain trusted boundaries, tested on the carrier.
+checks the predecessor range exclusion for repeated staging and that the
+operator result does not credit a split or uncertain publication. Media
+flushes, the decoders, and Linux write exclusion remain trusted boundaries
+exercised on the carrier.
 
 #### Verify a repeated native block read against admitted bytes
 

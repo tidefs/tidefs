@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool.
+From Stdlib Require Import Arith Bool Lia.
 Require Import NativeSerialHandoff.
 
 (* The held writable owner compares the current index before publication.
@@ -46,7 +46,29 @@ Theorem operator_success_requires_both_confirmations result label_exported :
   success result label_exported = true -> result = Settled /\ label_exported = true.
 Proof. destruct result; simpl; intuition discriminate. Qed.
 
+(* A repeat handoff starts from a verified inventory and its appended
+   suffix. Staging excludes both plus all retained record ranges, not
+   just the records listed in the successor. Each predicate describes
+   byte locations in the currently selected predecessor. *)
+Definition repeat_predecessor metadata_start metadata_end append_start stop header retained x :=
+  contains metadata_start metadata_end x \/ contains append_start (stop + header) x \/ retained x.
+
+Theorem repeat_staging_preserves_predecessor
+    metadata_start metadata_end append_start stop header retained stage_start stage_end :
+  (stage_end <= metadata_start \/ metadata_end <= stage_start) ->
+  (stage_end <= append_start \/ stop + header <= stage_start) ->
+  (forall x, retained x -> ~ contains stage_start stage_end x) ->
+  forall x, repeat_predecessor metadata_start metadata_end append_start stop header retained x ->
+    ~ contains stage_start stage_end x.
+Proof.
+  unfold repeat_predecessor, contains.
+  intros M A R x [H | [H | H]]; try now apply R.
+  - destruct M; lia.
+  - destruct A; lia.
+Qed.
+
 Print Assumptions cut_preserves_selected_receipt_root_and_birth.
+Print Assumptions repeat_staging_preserves_predecessor.
 Print Assumptions cut_does_not_change_any_current_location.
 Print Assumptions uncertain_outcome_never_reports_clean_release.
 Print Assumptions operator_success_requires_both_confirmations.

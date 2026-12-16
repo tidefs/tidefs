@@ -11111,8 +11111,7 @@ impl LocalObjectStore {
     /// quiesced Pool and has verified its selected root and receipt.
     pub(crate) fn checkpoint_raw_for_readonly_handoff(&mut self) -> Result<u64> {
         let refused = |reason| StoreError::InvalidOptions { reason };
-        let active = self.raw_span.filter(|span| span.epoch() == 0)
-            .ok_or_else(|| refused("handoff requires a serial raw Store"))?;
+        let active = self.raw_span.ok_or_else(|| refused("handoff requires a raw Store"))?;
         if !self.raw_checkpoint_authority_ready() || self.raw_read_pins_active()
             || self.raw_receipt_selection.and_then(|selection| selection.receipt()).is_none()
             || !self.raw_mirror_omissions.is_empty()
