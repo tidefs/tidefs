@@ -3001,7 +3001,8 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     assert!(error.contains("dataset creation committed") && error.contains("Pool labels verified as Exported"), "{error}");
     assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
     let volume = json(&mut command(&["volume", "get", &source, "identity.guid"]));
-    assert!(volume["value"].is_string(), "{volume}");
+    let id = volume["value"].as_str().unwrap();
+    assert!(error.contains(&format!("volume '{source}' ({id}): size_bytes=1048576 block_size_bytes=4096")), "{error}");
     let capacity = || json(&mut command(&["volume", "get", &source, "space.capacity", "--units", "raw"]));
     assert_eq!(capacity()["value"], 1 << 20);
 
@@ -3010,7 +3011,6 @@ fn offline_dataset_edits_distinguish_verified_export_from_failed_claim_release()
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("resize committed") && error.contains("Pool labels verified as Exported"), "{error}");
     assert!(error.contains("release import claim") && !error.contains("Pool export failed"), "{error}");
-    let id = volume["value"].as_str().unwrap();
     assert!(error.contains(&format!(
         "volume '{source}' ({id}): size_bytes=2097152 block_size_bytes=4096 generation=2 resize_generation=2",
     )), "{error}");

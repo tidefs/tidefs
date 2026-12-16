@@ -7340,10 +7340,12 @@ labels remained `ACTIVE`. Read-only reopen authenticated the named filesystem
 and recovered the volume's requested capacity and zeroed first block. This
 does not certify a clean export or change recovery before commit.
 
-**Taken — snajpagent a013, preserve the confirmed offline dataset create result on cleanup failure.**
-Report the created target and stable ID, plus volume geometry when present.
-Check label export, claim release, and uncertainty without changing admission
-or publication.
+**A failed cleanup reports the confirmed offline dataset creation result.**
+On Linux, label-export failure after filesystem or volume creation and
+claim-release failure after volume creation still exited 1. The error
+included the created path and stable ID, plus the capacity and block size
+for volumes. Cold reopen matched the reported result. A selector failure
+still required reopen without claiming creation committed.
 
 **Nested offline dataset creation keeps the admitted parent.** Before
 publishing a filesystem or volume, the writer checks that the parent is

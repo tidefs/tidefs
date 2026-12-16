@@ -1568,7 +1568,8 @@ fn check_faulted_dataset_create(fault_env: &str, marker: &str, diagnostic: &str)
         let report: Value = serde_json::from_slice(&failure.stdout).unwrap();
         assert_eq!(report["ok"], false, "{report}");
         assert_eq!(report["command"], format!("{kind} create"), "{report}");
-        assert!(report["error"].as_str().unwrap().contains(diagnostic), "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(diagnostic), "{report}");
         assert!(String::from_utf8_lossy(&failure.stderr).contains(marker), "{failure:?}");
         let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
         let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
@@ -1587,6 +1588,16 @@ fn check_faulted_dataset_create(fault_env: &str, marker: &str, diagnostic: &str)
         assert_eq!(catalog.dataset_type("data").unwrap(), expected_type);
         let id = catalog.lookup("data").unwrap();
         assert!(!catalog.contains("root"));
+        if fault_env == "TIDEFS_TEST_EXPORT_LABEL_MEMBER" {
+            assert!(error.contains(&format!("{kind} '{pool}/data' ({id})")), "{report}");
+            if expected_type == DatasetType::Volume {
+                assert!(error.contains("size_bytes=4194304 block_size_bytes=4096"), "{report}");
+            } else {
+                assert!(!error.contains("size_bytes="), "{report}");
+            }
+        } else {
+            assert!(!error.contains("dataset creation committed"), "{report}");
+        }
         if expected_type == DatasetType::Volume {
             let volume = runtime.open_volume("data").unwrap();
             assert_eq!(volume.geometry().capacity_bytes, 4 << 20);
