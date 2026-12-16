@@ -549,13 +549,54 @@ struct CombinedFilesystemCheckpoint {
     protected_rollback: bool,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(crate) struct PendingFilesystemSelection {
+    publication: FilesystemStatePublication,
+    candidate: BPlusTreeReclaimQueue,
+    predecessor: BPlusTreeReclaimQueue,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingFilesystemSelection {
+    pub(crate) fn matches_queue(&self, queue: &BPlusTreeReclaimQueue) -> bool {
+        queue == &self.predecessor
+    }
+
+    pub(crate) fn install(self, queue: &mut BPlusTreeReclaimQueue) -> FilesystemStatePublication {
+        *queue = self.candidate;
+        self.publication
+    }
+}
+
+pub(crate) enum FilesystemSelection {
+    Complete(FilesystemStatePublication),
+    #[cfg(target_os = "linux")]
+    Posted(PendingFilesystemSelection),
+}
+
 impl CombinedFilesystemCheckpoint {
+    #[cfg(test)]
     fn select(
         self,
         runtime: &mut PoolRuntime,
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<FilesystemStatePublication> {
+        match self.start(runtime, queue, pending, false)? {
+            FilesystemSelection::Complete(publication) => Ok(publication),
+            #[cfg(target_os = "linux")]
+            FilesystemSelection::Posted(_) => unreachable!("inline selection could not post"),
+        }
+    }
+
+    fn start(
+        self,
+        runtime: &mut PoolRuntime,
+        queue: &mut BPlusTreeReclaimQueue,
+        pending: Option<crate::reclaim_persistence::PendingQueue>,
+        park: bool,
+    ) -> Result<FilesystemSelection> {
         let dataset_id = self.keyspace.dataset_id();
         let update = DatasetRootUpdate {
             dataset_id,
@@ -576,15 +617,39 @@ impl CombinedFilesystemCheckpoint {
             None => None,
         };
         if self.protected_rollback {
-            // Price and seal this dataset's root, queue and metadata on
-            // the complete roster. The default singleton's split fallback
-            // cannot publish a named filesystem or a mirror.
+            // Price and seal on the complete roster. Named and mirror
+            // rollback must not use the ordinary singleton fallback.
             runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
-        } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
-            runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+        } else {
+            #[cfg(target_os = "linux")]
+            if park {
+                use tidefs_pool_runtime::FilesystemCheckpointStart;
+                match runtime.start_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+                    FilesystemCheckpointStart::Posted => {
+                        return Ok(FilesystemSelection::Posted(PendingFilesystemSelection {
+                            publication: self.publication,
+                            candidate: self.candidate,
+                            predecessor: queue.clone(),
+                        }));
+                    }
+                    FilesystemCheckpointStart::Complete => {}
+                    FilesystemCheckpointStart::Unchanged => {
+                        runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+                    }
+                }
+            } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+                runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = park;
+                if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+                    runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+                }
+            }
         }
         *queue = self.candidate;
-        Ok(self.publication)
+        Ok(FilesystemSelection::Complete(self.publication))
     }
 }
 
@@ -687,18 +752,40 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
 ) -> Result<FilesystemStatePublication> {
+    match start_filesystem_selection(
+        runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, false,
+    )? {
+        FilesystemSelection::Complete(publication) => Ok(publication),
+        #[cfg(target_os = "linux")]
+        FilesystemSelection::Posted(_) => unreachable!("inline selection could not post"),
+    }
+}
+
+pub(crate) fn start_filesystem_selection(
+    runtime: &mut PoolRuntime,
+    state: &FileSystemState,
+    identity: TransactionIdentity,
+    root_authentication_key: RootAuthenticationKey,
+    expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
+    mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+    purpose: CheckpointPurpose,
+    park: bool,
+) -> Result<FilesystemSelection> {
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
         mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
-        FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
+        FilesystemCheckpointOutcome::Published(publication) => Ok(FilesystemSelection::Complete(publication)),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
-            checkpoint.select(runtime, &mut queue, pending)
+            checkpoint.start(runtime, &mut queue, pending, park)
         }
     }
 }
