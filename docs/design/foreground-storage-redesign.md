@@ -4990,6 +4990,14 @@ that profile over immediate learning, but gave up part of the burst gain
 and still paid for a full body on a miss. Keep both policies opt-in. A
 persisted layout still needs crash and relocation proof.
 
+The [buffered routing trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-buffered-fuse-misses-from-kernel-cache-hits)
+proved that a verified buffered miss can finish on the shared READ
+service during a parked disjoint `fsync()`. Kernel-resident pages also
+finished, with no READ worker traffic. The trial raised unstalled read
+medians under the tested discard workload. Keep it off `master` and
+measure admission and handoff costs with cache residency observed before
+changing buffered routing again.
+
 #### Bound the metadata work for a fixed read window
 
 Use fixed logical leaf spans for the first prototype, not a split by the

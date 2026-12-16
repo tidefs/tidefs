@@ -22002,8 +22002,10 @@ used two ranges on a verified hit, including during a parked disjoint
 `fsync()`. The first read still verifies the whole body, and the [locality comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-mounted-page-table-locality)
 found a regression with alternating bodies. [Learning after reuse](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#delay-page-table-construction-until-verified-reuse)
 reduced that penalty but gave up some burst gains. Warm reads retain
-physical custody through timeout, interrupt, and owner loss. Keep both
-policies opt-in and test buffered routing, replay, and relocation. Chunk
+physical custody through timeout, interrupt, and owner loss. The
+[buffered trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-buffered-fuse-misses-from-kernel-cache-hits)
+proved miss progress during a disjoint `fsync()` but raised unstalled
+medians; keep it off `master`. Replay and relocation remain open. Chunk
 defaults stay unchanged. General routing, fair admission, overlapping
 mutation, and production performance qualification remain open.
 

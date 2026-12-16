@@ -916,6 +916,63 @@ buffered-path coverage, mounted relocation, or power-loss recovery.
 | Warm owner loss | `f5cefd63490b3f6d240f4fd97b605729541af66bae7a228125cc684fd9633fb5` |
 | Rocq compile and kernel check | `5d19d4940500af699e1087049f1a2617cd2f884efec0c7871e7860af25389e1b` |
 
+#### Separate buffered FUSE misses from kernel cache hits
+
+A real buffered FUSE miss can use the host READ service while the shared
+WRITE worker holds a disjoint `fsync()` before its device barrier. The
+opt-in trial accepts one aligned, full 4 KiB page through a live read-only
+handle on a writable raw singleton, with `noatime` and kernel writeback
+cache disabled. While the owner handles `OPEN`, it can verify and retain
+up to 32 KiB of manifest bytes for a clean dense file. The receiver posts
+only against that current, budgeted manifest and the pinned open view.
+It does not acquire the Pool owner lock to build a view during the stall.
+Sparse files, short replies, and other ineligible requests stay on the
+ordinary path when no native boundary is parked.
+
+The mounted trial read the same kernel-resident page during the hold
+with and without buffered routing. Both returned exact bytes without a
+READ worker call. A new buffered page in the learned chunk used two
+worker ranges (96-byte header and 4 KiB page) and returned exact bytes
+before the disjoint `fsync()` finished. Without the opt-in, the same
+miss returned `EIO` to `pread()` with no worker call. The direct-I/O
+control still used the same two ranges. A hole and a 71-byte tail read
+returned exact bytes through the ordinary path. All three arms reopened
+with the exact expected namespace and file bytes.
+
+Three rotated timing rounds compared two same-binary TideFS arms and
+OpenZFS with the buffered API, using `POSIX_FADV_RANDOM` and requesting
+`POSIX_FADV_DONTNEED` for each target page before the timed `preadv()`.
+Each case used 12 files of 256 KiB and checked exact reads and reopen.
+The timings exclude the discard syscall, which was measured separately.
+
+| Arm | Burst median / p95 (µs) | Alternating median / p95 (µs) | Burst / alternating open (µs) |
+| --- | ---: | ---: | ---: |
+| TideFS ordinary buffered | 344 / 2,362 | 345 / 1,434 | 734 / 735 |
+| TideFS shared READ, immediate learning | 739 / 1,013 | 1,875 / 2,102 | 957 / 814 |
+| OpenZFS buffered | 13 / 25 | 13 / 28 | 566 / 157 |
+
+Each cell is the median of three per-run values. The trial lost on
+burst median in two of three pairs and on alternating median in two of
+three, although the burst p95 improved. The discard request did not
+prove eviction from every cache or a FUSE request for every sample.
+TideFS reported zero additional loop-sector bytes during timed reads;
+OpenZFS reported 128 KiB per stream. The comparison matches the mounted
+API and write/reopen contract, not cache state or physical I/O. Use the
+held-write trace as proof of the specific route, not the timings. Keep
+the runtime off `master`. Future routing must preserve that progress
+without forcing the shared hop on faster local fills.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime and admission model | `7c6b27e4b543a04d3068622e7e3b00acbfbb5ccd` |
+| Mounted fixture | `71287dad9b9d0e2f856306954060711d9360bc5b` |
+| Timing fixture | `ca29d733e18ff09dac2fe9b0918d45bc52f2a10c` |
+| Three rotated rounds and exact checks | `9b04097ad6503724e2a284b090b2e7a64b6581808c9f84cdc79c744113d94b2d` |
+| Buffered READ during the hold | `98ba20218392387a4615e34dbd9138141dff0f9ad02a0eb4626cddfeae73e63b` |
+| Buffered control | `ce06099e1432522cd3cc4dc493efeb4e7fd49b47667b6d00f17fc92fd13bec82` |
+| Direct-I/O control | `b4e0af3a7770155bcf44599444a4027bebb75998ee7d852ccc9cb5a0de06db9d` |
+| Rocq compile and kernel check | `b36f3ee7b0d653aec94c680bb8ed02afe2ec998c70d1489545bac5473ca1f102` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
