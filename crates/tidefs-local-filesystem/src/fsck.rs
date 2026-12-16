@@ -7,7 +7,7 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::intent_log::{IntentLog, IntentLogEntryKind};
 use crate::object_keys::*;
-use crate::recovery::load_latest_committed_state;
+use crate::recovery::load_committed_state_for_fsck;
 use crate::types::*;
 use crate::Result;
 use tidefs_recovery_loop::RecoveryPolicy;
@@ -107,7 +107,7 @@ pub(crate) fn run_fsck(
     policy: RecoveryPolicy,
 ) -> Result<FsckReport> {
     let state: crate::FileSystemState =
-        match load_latest_committed_state(store, root_authentication_key, policy)? {
+        match load_committed_state_for_fsck(store, root_authentication_key, policy)? {
             Some(s) => s,
             None => {
                 // Empty store: nothing to check, passes trivially.
@@ -310,7 +310,7 @@ pub fn check_committed_root_validity(
     policy: RecoveryPolicy,
 ) -> Result<FsckReport> {
     let mut report = FsckReport::empty();
-    match load_latest_committed_state(store, root_authentication_key, policy) {
+    match load_committed_state_for_fsck(store, root_authentication_key, policy) {
         Ok(Some(_)) => { /* valid committed root loaded */ }
         Ok(None) => { /* empty store */ }
         Err(e) => {
@@ -358,27 +358,9 @@ fn check_extent_reference_integrity(
         }
     }
 
-    let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
-    for (&inode_id, map) in extent_maps.iter() {
-        let mut present = false;
-        if let Some(birth) = state.last_extent_map_write_tx.get(&inode_id) {
-            let encoded = crate::transaction_extent_map::encode_storage(inode_id, *birth, map)?;
-            present = encoded.pages.iter().chain(std::iter::once(&encoded.root))
-                .all(|bytes| store.contains_key(crate::transaction_extent_map::object_key(keyspace, bytes)));
-        }
-        if !present {
-            report.add_finding(FsckFinding {
-                category: FsckCategory::ExtentReferenceIntegrity,
-                severity: FsckSeverity::Error,
-                inode_id: Some(inode_id),
-                description: format!(
-                    "inode {} has an extent map but its transaction object is missing",
-                    inode_id.get()
-                ),
-            });
-        }
-    }
-
+    // State loading checked the exact authenticated extent edges. Rebuilding
+    // keys here would discard that authority, and maps in a shared page have
+    // no standalone placement. Replayed maps are not committed edges either.
     Ok(())
 }
 
@@ -582,6 +564,125 @@ mod tests {
         let finding = report.findings.first().expect("finding");
         assert_eq!(finding.category, FsckCategory::CommittedRootValidity);
         assert_eq!(finding.severity, FsckSeverity::Error);
+    }
+
+    #[test]
+    fn fsck_checks_the_selected_shared_extent_page_without_fallback() {
+        use crate::encoding::{
+            decode_transaction_manifest, encode_transaction_manifest,
+            root_authentication_record_for_bytes,
+        };
+        use crate::persistence::{persist_state, persist_transaction_objects, publish_root_commit};
+        use crate::transaction_extent_map::{encode, encode_group, object_key};
+        use tidefs_extent_map::ExtentMap;
+        use tidefs_local_object_store::checksum64;
+
+        let dir = TempDir::new().unwrap();
+        let mut store = open_store(&dir);
+        let mut state = minimal_state();
+        persist_state(&mut store, &state, demo_key()).unwrap();
+        state.generation = 6;
+        let mut map_rows = Vec::new();
+        for (raw_id, name) in [(2, b"left".as_slice()), (3, b"right".as_slice())] {
+            let id = InodeId::new(raw_id);
+            let name = name.to_vec();
+            let mut inode = state.inodes[&crate::ROOT_INODE_ID].clone();
+            inode.inode_id = id;
+            inode.facets = NodeKind::File.to_facets();
+            inode.mode = 0o100644;
+            inode.nlink = 1;
+            state.observe_explicit_inode_id(id);
+            Arc::make_mut(&mut state.directories).get_mut(&crate::ROOT_INODE_ID).unwrap().insert(name.clone(), NamespaceEntry {
+                name,
+                inode_id: id,
+                generation: inode.generation,
+                facets: inode.facets,
+                mode: inode.mode,
+            });
+            Arc::make_mut(&mut state.inodes).insert(id, inode);
+            map_rows.push(encode(id, 6, &ExtentMap::new()).unwrap());
+        }
+        Arc::make_mut(&mut state.inodes).get_mut(&crate::ROOT_INODE_ID).unwrap().size = 2;
+        let mut root = persist_transaction_objects(&mut store, &state, 6).unwrap();
+        let keyspace = FilesystemObjectKeyspace::new(state.dataset_id());
+        let manifest_key = keyspace.transaction_manifest(root.transaction_id);
+        let mut manifest = decode_transaction_manifest(&store.get(manifest_key).unwrap().unwrap()).unwrap();
+        let page = encode_group(&[&map_rows[0], &map_rows[1]]).unwrap();
+        let page_key = object_key(keyspace, &page);
+        let sb_row = manifest.entries.iter().position(|row|
+            row.role == TransactionManifestObjectRole::TransactionSuperblock).unwrap();
+        manifest.entries.insert(sb_row, TransactionManifestEntry {
+            role: TransactionManifestObjectRole::TransactionExtentMap,
+            object_key: page_key,
+            checksum: checksum64(&page),
+        });
+        let superblock = store.get(keyspace.transaction_superblock(root.transaction_id)).unwrap().unwrap();
+        let bytes = encode_transaction_manifest(&manifest);
+        root.manifest_checksum = checksum64(&bytes);
+        root.manifest_entry_count = manifest.entries.len() as u64;
+        root.root_authentication = Some(root_authentication_record_for_bytes(&superblock, Some(&bytes)));
+        store.put(page_key, &page).unwrap();
+        store.put(manifest_key, &bytes).unwrap();
+        publish_root_commit(&mut store, &root, demo_key()).unwrap();
+        store.sync_all().unwrap();
+        drop(store);
+
+        let mut store = open_store(&dir);
+        assert!(map_rows.iter().all(|bytes| !store.contains_key(object_key(keyspace, bytes))));
+        let report = run_fsck(&mut store, demo_key(), RecoveryPolicy::ReadOnly).unwrap();
+        assert!(report.passed, "{report:?}");
+        let checked = load_committed_state_for_fsck(&mut store, demo_key(), RecoveryPolicy::ReadOnly)
+            .unwrap().unwrap();
+        assert_eq!(checked.last_extent_map_write_tx, BTreeMap::from([
+            (InodeId::new(2), 6), (InodeId::new(3), 6),
+        ]));
+
+        // Publish a newer root whose new page key has never held the exact
+        // bytes named by its manifest. Ordinary recovery may select tx 6;
+        // the offline diagnostic must report the damaged tx 7 candidate.
+        state.generation = 7;
+        let mut damaged_root = persist_transaction_objects(&mut store, &state, 7).unwrap();
+        let damaged_manifest_key = keyspace.transaction_manifest(damaged_root.transaction_id);
+        let mut damaged_manifest = decode_transaction_manifest(
+            &store.get(damaged_manifest_key).unwrap().unwrap(),
+        ).unwrap();
+        let damaged_rows = [
+            encode(InodeId(2), 7, &ExtentMap::new()).unwrap(),
+            encode(InodeId(3), 7, &ExtentMap::new()).unwrap(),
+        ];
+        let damaged_page = encode_group(&[&damaged_rows[0], &damaged_rows[1]]).unwrap();
+        let damaged_page_key = object_key(keyspace, &damaged_page);
+        assert_ne!(damaged_page_key, page_key);
+        let sb_row = damaged_manifest.entries.iter().position(|row|
+            row.role == TransactionManifestObjectRole::TransactionSuperblock).unwrap();
+        damaged_manifest.entries.insert(sb_row, TransactionManifestEntry {
+            role: TransactionManifestObjectRole::TransactionExtentMap,
+            object_key: damaged_page_key,
+            checksum: checksum64(&damaged_page),
+        });
+        let damaged_superblock = store.get(
+            keyspace.transaction_superblock(damaged_root.transaction_id),
+        ).unwrap().unwrap();
+        let damaged_manifest_bytes = encode_transaction_manifest(&damaged_manifest);
+        damaged_root.manifest_checksum = checksum64(&damaged_manifest_bytes);
+        damaged_root.manifest_entry_count = damaged_manifest.entries.len() as u64;
+        damaged_root.root_authentication = Some(root_authentication_record_for_bytes(
+            &damaged_superblock, Some(&damaged_manifest_bytes),
+        ));
+        store.put(damaged_page_key, &damaged_page[..damaged_page.len() - 1]).unwrap();
+        store.put(damaged_manifest_key, &damaged_manifest_bytes).unwrap();
+        publish_root_commit(&mut store, &damaged_root, demo_key()).unwrap();
+        store.sync_all().unwrap();
+        drop(store);
+
+        let mut store = open_store(&dir);
+        let recovered = crate::recovery::load_latest_committed_state(
+            &mut store, demo_key(), RecoveryPolicy::ReadOnly,
+        ).unwrap().unwrap();
+        assert_eq!(recovered.last_extent_map_write_tx, BTreeMap::from([
+            (InodeId::new(2), 6), (InodeId::new(3), 6),
+        ]));
+        assert!(run_fsck(&mut store, demo_key(), RecoveryPolicy::ReadOnly).is_err());
     }
 
     // ── intent log dangling reference ───────────────────────────────────

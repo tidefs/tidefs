@@ -78,3 +78,15 @@ Qed.
 Theorem unselected_successor_cannot_retire retained birth :
   release_ok false retained birth = false.
 Proof. reflexivity. Qed.
+
+(* The raw offline diagnostic checks the newest quorum candidate only.
+   Established candidate order and quorum membership are inputs here. *)
+Definition offline_check (newest_first : list bool) : bool :=
+  match newest_first with
+  | newest :: _ => newest
+  | [] => true
+  end.
+
+Theorem offline_never_passes_a_damaged_head older :
+  offline_check (false :: older) = false.
+Proof. reflexivity. Qed.
