@@ -196,6 +196,38 @@ much of the gap came from the filesystem. Do not use the four-reader
 result as a performance gate or generalize it to CephFS.
 
 
+### Check vCPU placement for one warm reader
+
+Use `--cpu-placement READER:OWNER` to compare unpinned runs with a
+reader pinned to one guest CPU and the TideFS owner on another. The
+owner inherits its mask at mount. The OpenZFS arm pins the same reader
+and leaves the kernel threads alone. This mode measures one reader in
+all four arms and records steal ticks on both selected guest CPUs.
+
+```sh
+python3 -B validation/owner-cache-scan/concurrent_warm.py TIDEFSCTL SCRATCH \
+    --cpu-placement 3:6 --rounds 4 --passes 4
+```
+
+Four rotated rounds compared `tidefs/tidefs@57c4089cdd` and the OpenZFS
+versions listed above, on the same nine-vCPU Linux guest. All 7,936
+timed reads hit the intended cache and returned exact bytes. All 248
+files matched after read-only reimport. The values are medians across
+four trials; the selected-CPU columns also show the per-trial range.
+
+| Carrier | Placement | MiB/s | p50 / p95 (ms) | CPU 3 steal | CPU 6 steal |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TideFS | Unpinned | 12.1 | 2.984 / 35.276 | 39.6% (25.6–42.1%) | 40.1% (38.0–44.9%) |
+| TideFS | Pinned | 12.1 | 1.921 / 35.879 | 40.3% (38.1–44.9%) | 39.0% (37.9–58.9%) |
+| OpenZFS | Unpinned | 158.5 | 0.303 / 0.659 | 30.0% (0.0–42.5%) | 25.5% (0.0–58.7%) |
+| OpenZFS | Pinned | 99.9 | 0.305 / 0.898 | 32.2% (0.0–68.8%) | 16.7% (0.0–46.8%) |
+
+TideFS throughput and p95 did not improve with pinning in this batch.
+The selected CPUs still lost time to the host. These counters do not
+assign that time to particular tasks, and a quieter host would be
+needed to isolate the filesystem cost. OpenZFS led both arms; neither
+arm qualifies the performance target.
+
 ## Locate time on a confirmed warm hit
 
 On a disposable Linux guest, use the same private `/run` as above and
