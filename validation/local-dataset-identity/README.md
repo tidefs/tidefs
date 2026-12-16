@@ -563,6 +563,16 @@ the first selected retirement step. Cold reopen resumed at offset one,
 retired only the second exact pair, and preserved the newer same-byte
 receipt. Neither cut released the retained queue or envelopes.
 
+The private exact-edge trial at `72102f1102` selected the displaced root's
+identity with the unlink's successor and paged queue. Pool Runtime refused
+either wrong endpoint and refused an edge on a queue-only update, without
+advancing the append frontier. The selected index and successor matched on
+reopen. The cold filesystem worker read one predecessor per capture,
+retired two exact pairs, and preserved the sole newer same-byte receipt.
+Stale queue-page refusal and cold cursor replay also passed with this
+index format. This trial did not measure mounted refill or qualify older
+writer compatibility.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched

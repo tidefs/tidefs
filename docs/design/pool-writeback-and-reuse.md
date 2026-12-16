@@ -2001,6 +2001,16 @@ byte-identical replacement with a newer receipt survived. Keep the queue
 and both envelopes: this bounded trial does not account for arbitrary
 predecessors, untagged writes outside the queue, or retained metadata.
 
+A follow-up private trial replaced the generation search with an exact
+edge in the queue index. The index adds 72 bytes: the displaced root's
+generation and digest, and the successor's digest. Pool Runtime checks
+both endpoints against the roots of the same publication, then selects
+the index with the successor without a separate durability barrier. The
+detached worker reads only the named predecessor. This covers one
+transition: a queue rewrite may drop the edge, and an edge whose successor
+is no longer selected gives no authority. Do not write this format on a
+pool that older writers can open.
+
 Keep the detached row and frontier until the worker can account for the
 graph and queue and establish that no live receipt depends on that frontier.
 Do not scan the whole member under the Pool owner to prove this. A bounded
