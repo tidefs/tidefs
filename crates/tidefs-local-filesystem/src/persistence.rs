@@ -2909,6 +2909,17 @@ mod prior_manifest_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn grouped_extent_checkpoint_keeps_only_an_exact_unchanged_group() {
+        check_grouped_extent_growth(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn grouped_extent_growth_issues_a_receipt_for_a_vacant_sibling_key() {
+        check_grouped_extent_growth(true);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_grouped_extent_growth(retire_standalone: bool) {
         use crate::{LocalFileSystem, RecoveryPolicy};
         use crate::recovery::load_canonical_committed_state_for_dataset as load;
         use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -2968,7 +2979,22 @@ mod prior_manifest_tests {
         let peer = fs.stat("/other").unwrap().inode_id;
         let member = crate::extent_map_group_wire::member(&page, peer.get()).unwrap();
         let peer_key = crate::transaction_extent_map::object_key(keyspace, member.bytes);
-        let peer_receipt = pool.raw_receipt_identity(DeviceIoClass::Metadata, peer_key);
+        let class = DeviceIoClass::Metadata;
+        let peer_receipt = pool.raw_receipt_identity(class, peer_key).unwrap();
+        if retire_standalone {
+            // Neither selected root reaches the old standalone body. Retire
+            // it through the Pool rather than corrupting the selected page.
+            let pool = fs.pool_runtime_mut("retire standalone grouped sibling fixture").unwrap().pool_mut();
+            assert!(pool.delete(class, peer_key).unwrap());
+            pool.sync_all().unwrap();
+            fs.close_mounted().unwrap();
+            drop(fs);
+            fs = open(RecoveryPolicy::default());
+            let pool = fs.pool_runtime().pool();
+            assert!(pool.prepublication_metadata_keys_are_vacant([peer_key]).unwrap());
+            assert_eq!(pool.raw_receipt_identity(class, peer_key), None);
+            assert_eq!(selected(fs.pool_runtime()).0, before);
+        }
         fs.write_file("/first", 128 << 10, &[0x33; 4096]).unwrap();
         fs.sync_all().unwrap();
         let (changed, changed_births, changed_tx) = selected(fs.pool_runtime());
@@ -2981,8 +3007,10 @@ mod prior_manifest_tests {
         let pool = fs.pool_runtime().pool();
         assert_eq!(get_pool_transaction_metadata(pool, peer_key).unwrap().as_deref(), Some(member.bytes));
         let selected_receipt = pool.raw_receipt_identity(DeviceIoClass::Metadata, peer_key).unwrap();
-        if let Some(old) = peer_receipt {
-            assert_eq!(selected_receipt, old);
+        if retire_standalone {
+            assert_ne!(selected_receipt, peer_receipt);
+        } else {
+            assert_eq!(selected_receipt, peer_receipt);
         }
         fs.close_mounted().unwrap();
         drop(fs);
