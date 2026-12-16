@@ -33196,9 +33196,11 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
-**Taken — session 1550, measure the effect of status polling on warm reads.**
-Compare no polling, full status, and cache-only status on the warm Pool,
-with cache-only polling on a separate Pool as a control.
+**Measure the effect of status polling on warm reads.**
+The [mounted polling comparison](../validation/owner-cache-scan/README.md#compare-warm-reads-with-and-without-status-polling)
+checked 12,288 exact owner-cache hits. The hot Pool returned 13 busy
+replies with full status and none with cache-only status. Guest CPU
+steal and throughput variation prevent a read-speed conclusion.
 
 **Show buffered manifest bytes in cache-only status.**
 Both status paths read the manifest breakdown and dataset charge from

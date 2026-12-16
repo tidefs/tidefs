@@ -647,8 +647,8 @@ Use `tidefsctl pool status POOL --cache-only --json` when you need the
 mounted read cache without querying Pool capacity, topology, or inode
 stats. If a mount or its retirement tally is missing, use the coverage
 fields to distinguish unavailable activity from zero activity. The
-query includes governor charges but does not break out buffered
-manifest bytes. See the [cache status contract](../../docs/cache-authority-model.md#read-mounted-cache-stats-without-a-pool-data-turn).
+query includes governor charges and the buffered manifest breakdown.
+See the [cache status contract](../../docs/cache-authority-model.md#read-mounted-cache-stats-without-a-pool-data-turn).
 
 Add `--compare-status --rounds 3` to `simultaneous.py` to alternate
 full and cache-only calls against the same running owner. After each
@@ -680,6 +680,41 @@ when a cache table is busy.
 | Other Pool | Other | full | 17 / 9 / 0 | 163 / 371 ms |
 | Other Pool | Other | cache-only | 28 / 0 / 0 | 125 / 402 ms |
 
+
+### Compare warm reads with and without status polling
+
+Run `python3 -B validation/owner-cache-scan/status_polling.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). The workload rotates
+four arms across four rounds. Each arm warms 32 files of 128 KiB and then
+checks 768 reads after dropping clean Linux pages. Each poll starts a CLI
+process. The poller waits for each response and aims for 100 ms between
+starts, so slower calls reduce the actual rate. The peer Pool serves no
+file reads; it controls for launching the CLI and serving status on a
+separate owner in the same guest.
+
+On Linux `7.0.0-44-generic`, using the cache status build tested for
+`tidefs/tidefs@d55eb404df` (built at `tidefs/tidefs@a8b2fbdb0b`), all
+12,288 measured reads hit the owner cache and returned exact bytes. No
+arm filled or evicted an entry during measurement. After read-only
+reimport, the fixture checked all 32 files again. The table shows medians
+of four arm runs for throughput and read p95, and totals for overlapping
+status calls. Throughput includes page-drop advice and byte checks; the
+per-read latency measures `pread` only.
+
+| Status polling | Warm MiB/s | Warm read p95 | Complete / busy / incomplete |
+| --- | ---: | ---: | ---: |
+| None | 4.56 | 82.9 ms | 0 / 0 / 0 |
+| Full, hot Pool | 5.22 | 64.7 ms | 87 / 13 / 15 |
+| Cache-only, hot Pool | 7.67 | 46.6 ms | 89 / 0 / 14 |
+| Cache-only, peer Pool | 5.05 | 62.7 ms | 117 / 0 / 0 |
+
+Cache-only returned no busy replies in this run. The hot Pool could
+still report incomplete samples while its cache was busy. Guest CPU
+steal ranged from 39.7% to 45.4% per arm run. The no-polling control
+varied from 3.33 to 7.52 MiB/s, and some polling arms ran faster than
+that control. These timings do not establish an effect on foreground
+reads or qualify a read-speed improvement. The observed status rates
+were about 1 to 3 calls per second, not a sustained 10 calls per second.
 
 ### Check cache status across dataset mounts
 
