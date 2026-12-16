@@ -6627,6 +6627,11 @@ injection verified that both labels remained `ACTIVE` and a read-only reopen
 found the renamed volume and snapshot with their original identities and
 data. The old CLI left a stale import record after the same label failure.
 
+**Taken — snajpagent a013, preserve the confirmed offline dataset rename on cleanup failure.**
+Report the old and new paths and the stable ID after a confirmed rename
+when label export or claim release fails. An uncertain selector must
+still require reopen without claiming the rename committed.
+
 **Final export failure after offline `volume set` releases the claim.**
 Linux fault injection verified that a failed final mirror label write after
 `volume set` reports a committed property and a failed export in JSON. No
