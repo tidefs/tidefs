@@ -2001,6 +2001,14 @@ do not make discovery depend on selecting the attempted filesystem root.
 For existing untagged media, keep this debt unresolved unless a separate
 path supplies exact birth and exclusion evidence.
 
+The private trial now routes leaf-only batches through the same admission
+and receipt construction as its other owned payload writes. That closes
+one entry point without a new record or barrier. The wire is still not a
+stock format: require compatible import admission before emitting it, and
+include the additional 80 bytes per new receipt in append and recovery
+budgets. Do not copy the trial's narrow writer eligibility as proof that
+all ordinary data paths are covered.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

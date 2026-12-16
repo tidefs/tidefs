@@ -7314,6 +7314,17 @@ probe (`f7834b0854`). Those known keys came from the cut fixture, not from
 information discoverable through the queue. The bytes are not a measure
 of reusable space.
 
+**Trial leaf-only batches now put ownership in the first receipt.**
+The private writer already tagged single objects and dependent batches,
+but its leaf-only entry point used the untagged path. Linux reopened three
+exact owned receipts with the predecessor root still selected, including
+one after an injected post-sync readback failure. Exact retry kept the
+original receipt; an identical legacy payload could not be adopted. The
+test failed when fresh births bypassed the owned path. Private commits
+`bb726cc240` and `3d74f6cfbb` reuse the same batch and barrier. The trial
+wire adds 80 bytes per receipt; stock writer and format admission did not
+change. No reclaim or refill result is implied.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
