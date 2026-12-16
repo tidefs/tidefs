@@ -1745,3 +1745,51 @@ its hooks could not load and those holds are not evidence. The reported
 matched retry built and loaded the same interposer from executable private
 scratch. All installed tests used their respective selected bundle; no
 replacement CLI was linked or substituted. This is not M1–M7 acceptance.
+
+
+<a id="offline-verified-96076eebf"></a>
+
+### Offline-verified `96076eebf`
+
+Revision `96076eebf7779fa20b151a646e19c9b90061412c`, tree
+`5c2098ca0f78b6091105d6c1b97cf541c8c1359b`: the exact native and workspace
+outputs installed into an empty disconnected Nix receiver (42 paths, Linux
+7.3.8). The QA signature passed; unsigned and wrong-revision bundles were
+refused before import. The receiver re-exported the workspace byte-for-byte.
+This was a QA install, not independent release signing or qualification.
+
+Three matched loaded FUSE rebuilds per package on Linux 7.0.0-44 gave:
+
+| Package | Longest 16 KiB read | First new durable write |
+| --- | ---: | ---: |
+| `86a8e9fb4` | 434–435 ms | 874–927 ms |
+| `d485cb1ea` | 544–547 ms | 1025–1026 ms |
+| `96076eebf` | 40–41 ms | 1024–1027 ms |
+
+Both earlier packages waited until the rebuild returned when a direct
+read and a fresh open entered during selector exclusion. The new package
+also excluded reads until selector release, then returned exact bytes for
+both requests before the following dependency hold released. Receipt and
+root preparation each completed 125 paced reads during their holds.
+The longest-read regression is fixed in this workload. The first durable
+write is still slower than the pre-fix baseline, and these are TideFS
+comparisons, not the equal-durability OpenZFS gate.
+
+On the exact package, the 20-row raw-loop capacity sweep passed. The two
+inventory-selector QEMU cuts passed with the same pending replacement
+GUID and exact retained file and block contents after the recovery cut.
+The NVMe rehearsal also passed both VM kills. These are not physical power
+cuts. The separate canonical-receipt selector VM test did not reach its
+cut marker on the first attempt, so it supplied no cut evidence.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `bundle.sha256` | `442285fed11c996e6849770347aa0e10d3bd9181b521c877760e6e3ef777f426` |
+| `checks.sha256` (offline install) | `5709e25f81eee1586982696d8253ce8bd59adc684ef01b553dc489efb91ddb73` |
+| `installed-matched-handoff/baseline/checks.sha256` | `95d8f577e76cedf0a57856d8b5f9a518a4c58a1585bb5bcc6e9a52f350a081c5` |
+| `installed-matched-handoff/previous/checks.sha256` | `f1d422103398f28664dcb4f64753444889884ff6d6da4003776566a4444fc78b` |
+| `installed-matched-handoff/selected/checks.sha256` | `0f35ad84b7a1e100f0b37bcec31c3f87ad5aeb4e3a6e8918741ef5c040f6fe10` |
+| `loop-capacity-sweep/checks.sha256` | `0b899756718e1a72a34e7e2e4475c7336adeaddb233179aefb86b840d01fa380` |
+| `grant-before-selector-retry/checks.sha256` | `259735eb02c8c90db7e7cb47da2fcb612ea48dd7dc8b821b2ad0f34ebc87f06b` |
+| `grant-selector-cut/checks.sha256` | `345f19d08c9ef340c641a28c28e9b872331c9d5cc4d8fcffa6c288cab7f09b77` |
+| `recovery/checks.sha256` | `38febc11988dd5dd6f8e377b7516f05bee6ac59f32648e1be24eebe014116a73` |

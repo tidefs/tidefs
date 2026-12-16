@@ -37042,9 +37042,11 @@ The [offline install and matched FUSE runs](../validation/offline-transfer/READM
 confirm the holds, cuts and raw capacity sweep, but paced reads regress.
 Read and GETATTR now retry admission after a selector change instead of
 waiting for rebuild completion. The matched FUSE test verifies both the
-pre-opened read and the fresh open across two holds. Rerun the exact
-installed package; repeated fallback namespace loads and repair cuts
-still need work. Raw
+pre-opened read and the fresh open across two holds. The
+[exact installed rerun](../validation/offline-transfer/README.md#offline-verified-96076eebf)
+confirms this read result. Its first durable write still lags the pre-fix
+baseline; remove repeated fallback namespace loads without weakening
+selected-root verification. Cuts during the repair itself still need work. Raw
 media still uses the serialized path for recovery reads. Namespace writes stay refused until writable
 reimport. Near-full FUSE also exposed a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
