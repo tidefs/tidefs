@@ -1422,6 +1422,38 @@ and measure which work is still on the synchronous path.
 | Worker loss with both normal copies visible | `65e7b81679674a51a460a003edcc7c3328193d4cdeb753b0e6added309c213e3` |
 | Owner loss with delegated claim | `0d3aad4963388e550b52e579a2a1c10ac140cb97718b1161ef200dfe53951447` |
 
+#### Seal the mapping with the signed filesystem checkpoint
+
+A disposable Linux filesystem fixture used one funded append for a fresh
+leaf, its stable mapping, the signed transaction objects, and the typed
+filesystem root. The read-only signer checked the planned leaf against the
+submitted bytes and read the unchanged row through its current receipt.
+The Pool refused aliases and reserved keys before appending. The canonical
+Pool root was outside the batch; its existing selector still controlled
+visibility.
+
+The fixture used exactly 137,711 positioned write bytes, including the
+trailing guard, and one data barrier for that prefix. One byte less, no
+barrier credit, and a wrong leaf birth each left the append frontier
+unchanged. An injected readback error fenced further writes. Without
+selection, cold reopen returned the old file; after selection it returned
+the edited file. The retained snapshot returned the old file in both
+cases. The scoped Coq model checks that a successful seal alone does not
+select the successor. It does not model device behavior.
+
+This path uses the filesystem transaction signer but is not wired into
+mounted `fsync()`. The fixture supplies the candidate state and uses the
+serial Pool selector. Next connect the mounted transaction, including its
+allocation and reclaim updates, to the funded prefix and retain the
+existing host-WRITE selection path. No mounted latency, process-cut, or
+power-loss result is claimed for this prefix.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Code, Linux fixtures and scoped model | `a94e194afcfba96d2ed25b0189ef0d05056fc693` |
+| Linux filesystem tests | `14b0860c41a6cdb32471ff8bc285103ab529643c7745440679844a4b25075050` |
+| Linux Pool tests | `e624f0048d5fdcd93b5184c1e2269b263dda99904a28b62bc478d890a012893a` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

@@ -5131,6 +5131,13 @@ flush counts back to the flat shared-WRITE control. OpenZFS still had a
 substantial latency lead. Preserve the measured receipt policy while
 isolating checkpoint preparation and selection in the next comparison.
 
+The [signed prefix fixture](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-the-mapping-with-the-signed-filesystem-checkpoint)
+sealed the leaf, mapping, signed transaction, and typed filesystem root
+in one funded append. Cold reopen returned the predecessor until the Pool
+selector ran. The fixture did not use mounted `fsync()`. To qualify that
+route, include its allocation and reclaim changes in the same candidate
+and hand off selection through the existing host WRITE path.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed
