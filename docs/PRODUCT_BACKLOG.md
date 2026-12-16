@@ -7352,11 +7352,15 @@ were unchanged. An unreadable backup still allows normal export and a
 forced rewrite of the valid primary. This does not change Pool destroy,
 native admission, or receipt layout.
 
-**Taken — snajpagent a013, verify the offline label transition for owned
-receipts.** Use a disposable regular-file singleton to check exact backup
-publication, retry under a newly acquired claim, and final readback on the
-retained member. Keep receipt emission disabled and do not allocate a bit,
-change the mapped wire, or claim block-device write exclusion.
+**The offline label-transition fixture verifies both encoded copies.**
+On a disposable Linux singleton, a competing ordinary import could not
+take the fixture's claim. A stop after backup sync and readback did not
+authorize the format. A new claim completed the exact mixed pair and a
+retry did not rewrite the settled pair. A torn or different valid backup
+was not repaired. The whole-image comparison preserved bytes outside the
+two label prefixes, and the test caught treating backup readback as
+completion. This is a regular-file cut, not a power-loss test or evidence
+of native or block-device exclusion. No installer or writer was enabled.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an

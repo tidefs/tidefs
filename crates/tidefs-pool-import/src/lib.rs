@@ -4816,6 +4816,128 @@ mod tests {
         handle.read_label_bytes().unwrap()
     }
 
+    #[test]
+    fn owned_receipt_label_install_requires_exact_pair_under_offline_claim() {
+        // Acceptance fixture for a future installer. The test bit cannot open
+        // a writer, and only this test has access to the disposable member.
+        const MARK: u64 = 1 << 63;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let locks = dir.path().join("locks");
+        let pool = [0xA7; 16];
+        let claim_path = locks.join(hex_uuid(&pool));
+        let capacity = 4 << 20;
+        File::create(&path).unwrap().set_len(capacity).unwrap();
+        let members = std::slice::from_ref(&path);
+        crate::create::PoolCreator::create_pool(members, &crate::create::PoolCreateConfig {
+            pool_name: "owned-receipt-label-cut".into(),
+            pool_guid: Some(pool),
+            redundancy: PoolRedundancyPolicy::replicated(1),
+            encryption_key: None,
+            clustered: false,
+        }).unwrap();
+
+        let mut member = DeviceHandle::open_ro(&path, 0).unwrap();
+        let offsets = member.redundant_label_copy_offsets().unwrap();
+        let backup = offsets.backup.unwrap();
+        let original = member.read_label_bytes().unwrap();
+        let mut label = tidefs_types_pool_label_core::decode_label(&original).unwrap();
+        assert_eq!((label.pool_guid, label.pool_state), (pool, PoolState::Exported));
+        assert_eq!(label.device_count, 1);
+        assert_eq!(label.device_capacity_bytes, capacity);
+        let len = member.label_write_len(&original).unwrap();
+        assert_eq!(member.read_bytes_at(backup, len as u64).unwrap(), original[..len]);
+        label.features_incompat |= MARK;
+        let marked = encode_label_update_preserving_device_layout(label.clone(), &original, &path, "test install").unwrap();
+        assert_eq!(member.label_write_len(&marked).unwrap(), len);
+        drop(member);
+
+        // Use the ordinary claim and the same retained Handle for exact
+        // classification, both synced writes, and readback. A backup-only cut
+        // returns no evidence authorizing the first new-format receipt.
+        let install = |stop_after_backup| {
+            run_scoped_import_claim(&locks, pool, ImportClaim::Ordinary, || {
+                let mut held = DeviceHandle::open_rw(&path, 0)?;
+                assert!(held.file.metadata().unwrap().is_file());
+                if stop_after_backup {
+                    let competing = pool_import_owned_for_fixed_roster(members, &locks, pool);
+                    assert!(matches!(competing,
+                        Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == pool),
+                        "initial legacy import was not refused at custody: {:?}", competing.err());
+                }
+                let primary = held.read_bytes_at(offsets.primary, len as u64)?;
+                let second = held.read_bytes_at(backup, len as u64)?;
+                let old = &original[..len];
+                let new = &marked[..len];
+                match (primary.as_slice(), second.as_slice()) {
+                    (a, b) if a == old && b == old => held.write_label_bytes_at(backup, &marked)?,
+                    (a, b) if (a == old || a == new) && b == new => (),
+                    _ => return Err(ImportError::Assembly { msg: "not an exact old/marked label pair".into() }),
+                }
+                // A later owner can see bytes from a write whose sync did
+                // not return. Settle and verify the backup before writing
+                // primary, including on an exact mixed-pair retry.
+                held.sync_label_writes()?;
+                held.verify_label_bytes_at(backup, &marked)?;
+                if stop_after_backup {
+                    return Ok(false);
+                }
+                if primary != new {
+                    held.write_label_bytes_at(offsets.primary, &marked)?;
+                    held.sync_label_writes()?;
+                }
+                for offset in [offsets.primary, backup] {
+                    held.verify_label_bytes_at(offset, &marked)?;
+                }
+                Ok(true)
+            })
+        };
+        let before = fs::read(&path).unwrap();
+        let mut expected = before.clone();
+        let settled = install(true).unwrap();
+        assert!(!settled.0.unwrap());
+        settled.1.unwrap();
+        assert!(!claim_path.exists());
+        expected[backup as usize..backup as usize + len].copy_from_slice(&marked[..len]);
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        let refusal = pool_import_owned_for_fixed_roster(members, &locks, pool).err().unwrap();
+        assert!(refusal.to_string().contains("feature_flags"), "{refusal}");
+        assert!(!claim_path.exists());
+
+        let settled = install(false).unwrap();
+        assert!(settled.0.unwrap());
+        settled.1.unwrap();
+        expected[..len].copy_from_slice(&marked[..len]);
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert!(matches!(pool_import_owned_for_fixed_roster(members, &locks, pool),
+            Err(ImportError::IncompatibleFeatures { unsupported: MARK })));
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        let settled = install(false).unwrap();
+        assert!(settled.0.unwrap());
+        settled.1.unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+        assert!(!claim_path.exists());
+        assert_eq!(fs::read(&path).unwrap(), expected);
+
+        // Neither another valid marked label nor a torn mate is a retry
+        // witness. Restore the exact old primary for each independent cut.
+        label.commit_group += 1;
+        let unrelated = encode_label_update_preserving_device_layout(label, &original, &path, "test conflict").unwrap();
+        for invalid in [&unrelated[..len], &marked[..len / 2]] {
+            let mut held = DeviceHandle::open_rw(&path, 0).unwrap();
+            held.write_label_bytes_at(offsets.primary, &original).unwrap();
+            held.write_bytes_at(backup, &vec![0; len]).unwrap();
+            held.write_bytes_at(backup, invalid).unwrap();
+            drop(held);
+            let before = fs::read(&path).unwrap();
+            let settled = install(false).unwrap();
+            assert!(settled.0.unwrap_err().to_string().contains("not an exact old/marked label pair"));
+            settled.1.unwrap();
+            assert!(!claim_path.exists());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+
     fn create_backup_lifecycle_pool(dir: &Path, pool_name: &str) -> (Vec<PathBuf>, u64, Vec<u8>) {
         let device_size = 4 * 1024 * 1024;
         let device_paths = vec![dir.join("device0"), dir.join("device1")];

@@ -2019,6 +2019,14 @@ every interruption and single-copy loss on the mounted import path. A
 refusal from the receipt decoder is not evidence that the admission fence
 worked.
 
+The Linux regular-file fixture uses the [ordered label publication and
+exact retry rules](recovered-ingest-drain.md#refuse-incompatible-writers-before-cleanup).
+On retry, a matching backup may contain bytes from a write whose sync did
+not return. Sync and verify it on the retained handle before touching the
+primary. After the primary's sync, verify both copies before reporting
+completion. An exact label pair does not authenticate the filesystem root,
+authorize receipt emission, or prove exclusion of native writers.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)
