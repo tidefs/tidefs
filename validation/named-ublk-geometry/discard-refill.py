@@ -3,6 +3,7 @@ from pathlib import Path
 # Run through the Linux block device; no object-store test hooks.
 w, cli = map(Path, sys.argv[1:3])
 mounted = sys.argv[3] == 'mounted'
+restart = len(sys.argv) == 5 and sys.argv[4] == '--restart-after-discard'
 cap = 256 << 20
 unit = 256 << 10
 ceiling = cap - (2 << 20)
@@ -54,6 +55,18 @@ def stop(crash=False):
     if mounted and sp.run(['findmnt','-rn','-M',m],stdout=sp.DEVNULL).returncode==0: run('umount','-l',m)
     owner=None
 
+def diskseq(dev):
+    return (Path('/sys/class/block') / dev.name / 'diskseq').read_text()
+
+
+def assert_recovered(previous, seq, recovered, label):
+    if mounted:
+        assert diskseq(recovered) != seq
+    else:
+        assert recovered == previous and diskseq(recovered) == seq
+        assert 'END_USER_RECOVERY ok' in (w / (label + '.log')).read_text()
+
+
 def fill(fd, buf, tag, ceiling):
     offset=unit; i=0
     while offset < ceiling:
@@ -73,7 +86,8 @@ try:
     run('udevadm','settle')
     run(cli,'pool','create',pool,'--no-mount','--zero','--devices',loop)
     run(cli,'volume','create',pool+'/vol','--size',str(cap),'--devices',loop)
-    dev=start('live'); name=dev.name; seq=(Path('/sys/class/block')/name/'diskseq').read_text()
+    dev = start('live')
+    seq = diskseq(dev)
     with mmap.mmap(-1,unit) as buf:
         fd=os.open(dev,os.O_RDWR|os.O_DIRECT)
         try:
@@ -90,15 +104,28 @@ try:
                 os.fsync(fd)
                 cleared = off + unit
             print('discarded',cleared-unit,flush=True)
-            assert (Path('/sys/class/block')/name/'diskseq').read_text()==seq
+            assert diskseq(dev) == seq
+            if restart and cleared == first:
+                os.close(fd)
+                fd = -1
+                stop(crash=True)
+                recovered = start('restart')
+                assert_recovered(dev, seq, recovered, 'restart')
+                dev, seq = recovered, diskseq(recovered)
+                fd = os.open(dev, os.O_RDWR | os.O_DIRECT)
+                print('restarted before idle', flush=True)
             time.sleep(10)  # Existing idle services must do the reclamation.
             assert os.preadv(fd, [buf], 0) == unit and buf[:] == payload('guard', 0, unit)
             for off in range(unit, cleared, unit):
                 assert os.preadv(fd, [buf], off) == unit and buf[:] == bytes(unit), off
             second=fill(fd,buf,'second',ceiling) if cleared==first else unit
             print('second',second,flush=True)
-        finally: os.close(fd)
-        stop(crash=True); cold=start('cold',readonly=mounted); coldseq=(Path('/sys/class/block')/cold.name/'diskseq').read_text(); assert (coldseq != seq) if mounted else (cold == dev and coldseq == seq and "END_USER_RECOVERY ok" in (w/"cold.log").read_text())
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        stop(crash=True)
+        cold = start('cold', readonly=mounted)
+        assert_recovered(dev, seq, cold, 'cold')
         fd=os.open(cold,os.O_RDONLY|os.O_DIRECT)
         try:
             for off in range(0,cap,unit):

@@ -37,6 +37,8 @@ an existing `/run/tidefs` (the runner uses a private tmpfs there).
 for carrier in standalone mounted; do
   unshare --mount --propagation private bash \
     validation/named-ublk-geometry/discard-refill.sh "$CLI" "$SCRATCH" "$carrier"
+  unshare --mount --propagation private bash \
+    validation/named-ublk-geometry/discard-refill.sh "$CLI" "$SCRATCH" "$carrier" --restart-after-discard
 done
 ```
 
@@ -50,5 +52,8 @@ entire volume, including the guard and untouched tail: standalone uses
 Linux user recovery on the same disk incarnation; mounted opens a new
 read-only Pool owner and block-device incarnation. Look for
 `NAMED-UBLK-DISCARD-REFILL-PASS` and `CASE-EXIT=0` in each `result.log`.
+The restart mode also kills the first owner after the final discard sync,
+without an idle delay. It checks the zeros and refills through a recovered
+writable owner, then performs the same second cut and cold readback.
 This is process-recovery evidence, not a physical power-cut or performance
 qualification. It does not cover mirrors, held snapshots, or mapped zeroout.
