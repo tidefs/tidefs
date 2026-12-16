@@ -1432,3 +1432,18 @@ make progress during every rebuild phase.
 | Loop-device lifecycle | `cce6a8c9fabf823cd1983e6774eb4e5b045e0ecd19724fb803ad1cb96e30c168` |
 | Virtiofs and vhost-user-blk | `6bfbdc84976afb854017326d350df4fd8bf61d8725be4360f0168d4d250c39be` |
 | Near-full FUSE refusal with either slot missing | `844af175f167e0777110274d24020128befeac20ff370263f815901e40b4cb77` |
+
+Twenty-five clustered histories then passed using that same bundle: eight
+across FUSE, virtiofs and vhost-user-blk; seven through native block; eight
+through native VFS; and two more virtiofs histories with VM voters. The
+last two cold-restarted all three voters and retried after cutting the
+leader between commit and reply, respectively. The minority cases refused
+mutation and the retry did not duplicate it. The tests shared one physical
+Proxmox host and did not exercise standalone clustered ublk; they are not
+the independent-node fencing gate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Clustered FUSE, virtiofs and vhost-user-blk | `7a48dea4201bf2fd440c93500ecf01325f31d08fca3046e68c735c6bcd3f0e0b` |
+| Clustered native VFS and block | `c4f14c531c49204badcf197fbb6405d049edb4fe4edaa5a9b09214d9fa248eb7` |
+| Virtiofs VM voter cold restart and lost reply | `39ac20164f09b0ef15346e03e9a1819e4ed2a5dce24b7c5a96f5bc2d35448114` |
