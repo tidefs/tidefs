@@ -332,6 +332,8 @@ mod raw_receipt_selection;
 #[cfg(target_os = "linux")]
 mod host_selector;
 #[cfg(target_os = "linux")]
+pub(crate) use host_selector::wait_ready as wait_host_read;
+#[cfg(target_os = "linux")]
 pub(crate) mod host_read;
 #[cfg(target_os = "linux")]
 pub use host_read::{run_host_read, HostReadClient};
@@ -1124,8 +1126,6 @@ impl RawReadLease {
     pub(crate) fn post_read_frames(
         &self, client: &HostReadClient, pair: [ObjectLocation; 2],
     ) -> Result<host_read::PendingRead> {
-        use std::os::fd::AsRawFd;
-        assert!(self.held, "host READ requires a held raw generation");
         let ranges = pair.map(|location| (location.record_offset,
             LocalObjectStore::checked_record_total_len_u64(location.payload_len) as usize));
         if pair.into_iter().any(|location| LocalObjectStore::validate_indexed_payload_offset(location).is_err()
@@ -1134,11 +1134,47 @@ impl RawReadLease {
         {
             return Err(StoreError::InvalidOptions { reason: "host READ range exceeds pinned member" });
         }
+        self.post_read_ranges(client, ranges)
+    }
+
+    pub(crate) fn post_read_ranges<const N: usize>(
+        &self, client: &HostReadClient, ranges: [(u64, usize); N],
+    ) -> Result<host_read::PendingRead> {
+        use std::os::fd::AsRawFd;
+        assert!(self.held, "host READ requires a held raw generation");
+        if ranges.iter().any(|&(offset, len)| len == 0
+            || offset.checked_add(len as u64).is_none_or(|end| end > self.data_end))
+        {
+            return Err(StoreError::InvalidOptions { reason: "host READ range exceeds pinned member" });
+        }
         // Reopen the already pinned description read-only, never re-resolve
         // its original pathname or give the worker a writable member fd.
         let member = File::open(format!("/proc/self/fd/{}", self.current_file.as_raw_fd()))
             .map_err(|error| io_error("retain read-only member", &self.path, error))?;
         client.post(&member, ranges).map_err(|error| io_error("post host READ", &self.path, error))
+    }
+
+    pub(crate) fn checked_plain_envelope(&self, location: ObjectLocation, payload: &[u8])
+        -> Result<[u8; RECORD_HEADER_LEN + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN]>
+    {
+        assert!(self.held, "plain envelope requires a held raw generation");
+        let mut bytes = [0; RECORD_HEADER_LEN + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN];
+        let (header, end) = bytes.split_at_mut(RECORD_HEADER_LEN);
+        self.current_file.read_exact_at(header, location.record_offset)
+            .map_err(|error| io_error("read plain frame header", &self.path, error))?;
+        let (record, range) = LocalObjectStore::decode_indexed_raw_header(
+            (&*header).try_into().expect("header width"), location, self.data_end, RawFrameFormat::PoolCurrent,
+        )?;
+        LocalObjectStore::validate_indexed_payload_offset(location)?;
+        validate_location_header(location, record)?;
+        if record.compression_algorithm != 0 {
+            return Err(StoreError::InvalidOptions { reason: "selected unit needs plain member bytes" });
+        }
+        self.current_file.read_exact_at(end, range.footer_offset)
+            .map_err(|error| io_error("read plain frame footer and trailer", &self.path, error))?;
+        verify_stored_record_tail(&mut &*end, &self.path, location.segment_id, record,
+            (&*header).try_into().expect("header width"), range, payload, Some(location))?;
+        Ok(bytes)
     }
 
     pub(crate) fn collect_read_frames(

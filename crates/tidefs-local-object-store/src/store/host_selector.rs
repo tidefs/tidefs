@@ -125,7 +125,7 @@ impl PendingSeal {
 }
 
 // Compatibility join for the caller that does not yet park its reply.
-pub(super) fn wait_ready(fd: BorrowedFd<'_>, deadline: Instant) -> io::Result<()> {
+pub(crate) fn wait_ready(fd: BorrowedFd<'_>, deadline: Instant) -> io::Result<()> {
     let mut fds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());

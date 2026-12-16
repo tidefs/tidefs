@@ -20,6 +20,11 @@ pub mod transform_pipeline;
 mod sealed_pack;
 #[cfg(target_os = "linux")]
 pub use sealed_pack::{NamedPackDirectoryCandidate, PreparedNamedPack};
+#[cfg(target_os = "linux")]
+mod host_plain_unit;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use host_plain_unit::{PreparedHostPlainGroup, HOST_PLAIN_GROUP, HOST_PLAIN_UNIT};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;

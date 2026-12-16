@@ -138,3 +138,39 @@ Section Binding.
     eapply success_returns_the_published_payload; eassumption.
   Qed.
 End Binding.
+
+(* The small-unit path selects one published digest row. A good sibling row
+   gives no authority for another ordinal or for a different body birth. *)
+Section UnitBinding.
+  Context {Digest Byte : Type}.
+  Variable digest_eq : forall a b : Digest, {a = b} + {a <> b}.
+  Variable unit_hash : nat -> list Byte -> Digest.
+
+  Definition release_unit selected_birth live_birth ordinal rows observed :=
+    if Nat.eqb selected_birth live_birth then
+      match nth_error rows ordinal with
+      | Some expected =>
+          if digest_eq (unit_hash ordinal observed) expected then Some observed else None
+      | None => None
+      end
+    else None.
+
+  Theorem released_unit_has_exact_birth_and_ordinal selected live n rows observed result :
+    release_unit selected live n rows observed = Some result ->
+    selected = live /\ nth_error rows n = Some (unit_hash n observed) /\ result = observed.
+  Proof.
+    unfold release_unit.
+    destruct (Nat.eqb selected live) eqn:Birth; [|discriminate].
+    destruct (nth_error rows n) as [digest|]; [|discriminate].
+    destruct (digest_eq (unit_hash n observed) digest) as [<-|]; [|discriminate].
+    apply Nat.eqb_eq in Birth. intros [= <-]. auto.
+  Qed.
+
+  Theorem unchanged_unit_result_needs_only_its_row selected live n first second observed :
+    nth_error first n = nth_error second n ->
+    release_unit selected live n first observed = release_unit selected live n second observed.
+  Proof. unfold release_unit. intros Same. now rewrite Same. Qed.
+End UnitBinding.
+
+Print Assumptions released_unit_has_exact_birth_and_ordinal.
+Print Assumptions unchanged_unit_result_needs_only_its_row.

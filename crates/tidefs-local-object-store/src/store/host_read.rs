@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use super::host_selector::{listen_private_lane, private_directory, root_peer};
 
 const MAGIC: [u8; 8] = *b"TFR1\0\0\0\0";
+const MAGIC_UNIT: [u8; 8] = *b"TFR2\0\0\0\0";
 const WIRE: usize = MAGIC.len() + 2 * 16;
+const UNIT_WIRE: usize = MAGIC.len() + 3 * 16;
 const MAX_FRAME: usize = 1024 * 1024 + 256;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -39,16 +41,21 @@ impl HostReadClient {
         Ok(Self { directory, import })
     }
 
-    pub(crate) fn post(&self, member: &File, ranges: [(u64, usize); 2]) -> io::Result<PendingRead> {
+    pub(crate) fn post<const N: usize>(&self, member: &File, ranges: [(u64, usize); N]) -> io::Result<PendingRead> {
+        let (magic, wire) = match N {
+            2 => (MAGIC, WIRE),
+            3 => (MAGIC_UNIT, UNIT_WIRE),
+            _ => return Err(invalid()),
+        };
         let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
         connect(&socket, &SocketAddrUnix::new(self.directory.join("read"))?)?;
         root_peer(&socket)?;
         let output = File::from(memfd_create("tidefs-read-result", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
         let len = ranges.iter().map(|&(_, len)| len).sum::<usize>();
-        let mut frame = [0; WIRE];
-        frame[..8].copy_from_slice(&MAGIC);
-        for (row, (offset, len)) in frame[8..].chunks_exact_mut(16).zip(ranges) {
+        let mut frame = [0; UNIT_WIRE];
+        frame[..8].copy_from_slice(&magic);
+        for (row, (offset, len)) in frame[8..wire].chunks_exact_mut(16).zip(ranges) {
             row[..8].copy_from_slice(&offset.to_le_bytes());
             row[8..].copy_from_slice(&(len as u64).to_le_bytes());
         }
@@ -56,7 +63,7 @@ impl HostReadClient {
         let mut control = SendAncillaryBuffer::new(&mut space);
         let fds = [member.as_fd(), self.import.as_fd(), output.as_fd()];
         if !control.push(SendAncillaryMessage::ScmRights(&fds))
-            || sendmsg(&socket, &[IoSlice::new(&frame)], &mut control, SendFlags::NOSIGNAL)? != WIRE
+            || sendmsg(&socket, &[IoSlice::new(&frame[..wire])], &mut control, SendFlags::NOSIGNAL)? != wire
         {
             return Err(invalid());
         }
@@ -122,11 +129,13 @@ impl PendingRead {
 }
 
 fn read_request(socket: &OwnedFd) -> io::Result<()> {
-    let mut frame = [0; WIRE];
+    let mut frame = [0; UNIT_WIRE];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let size = recvmsg(socket, &mut [IoSliceMut::new(&mut frame)], &mut control, RecvFlags::CMSG_CLOEXEC)?;
-    if size.bytes != WIRE || frame[..8] != MAGIC || size.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+    let known = (size.bytes == WIRE && frame[..8] == MAGIC)
+        || (size.bytes == UNIT_WIRE && frame[..8] == MAGIC_UNIT);
+    if !known || size.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
         return Err(invalid());
     }
     let mut messages = control.drain();
@@ -145,8 +154,10 @@ fn read_request(socket: &OwnedFd) -> io::Result<()> {
     {
         return Err(invalid());
     }
-    let mut ranges = [(0, 0); 2];
-    for (range, row) in ranges.iter_mut().zip(frame[8..].chunks_exact(16)) {
+    let mut ranges = [(0, 0); 3];
+    let rows = frame[8..size.bytes].chunks_exact(16);
+    let ranges = &mut ranges[..rows.len()];
+    for (range, row) in ranges.iter_mut().zip(rows) {
         let offset = u64::from_le_bytes(row[..8].try_into().unwrap());
         let len = u64::from_le_bytes(row[8..].try_into().unwrap());
         if !(1..=MAX_FRAME as u64).contains(&len) || offset.checked_add(len).filter(|&v| v <= i64::MAX as u64).is_none() {
@@ -156,7 +167,7 @@ fn read_request(socket: &OwnedFd) -> io::Result<()> {
     }
     let mut bytes = vec![0; ranges.iter().map(|&(_, len)| len).max().unwrap()];
     let mut at = 0;
-    for (offset, len) in ranges {
+    for &(offset, len) in ranges.iter() {
         member.read_exact_at(&mut bytes[..len], offset)?;
         output.write_all_at(&bytes[..len], at)?;
         at += len as u64;
