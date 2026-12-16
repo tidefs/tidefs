@@ -529,6 +529,24 @@ and the earlier failing paced pair rule out using this run as release
 qualification.
 CLI SHA-256: `60dec91d1c8a22e1fa30bd54b59d43c9b01177481c326aa70d3ca6db117c5cd7`.
 
+The private `e53806fd1d` worker offered a retaining checkpoint after the
+last cursor batch. It used the same timed fixture and Linux guest:
+
+| Window | First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) | Chunks retired before refill |
+| --- | --- | ---: | ---: | ---: |
+| 30 s, 120 paced syncs | Destroy | 87 / 87 | 125.655 / 162.994 | 32 / 128 |
+| 30 s, 120 paced syncs | Keep | 87 / 87 | 135.800 / 179.758 | 16 / 128 |
+| 30 s idle | Keep | 98 / 112 | — | 128 / 128 |
+
+At idle, the checkpoint took 30.5 ms at 19.8 s into the window and raised
+append credit from 112,064,986 to 129,163,699 bytes before refill. A second
+ACTIVE import of a copy of that member read the control, the 112th synced
+MiB, and the same-named successor's witness exactly. During that check
+the worker did not repeat the cursor or the reuse offer. Neither paced
+arm finished retirement or reached the offer before `ENOSPC`, so its
+higher p95 cannot be attributed to the checkpoint. The paced gate remains
+unmet. CLI SHA-256: `3d6c39ebf9078c32dec68df9a0815f685d0afa2a7538ea670c1a4b7d21aedde0`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the

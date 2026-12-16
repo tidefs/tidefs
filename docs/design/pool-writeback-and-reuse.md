@@ -1805,6 +1805,29 @@ selected retirement to the existing reuse path. Do not equate reported
 retirement bytes with write credit, change shared placement geometry, or
 relax the requirement to exclude incompatible writers before recovery.
 
+For the first handoff trial, remember the selected Store inventory epoch
+in the completed payload cursor. Offer one retaining checkpoint under
+the idle owner if that epoch is still current, no write credit is held,
+and the member and record history fit a fixed trial budget. An intervening
+inventory selection makes the hint obsolete across reopen, even if it did
+not improve usable capacity. This is a request to try, not a proof of
+reclamation or a new source of omission authority. A no-fit leaves the
+cursor and all other obligations intact and falls back to existing pressure
+work. Do not select another Pool root merely to acknowledge the hint. The
+extra replay and barriers could cost more than waiting for pressure, so
+measure actual append credit and FUSE refill in both arm orders rather than
+counting checkpoint bytes. Keep this trial format private.
+
+The [handoff trial](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+proved the idle path can fund additional appends without repeating the
+offer on the next import. Neither paced run reached the offer. Waiting
+for the final cursor batch leaves reuse dependent on opportunities for
+every intervening publication. The missing result is reliable progress
+under foreground load, not a faster retaining checkpoint. Revisit how
+the worker gets funded publication turns before widening the checkpoint
+budget or changing the allocator. The trial does not close the ownership
+and incompatible-writer requirements.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux
