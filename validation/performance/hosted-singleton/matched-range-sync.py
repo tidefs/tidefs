@@ -13,11 +13,12 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'])
-two_ready = sys.argv[6:] == ['two-ready']
+assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'])
+two_ready = sys.argv[6:] in (['two-ready'], ['two-ready-phases'])
+trace_pair = sys.argv[6:] == ['two-ready-phases']
 assert arm != 'pair' or (two_ready and count % 2 == 0)
 assert not two_ready or (arm in ('posted', 'pair', 'zfs') and count % 2 == 0)
-record_phases = len(sys.argv) == 6 and arm != 'posted'
+record_phases = (len(sys.argv) == 6 and arm != 'posted') or (trace_pair and arm != 'zfs')
 assert arm in ('inline', 'shared', 'stable', 'window', 'fused', 'one-read', 'posted', 'pair', 'zfs') and 1 <= count <= 16
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -87,9 +88,12 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
     imported = False
     env = os.environ.copy()
     log = root / 'owner.log'
+    worker_log = root / 'worker.log'
 
     def start_worker():
-        child = sp.Popen([bins / 'tidefs-host-selector', endpoint, '1'], env=env)
+        worker_env = dict(env, TIDEFS_EXPERIMENT_MAPPING_PHASES='1') if trace_pair else env
+        with worker_log.open('xb') as out:
+            child = sp.Popen([bins / 'tidefs-host-selector', endpoint, '1'], env=worker_env, stdout=out, stderr=sp.STDOUT)
         try:
             deadline = time.monotonic() + 6
             while not (endpoint / 'write').is_socket():
@@ -229,9 +233,11 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         writes, syncs = [], []
         steal = guest_steal_ticks()
         cpu = user_cpu()
+        trace_start = worker_log.stat().st_size if trace_pair and worker is not None else 0
         begin = start_phase()
         items = list(initial.items())
         width = 2 if two_ready else 1
+        sync_by_position = [[] for _ in range(width)]
         for first in range(0, len(items), width):
             with contextlib.ExitStack() as opened:
                 group = []
@@ -243,12 +249,15 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     writes.append(time.monotonic_ns() - start)
                     group.append(writer)
                     second[path] = body[:edit_at] + replacement + body[edit_at + page_size:]
-                for writer in group:
+                for position, writer in enumerate(group):
                     start = time.monotonic_ns()
                     os.fsync(writer.fileno())
-                    syncs.append(time.monotonic_ns() - start)
+                    elapsed = time.monotonic_ns() - start
+                    syncs.append(elapsed)
+                    sync_by_position[position].append(elapsed)
         sync_directory(mountpoint)
         active = phase(begin)
+        trace_end = worker_log.stat().st_size if trace_pair and worker is not None else 0
         cpu_used = {key: t - cpu[key] for key, t in user_cpu().items()}
         steal = guest_steal_ticks() - steal
         drain = start_phase()
@@ -258,6 +267,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         ordinary = []
         fused_appends = []
         mapping_phases = {}
+        phase_samples = {}
         if not zfs:
             evidence = log.read_text()
             markers = [int(x.rsplit('=', 1)[1]) for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL stable ')]
@@ -270,13 +280,46 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             expected_fused = count // 2 if arm == 'pair' else 0 if two_ready else count if arm in ('fused', 'one-read', 'posted') else 0
             assert len(fused_appends) == expected_fused, evidence
             assert all(row['append'] + row['marker'] <= row['funded'] for row in fused_appends)
-            for line in evidence.splitlines():
+            worker_trace = b''
+            if trace_pair:
+                with worker_log.open('rb') as data:
+                    data.seek(trace_start)
+                    worker_trace = data.read(trace_end - trace_start)
+            for line in (evidence + worker_trace.decode()).splitlines():
                 if line.startswith('TIDEFS_MAPPING_PHASE '):
-                    _, phase_name, duration = line.split()
-                    mapping_phases.setdefault(phase_name, []).append(int(duration.removeprefix('ns=')))
+                    _, phase_name, duration, *cpu_time = line.split()
+                    wall_ns = int(duration.removeprefix('ns='))
+                    mapping_phases.setdefault(phase_name, []).append(wall_ns)
+                    if trace_pair:
+                        cpu_ns = int(cpu_time[0].removeprefix('cpu_ns=')) if cpu_time else None
+                        # Linux thread accounting and the guest monotonic clock
+                        # have different update boundaries. Keep both readings.
+                        assert cpu_ns is None or cpu_ns >= 0, line
+                        phase_samples.setdefault(phase_name, []).append([wall_ns, cpu_ns])
             if arm in ('fused', 'one-read', 'posted', 'pair'):
                 assert not any(row['marker'] for row in fused_appends[1:]), fused_appends
-            if arm in ('fused', 'one-read', 'posted', 'pair') and record_phases:
+            if trace_pair:
+                commits = count // 2
+                wanted = dict.fromkeys(('read_changed_chunk', 'read_retained_for_birth', 'encode_and_fund_mapping'), count)
+                wanted.update(owner_close_commit_group=commits)
+                if arm == 'pair':
+                    wanted.update(dict.fromkeys((
+                        'owner_pair_shape', 'owner_materialize_peer', 'materialize_and_prepare_sync',
+                        'prepare_commit_accounting', 'sign_and_stage_filesystem', 'plan_reclaim_queue',
+                        'raw_checkpoint_quote', 'append_and_prepare_barrier', 'raw_batch_prepare_and_readback',
+                        'owner_hosted_post_prefix', 'owner_hosted_prefix_readback', 'owner_hosted_dependency_readback',
+                        'owner_hosted_post_selector', 'posted_to_collected_selector', 'install_selected_and_sync_tail',
+                        'worker_prefix_validate', 'worker_prefix_write', 'worker_prefix_barrier',
+                        'worker_selector_write', 'worker_selector_barrier_and_readback'), commits))
+                    wanted['verify_mapping_for_signer'] = count
+                else:
+                    wanted['owner_serial_mapping_seal'] = count
+                for phase_name, expected_count in wanted.items():
+                    assert len(phase_samples.get(phase_name, [])) == expected_count, (
+                        phase_name, expected_count, {p: len(v) for p, v in phase_samples.items()})
+                mapping_phases = {phase_name: median_p95([wall for wall, _ in phase_samples[phase_name]])
+                                  for phase_name in wanted}
+            elif arm in ('fused', 'one-read', 'posted', 'pair') and record_phases:
                 expected_phases = set(
                     'read_changed_chunk read_retained_for_birth encode_and_fund_mapping materialize_and_prepare_sync '
                     'prepare_commit_accounting verify_mapping_for_signer sign_and_stage_filesystem plan_reclaim_queue '
@@ -328,7 +371,8 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                               exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
-                              write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs))), flush=True)
+                              write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs), sync_by_position_ns=sync_by_position,
+                              phase_samples_ns=phase_samples)), flush=True)
     except BaseException:
         if log.exists():
             print(log.read_text(), file=sys.stderr)
