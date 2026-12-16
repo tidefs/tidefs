@@ -3,6 +3,16 @@ use std::{fs::File, io, os::fd::BorrowedFd, os::unix::prelude::AsRawFd, sync::Ar
 use libc::{c_int, c_void, size_t};
 
 use crate::reply::ReplySender;
+#[cfg(target_os = "linux")]
+use crate::{CompletionReady, CompletionSources};
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SessionEvent {
+    Stop,
+    Kernel,
+    Completion(CompletionReady),
+}
 
 /// A raw communication channel to the FUSE kernel driver
 #[derive(Debug)]
@@ -29,6 +39,7 @@ impl Channel {
     }
 
     /// Wait for input, giving the stop descriptor priority over a new request.
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn request_ready(&self, stop: BorrowedFd<'_>) -> io::Result<bool> {
         let mut fds = [stop.as_raw_fd(), self.0.as_raw_fd()].map(|fd| libc::pollfd {
             fd,
@@ -57,7 +68,53 @@ impl Channel {
         }
     }
 
-    #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wait_for_event(
+        &self,
+        stop: Option<BorrowedFd<'_>>,
+        sources: CompletionSources<'_>,
+        prefer_kernel: bool,
+    ) -> io::Result<SessionEvent> {
+        let mut fds = [stop.map(|fd| fd.as_raw_fd()).unwrap_or(-1), self.0.as_raw_fd(),
+            sources.read.map(|fd| fd.as_raw_fd()).unwrap_or(-1),
+            sources.write.map(|fd| fd.as_raw_fd()).unwrap_or(-1)]
+            .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        loop {
+            // SAFETY: the live descriptors are borrowed and poll writes only within fds.
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            let [stop, kernel, read, write] = fds.map(|fd| fd.revents);
+            if stop & libc::POLLIN != 0 {
+                return Ok(SessionEvent::Stop);
+            }
+            if stop != 0 {
+                return Err(io::Error::other("FUSE stop descriptor failed"));
+            }
+            // Only the existing receive path interprets kernel disconnect or abort.
+            if kernel & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                return Ok(SessionEvent::Kernel);
+            }
+            if (read | write) & libc::POLLNVAL != 0 {
+                return Err(io::Error::other("FUSE completion descriptor is invalid"));
+            }
+            if (read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
+                return Ok(SessionEvent::Completion(CompletionReady {
+                    read: read != 0,
+                    write: write != 0,
+                }));
+            }
+            if kernel != 0 {
+                return Ok(SessionEvent::Kernel);
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
     pub(crate) fn test_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         std::os::fd::AsFd::as_fd(&*self.0)
     }
@@ -112,5 +169,36 @@ impl ReplySender for ChannelSender {
             debug_assert_eq!(bufs.iter().map(|b| b.len()).sum::<usize>(), rc as usize);
             Ok(())
         }
+    }
+}
+
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn poll_distinguishes_completion_kernel_disconnect_and_stop() {
+        let (device, mut kernel) = UnixStream::pair().unwrap();
+        let (stop, mut signal_stop) = UnixStream::pair().unwrap();
+        let (read, mut read_worker) = UnixStream::pair().unwrap();
+        let (write, write_worker) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
+        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()) };
+        let ready = SessionEvent::Completion(CompletionReady { read: true, write: true });
+
+        read_worker.write_all(b"completion").unwrap();
+        drop(write_worker);
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), true).unwrap(), ready);
+        kernel.write_all(b"request").unwrap();
+        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(), ready);
+        assert_eq!(channel.wait_for_event(None, sources(), true).unwrap(), SessionEvent::Kernel);
+        drop(kernel);
+        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(), SessionEvent::Kernel);
+        signal_stop.write_all(b"stop").unwrap();
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false).unwrap(), SessionEvent::Stop);
     }
 }
