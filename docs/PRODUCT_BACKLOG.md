@@ -37537,16 +37537,27 @@ The packaging fix does not change those proof or circuit inputs.
 | Rebased native derivation and output path comparison | `541789f9d864d7b6eaeee97a8949252d6df17f5a57198017bbcff0fd704cdf93` |
 | Software and circuit correspondence index | `8bdcafa514cea21f91769c9a29632096ef8fbd48c2e342e87df0b9d215a38315` |
 
-**Taken — session b851, installed mirrored cut and native lower read fault.**
-The ordinary mixed replay passed file-first, but the volume-first edit
-acknowledged without hitting the payload cut hook. Re-run both orders at
-the durable prepare and selector boundaries; check whether the old hook
-missed the active path or a persistence invariant failed. The native
-lower-I/O row reported no returned bytes and exact recovery, but a printk
-split the required console line. Make that observation unambiguous without
-relaxing the host's exact marker or byte checks, then repeat against the
-installed module. This does not claim the separate wide ublk handoff or
-alter any timed carrier test.
+**Installed mirrored prepare, selector and native lower read fault.** The
+same signed workspace and native modules passed both mirror orders with
+`--mixed-receipt prepare` and `--mixed-receipt select`. Before selection,
+cold import kept the predecessor; after the first selector, it recovered
+the exact successor. The runner also refused a damaged prepare without
+modifying either member in the file-first selection arm. Both orders
+advanced through both carriers and survived export and a cold reopen.
+
+The native lower-I/O row passed twice after suppressing printk on the
+console. The fixture still requires the lower-device error in the kernel
+log, zero partial bytes, exact reads before and after the fault, and an
+unchanged member. Both reruns used `e906da950` runtime binaries; only that
+row's fixture console setup changed. Evidence index SHA-256:
+`626e858615cb9d70b87c7e2e1bed656a214fe630a6d8bdf964b2a27ca47c1c08`.
+
+**Taken — session b851, default mirrored volume-first cut.** The raw
+payload-only cut passed file-first, but the volume-first edit acknowledged
+without hitting that hook. Do not count it as a stopped recovery history.
+Trace the active mirrored volume prepare path and fix or retire the stale
+fixture boundary without weakening the durable predecessor check. This
+claim does not cover the separate wide ublk handoff or timed carrier tests.
 
 **Installed M2 recovery on Linux 7.3.8.** An empty disconnected Nix store
 accepted the signed `tidefs/tidefs@3e08348993be4b33e0ed40da8c5154d4d27692e7`

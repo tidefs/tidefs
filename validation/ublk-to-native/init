@@ -323,6 +323,8 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         elif [ "$mode" = ordinary-native-range-io-error ]; then
             [ "$maxkb" = 128 ]
             indexed-cost ordinary-range-verify /dev/tidefs
+            # Keep lower I/O errors in the kernel log, off the test console.
+            $bb dmesg -n 1
             $bb mount -t debugfs debugfs /sys/kernel/debug
             fault=/sys/kernel/debug/fail_make_request
             echo 0 >"$fault/verbose"
