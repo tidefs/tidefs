@@ -1844,17 +1844,24 @@ fn planned_mapping_rows(
             let certificate = SmallMapBirth { pool: pool.pool_guid(), member: birth.member,
                 topology: birth.topology, payload_sequence: birth.payload_sequence,
                 receipt_sequence: birth.receipt_sequence, digest: birth.payload_digest };
-            let chunk = decode_content_chunk_exact(leaf, row.len)?;
+            let identity_matches = if crate::content::borrowed_mapping_frames()
+                && crate::content::plain_mapping_payload(inode.inode_id, row, leaf).is_some()
+            {
+                true
+            } else {
+                let chunk = decode_content_chunk_exact(leaf, row.len)?;
+                (chunk.inode_id, chunk.data_version, chunk.chunk_index) == (inode.inode_id, row.data_version, row.chunk_index)
+            };
             if matched || birth.payload_len != leaf.len() as u64 || row.checksum != birth.payload_checksum
                 || row.placement_receipt_generation != birth.receipt_generation
                 || row.small_map_birth != Some(certificate)
-                || (chunk.inode_id, chunk.data_version, chunk.chunk_index) != (inode.inode_id, row.data_version, row.chunk_index)
+                || !identity_matches
             {
                 return Err(bad());
             }
             matched = true;
         } else {
-            authority.read_chunk(inode.inode_id, row)?;
+            authority.verify_mapping_chunk(inode.inode_id, row)?;
         }
         rows.push(TransactionManifestEntry { role: TransactionManifestObjectRole::VersionedContentChunk,
             object_key: key, checksum: row.checksum });

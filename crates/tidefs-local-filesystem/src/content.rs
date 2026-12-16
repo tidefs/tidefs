@@ -1825,7 +1825,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         let key = self.keyspace.content_chunk(inode, row.data_version, row.chunk_index);
         let receipt = if one_read {
             let (bytes, receipt, checksum) = self.read_checked_chunk_frame(inode, row)?;
-            self.decode_checked_chunk_frame(inode, row, &bytes, checksum)?;
+            self.verify_mapping_chunk_frame(inode, row, &bytes, checksum)?;
             receipt
         } else {
             let (_, receipt, _) = self.pool.get_with_current_receipt_and_stored_checksum(DeviceIoClass::Data, key)?
@@ -1947,6 +1947,25 @@ impl<'a> MountedContentReadAuthority<'a> {
         .ok_or(FileSystemError::CorruptState {
             reason: "Pool-authorized content chunk checksum or decode mismatch",
         })
+    }
+
+    /// Recheck a retained row without keeping its decoded bytes.
+    pub(super) fn verify_mapping_chunk(&self, inode: InodeId, row: &ContentChunkRef) -> Result<()> {
+        let (bytes, checksum) = self.read_stored_chunk_with_checksum(inode, row)?;
+        self.verify_mapping_chunk_frame(inode, row, &bytes, checksum)
+    }
+
+    fn verify_mapping_chunk_frame(
+        &self, inode: InodeId, row: &ContentChunkRef, bytes: &[u8], checksum: Option<IntegrityDigest64>,
+    ) -> Result<()> {
+        if borrowed_mapping_frames() {
+            let sum = checksum.unwrap_or_else(|| checksum64(bytes));
+            if decode_plain_member_chunk(inode, row, bytes, sum).is_some() {
+                return Ok(());
+            }
+            return self.decode_checked_chunk_frame(inode, row, bytes, Some(sum)).map(|_| ());
+        }
+        self.decode_checked_chunk_frame(inode, row, bytes, checksum).map(|_| ())
     }
 
     /// Stored frame at the generation named by a non-hole destination reference.
@@ -2785,6 +2804,17 @@ fn decode_plain_member_chunk<'a>(
     if checksum != chunk.checksum {
         return None;
     }
+    plain_mapping_payload(inode_id, chunk, raw)
+}
+
+pub(super) fn borrowed_mapping_frames() -> bool {
+    std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_BORROWED_FRAMES").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+// The caller binds the exact stored frame to its checksum and receipt.
+pub(super) fn plain_mapping_payload<'a>(
+    inode_id: InodeId, chunk: &ContentChunkRef, raw: &'a [u8],
+) -> Option<&'a [u8]> {
     let frame = decode_content_chunk_frame(raw).ok()?;
     (frame.algorithm == ContentCompressionAlgorithm::None
         && frame.inode_id == inode_id
