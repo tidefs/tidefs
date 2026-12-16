@@ -1773,6 +1773,16 @@ single owner-held plan publication. Do not treat a larger cap as the path
 to paged manifests: compare smaller independently funded publications
 before retaining a much larger witness set.
 
+The private partial-plan trial separates a drained batch from the end of
+discovery. The selected retired root and reclaim index stay in custody.
+Only a fully drained partial cursor can be replaced, using the same
+retired root and index and ordinary funded publication. An exhausted
+partial plan does not request the final reuse checkpoint. On owner loss,
+finish any selected batch before discovering more from the retained
+source. This trial has no durable scan position; it does not yet bound
+repeated discovery or reclaim the superseded plan bodies. Those costs
+belong in the worker comparison, not in claimed refill credit.
+
 The follow-up at `78888d5a74` reads the root, signed envelope, descriptors,
 and chunks outside the owner lock, in turns of one quoted record pair or
 two for the envelope. Before selecting a plan, the worker compares the

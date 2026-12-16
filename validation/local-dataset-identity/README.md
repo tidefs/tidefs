@@ -490,6 +490,18 @@ fixture's plan turn took 205 ms. This is one file-backed timing, not
 mounted foreground p95 or evidence of reusable bytes. Paged manifests
 remain outside the trial.
 
+At private revisions `97e83ea5e4` and `7c04787607`, a file-backed Pool Runtime
+test confirmed that a successor cannot replace a partial plan before its
+drain is selected. One reopen resumed the old cursor after exact deletion;
+the next saw a drained partial plan and kept discovery pending. Replaying
+the same plan or using a different retired-root digest did not append.
+After losing the next selection's completion acknowledgement, the live
+owner stopped mutating. Cold reopen found the new plan at offset zero
+with its subject still intact, drained it, and preserved the retired root
+and sibling receipt on a final reopen. The test supplies both batches
+directly. It does not show scheduler progress, bound scan retries, or
+measure physical reuse.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
