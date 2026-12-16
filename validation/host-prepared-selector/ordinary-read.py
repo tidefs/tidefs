@@ -17,7 +17,7 @@ import time
 
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
-assert mode in ('ordinary-read', 'ordinary-control', 'ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss', 'manifest-warm', 'manifest-control', 'manifest-replace-damage', 'manifest-grain-4k', 'manifest-grain-16k', 'manifest-grain-32k', 'manifest-pages', 'manifest-pages-control')
+assert mode in ('ordinary-read', 'ordinary-control', 'ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss', 'manifest-warm', 'manifest-control', 'manifest-replace-damage', 'manifest-grain-4k', 'manifest-grain-16k', 'manifest-grain-32k', 'manifest-pages', 'manifest-pages-control', 'manifest-page-reuse', 'warm-timeout', 'warm-interrupt', 'warm-owner-loss')
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 cli = bin_dir / 'tidefsctl'
@@ -62,17 +62,20 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
     endpoint = root / 'service'
     endpoint.mkdir(mode=0o700)
     held, release, trace = (root / x for x in ('held', 'release', 'trace'))
-    clean = hashlib.shake_256(b'committed').digest(256 << 10)
+    warm_fault = mode.startswith('warm-')
+    reuse = mode == 'manifest-page-reuse' or warm_fault
+    clean = hashlib.shake_256(b'committed').digest((384 if reuse else 256) << 10)
     manifest = mode.startswith('manifest-')
     retain = manifest and mode != 'manifest-control'
-    page_cache = mode == 'manifest-pages'
+    page_cache = mode == 'manifest-pages' or reuse
     page_trial = page_cache or mode == 'manifest-pages-control'
     replace_and_damage = mode == 'manifest-replace-damage'
     grain = {'manifest-grain-4k': 4096, 'manifest-grain-16k': 16384, 'manifest-grain-32k': 32768}.get(mode)
     if grain:
         os.environ['TIDEFS_CONTENT_CHUNK_SIZE'] = str(grain)
-    owner_loss = mode == 'ordinary-owner-loss'
-    injected = mode in ('ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss')
+    owner_loss = mode.endswith('-owner-loss')
+    interrupted = mode.endswith('-interrupt')
+    injected = warm_fault or mode in ('ordinary-timeout', 'ordinary-interrupt', 'ordinary-owner-loss')
     name = root.name
     mounted_owner = None
     reader = None
@@ -99,6 +102,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
                TIDEFS_TEST_SELECTOR_MEMBER=str(disk), TIDEFS_TEST_HOST_READ_LOG=str(trace))
     if injected:
         env.update(TIDEFS_TEST_HOST_READ_HELD=str(held), TIDEFS_TEST_HOST_READ_RELEASE=str(release))
+    if warm_fault:
+        env['TIDEFS_TEST_HOST_READ_PAGE_HOLD'] = '1'
     worker = sp.Popen([bin_dir / 'tidefs-host-selector', '--read', endpoint, '1'], env=env)
     lifetime.callback(stop, worker)
     until(lambda: (endpoint / 'read').is_socket())
@@ -114,7 +119,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
             env['TIDEFS_EXPERIMENT_HOST_READ'] = str(endpoint)
             if retain:
                 env['TIDEFS_EXPERIMENT_HOST_READ_MANIFEST'] = '1'
-            if page_cache:
+            if reuse:
+                env['TIDEFS_EXPERIMENT_HOST_READ_PAGE_REUSE'] = '1'
+            elif page_cache:
                 env['TIDEFS_EXPERIMENT_HOST_READ_PAGES'] = '1'
         with (root / ('cold.log' if read_only else 'live.log')).open('xb') as log:
             owner = sp.Popen(import_args(read_only), env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
@@ -194,20 +201,28 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
             os.fsync(seed.fileno())
         before = choices()
         reader = os.open(mountpoint / 'committed', os.O_RDONLY | os.O_DIRECT)
-        child, source = probe_read(reader, interrupt=mode == 'ordinary-interrupt')
+        if warm_fault:
+            assert page_now(reader, 4096) == clean[4096:8192]
+            assert page_now(reader, 12288) == clean[12288:16384]
+            assert len(rows()) == 6 and not held.exists()
+            trace.unlink()
+        child, source = probe_read(reader, interrupt=interrupted)
         try:
             if injected:
                 until(held.is_file, timeout=2)
-                assert len(rows()) == 3 and not select.select([source], [], [], 0)[0]
+                held_calls = 2 if warm_fault else 3
+                assert len(rows()) == held_calls and not select.select([source], [], [], 0)[0]
+                if warm_fault:
+                    assert [int(r.split()[1]) for r in rows()] == [96, 4096]
                 if owner_loss:
                     takeover_after_release(before)
                     assert receive(source) in {str(e).encode() for e in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)}
                 else:
-                    if mode == 'ordinary-interrupt':
+                    if interrupted:
                         os.kill(child, signal.SIGUSR1)
-                    want = errno.EINTR if mode == 'ordinary-interrupt' else errno.EIO
+                    want = errno.EINTR if interrupted else errno.EIO
                     assert receive(source) == str(want).encode()
-                    assert worker.poll() is None and not release.exists() and len(rows()) == 3
+                    assert worker.poll() is None and not release.exists() and len(rows()) == held_calls
                     assert choices() == before
                     # The caller is done. A conflicting request is still refused
                     # until the media operation, rather than its reply, ends.
@@ -219,7 +234,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
                         raise AssertionError('mutation admitted over abandoned READ')
                     print(f'{mode}: original replied {errno.errorcode[want]}; worker remains held and mutation refused', flush=True)
                     release.touch(exist_ok=False)
-                    until(lambda: len(rows()) == 4)
+                    if not warm_fault:
+                        until(lambda: len(rows()) == 4)
                     def write_after_drain():
                         try:
                             (mountpoint / 'after').write_bytes(b'after drain')
@@ -249,14 +265,41 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as area, contextlib.
                         repeat_bytes = sum(int(row.split()[2]) for row in repeat)
                         print(f'cold: 4 preads, {first_bytes} bytes; next chunk: {len(repeat)} preads, {repeat_bytes} bytes', flush=True)
                         assert int(calls[2].split()[1]) == (grain or 128 * 1024) + 268
+                        if reuse:
+                            def verified(offset, lengths):
+                                before_read = len(rows())
+                                assert page_now(reader, offset) == clean[offset:offset+4096]
+                                traced = rows()[before_read:]
+                                assert [int(r.split()[1]) for r in traced] == lengths, traced
+                            full, hit = [131340, 493], [96, 4096]
+                            grain_bytes = 128 << 10
+                            # First body and second body have each been read once.
+                            # Neither a two-body alternation nor a three-body walk
+                            # may admit a new table.
+                            for ordinal in (0, 1, 0, 2, 1, 2, 1):
+                                verified(ordinal * grain_bytes + 4096, full)
+                            verified(grain_bytes + 2 * 4096, full)
+                            verified(grain_bytes + 3 * 4096, hit)
+                            # A singleton visit to a different body does not evict.
+                            verified(4096, full)
+                            verified(grain_bytes + 4096, hit)
+                            verified(8192, full)
+                            verified(12288, full)
+                            verified(16384, hit)
+                            print('reuse: two- and three-body walks miss; repeated stamp learns; one-off miss preserves warm table', flush=True)
+                            # Restore the common test's warm second body.
+                            verified(grain_bytes, full)
+                            verified(grain_bytes + 8192, full)
                         if page_trial:
-                            # The previous read warmed chunk 1, not chunk 0.
+                            # The second body is now warm when page learning is enabled.
                             before_calls = len(rows())
                             assert page_now(reader, 131072 + 4096) == clean[135168:139264]
                             read = rows()[before_calls:]
                             assert len(read) == 2, read
                             assert [int(r.split()[1]) for r in read] == ([96, 4096] if page_cache else [131340, 493]), read
                             data_frame = int(repeat[0].split()[0])
+                            if reuse:
+                                assert int(read[0].split()[0]) == data_frame
                             print(f'within the same body: 2 preads, {sum(int(r.split()[1]) for r in read)} bytes', flush=True)
                             def assert_failed(offset):
                                 assert page_now(reader, offset) is None

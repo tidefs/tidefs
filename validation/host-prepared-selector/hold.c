@@ -67,7 +67,8 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 if (log < 0 || dprintf(log, "%lld %zu %zd\n", (long long)offset, count, n) < 0 || close(log)) _exit(195);
                 const char *held = getenv("TIDEFS_TEST_HOST_READ_HELD");
                 const char *release_read = getenv("TIDEFS_TEST_HOST_READ_RELEASE");
-                if (n > 8192 && held && release_read && access(release_read, F_OK)) {
+                const int match_read = getenv("TIDEFS_TEST_HOST_READ_PAGE_HOLD") ? n == 4096 : n > 8192;
+                if (match_read && held && release_read && access(release_read, F_OK)) {
                     int marker = open(held, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
                     if (marker < 0 || close(marker)) _exit(197);
                     for (int i = 0; access(release_read, F_OK); i++) {
