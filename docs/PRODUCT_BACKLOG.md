@@ -33474,6 +33474,9 @@ In the [mounted comparison](../validation/mounted-ram-admission/README.md#reuse-
 272. Opens still required permission checks and kept their handles.
 Writable imports, guests, and strict mounts keep the existing policy.
 
+**Taken — session 1550, attribute warm fixed reopen stages.**
+Count remaining FUSE operations on a fixed local remount and separate synchronous waits from RELEASE.
+
 **Measure warm reopens after a read-only root remount.**
 The [mounted benchmark](../validation/owner-cache-scan/README.md#time-warm-reopens-after-read-only-remount)
 checked 2,304 reads. The fix removed all 768 timed owner reads and
