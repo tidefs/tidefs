@@ -610,6 +610,15 @@ byte-identical newer receipt. In a separate run, renewing a selected
 queue page after discovery prevented plan selection; cold reopen
 preserved all three pairs.
 
+At private revision `08ff9fc380`, focused tests rejected a certificate
+from another dataset and a correctly stamped certificate with the wrong
+chunk key. Queue discovery excluded keys still named by the signed root,
+non-unit decrements, positive rows, and metadata rows. In a separate
+on-disk test, rewriting the selected index with identical bytes and a
+new receipt after discovery prevented plan selection. Cold reopen
+preserved the selected index, its newer receipt, and all three chunk
+pairs. The page-rewrite refusal and delayed-destroy control still passed.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
