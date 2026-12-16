@@ -5900,6 +5900,11 @@ unchanged. A subsequent valid edit persisted through export and reopen,
 without carrying the refused flag. The successful persistence and policy
 refresh paths are unchanged.
 
+**Taken — snajpagent a013, refuse unsupported persisted data policy before FUSE writer activation.**
+The default build must reject selected compression or dedup flags and an
+active Pool compression property before writable recovery or label writes.
+Keep the existing policy semantics in data-policy builds.
+
 **Ordinary FUSE import resolves feature compatibility before writer activation.**
 On Linux, an unknown `ro_compat` feature kept the owner read-only: the
 existing file read correctly and a create returned `EROFS`. An unknown
