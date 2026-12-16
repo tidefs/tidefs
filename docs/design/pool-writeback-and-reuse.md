@@ -1954,6 +1954,15 @@ unavailable summary must leave the envelope in place. Keep the queue,
 untagged debt and pending handoff checks separate: a matching tagged
 count cannot settle any of them.
 
+The private bounded comparison matched distinct current births for the
+tagged attempt on both Linux FUSE copies. The extra-birth control still
+needed its envelope. Treat this as a bounded diagnostic for small inline
+manifests, not a release rule: it checks the queue index reference, not
+whether the queue still names an object that needs historical authority.
+Next, prove coverage for the exact selected queue pages and legacy
+untagged births independently of the tagged counts. Keep the envelopes
+selected if either check is incomplete or the member inventory has moved.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

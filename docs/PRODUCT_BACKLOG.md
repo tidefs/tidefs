@@ -7270,6 +7270,19 @@ observed. All synced data and the same-named replacement reopened exact.
 Private trace `a3a45bf989` did not test pressure relocation, an intent
 replay, or the cost of replacing the census. No deletion was authorized.
 
+**Bounded receipt checks matched the census on both mounted cut images.**
+The private check visited 11 authenticated candidates per image, not the
+Pool receipt inventory. Each of the two Linux FUSE runs overlapped four
+unrelated Pool selections during 120 paced syncs and matched two historical
+envelope receipts and two receipts independently authenticated by the
+detached root. The longest measured planning turn was 0.393 ms across the
+four runs, including idle and extra-birth controls. The latter reported one
+unmatched birth; bypassing the live-total comparison made it report zero
+and failed the test. The synced files and the same-named replacement
+reopened intact. Private commits `7d7a48837c` and `5d373c64da` cover only
+small inline manifests. A live match does not settle the queue or untagged
+debt, and no envelope was retired.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
