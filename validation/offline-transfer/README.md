@@ -1793,3 +1793,30 @@ cut marker on the first attempt, so it supplied no cut evidence.
 | `grant-before-selector-retry/checks.sha256` | `259735eb02c8c90db7e7cb47da2fcb612ea48dd7dc8b821b2ad0f34ebc87f06b` |
 | `grant-selector-cut/checks.sha256` | `345f19d08c9ef340c641a28c28e9b872331c9d5cc4d8fcffa6c288cab7f09b77` |
 | `recovery/checks.sha256` | `38febc11988dd5dd6f8e377b7516f05bee6ac59f32648e1be24eebe014116a73` |
+
+#### Cumulative guest checks on the same package
+
+On December 16, 2026 UTC, the same offline package passed the M2 frame,
+receipt and publication correspondence suite, the host owner-loss and
+native block/VFS suites, the mounted mirror and ordinary device lifecycle
+suites, and all seven M4 virtiofs/guest-block rows. These runs verified
+the installed runtime identities before exercising the carriers.
+
+The canonical-receipt selector VM fixture retry did reach each cut marker:
+just before the first receipt-choice write in fallback root publication
+and just after the first normal selector reached `fdatasync`. Each marker
+triggered SIGKILL of the whole QEMU process. On cold retry the prior live
+bytes and pending replacement GUID survived, the wrong target was refused
+without changes, the same GUID completed the rebuild, and a fresh reopen
+verified the live and retained contents. These are separate from the
+raw-inventory grant cuts and the host process cuts; neither a second cut
+during repair nor a physical NVMe power cut is covered.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `correspondence/checks.sha256` | `334a1332586ae70975c328c7a5573403a6ae9250e1fca158f13ae5cfba4ab27e` |
+| `host-retry-again/checks.sha256` | `1027fd33909864a97e3cbe05fc4fd8eed6ade535665afdf18bcf6d10b77cc6c8` |
+| `mirror-rebuild/checks.sha256` | `0d26068ed9cfedf593f90dd65d97f9f13262fa7f3b15e535907a2fc71aeb7f44` |
+| `device-lifecycle/checks.sha256` | `2cb754fade8e4a1281115df31c03d47cd9add829be172b975dbaef23f241235b` |
+| `m4-guests/checks.sha256` | `0062ec10987e1a57a12eff6af4a5ff53bdbb1e9308e980c71c670fc8eb84b9c6` |
+| `canonical-selector-vm-retry/checks.sha256` | `b59b833e060e30f847963a533ba2d8a4b3ef1024edbe730a45768bfd7921c26d` |
