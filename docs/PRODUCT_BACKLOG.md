@@ -9454,13 +9454,25 @@ A distinct writer then verified the original two blocks, synced a third,
 read all three back, and returned its grant. The [test](../validation/clustered-ublk-cut/README.md#refuse-an-incompatible-writer-before-acquisition)
 does not cover failures after preflight or change the drain requirement.
 
-**Taken — session three, recover a managed ublk writer killed before device admission.**
-Use the exact original block holder and quorum grant; require durable local
-proof that the grant could not have reached device admission. Reopen after
-a committed but lost acquisition reply and verify the next writer on Linux
-ublk after all voters restart. Refuse once admission could have begun; do
-not treat a dead process as device teardown. Guest, card, native block and
-reader custody, pending ticket cancellation, and saved returns are unchanged.
+**Fixed — recover a managed ublk writer killed before device admission.**
+On VM 104 (Linux `7.0.0-44-generic`), the prior build left a writer grant
+reserved after a lost offer and restart of all three voters. The installed
+fix used the original holder state and exact serial to return the grant after
+both direct acquisition and queued handoff. A different writer read the old
+block through Linux `O_DIRECT`, synced a new block, checked both, and returned.
+A live launcher, a minority, a wrong serial, and a damaged local record could
+not return the grant. After the record was invalidated, a kill before any
+block device appeared still required ordinary teardown evidence. A failed
+stdout write recovered the same committed release without a second command.
+Six mounted FUSE regression cases also passed. The Coq model checks that an
+admitted grant cannot use the unused-record path, assuming stable records
+and exclusive custody. This does not prove Rust or kernel refinement, power
+loss, or a handoff after killing an admitted writer.
+
+[Reproduction](../validation/clustered-ublk-cut/README.md#recover-an-unused-writer-after-killing-its-launcher).
+Tested CLI SHA-256 `e26a4552ead75ac668061c1e2222a69dc44ebdcae80ebead2729183049ea01d6`;
+ublk transcript `07695f33f2f663e9d47e402791666bc1a31c7edddf735ca1c6d9b453bffd1b42`;
+FUSE transcript `d03c18de572b02fd6384edbf53565aa1994e31ffb0633f5dbedb11f713731bb1`.
 
 **Fixed — return an unused managed ublk writer grant after preflight.**
 On Linux `7.0.0-44-generic`, masking the writer's control device after a

@@ -1078,6 +1078,40 @@ writer ticket. A third writer verifies the first two blocks, syncs and
 reads back one new block, then returns its grant. This covers host refusal
 before attachment, not failures after device allocation.
 
+### Recover an unused writer after killing its launcher
+
+On a disposable Linux host with ublk, run the focused process-cut fixture
+as root in private mount and network namespaces. It starts three canonical
+voters with separate loop-backed members and journals in one kernel. The
+writer uses the installed CLI, the managed socket, and a real Linux disk.
+Use a new absolute work directory for each invocation.
+
+```sh
+unshare -mn --propagation private python3 validation/clustered-ublk-cut/unused-writer.py \
+    /path/to/installed/tidefsctl /var/tmp/unused-direct
+```
+
+Run again with `--queued` to withhold the handoff offer, or with `--spent`
+to kill after the local no-admission record is invalidated but before any
+new disk appears. With `--control` and a build without this fix, the same
+lost-offer cut leaves the grant reserved across voter restart with no
+saved return. These are process cuts, not machine power cuts.
+
+The recovery test kills the launcher before it receives a committed offer.
+It checks live exclusion, minority refusal, an incorrect grant serial, a
+changed authentication tag, and a committed release whose receipt cannot be
+written to stdout. Both recovery modes report the same release on retry
+without selecting another command. The successor reads the old block through
+Linux `O_DIRECT`, writes and syncs a new block, checks both, and hands back.
+
+On the original holder node, use its original private state and enrolled
+holder identity with `cluster volume-recover-return --unused-ublk --grant N`.
+Get `N` from the exact committed reservation reported by `cluster
+volume-status`; a pending ticket or a missing grant is not evidence for
+recovery. When the record was invalidated before admission, the option
+refuses even if no device appeared. Do not copy or roll back holder state;
+launcher death does not prove that the kernel and any openers drained.
+
 ### Return an unused writer grant after preflight
 
 Run the installed Linux runner with `--blocks 2 --member-mib 96
