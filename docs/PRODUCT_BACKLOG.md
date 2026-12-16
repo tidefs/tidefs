@@ -32917,9 +32917,11 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
-**Taken — session 1550, measure warm-read scheduler delay.**
-Count running, runnable, and blocked intervals on exact warm reads with
-a FUSE trace and an untraced control. Keep the product path unchanged.
+**Runnable wait was a small part of the measured warm reads.**
+In the [scheduler trace](../validation/owner-cache-scan/README.md#distinguish-scheduler-delay-from-blocked-time),
+the reader spent 1.0% of summed `pread` time runnable but off CPU.
+Blocked time was much larger. The trace did not identify what blocked
+the reader or reply thread.
 
 **The owner probe accounted for a minority of warm-read time.**
 In the [warm-read trace](../validation/owner-cache-scan/README.md#locate-time-on-a-confirmed-warm-hit),

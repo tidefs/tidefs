@@ -178,6 +178,43 @@ include kernel work and scheduling. This trace does not divide those
 costs or measure the owner probe's own p95.
 
 
+### Distinguish scheduler delay from blocked time
+
+Add `--schedule` to the warm timing command to trace `sched_switch`
+and `sched_wakeup` in the fixture's trace instance. The fixture tracks
+the reader and the daemon threads present when capture starts. It
+attributes daemon time to the thread that ends each matched FUSE
+request. A reply from an untracked thread fails the trial. A thread's
+state before its first decisive event stays unknown.
+
+Six more paired rounds checked 1,524 exact warm hits and 508 files
+after read-only reimport, on the same TideFS build and kernel. The
+median application p50 was 657 µs without tracing and 632 µs with
+tracing. The median of the per-trial p95s was 3.55 ms without tracing
+and 0.78 ms with tracing. This variation does not establish a tracing
+effect.
+
+The table divides summed intervals across the 762 traced reads.
+`Running` means the task was scheduled on a CPU. `Runnable` means it
+could run but was off CPU. `Blocked` runs from a blocking switch-out
+until wakeup. Each row uses its own denominator. Do not add rows:
+the reader and reply thread can be in different states at the same time.
+
+| Task and interval | Running | Runnable | Blocked | Unknown |
+| --- | ---: | ---: | ---: | ---: |
+| Reader inside the FUSE interval | 6.4% | 0.0% | 93.6% | 0.0% |
+| Reader outside the FUSE interval | 32.8% | 1.7% | 65.5% | 0.0% |
+| Reply thread inside the FUSE interval | 53.6% | 2.3% | 44.0% | 0.2% |
+
+The reader spent 1.0% of total sampled `pread` time waiting while
+runnable. The reply thread spent 2.3% of the FUSE request interval
+in that state. Its blocked interval may include waiting for the request.
+The trace does not identify what woke the reader, count CPU work by
+threads other than the final reply thread, or measure host vCPU
+scheduling. The low guest runnable share does not explain the larger
+blocked intervals.
+
+
 ## Check long-scan protection and reuse
 
 On the same Linux guest and with the same Pool and dataset limits, run
