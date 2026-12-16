@@ -543,6 +543,37 @@ when a cache table is busy.
 | Other Pool | Other | cache-only | 28 / 0 / 0 | 125 / 402 ms |
 
 
+### Check cache status across dataset mounts
+
+Run the lifecycle check in a [private mount namespace](#run-the-workload).
+It compares full and cache-only status while the readers are idle on two
+real FUSE Pools. The first Pool has a root and a child dataset, each
+with one 64 KiB file. The second Pool stands in for another workload
+on the same host.
+
+```sh
+python3 -B validation/owner-cache-scan/cache_lifecycle.py TIDEFSCTL SCRATCH
+```
+
+Three runs of `tidefs/tidefs@0c4f748185` on Linux `7.0.0-44-generic`
+matched these results for the first Pool. Retained bytes include tables.
+
+| State | Sampled mounts | Hits since import | Fills since import | Retained bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Root and child warmed | 2 | 3 | 2 | 131,448 |
+| Child detached | 1 | 3 | 2 | 65,724 |
+| Child reattached before first read | 2 | 3 | 2 | 65,724 |
+| Child read twice after reattach | 2 | 4 | 3 | 131,448 |
+| Both detached, Pool still imported | 0 | 4 | 3 | 0 |
+| First status after read-only reimport | 2 | 0 | 0 | 0 |
+
+At detach, the child's charged dataset row disappeared. Its counters
+remained in the Pool totals. On reattach, the new child mount reported
+only its own activity, and the peer Pool's totals did not change. Once
+the Pool was exported, the query refused to return cache stats. Each
+run compared three files byte for byte after read-only reimport.
+
+
 ## Scan a partially warm cache at the byte limit
 
 Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH`

@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check Pool-lifetime cache totals across writable FUSE mount changes."""
+
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import tempfile
+from time import monotonic, sleep
+from uuid import UUID
+
+from warm_timing import scan
+
+
+ROOT = '0' * 32
+FIELDS = ('hits', 'misses', 'fills', 'hit_bytes')
+WIDTH = 64 << 10
+
+
+def status(pool, *, unavailable=False):
+    args = [pool.cli, 'pool', 'status', pool.name, '--cache-only', '--json']
+    deadline = monotonic() + 8
+    while True:
+        result = sp.run(args, env=pool.env, text=True, capture_output=True, timeout=5)
+        value = json.loads(result.stdout)
+        if unavailable:
+            assert result.returncode == 1 and value['ok'] is False, value
+            assert value['owner_required'] is True and value['pool_name'] == pool.name, value
+            assert 'mounted_read_cache' not in value, value
+            return
+        if result.returncode == 0:
+            assert value['cache_only'] is True and value['source_classification'] == 'source:live-owner', value
+            assert value['pool_name'] == pool.name, value
+            assert not {'statfs', 'mounted_inode_cache'}.intersection(value), value
+            return value
+        assert value.get('kind') == 'owner_busy' and value.get('retryable') is True, value
+        assert monotonic() < deadline and pool.owner.poll() is None, (value, result.stderr)
+        sleep(.025)
+
+
+def activity(hits, fills):
+    return hits, fills, fills, hits * WIDTH
+
+
+def counts(activity):
+    return tuple(activity[key] for key in FIELDS)
+
+
+def view(pool, label, mounts, hits, fills, residents, uuid=None):
+    narrow = status(pool)
+    full = pool.status()
+    assert narrow['pool_uuid'] == full['pool_uuid'], (narrow, full)
+    if uuid is not None:
+        assert narrow['pool_uuid'] == uuid, narrow
+    assert narrow['mounted_cache_host_admission'] == full['mounted_cache_host_admission'] == 'reserved'
+    data = narrow['mounted_read_cache']
+    assert data['buffered_manifest_bytes'] is None, data
+    full_data = full['mounted_read_cache']
+    assert {k:v for k,v in data.items() if k not in ('datasets', 'buffered_manifest_bytes')} == {
+        k:v for k,v in full_data.items() if k not in ('datasets', 'buffered_manifest_bytes')}, data
+    assert data['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0,
+                                    retired_activity_complete=True), data
+    assert (data['limit_bytes'], data['dataset_limit_bytes']) == (32 << 20, 16 << 20), data
+    assert counts(data['activity']) == activity(hits, fills), data
+    assert data['uncharged_activity'] == data['uncharged_history'] == [], data
+    rows = {r['dataset_id']: r for r in data['datasets']}
+    assert len(rows) == len(data['datasets']) and set(rows) == set(residents), data
+    full_rows = {r['dataset_id']: {k: v for k, v in r.items() if k != 'buffered_manifest_bytes'}
+                 for r in full_data['datasets']}
+    assert rows == full_rows, (rows, full_rows)
+    gauges = dict.fromkeys(data['residency'], 0)
+    charge = 0
+    for id_, expected in residents.items():
+        row = rows[id_]
+        assert counts(row['mount_activity']) == expected, row
+        assert row['mount_history'] is not None, row
+        now = row['mount_residency']
+        assert (now['whole_files'], now['whole_file_bytes'], now['windows']) == (1, WIDTH, 0), row
+        assert row['retained_bytes'] == WIDTH + now['table_bytes'], row
+        for key in gauges:
+            gauges[key] += now[key]
+        charge += row['retained_bytes']
+    assert data['residency'] == gauges and data['retained_bytes'] == charge, data
+    print(json.dumps(dict(phase=label, pool_uuid=narrow['pool_uuid'], coverage=mounts,
+                          hits=hits, fills=fills, datasets=sorted(rows), retained_bytes=charge)), flush=True)
+    return narrow['pool_uuid']
+
+
+def read(file, body, repeats=0):
+    with file.open('rb', buffering=0) as reader:
+        fd = reader.fileno()
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+        for _ in range(repeats + 1):
+            os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
+            assert os.pread(fd, WIDTH, 0) == body, file
+
+
+def run(cli, scratch):
+    scan.require_private_runtime()
+    assert os.sysconf('SC_PAGE_SIZE') == 4096
+    scan.configure('two')
+    with tempfile.TemporaryDirectory(prefix='cache-only-lifecycle-', dir=scratch) as root, ExitStack() as stack:
+        pool = scan.Pool(cli, Path(root) / 'pool', b'p')
+        peer = scan.Pool(cli, Path(root) / 'peer', b'q')
+        for owner in (pool, peer):
+            stack.callback(owner.close)
+            owner.seed()
+        child = pool.mnt / 'child'
+        target = pool.name + '/child'
+        child_body = scan.data(7)[:WIDTH]
+        pool.mount('seed-child', '--options', 'noatime')
+        created = json.loads(pool.ctl('dataset', 'create', 'filesystem', target, '--json'))
+        dataset = UUID(created['id']).hex
+        assert dataset != ROOT and created['mountpoint'] == str(child), created
+        with (child / 'payload').open('xb', buffering=0) as writer:
+            assert writer.write(child_body) == WIDTH
+            os.fsync(writer.fileno())
+        pool.export()
+        status(pool, unavailable=True)
+
+        pool.mount('lifetime', '--options', 'noatime')
+        peer.mount('peer', '--options', 'noatime')
+        uuid = view(pool, 'initial', 2, 0, 0, {})
+        peer_uuid = view(peer, 'peer initial', 1, 0, 0, {})
+        assert peer_uuid != uuid
+        read(pool.file, pool.payload, repeats=1)
+        read(child / 'payload', child_body, repeats=2)
+        read(peer.file, peer.payload, repeats=3)
+        primary, child_first = activity(1, 1), activity(2, 1)
+        view(pool, 'both resident', 2, 3, 2, {ROOT: primary, dataset: child_first}, uuid)
+        peer_active = {ROOT: activity(3, 1)}
+        view(peer, 'peer resident', 1, 3, 1, peer_active, peer_uuid)
+
+        pool.ctl('fs', 'umount', target)
+        view(pool, 'child retired', 1, 3, 2, {ROOT: primary}, uuid)
+        pool.ctl('fs', 'mount', target, child, '--read-only')
+        view(pool, 'child reattached empty', 2, 3, 2, {ROOT: primary}, uuid)
+        read(child / 'payload', child_body, repeats=1)
+        view(pool, 'child refilled', 2, 4, 3, {ROOT: primary, dataset: activity(1, 1)}, uuid)
+        pool.ctl('fs', 'umount', target)
+        view(pool, 'child retired again', 1, 4, 3, {ROOT: primary}, uuid)
+        view(peer, 'peer unchanged', 1, 3, 1, peer_active, peer_uuid)
+
+        pool.ctl('fs', 'umount', pool.name + '/root')
+        view(pool, 'no live mounts', 0, 4, 3, {}, uuid)
+        pool.export()
+        status(pool, unavailable=True)
+        pool.mount('fresh', '--read-only')
+        # The child has a recorded mountpoint and returns with the Pool.
+        view(pool, 'fresh import', 2, 0, 0, {}, uuid)
+        for file, body in ((pool.file, pool.payload), (child / 'payload', child_body)):
+            assert file.read_bytes() == body, file
+        pool.export()
+        peer.export()
+        peer.mount('peer fresh', '--read-only')
+        view(peer, 'peer fresh import', 1, 0, 0, {}, peer_uuid)
+        assert peer.file.read_bytes() == peer.payload
+        peer.export()
+    print(json.dumps(dict(verified_files=3, retired_mounts=3, exported_refusals=2)), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('tidefs', type=Path)
+    parser.add_argument('scratch', type=Path)
+    args = parser.parse_args()
+    assert __debug__
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True))

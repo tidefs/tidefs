@@ -32947,9 +32947,11 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — session 1550, verify cache-only status across dataset mount changes.**
-Check live and retired activity, per-dataset charges, reattach, and
-Pool export and reimport through the real writable FUSE owner.
+**Cache-only status keeps activity after the last unmount.**
+The [mounted lifecycle check](../validation/owner-cache-scan/README.md#check-cache-status-across-dataset-mounts)
+confirmed that detach drops residency and charge without losing activity
+since import. Reattach starts empty. Export removes the live view, and
+reimport resets the counters. A second Pool kept its own totals.
 
 **Read mounted cache status without a Pool data turn.**
 Use `pool status POOL --cache-only --json` for read activity and charges.
