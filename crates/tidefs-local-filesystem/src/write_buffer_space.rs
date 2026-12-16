@@ -364,3 +364,87 @@ impl PoolDatasetOwner {
         }
     }
 }
+
+// Observation only: this branch never spends the quote or writes a mapping.
+// Keep the trial geometry separate from the current manifest cost model.
+const MAPPING_QUOTE_CHUNK: u64 = 128 * 1024;
+const MAPPING_QUOTE_FANOUT: u64 = 32;
+const MAPPING_QUOTE_PAGE: u64 = 128 + MAPPING_QUOTE_FANOUT * 104;
+const MAPPING_QUOTE_FILE_ROOT: u64 = 128 + 104;
+
+fn mapping_quote_chunk(eof: u64, next: u64, offset: u64) -> Option<u64> {
+    if eof != next || eof > MAPPING_QUOTE_FANOUT * MAPPING_QUOTE_FANOUT * MAPPING_QUOTE_CHUNK
+        || offset % 4096 != 0 || offset.checked_add(4096)? > eof
+    {
+        return None;
+    }
+    let index = offset / MAPPING_QUOTE_CHUNK;
+    // Do not infer the final chunk's length from a rounded-up slot.
+    ((index + 1) * MAPPING_QUOTE_CHUNK <= eof).then_some(index)
+}
+
+impl PoolDatasetOwner {
+    pub(super) fn observe_fixed_mapping_quote(
+        &self, inode: InodeId, old: &InodeRecord, next: &InodeRecord, layout: &ContentLayout,
+        patches: &[ContentOverlayPatch<'_>],
+    ) {
+        let [patch] = patches else { return; };
+        if patch.bytes.len() != 4096 || std::env::var_os("TIDEFS_EXPERIMENT_MAPPING_QUOTE").as_deref() != Some(std::ffi::OsStr::new("1")) {
+            return;
+        }
+        let observation = (|| {
+            let index = mapping_quote_chunk(old.size, next.size, patch.offset).ok_or("range")?;
+            let pool = self.store.pool();
+            if self.filesystem.mounted_dataset_id != ROOT_DATASET_ID || self.filesystem.dedup_enabled
+                || self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+                || !pool.has_single_raw_checkpoint_inventory()
+            {
+                return Err("carrier");
+            }
+            let ContentLayout::Chunked(manifest) = layout else { return Err("layout"); };
+            if u64::from(manifest.chunk_size) != MAPPING_QUOTE_CHUNK {
+                return Err("grain");
+            }
+            let Some(row) = content::find_chunk_in_manifest(manifest, index) else { return Err("hole"); };
+            if row.is_hole() || row.placement_receipt_generation == 0 || u64::from(row.len) != MAPPING_QUOTE_CHUNK {
+                return Err("unqualified-row");
+            }
+            let held = self.filesystem.buffered_space.get(&inode).ok_or("no-claim")?;
+            if u64::from(held.grain) != MAPPING_QUOTE_CHUNK { return Err("claim-grain"); }
+            let held = held.claim.reserved_bytes();
+            let cost = |len| pool.data_object_append_cost(len).map_err(|_| "price");
+            let chunk = cost(encoding::chunk_wire_len(MAPPING_QUOTE_CHUNK))?;
+            let flat = cost(encoding::manifest_wire_len(manifest.chunks.len() as u64).ok_or("price")?)?;
+            let page = cost(MAPPING_QUOTE_PAGE)?;
+            let file_root = cost(MAPPING_QUOTE_FILE_ROOT)?;
+            let checkpoint = self.store.canonical_root_append_cost();
+            let current = chunk.checked_add(flat).and_then(|v| v.checked_add(checkpoint)).ok_or("price")?;
+            let candidate = page.checked_mul(2).and_then(|v| v.checked_add(file_root))
+                .and_then(|v| v.checked_add(chunk)).and_then(|v| v.checked_add(checkpoint)).ok_or("price")?;
+            Ok((manifest.chunks.len(), held, chunk, flat, page, file_root, checkpoint, current, candidate))
+        })();
+        match observation {
+            Ok((rows, held, chunk, flat, page, file_root, checkpoint, current, candidate)) => {
+                eprintln!("TIDEFS_MAPPING_QUOTE rows={rows} held={held} chunk={chunk} flat={flat} page={page} file_root={file_root} checkpoint={checkpoint} current={current} candidate={candidate}");
+            }
+            Err(reason) => eprintln!("TIDEFS_MAPPING_QUOTE skipped={reason}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod mapping_quote_tests {
+    use super::*;
+
+    #[test]
+    fn quote_accepts_only_one_aligned_complete_existing_chunk() {
+        let chunk = MAPPING_QUOTE_CHUNK;
+        assert_eq!(mapping_quote_chunk(2 * chunk, 2 * chunk, chunk + 4096), Some(1));
+        assert_eq!(mapping_quote_chunk(2 * chunk, 2 * chunk, chunk + 4097), None);
+        assert_eq!(mapping_quote_chunk(2 * chunk - 1, 2 * chunk - 1, chunk + 4096), None);
+        assert_eq!(mapping_quote_chunk(2 * chunk, 3 * chunk, chunk + 4096), None);
+        assert_eq!(mapping_quote_chunk(2 * chunk, 2 * chunk, 2 * chunk), None);
+        assert_eq!(mapping_quote_chunk(1025 * chunk, 1025 * chunk, 4096), None);
+        assert_eq!(mapping_quote_chunk(1024 * chunk, 1024 * chunk, 1024 * chunk - 4096), Some(1023));
+    }
+}

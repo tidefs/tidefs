@@ -13724,6 +13724,9 @@ impl PoolDatasetOwner {
             }
         }
         let old_layout = predecessor.layout();
+        if uses_pending_version {
+            self.observe_fixed_mapping_quote(inode_id, &old_record, &planned_record, old_layout, patches);
+        }
         let planned_entries = planned_chunk_allocation_entries_for_patch_batch_layout(
             old_layout,
             &planned_record,

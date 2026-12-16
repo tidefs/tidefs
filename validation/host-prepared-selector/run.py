@@ -18,7 +18,11 @@ import time
 bin_dir, scratch = map(Path, sys.argv[1:3])
 mode = sys.argv[3]
 range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-loss',
-               'park-range-loss': 'loss', 'park-range-owner-loss': 'owner-loss'}
+               'park-range-loss': 'loss', 'park-range-owner-loss': 'owner-loss',
+               'park-quote-small': 'release', 'park-quote-large': 'release',
+               'park-quote-unaligned': 'release', 'park-quote-witness': 'early-loss',
+               'park-quote-below': 'release', 'park-quote-above': 'release'}
+quote = mode.startswith('park-quote-')
 range_edit = mode in range_cases
 assert os.geteuid() == 0 and (range_edit or mode in ('release', 'loss', 'early-loss', 'owner-loss', 'park-release', 'park-loss',
                 'park-early-loss', 'park-owner-loss', 'park-timeout', 'park-interrupt', 'join-control', 'park-data', 'park-read', 'read-join', 'park-read-corrupt', 'park-read-loss', 'park-read-pages', 'park-read-buffered', 'park-read-buffered-control'))
@@ -87,6 +91,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
     def mount(read_only=False, recovery=False):
         env = os.environ.copy()
         if not read_only and not recovery:
+            if quote:
+                env['TIDEFS_EXPERIMENT_MAPPING_QUOTE'] = '1'
             env['TIDEFS_EXPERIMENT_HOST_SELECTOR'] = str(endpoint)
             if park:
                 env['TIDEFS_EXPERIMENT_PARK_SELECTOR'] = '1'
@@ -165,8 +171,9 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         owner = mount()
         names = ['edited'] if range_edit else [f'f{i:02d}' for i in range(4)]
         payloads = {n: hashlib.shake_256(n.encode()).digest(16384) for n in names}
-        before_edit = hashlib.shake_256(b'committed range predecessor').digest(256 << 10)
-        edit_at = (128 << 10) + 4096
+        range_chunks = {'park-quote-below': 212, 'park-quote-above': 213, 'park-quote-large': 256}.get(mode, 2)
+        before_edit = hashlib.shake_256(b'committed range predecessor').digest(range_chunks * (128 << 10))
+        edit_at = (128 << 10) + 4096 + (mode == 'park-quote-unaligned')
         replacement = hashlib.shake_256(b'aligned range replacement').digest(4096)
         for n in names:
             with (mnt / n).open('xb', buffering=0) as f:
@@ -230,6 +237,19 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if sync_pid == 0:
             child_sync(fds[0])
         until(reached.is_file)
+        if quote:
+            evidence = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_QUOTE ')]
+            assert len(evidence) == 1, evidence
+            if mode == 'park-quote-unaligned':
+                assert evidence == ['TIDEFS_MAPPING_QUOTE skipped=range'], evidence
+            else:
+                terms = {k: int(v) for k, v in (part.split('=') for part in evidence[0].split()[1:])}
+                assert terms['rows'] == range_chunks, terms
+                assert terms['current'] == terms['chunk'] + terms['flat'] + terms['checkpoint'], terms
+                assert terms['candidate'] == terms['chunk'] + 2 * terms['page'] + terms['file_root'] + terms['checkpoint'], terms
+                assert terms['held'] - terms['current'] == 40, terms
+                assert terms['candidate'] - terms['held'] == 8486 - 40 * range_chunks, terms
+            print(evidence[0], flush=True)
         assert os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
         candidate = choices()
         if case == 'early-loss':
