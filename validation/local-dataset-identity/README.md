@@ -663,6 +663,18 @@ not a selected filesystem plan, and recreate the selector bytes rather
 than injecting a live write fault. They do not measure near-full admission
 or foreground latency, and they did not change the mounted worker.
 
+At private revision `0a635b8a7b`, a real selected filesystem plan refused
+the inventory with a tiny pair alone, and again with a requested protected
+balance larger than the available successor window. Both refusals left the
+member byte-for-byte unchanged. With a previously retired 2 MiB trailing
+scratch pair, the 1,328-byte inventory selected while pricing the successor
+cursor and protecting 4,813 bytes of append credit. Cold reopen found the
+old cursor and both subject slots absent. The ordinary resume path advanced
+the cursor once without selecting another inventory. A second cold open
+did not append; the retired root, sibling receipt and retained filesystem
+with its 4 KiB grant remained exact. The scratch space makes this a recovery
+test, not evidence of refill gain attributable to destroy.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the

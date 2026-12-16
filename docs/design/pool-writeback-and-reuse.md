@@ -1896,13 +1896,15 @@ Whole-pair omission through the existing singleton inventory selector
 passed a Pool-level cut test without a new raw replay record. Cold read
 selected all exact slots with the old selectors or a torn first copy,
 and neither slot of any nominated pair with the first valid newer copy.
-A reissued receipt refused selection. Next use a real pending filesystem
-cursor to verify the gap between inventory selection and cursor publication.
-Keep canonical ancestry and charge the successor cursor and held grants
-before choosing the inventory. Decline the whole batch if its exact pairs
-or protected append credit cannot be carried. The inventory path needs
-disjoint staging and adds member verification. The small fixture neither
-qualifies near-full fit nor shows a latency win over the existing handoff.
+A reissued receipt refused selection. A subsequent Pool Runtime test
+selected the inventory with a real pending cursor, reopened with that
+cursor still pending, and advanced it once through the existing strict
+absence path. It priced the successor, a cold receipt reservation, and
+the retained filesystem's grant before selection. The tiny pair alone
+could not grow the append window; the successful fixture also had an
+already-retired trailing extent. The inventory path still needs disjoint
+staging and adds member verification. Compare fit and owner hold time
+against the existing handoff under mounted pressure before choosing it.
 
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
