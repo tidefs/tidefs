@@ -130,6 +130,72 @@ budgets and storage stacks. They do not prove a general lead or a
 memory-normalized advantage.
 
 
+## Compare one and four warm readers
+
+Run this fixture in the [private mount namespace](#run-the-workload)
+on a disposable guest with no imported ZFS Pool. It makes both members
+on the same scratch filesystem and rotates the two carriers and reader
+counts. It imports each Pool afresh, warms 124 distinct 128 KiB files,
+and times four passes. Each reader owns a disjoint set of files. Both
+carriers use BLAKE3 checksums and disable atime.
+
+```sh
+python3 -B validation/owner-cache-scan/concurrent_warm.py TIDEFSCTL SCRATCH
+python3 -B validation/owner-cache-scan/concurrent_warm.py TIDEFSCTL SCRATCH --rounds 8
+```
+
+The fixture checks every byte and counts one TideFS owner hit or one
+OpenZFS ARC demand-data hit per timed read. Neither cache recorded a
+demand miss. TideFS kept 16,264,464 charged bytes with no fills or
+evictions during timing. The guest-wide ARC occupied 46.7 to 48.4 MB
+before the timed passes, including unrelated resident state. This is
+a warm-hit comparison, not a comparison at equal memory limits.
+
+The two batches ran on a nine-vCPU KVM guest on Linux `7.0.0-44-generic`,
+using TideFS `tidefs/tidefs@0c4f748185`, OpenZFS kernel module
+`2.4.1-1ubuntu5.1`, and tools `2.2.2-0ubuntu9.5`. They checked 23,808
+timed reads and 496 file comparisons after read-only reimport. The
+first batch ran before the fixture collected guest CPU steal time.
+
+The table shows medians across trials. Per-read latency excludes
+page-drop advice and byte comparison. Throughput includes both, from
+the common start until the last reader finishes. CPU steal is the
+median percentage of guest-wide CPU ticks over each timed batch,
+including worker startup and shutdown.
+
+| Batch | Carrier | Readers | MiB/s | `pread` p50 / p95 | CPU steal |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | TideFS | 1 | 20.8 | 0.732 / 29.113 ms | not sampled |
+| First | OpenZFS | 1 | 248.7 | 0.212 / 0.298 ms | not sampled |
+| First | TideFS | 4 | 57.2 | 1.542 / 30.733 ms | not sampled |
+| First | OpenZFS | 4 | 42.0 | 0.645 / 17.957 ms | not sampled |
+| Repeat | TideFS | 1 | 44.2 | 0.645 / 8.352 ms | 36.0% |
+| Repeat | OpenZFS | 1 | 350.3 | 0.175 / 0.246 ms | 18.5% |
+| Repeat | TideFS | 4 | 99.4 | 1.155 / 8.848 ms | 38.6% |
+| Repeat | OpenZFS | 4 | 80.0 | 0.604 / 17.016 ms | 34.0% |
+
+Individual throughput and p95 results follow in trial order (MiB/s
+and ms). The spread is larger than the performance acceptance margin.
+
+| Batch | Carrier and readers | Throughput by trial | p95 by trial |
+| --- | --- | --- | --- |
+| First | TideFS, 1 | 97.8, 15.4, 15.1, 26.2 | 0.88, 38.20, 38.25, 20.03 |
+| First | OpenZFS, 1 | 326.9, 280.5, 216.8, 161.3 | 0.22, 0.29, 0.31, 0.38 |
+| First | TideFS, 4 | 48.6, 65.8, 42.3, 166.9 | 28.06, 33.40, 43.73, 3.84 |
+| First | OpenZFS, 4 | 74.5, 24.1, 59.8, 23.4 | 16.38, 10.97, 19.54, 86.88 |
+| Repeat | TideFS, 1 | 47.8, 45.9, 25.8, 54.9, 72.7, 34.2, 28.5, 42.5 | 5.60, 5.17, 20.70, 5.65, 2.22, 11.05, 15.82, 14.15 |
+| Repeat | OpenZFS, 1 | 350.4, 406.2, 263.3, 350.2, 366.0, 400.6, 321.1, 202.8 | 0.25, 0.21, 0.35, 0.29, 0.23, 0.20, 0.29, 0.24 |
+| Repeat | TideFS, 4 | 103.8, 90.6, 178.9, 61.6, 77.5, 124.6, 95.0, 115.5 | 9.66, 8.03, 6.77, 21.13, 9.84, 5.79, 15.28, 7.89 |
+| Repeat | OpenZFS, 4 | 145.7, 80.8, 47.8, 173.3, 67.1, 215.1, 79.2, 64.7 | 7.24, 22.81, 46.68, 13.74, 20.29, 2.05, 13.39, 39.04 |
+
+OpenZFS led at one reader in both batches. TideFS had higher median
+throughput at four readers, but its p95 lead did not repeat across
+batches. CPU steal differed even between the two one-reader workloads.
+These guest-wide counters do not identify which tasks lost time or how
+much of the gap came from the filesystem. Do not use the four-reader
+result as a performance gate or generalize it to CephFS.
+
+
 ## Locate time on a confirmed warm hit
 
 On a disposable Linux guest, use the same private `/run` as above and

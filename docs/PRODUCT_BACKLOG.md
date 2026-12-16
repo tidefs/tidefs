@@ -32974,9 +32974,12 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
-**Taken — session 1550, compare concurrent warm owner reads.**
-Measure exact warm reads with one and four readers on the mounted
-TideFS and OpenZFS carriers. Verify hits and report throughput and p95.
+**Warm reads did not meet the OpenZFS gate.**
+In the [concurrent comparison](../validation/owner-cache-scan/README.md#compare-one-and-four-warm-readers),
+OpenZFS led at one reader. TideFS had higher four-reader median
+throughput in both batches, but its p95 was worse in the first batch
+and better on repeat. Guest CPU steal varied across trials. Repeat on
+a quiet host before using this result to change the hit path.
 
 **Victim pricing took less than 0.1% of measured read time.**
 In the [mounted refill measurements](../validation/owner-cache-scan/README.md#measure-refill-victim-pricing),
