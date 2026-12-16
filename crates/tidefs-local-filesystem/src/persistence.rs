@@ -2962,19 +2962,35 @@ mod prior_manifest_tests {
         assert_eq!(after_births, births);
         let pool = fs.pool_runtime().pool();
         assert_eq!(pool.raw_receipt_identity(DeviceIoClass::Metadata, key), Some(receipt));
-        assert_eq!(get_pool_transaction_metadata(pool, key).unwrap(), Some(page));
+        assert_eq!(get_pool_transaction_metadata(pool, key).unwrap(), Some(page.clone()));
 
+        let first = fs.stat("/first").unwrap().inode_id;
+        let peer = fs.stat("/other").unwrap().inode_id;
+        let member = crate::extent_map_group_wire::member(&page, peer.get()).unwrap();
+        let peer_key = crate::transaction_extent_map::object_key(keyspace, member.bytes);
+        let peer_receipt = pool.raw_receipt_identity(DeviceIoClass::Metadata, peer_key);
         fs.write_file("/first", 128 << 10, &[0x33; 4096]).unwrap();
         fs.sync_all().unwrap();
-        let (changed, _, changed_tx) = selected(fs.pool_runtime());
+        let (changed, changed_births, changed_tx) = selected(fs.pool_runtime());
         assert!(changed_tx > after_tx);
         assert!(!changed.iter().any(|row| row.object_key == key));
         assert_eq!(changed.len(), 2);
+        assert_eq!(changed_births[&peer], births[&peer]);
+        assert_eq!(changed_births[&first], changed_tx);
+        assert!(changed.iter().any(|row| row.object_key == peer_key));
+        let pool = fs.pool_runtime().pool();
+        assert_eq!(get_pool_transaction_metadata(pool, peer_key).unwrap().as_deref(), Some(member.bytes));
+        let selected_receipt = pool.raw_receipt_identity(DeviceIoClass::Metadata, peer_key).unwrap();
+        if let Some(old) = peer_receipt {
+            assert_eq!(selected_receipt, old);
+        }
         fs.close_mounted().unwrap();
         drop(fs);
 
         let fs = open(RecoveryPolicy::ReadOnly);
         assert_eq!(selected(fs.pool_runtime()).0, changed);
+        assert_eq!(fs.pool_runtime().pool().raw_receipt_identity(DeviceIoClass::Metadata, peer_key),
+            Some(selected_receipt));
         assert_eq!(fs.read_file("/other").unwrap(), [0x32; 4096]);
         let bytes = fs.read_file("/first").unwrap();
         assert_eq!(&bytes[..4096], &[0x31; 4096]);
