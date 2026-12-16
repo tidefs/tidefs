@@ -579,6 +579,14 @@ that check, even though the old root and inode were still present. All four
 member hashes stayed unchanged. Retiring a historical envelope before the
 records that depend on it loses evidence the worker needs after reopen.
 
+The private worker now retains the historical manifest (`352c0e3250`).
+The Linux regression (`10913c71eb`) stops the worker after a durable queue
+retirement but before the scan completes. Cold reopen still verifies the
+exact historical manifest and inode, and the resumed pass retires other
+supported queue records without changing the replacement. Restoring the
+manifest-first rule fails on the missing historical manifest. This is a
+file-backed worker regression, not another mounted or refill measurement.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux
