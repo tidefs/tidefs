@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import mmap
 import os
+import signal
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -22,9 +23,12 @@ saturation = sys.argv[5:] == ['saturation']
 custody = sys.argv[5:] == ['queued-custody']
 reserve_case = os.environ.get('TIDEFS_TEST_COHORT_RESERVE')
 retry = sys.argv[5:] == ['reserved-retry']
-prefix = saturation or custody or retry or sys.argv[5:] == ['prefix']
+selector_case = sys.argv[5] if len(sys.argv) == 6 and sys.argv[5] in (
+    'selector-shared', 'selector-protected', 'selector-fault') else None
+protected = selector_case in ('selector-protected', 'selector-fault')
+prefix = saturation or custody or retry or selector_case or sys.argv[5:] == ['prefix']
 assert prefix or len(sys.argv) == 5
-assert not retry or ((write_workers, read_workers) == (2, 2) and reserve_case)
+assert not (retry or selector_case) or ((write_workers, read_workers) == (2, 2) and reserve_case)
 assert not (saturation or custody) or (write_workers, read_workers) == (1, 2)
 assert (write_workers, read_workers) in (((1, 2), (2, 1), (2, 2)) if prefix else ((1, 0), (2, 1), (2, 2)))
 assert os.geteuid() == 0 and scratch.is_mount()
@@ -512,10 +516,94 @@ def verify_reserved_retry(pools, endpoint, reader, trace, group):
     print('exact cold successors and retained snapshots on all three Pools', flush=True)
 
 
+def verify_selector_service(pools, endpoint, reader, writer, trace, group):
+    a, b, c = pools
+    sync_c = start_held_prefix(c, group)
+    assert c.choices()[2] != c.previous[2] and not events(trace, 'W', 'C')
+    prepared_c, = events(trace, 'P', 'C')
+    assert int(prepared_c[2]) == writer.pid and prepared_c[5] == prepared_c[6]
+    # Stop only the disposable owner before its prefix provider can reply.
+    # Free the worker to take A/B; C cannot post its selector until resumed.
+    c.owner.send_signal(signal.SIGSTOP)
+    until(lambda: '\nState:\tT' in Path(f'/proc/{c.owner.pid}/status').read_text())
+    c.release_write.touch(exist_ok=False)
+    sync_a = start_held_prefix(a, group)
+    if protected:
+        sync_b = group.submit(os.fsync, b.write_fd)
+        until(lambda: sync_b.done() or live_posts(b.owner))
+        assert not sync_b.done() and not events(trace, 'P', 'B')
+    else:
+        sync_b = start_held_prefix(b, group)
+        assert events(trace, 'P', 'A')[0][3] != events(trace, 'P', 'B')[0][3]
+    assert occupied_slots(endpoint) == 3
+    b.check_page(group.submit(b.read_page))
+    rows = events(trace, 'R', 'B')
+    assert [row[5:7] for row in rows] == [['96', '96'], ['4096', '4096']], rows
+    assert all(int(row[2]) == reader.pid for row in rows)
+    assert not sync_a.done() and not sync_b.done()
+
+    c.owner.send_signal(signal.SIGCONT)
+    if protected:
+        if selector_case == 'selector-fault':
+            assert sync_error(sync_c) == errno.EIO
+            assert sync_error(group.submit(os.fsync, c.write_fd)) == errno.EIO
+            assert c.choices()[:2] == c.previous[:2] and c.choices()[2] != c.previous[2]
+            fault, = events(trace, 'F', 'C')
+            assert int(fault[2]) == writer.pid and fault[3] != events(trace, 'P', 'A')[0][3]
+            assert not events(trace, 'W', 'C')
+            expected_c = c.before
+            print('protected selector failed before a normal copy; live owner stayed fenced', flush=True)
+        else:
+            sync_c.result(timeout=6)
+            c.seal()
+            writes = events(trace, 'W', 'C')
+            assert len(writes) == 2 and all(int(row[2]) == writer.pid and row[3] != events(trace, 'P', 'A')[0][3]
+                                            and row[5:7] == ['216', '216'] for row in writes), writes
+            expected_c = c.dirty
+            print('protected selector acknowledged C while A held the prefix worker and B queued', flush=True)
+        assert not sync_a.done() and not sync_b.done() and not events(trace, 'P', 'B')
+        assert a.choices()[:2] == a.previous[:2] and b.choices() == b.previous
+        assert occupied_slots(endpoint) == 2
+        # No close or export may stand in for C's selected result.
+        stop(c.owner)
+    else:
+        until(lambda: sync_c.done() or live_posts(c.owner))
+        assert not sync_c.done(), sync_c.result()
+        pending(sync_c, sec=.25)
+        assert c.choices()[:2] == c.previous[:2] and c.choices()[2] != c.previous[2]
+        assert not events(trace, 'W', 'C') and not sync_a.done() and not sync_b.done()
+        print('shared workers: prepared C queued with unchanged normals while A and B held both workers', flush=True)
+
+    a.release_write.touch(exist_ok=False)
+    if protected:
+        until(b.beacon_write.is_file)
+        assert b.choices()[:2] == b.previous[:2] and not sync_b.done()
+    else:
+        sync_c.result(timeout=6)
+        c.seal()
+        assert not sync_b.done() and len(events(trace, 'W', 'C')) == 2
+        print('shared workers: C acknowledged only after A released a worker', flush=True)
+        expected_c = c.dirty
+    b.release_write.touch(exist_ok=False)
+    for pool, future in ((a, sync_a), (b, sync_b)):
+        future.result(timeout=6)
+        pool.seal()
+    assert occupied_slots(endpoint) == 0
+    if protected:
+        c.cleanup()
+    else:
+        c.export()
+    for pool in (a, b):
+        pool.export()
+        verify_cold(pool, pool.dirty)
+    verify_cold(c, expected_c, stopped=protected)
+    print('all three exact cold files and snapshots verified', flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.ExitStack() as lifetime:
     root = Path(area)
     pools = []
-    for slot in 'ABCDEFGHIJK' if saturation else 'ABC' if retry else 'AB':
+    for slot in 'ABCDEFGHIJK' if saturation else 'ABC' if retry or selector_case else 'AB':
         pool = Pool(root, slot, lifetime)
         lifetime.callback(pool.cleanup)
         pools.append(pool)
@@ -525,7 +613,7 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
     arm = root / 'arm'
     trace = root / 'transfers'
     env = dict(os.environ, LD_PRELOAD=str(bin_dir / 'hold.so'),
-               TIDEFS_TEST_COHORT_HOLD_LOOPS='4500' if custody else '1200' if saturation else '800',
+               TIDEFS_TEST_COHORT_HOLD_LOOPS='4500' if custody else '1200' if saturation or selector_case else '800',
                TIDEFS_TEST_COHORT_A=str(a.disk), TIDEFS_TEST_COHORT_B=str(b.disk),
                TIDEFS_TEST_COHORT_TRACE=str(trace), TIDEFS_TEST_COHORT_ARM=str(arm),
                TIDEFS_TEST_COHORT_A_WRITE=str(a.beacon_write), TIDEFS_TEST_COHORT_B_WRITE=str(b.beacon_write),
@@ -535,12 +623,20 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
         env['TIDEFS_TEST_COHORT_PREFIX'] = '1'
     if reserve_case:
         env['TIDEFS_EXPERIMENT_HOST_WRITE_ADMISSION'] = reserve_case
+    if selector_case:
+        env.update(TIDEFS_TEST_COHORT_SELECTOR=str(pools[2].disk),
+                   TIDEFS_TEST_COHORT_SELECTOR_READY=str(pools[2].beacon_write),
+                   TIDEFS_TEST_COHORT_SELECTOR_GO=str(pools[2].release_write))
+    if protected:
+        env['TIDEFS_EXPERIMENT_HOST_WRITE_PROTECT_SELECTOR'] = '1'
+    if selector_case == 'selector-fault':
+        env['TIDEFS_TEST_COHORT_SELECTOR_FAULT'] = '1'
     writer = sp.Popen([bin_dir / 'tidefs-host-selector', endpoint, str(write_workers)], env=env)
     lifetime.callback(stop, writer)
     until(lambda: (endpoint / 'write').is_socket())
     if reserve_case:
         until(lambda: (endpoint / 'write-prefix').is_socket())
-        assert len(list((endpoint / 'write-credits').iterdir())) == 2
+        assert len(list((endpoint / 'write-credits').iterdir())) == (3 if selector_case else 2)
     reader = None
     if read_workers:
         reader = sp.Popen([bin_dir / 'tidefs-host-selector', '--read', endpoint, str(read_workers)], env=env)
@@ -570,6 +666,9 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
         group = ThreadPoolExecutor(max_workers=len(pools) + 2)
         try:
             arm.touch(exist_ok=False)
+            if selector_case:
+                verify_selector_service(pools, endpoint, reader, writer, trace, group)
+                sys.exit(0)
             if retry:
                 verify_reserved_retry(pools, endpoint, reader, trace, group)
                 sys.exit(0)
@@ -654,7 +753,9 @@ with tempfile.TemporaryDirectory(prefix='qac', dir=scratch) as area, contextlib.
                 assert (write_tids[0] == write_tids[1]) == (write_workers == 1)
         finally:
             arm.unlink(missing_ok=True)
-            for path in (a.release_read, a.release_write, b.release_write):
+            if selector_case and pools[2].owner is not None:
+                pools[2].owner.send_signal(signal.SIGCONT)
+            for path in (a.release_read, *(pool.release_write for pool in pools)):
                 path.touch(exist_ok=True)
             group.shutdown(wait=True)
         for pool in (a, b):

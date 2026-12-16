@@ -13,7 +13,10 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-reserved = arm == 'pair-reserved'
+schedule_arm = arm
+protected = arm == 'pair-protected'
+equal_workers = arm in ('pair-pooled', 'pair-protected')
+reserved = arm == 'pair-reserved' or equal_workers
 if reserved:
     arm = 'pair'
 assert sys.argv[6:] in ([], ['no-phases'], ['two-ready'], ['two-ready-phases'])
@@ -97,8 +100,11 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         worker_env = dict(env, TIDEFS_EXPERIMENT_MAPPING_PHASES='1') if trace_pair else dict(env)
         if reserved:
             worker_env['TIDEFS_EXPERIMENT_HOST_WRITE_ADMISSION'] = '2:8388608'
+        if protected:
+            worker_env['TIDEFS_EXPERIMENT_HOST_WRITE_PROTECT_SELECTOR'] = '1'
         with worker_log.open('xb') as out:
-            child = sp.Popen([bins / 'tidefs-host-selector', endpoint, '1'], env=worker_env, stdout=out, stderr=sp.STDOUT)
+            child = sp.Popen([bins / 'tidefs-host-selector', endpoint, '2' if equal_workers else '1'],
+                             env=worker_env, stdout=out, stderr=sp.STDOUT)
         try:
             deadline = time.monotonic() + 6
             ready = endpoint / ('write-prefix' if reserved else 'write')
@@ -375,7 +381,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert_exact(initial)
             command('umount', '--no-canonicalize', mountpoint)
             assert owner.wait(timeout=15) == 0
-        print(json.dumps(dict(arm='pair-reserved' if reserved else arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
+        print(json.dumps(dict(arm=schedule_arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
                               exact=True, ready_width=width, active=active, export=drained, total=total,
                               funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
