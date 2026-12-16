@@ -56483,16 +56483,19 @@ returned exact bytes while a sibling's member sync was held. The baseline
 and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
 Uncovered reads and clustered authority keep their existing paths.
 
-**Taken — session three, resume named discard reclaim after owner loss.**
-After the last successful discard sync on the 256 MiB carrier, kill the
-owner before idle reclaim. Writable Linux recovery must restore the same
-refill capacity as the live-owner case. On `44f2b1d8c0`, both carriers
-recovered exact zeros and the guard, but standalone refilled only
-248,774,656 bytes and FUSE-owned ublk 32,243,712, below their first-fill
-252,968,960. Reconstruct the maintenance opportunity from the selected
-layout and history without giving a startup hint authority to release
-bytes. Verify both carriers again after a second owner loss. Keep the
-current reserve and selector protocol.
+**Resume named discard reclaim after owner loss on an ordinary raw singleton.**
+After the last discard sync, killing the owner before idle previously
+left a byte-exact volume but reduced refill to 248,774,656 bytes in
+standalone and 32,243,712 under FUSE. Writable reopen now uses the
+selected fragmented window to schedule the existing bounded retirement
+check. The hint nominates nothing, and reuse still requires the
+verified graph, receipt authority and selector handoff. No new on-disk
+state or recovery reserve change.
+
+On VM 104 both carriers refilled to 253,231,104 bytes after the first
+kill (first fill 252,968,960), then recovered all 256 MiB byte-for-byte
+after a second kill. See the [restart mode](../validation/named-ublk-geometry/README.md#discard-and-refill-a-nearly-full-raw-singleton).
+This is process recovery, not a physical power cut.
 
 **Near-full ordinary raw singleton discard can fund its metadata and refill.**
 On VM 104, the standalone and FUSE-owned ublk paths originally filled
