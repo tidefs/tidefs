@@ -7099,6 +7099,11 @@ exact in both cases. Private test `2a6d2bab74` checks the
 [completion boundary](design/pool-writeback-and-reuse.md#keep-destroyed-filesystem-data-owned-until-reclaim-finishes).
 No finalizer or production change is enabled.
 
+**Taken — snajpagent a013, count live receipts suppressed by detached frontiers on reopen.**
+Use the private singleton's existing receipt validation pass to distinguish
+an empty pending index from a frontier with no live dependents. Bound
+memory by selected frontiers; do not enable completion or change placement.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
