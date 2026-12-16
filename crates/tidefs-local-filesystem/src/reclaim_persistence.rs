@@ -187,6 +187,87 @@ pub(crate) fn pending_checkpoint(
     pending_queue(runtime, keyspace, queue, true)
 }
 
+/// Prepare the ready pair's reclaim successor while the Pool's sole owner
+/// holds the selected predecessor. The trial changes reads, not page format,
+/// publication, or recovery. It retains no observation across commits.
+#[cfg(target_os = "linux")]
+pub(crate) fn pending_mapping_pair(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+) -> Result<Option<PendingQueue>> {
+    let phase = tidefs_local_object_store::pool::MappingPhase::start;
+    let index_read = phase(true, "reclaim_read_index");
+    let current = runtime.filesystem_reclaim_index(keyspace.dataset_id())?;
+    if current.is_none() {
+        crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace)?;
+    }
+    drop(index_read);
+    let verify = phase(true, "reclaim_verify_selected_pages");
+    let exact = std::env::var_os("TIDEFS_EXPERIMENT_RECLAIM_EXACT_READ").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let (previous, used_exact) = if let Some(index) = current.as_deref() {
+        let quoted = if exact { checked_raw_pages(runtime, keyspace, index)? } else { None };
+        match quoted {
+            Some(checked) => (checked, true),
+            None => (checked_paged_digests(runtime, keyspace, Some(index))?, false),
+        }
+    } else { (Default::default(), false) };
+    drop(verify);
+    if exact {
+        eprintln!("TIDEFS_MAPPING_RECLAIM exact={used_exact} pages={} candidate_rows={}", previous.len(), queue.len());
+    }
+    let _encode = phase(true, "reclaim_encode_candidate");
+    Ok(encode_paged_from_checked_index(keyspace, queue, current.as_deref(), previous))
+}
+
+/// The ordinary path must handle other layouts and append predecessors.
+/// Only start these exact raw reads once the whole selected page roster has
+/// a current, bounded quote. Never retry a failed admitted read via history.
+#[cfg(target_os = "linux")]
+fn checked_raw_pages(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    index: &[u8],
+) -> Result<Option<std::collections::BTreeSet<[u8; 32]>>> {
+    use tidefs_pool_runtime::ReplacementReadCredit;
+
+    const MAX_PAGES: usize = 128;
+    const MAX_FRAMED_BYTES: u64 = 128 * 1024;
+    let pool = runtime.pool();
+    if !pool.can_plan_shared_mapping_pair()
+        || index.len() > tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(MAX_PAGES).expect("fixed page bound")
+    {
+        return Ok(None);
+    }
+    let mut budget = ReplacementReadCredit { reads: 4 * MAX_PAGES as u64, bytes: MAX_FRAMED_BYTES };
+    let mut plan = Vec::new();
+    for (count, digest) in index_rows(index)? {
+        let len = (count * ENTRY_BYTES) as u64;
+        let key = page_key(keyspace.dataset_id(), digest);
+        let Some(quote) = pool.quote_raw_dependency_read(key, len).filter(|quote| quote.payload_len() == len) else {
+            return Ok(None);
+        };
+        let price = quote.credit();
+        let Some(reads) = budget.reads.checked_sub(price.reads) else { return Ok(None); };
+        let Some(bytes) = budget.bytes.checked_sub(price.bytes) else { return Ok(None); };
+        budget = ReplacementReadCredit { reads, bytes };
+        plan.push((digest, quote));
+    }
+    let mut previous = std::collections::BTreeSet::new();
+    for (digest, quote) in plan {
+        let Some((_, receipt)) = pool.read_quoted_raw_dependency(&quote, &mut quote.credit())? else {
+            return Err(corrupt("selected mounted reclaim page did not return its exact pair"));
+        };
+        if receipt.payload_digest != *digest || receipt.targets[0].stored_digest != *digest {
+            return Err(corrupt("selected mounted reclaim page differs from its index"));
+        }
+        if !previous.insert(*digest) {
+            return Err(corrupt("duplicate page in selected mounted reclaim index"));
+        }
+    }
+    Ok(Some(previous))
+}
+
 fn pending_queue(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
@@ -215,6 +296,15 @@ fn encode_paged(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
 ) -> Result<Option<PendingQueue>> {
+    let previous = checked_paged_digests(runtime, keyspace, current)?;
+    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+}
+
+fn checked_paged_digests(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    current: Option<&[u8]>,
+) -> Result<std::collections::BTreeSet<[u8; 32]>> {
     let current_rows = current.map(index_rows).transpose()?;
     let mut previous = std::collections::BTreeSet::new();
     if let Some(rows) = current_rows {
@@ -227,7 +317,7 @@ fn encode_paged(
             }
         }
     }
-    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+    Ok(previous)
 }
 
 fn encode_paged_from_checked_index(

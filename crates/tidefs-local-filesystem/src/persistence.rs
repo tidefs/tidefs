@@ -812,9 +812,18 @@ pub(crate) fn start_filesystem_selection(
         FilesystemCheckpointOutcome::Published(publication) => Ok(FilesystemSelection::Complete(publication)),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
             let queue_plan = phase(!mappings.is_empty(), "plan_reclaim_queue");
-            let pending = crate::reclaim_persistence::pending_checkpoint(
-                runtime, checkpoint.keyspace, &checkpoint.candidate,
-            )?;
+            #[cfg(target_os = "linux")]
+            let paired = mappings.len() == 2;
+            #[cfg(not(target_os = "linux"))]
+            let paired = false;
+            let pending = if paired {
+                #[cfg(target_os = "linux")]
+                { crate::reclaim_persistence::pending_mapping_pair(runtime, checkpoint.keyspace, &checkpoint.candidate)? }
+                #[cfg(not(target_os = "linux"))]
+                { unreachable!() }
+            } else {
+                crate::reclaim_persistence::pending_checkpoint(runtime, checkpoint.keyspace, &checkpoint.candidate)?
+            };
             drop(queue_plan);
             checkpoint.start(runtime, &mut queue, pending, park, mappings)
         }
