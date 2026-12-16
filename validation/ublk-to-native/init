@@ -359,12 +359,17 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-write|ordinary-native-w
         echo M3B:ordinary-snapshot-and-clone-created
     fi
     if [ "$mode" = ordinary-native-space-cut ]; then
-        # Exceed the reclaim projection's bounded catalog without changing
-        # the kernel, raw row limit, or the real write request's cost.
+        # AllVolumeRoots still bounds the number of roots it walks.
+        for i in $($bb seq 1 32); do
+            tidefsctl volume create "ordinary/v$i" --size 8388608 --devices /dev/vda >/dev/null
+        done
+        echo M3B:ordinary-unscanned-volume-catalog-created
+    fi
+    if [ "$mode" = ordinary-native-mixed-cut ] && $bb grep -qw 'tidefs_m3b_ordinary_wide=1' /proc/cmdline; then
         for i in $($bb seq 1 32); do
             tidefsctl filesystem create "ordinary/fs$i" --no-mount --devices /dev/vda >/dev/null
         done
-        echo M3B:ordinary-unscanned-filesystem-created
+        echo M3B:ordinary-wide-filesystem-catalog-created
     fi
     if [ "$mode" = ordinary-native-mixed-cut ] || [ "$mode" = ordinary-native-mixed-cycle-cut ] || [ "$mode" = ordinary-native-mixed-changed-cut ] || [ "$mode" = ordinary-native-mixed-seed ]; then
         tidefsctl filesystem create ordinary/fs --no-mount --devices /dev/vda

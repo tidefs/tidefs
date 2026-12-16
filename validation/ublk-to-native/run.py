@@ -114,6 +114,8 @@ def main():
     mode.add_argument('--compare-ordinary-zvol', action='store_true', help='alternate sustained ordinary native and raw zvol VM cuts')
     p.add_argument('--ordinary-handoff-checkpoint', action='store_true',
                    help='checkpoint before every mixed handoff or fault that explicit checkpoint')
+    p.add_argument('--ordinary-wide-catalog', action='store_true',
+                   help='run ordinary-native-mixed-cut on a 128 MiB member with 32 extra sibling filesystems')
     p.add_argument('--ordinary-attribution', action='store_true', help='profile ordinary raw-member writes and lower I/O')
     p.add_argument('--replayable', action='store_true',
                    help='use a replayable member in the native arm (requires --compare-zvol)')
@@ -147,6 +149,8 @@ def main():
         p.error('--height-recut requires only native-height[-mixed]-pending-cut profiles')
     if (opts.compare_zvol or opts.compare_ordinary_zvol) and (opts.accel != 'kvm' or not all((opts.spl, opts.zfs, opts.zfs_userspace))):
         p.error('zvol comparisons need KVM, --spl, --zfs and --zfs-userspace')
+    if opts.ordinary_wide_catalog and opts.profile != ['ordinary-native-mixed-cut']:
+        p.error('--ordinary-wide-catalog requires only ordinary-native-mixed-cut')
     if opts.ordinary_handoff_checkpoint and (not opts.profile or set(opts.profile) - {
             'ordinary-native-mixed-changed-cut', 'ordinary-native-mixed-fault'}):
         p.error('--ordinary-handoff-checkpoint requires mixed changed-cut or mixed-fault profiles')
@@ -536,7 +540,7 @@ def exercise(opts, dst, profile):
         disk_mib = 128
     if profile == 'ordinary-native-refusal':
         disk_mib = 768
-    if profile == 'ordinary-native-space-cut':
+    if profile == 'ordinary-native-space-cut' or opts.ordinary_wide_catalog:
         disk_mib = 128
     if opts.compare_ordinary_zvol:
         disk_mib = 128
@@ -609,6 +613,11 @@ def exercise(opts, dst, profile):
                     image.seek(size + 16 + 112, os.SEEK_CUR)
             born = writes * 10
             minimum = writes * 4096 + born * (96 + 16 + 112)
+            if opts.ordinary_wide_catalog:
+                # 32 empty filesystem siblings, the mounted sibling, the
+                # volume, its snapshot and clone: at least 36 root rows.
+                # Each overwrite adds that root plus five v3 receipts.
+                minimum += writes * (36 * 97 + 5 * 269)
             if last_birth is None or last_birth <= born or (not opts.compare_ordinary_zvol and minimum <= disk.stat().st_size):
                 raise SystemExit('reuse workload did not exceed the member with unique v3 births')
             print(f'M3B-host: minimum append bytes={minimum}, member bytes={disk.stat().st_size}, final birth={last_birth}')
@@ -677,6 +686,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             + (' bdev_allow_write_mounted=1' if profile == 'ordinary-custody-unfenced' else '')
             + (' tidefs_m3b_ordinary_attribution=1' if opts.ordinary_attribution and
                profile == 'ordinary-native-reuse-cut' else '')
+            + (' tidefs_m3b_ordinary_wide=1' if opts.ordinary_wide_catalog else '')
             + (' tidefs_m3b_ordinary_handoff=1' if opts.ordinary_handoff_checkpoint else '')
             + (' tidefs_m3b_replayable=1' if opts.replayable else '')
             + (' tidefs_m3b_zero_refusal=1' if opts.expect_native_zero_refusal and profile == 'native-zero-cut' else '')
@@ -865,6 +875,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             raise SystemExit(f'incomplete native reattachment sequence; see {console}')
     if profile in ('ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut'):
         markers.insert(1, 'M3B:ordinary-mixed-filesystem-seed-exact')
+    if profile == 'ordinary-native-mixed-cut' and opts.ordinary_wide_catalog:
+        markers.insert(0, 'M3B:ordinary-wide-filesystem-catalog-created')
     if profile == 'ordinary-native-mixed-changed-cut':
         changed = 'M3B:ordinary-mixed-filesystem-replace-exact'
         if opts.ordinary_handoff_checkpoint:
@@ -880,7 +892,7 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
     if profile == 'ordinary-native-space-cut':
         markers = ['M3B:ordinary-write-predecessor-exported', 'M3B:ordinary-native-write-refused-live-owner',
                    'M3B:ordinary-snapshot-and-clone-created',
-                   'M3B:ordinary-unscanned-filesystem-created',
+                   'M3B:ordinary-unscanned-volume-catalog-created',
                    'M3B:ordinary-space-refused-without-media-change',
                    'M3B-host: SIGKILL QEMU after block flush']
         if lines.count('M3B:ordinary-unfunded-no-lower-io') != 2:

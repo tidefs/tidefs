@@ -141,9 +141,18 @@ retained views and the sibling FUSE file must still be exact. The ordinary
 raw path takes no extra checkpoint on normal block flush or unload. This
 is not an OpenZFS comparison or a physical power-loss test.
 
+Run `--profile ordinary-native-mixed-cut --ordinary-wide-catalog` to
+exercise 32 additional sibling filesystems on a 128 MiB member. The live
+native device must sync 12,288 overwrites of one 4 KiB block. The test
+checks that their record bytes exceed member capacity and that both span
+selectors agree. After QEMU SIGKILL, separate boots verify the live volume
+through native block and ublk, the retained clone and snapshot through
+ublk, and the mounted sibling's synced file through read-only FUSE.
+
 `--profile ordinary-native-space-cut` seeds an 8 MiB volume and retained
-clone on a 128 MiB member, with enough sibling filesystems to exceed the
-bounded native retirement catalog. It stops at the first 4 KiB `pwrite`
+clone on a 128 MiB member, with enough sibling volumes to exceed the
+bound on the number of volume graphs walked for retirement. It stops at
+the first 4 KiB `pwrite`
 that returns `ENOSPC` and retries it. Both calls must leave lower write
 and flush counters unchanged, and the retry must preserve the whole
 member digest. A fresh ublk boot must recover the exact acknowledged

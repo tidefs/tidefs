@@ -63353,18 +63353,35 @@ fixed `f538c5dc4213c1900660cf3cfd088e14bb46106b2ca3be9666cba5ef5df266d4`.
 `NativeFundedRollover.v` checks the abstract admission rule, not kernel
 I/O. The carrier tests do not qualify physical power loss or performance.
 
-**Taken — session three, native block reuse with a wider mixed Pool catalog.**
-The funded writer now refuses safely, but stops reclaiming when an otherwise
-supported mixed Pool has more than 32 catalog rows. Test retiring only
-obsolete writes to the selected volume while comparing all sibling rows
-exactly. Keep the existing canonical-root and ancestry byte limits, graph
-limits, pin refusal, predecessor retention, and selectors. Keep the 32-root
-limit for the separate path that walks every volume and snapshot graph.
-The real native device must sustain the 12,288 synced overwrites on a
-128 MiB member with 32 sibling filesystems, then recover the live volume,
-retained views, and a mounted sibling after a guest cut. This claim does
-not cover native durability cost, new block operations, or filesystem
-retirement.
+**Landed — native block reuse with a wider mixed Pool catalog.**
+Mixed retirement walks only the selected volume. It compares all sibling
+rows in each authenticated root within the existing ancestry byte budget.
+The 32-root limit still applies when the writer walks every volume and
+snapshot graph. Pin checks, predecessor retention, and selectors are unchanged.
+
+On VM 104 (Linux 7.3.8), the old module returned `ENOSPC` on the 128 MiB
+member with 32 additional sibling filesystems. The fixed `/dev/tidefs`
+synced 12,288 overwrites of one 4 KiB block. The published records totalled
+at least 137,293,824 bytes and both selectors agreed at span generation 13.
+After QEMU SIGKILL, native block and ublk independently recovered all
+2,048 live blocks. ublk also recovered all 2,048 blocks of each retained
+view (clone and captured snapshot). Read-only FUSE recovered the synced
+128 KiB sibling file. A separate 32-sibling-volume fixture still refused
+after 6,511 synced writes: both refusals issued no lower writes or flushes,
+and cold ublk recovered the live volume and clone. Both small mixed-Pool
+selector-fault arms fenced and recovered all four views after the cut.
+
+Rocq rechecked `NativeRetirementSuffix.v`: a birth held by an unchanged
+closed sibling view cannot satisfy the strict suffix guard. The proof does
+not cover the kernel implementation or lower-media durability. The tests
+do not qualify physical power loss or OpenZFS parity. VM console archives:
+
+| Arm | SHA-256 |
+| --- | --- |
+| Previous module, wide mixed | `bdd0a8cc5d4c3cc4cc1d41eb09256925ae1161cc305018ac5e638e3a042198f5` |
+| Fixed module, wide mixed | `b40af3d13624196e9f68f23da268e658a1b280c4dcda0556033c5b5a33fba7ee` |
+| All-volume refusal | `a9eb8e908d4c60b5ac1b885e6560d986cd9344d0b89428867596ac56653c02f5` |
+| Mixed selector faults | `c328adc2817b12021cfdc2c9b3a57eb0eccfcd34d61adae2296ba03e709954b7` |
 
 **Landed — explicit native checkpoint before repeated FUSE handoffs.**
 Quiesce I/O and run `tidefsctl block checkpoint-native` before unloading the
