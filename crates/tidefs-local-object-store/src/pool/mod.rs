@@ -2319,20 +2319,45 @@ struct SharedCheckpoint<'a> {
     before_unscoped: &'a mut dyn FnMut(),
 }
 
-struct PreparedSharedCheckpoint<'a> {
+struct PreparedSharedCheckpoint {
     bytes: Vec<u8>,
     receipt: PlacementReceipt,
     encoded: Vec<u8>,
     prepared: Vec<(usize, u64)>,
     obsolete: Vec<ObsoletePhysicalPlacement>,
     inventory_owns_mirror_predecessor: bool,
-    before_unscoped: &'a mut dyn FnMut(),
+}
+
+/// The prepared singleton returned without completing its host selector.
+/// No borrowed plan, encoding callback or publication guard crosses the wait.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct PostedSharedCheckpoint {
+    receipt: PlacementReceipt,
+    birth: u64,
+    bytes: usize,
+}
+
+/// Result of starting a bounded shared checkpoint.
+#[doc(hidden)]
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub enum SharedCheckpointStart {
+    /// Nothing was changed; the caller can still choose the general path.
+    Unchanged,
+    /// The Pool has verified selection and satisfied the final barrier.
+    Complete,
+    /// The owner must collect or abandon the exact in-flight publication.
+    #[cfg(target_os = "linux")]
+    Posted,
 }
 
 struct PreparedDependencyBatch {
     placements: Vec<(PlacementReceipt, IntegrityDigest64)>,
     // Set only by this operation's successful batch barrier and readback.
     direct_member_frontier: Option<u64>,
+    // Only the shared-root caller consumes this owned prepared checkpoint.
+    shared_root: Option<PreparedSharedCheckpoint>,
 }
 
 struct PreparedMemberRead {
@@ -3450,6 +3475,8 @@ pub struct Pool {
     /// reservation, or waiting for explicit topology recovery.
     receipt_generation_authority_state: ReceiptGenerationAuthorityState,
     canonical_root_selection_uncertain: bool,
+    #[cfg(target_os = "linux")]
+    posted_shared_checkpoint: Option<PostedSharedCheckpoint>,
     /// Shared fail-closed gate consulted by public raw-store mutations.
     raw_store_mutation_allowed: Arc<RawMutationGate>,
     /// Pending removal result established after this Pool instance evacuated
@@ -5543,6 +5570,8 @@ impl Pool {
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             canonical_root_selection_uncertain: false,
+            #[cfg(target_os = "linux")]
+            posted_shared_checkpoint: None,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -6532,6 +6561,8 @@ impl Pool {
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
             canonical_root_selection_uncertain: false,
+            #[cfg(target_os = "linux")]
+            posted_shared_checkpoint: None,
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -6691,7 +6722,7 @@ impl Pool {
             });
         }
         #[cfg(target_os = "linux")]
-        if self.raw_store_mutation_allowed.selector_is_posted() {
+        if self.posted_shared_checkpoint.is_some() || self.raw_store_mutation_allowed.selector_is_posted() {
             return Err(StoreError::InvalidOptions { reason: "canonical root selection still in flight" });
         }
         if self.read_only && !self.missing_member_rebuild_active {
@@ -9265,6 +9296,11 @@ impl Pool {
         encoded: &[u8],
         birth: u64,
     ) -> Result<()> {
+        self.verify_single_raw_checkpoint(payload, receipt)?;
+        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)], false)
+    }
+
+    fn verify_single_raw_checkpoint(&mut self, payload: &[u8], receipt: &PlacementReceipt) -> Result<()> {
         // A shared prepare already read and authenticated the entire prefix
         // after its barrier. get reuses it only for the exact indexed location
         // and still runs configured read verification. Drop the observation
@@ -9282,17 +9318,7 @@ impl Pool {
                 reason: "test fault: placement receipt verification failed",
             });
         }
-        // A hosted selector posts only after the prepared root and exact
-        // staged receipt have been checked. Keep the existing Pool join until
-        // the mounted owner can also carry its commit/replay state.
-        #[cfg(target_os = "linux")]
-        if self.post_single_raw_checkpoint_selector(birth, encoded)? {
-            let result = self.devices[0].store_mut().join_posted_receipt_selection()
-                .and_then(|()| self.verify_placement_receipt_publication(&[0], receipt));
-            self.finish_hosted_root_selection(result.is_ok());
-            return result;
-        }
-        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)], false)
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -10949,6 +10975,7 @@ impl Pool {
             return Ok(Some(PreparedDependencyBatch {
                 placements: Vec::new(),
                 direct_member_frontier: None,
+                shared_root: None,
             }));
         }
         if self.requires_receipt_authority_recovery() {
@@ -11455,13 +11482,10 @@ impl Pool {
                 }
             }
         }
-        let placements = readback_result?;
-        if let Some(shared) = shared_root {
-            self.select_shared_checkpoint(&authority_indices, shared)?;
-        }
         Ok(Some(PreparedDependencyBatch {
-            placements,
+            placements: readback_result?,
             direct_member_frontier,
+            shared_root,
         }))
     }
 
@@ -11523,13 +11547,13 @@ impl Pool {
         }
     }
 
-    fn prepare_shared_checkpoint<'a>(
+    fn prepare_shared_checkpoint(
         &mut self,
         indices: &[usize],
         starts: BTreeMap<[u8; 16], u64>,
         dependencies: usize,
-        shared: &'a mut SharedCheckpoint<'_>,
-    ) -> Result<PreparedSharedCheckpoint<'a>> {
+        shared: &mut SharedCheckpoint<'_>,
+    ) -> Result<PreparedSharedCheckpoint> {
         let frontiers = self.raw_member_next_records();
         let records = (dependencies as u64).checked_mul(2).ok_or(StoreError::NoSpace)?;
         if starts.len() != frontiers.len() || starts.iter().any(|(guid, first)| {
@@ -11633,7 +11657,6 @@ impl Pool {
         Ok(PreparedSharedCheckpoint {
             bytes, receipt, encoded, prepared, obsolete,
             inventory_owns_mirror_predecessor: shared.inventory_owns_mirror_predecessor,
-            before_unscoped: shared.before_unscoped,
         })
     }
 
@@ -11673,17 +11696,28 @@ impl Pool {
     fn select_shared_checkpoint(
         &mut self,
         indices: &[usize],
-        shared: PreparedSharedCheckpoint<'_>,
-    ) -> Result<()> {
+        shared: PreparedSharedCheckpoint,
+        before_unscoped: &mut dyn FnMut(),
+    ) -> Result<SharedCheckpointStart> {
         let PreparedSharedCheckpoint {
             bytes, receipt, encoded, prepared, obsolete, inventory_owns_mirror_predecessor,
-            before_unscoped,
         } = shared;
         if let [(0, birth)] = prepared.as_slice() {
-            let result = self.select_single_raw_checkpoint(&bytes, &receipt, &encoded, *birth);
+            let birth = *birth;
+            self.verify_single_raw_checkpoint(&bytes, &receipt)?;
+            #[cfg(target_os = "linux")]
+            if indices == [0] && self.devices[0].store().full_sync_only_barriers_raw_member()
+                && self.post_single_raw_checkpoint_selector(birth, &encoded)?
+            {
+                self.posted_shared_checkpoint = Some(PostedSharedCheckpoint { receipt, birth, bytes: bytes.len() });
+                return Ok(SharedCheckpointStart::Posted);
+            }
+            // Mirror, label handoff, or other unscoped work stays inline.
+            let result = self.select_canonical_roster_receipt(indices, &receipt, &encoded, &prepared, false);
             self.finish_single_raw_checkpoint_attempt(bytes.len(), result.is_ok());
             result?;
-            return self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped);
+            self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped)?;
+            return Ok(SharedCheckpointStart::Complete);
         }
         self.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, true)?;
         for &idx in indices {
@@ -11695,7 +11729,8 @@ impl Pool {
         self.health = compute_health(&self.devices);
         self.record_health_transitions();
         if inventory_owns_mirror_predecessor {
-            return self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped);
+            self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped)?;
+            return Ok(SharedCheckpointStart::Complete);
         }
         before_unscoped();
         let final_handoff = match obsolete.as_slice() {
@@ -11706,7 +11741,63 @@ impl Pool {
             }
             _ => None,
         };
-        self.sync_all_members(final_handoff)
+        self.sync_all_members(final_handoff)?;
+        Ok(SharedCheckpointStart::Complete)
+    }
+
+    /// Completion descriptor and deadline for this owner's posted checkpoint.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn posted_shared_checkpoint_completion(&self) -> Option<(std::os::fd::BorrowedFd<'_>, std::time::Instant)> {
+        self.posted_shared_checkpoint.as_ref()?;
+        self.devices[0].store().posted_receipt_completion()
+    }
+
+    /// Complete the exact posted singleton checkpoint, or leave it pending.
+    /// Its selector may cover the final barrier only on the same quiet member.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn try_finish_posted_shared_checkpoint(&mut self) -> Result<bool> {
+        if self.posted_shared_checkpoint.is_none() {
+            return Err(StoreError::InvalidOptions { reason: "no posted shared checkpoint" });
+        }
+        let seal = self.devices[0].store_mut().try_finish_posted_receipt_selection();
+        if matches!(seal, Ok(false)) {
+            return Ok(false);
+        }
+        let posted = self.posted_shared_checkpoint.take().expect("posted shared checkpoint");
+        let result = seal.and_then(|_| {
+            self.verify_placement_receipt_publication(&[0], &posted.receipt)?;
+            if !self.shared_checkpoint_selector_covers_barrier(&[0], &[(0, posted.birth)]) {
+                return Err(StoreError::InvalidOptions { reason: "posted shared checkpoint lost its final barrier coverage" });
+            }
+            self.validate_receipt_generation_high_water()
+        });
+        self.finish_single_raw_checkpoint_attempt(posted.bytes, result.is_ok());
+        result.map(|()| true)
+    }
+
+    /// Stop waiting without installing a successor or permitting another mutation.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn abandon_posted_shared_checkpoint(&mut self) {
+        if let Some(posted) = self.posted_shared_checkpoint.take() {
+            self.devices[0].store_mut().abandon_posted_receipt_selection();
+            self.finish_single_raw_checkpoint_attempt(posted.bytes, false);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn join_posted_shared_checkpoint(&mut self) -> Result<()> {
+        loop {
+            if let Err(error) = self.devices[0].store_mut().wait_posted_receipt_selection_ready() {
+                self.abandon_posted_shared_checkpoint();
+                return Err(error);
+            }
+            if self.try_finish_posted_shared_checkpoint()? {
+                return Ok(());
+            }
+        }
     }
 
     fn direct_raw_dependency_frontier(&self) -> Option<u64> {
@@ -11719,13 +11810,16 @@ impl Pool {
         device.store().raw_member_next_record()
     }
 
+    fn shared_checkpoint_selector_covers_barrier(&self, indices: &[usize], prepared: &[(usize, u64)]) -> bool {
+        self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), indices)
+            && prepared.iter().map(|&(idx, _)| idx).eq(indices.iter().copied())
+            && prepared.iter().all(|&(idx, birth)| self.devices[idx].store().selector_covers_final_barrier(birth))
+    }
+
     fn finish_shared_checkpoint_barrier(
         &mut self, indices: &[usize], prepared: &[(usize, u64)], before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
-        if self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), indices)
-            && prepared.iter().map(|&(idx, _)| idx).eq(indices.iter().copied())
-            && prepared.iter().all(|&(idx, birth)| self.devices[idx].store().selector_covers_final_barrier(birth))
-        {
+        if self.shared_checkpoint_selector_covers_barrier(indices, prepared) {
             self.ensure_writable("complete shared checkpoint barrier")?;
             return self.validate_receipt_generation_high_water();
         }
@@ -12983,8 +13077,33 @@ impl Pool {
         inventory_owns_mirror_predecessor: bool,
         write_started: &mut bool,
         before_unscoped: &mut dyn FnMut(),
-        mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+        encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
+        match self.start_shared_checkpoint(
+            entries, len, protected_data, inventory_owns_mirror_predecessor, write_started, before_unscoped, encode,
+        )? {
+            SharedCheckpointStart::Unchanged => Ok(false),
+            SharedCheckpointStart::Complete => Ok(true),
+            #[cfg(target_os = "linux")]
+            SharedCheckpointStart::Posted => self.join_posted_shared_checkpoint().map(|()| true),
+        }
+    }
+
+    /// Start a shared checkpoint, parking only a prepared quiet singleton
+    /// with a configured host worker. All other admitted routes finish inline.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_shared_checkpoint(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: u64,
+        inventory_owns_mirror_predecessor: bool,
+        write_started: &mut bool,
+        before_unscoped: &mut dyn FnMut(),
+        mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<SharedCheckpointStart> {
+        self.ensure_writable("start shared checkpoint")?;
         // Bound both the positioned append and its post-barrier readback,
         // including framing and ordinary placement receipts. Larger requests
         // must not force a new split or change ordinary write admission.
@@ -13002,7 +13121,7 @@ impl Pool {
             || self.next_placement_receipt_generation.checked_add(entries.len() as u64)
                 .is_none_or(|last| last == u64::MAX || last > self.reserved_placement_receipt_generation_through)
         {
-            return Ok(false);
+            return Ok(SharedCheckpointStart::Unchanged);
         }
         if entries.iter().any(|(dependency, _)| *dependency == key) {
             return Err(StoreError::InvalidOptions {
@@ -13019,7 +13138,7 @@ impl Pool {
             let root_bound = store.payload_append_cost(len as u64).saturating_add(receipt);
             let bound = dependency_bound.saturating_add(root_bound);
             if bound > MAX_SHARED_PREPARE_BYTES || !store.can_share_raw_checkpoint_prefix(bound) {
-                return Ok(false);
+                return Ok(SharedCheckpointStart::Unchanged);
             }
             // The dependency batch does its own exact absent-key plan under
             // ordinary Data credit. The root must fit even if all keys are new.
@@ -13029,7 +13148,7 @@ impl Pool {
         let mut root = RootAppendPlan { key, len, predecessor: None, placement: None, protected_data: None };
         match self.reserve_root_append(&mut root, indices, &mut credit) {
             Ok(()) => {}
-            Err(StoreError::NoSpace) => return Ok(false),
+            Err(StoreError::NoSpace) => return Ok(SharedCheckpointStart::Unchanged),
             Err(error) => return Err(error),
         }
         // The root can draw on the singleton commit reserve only if
@@ -13045,21 +13164,21 @@ impl Pool {
                 if !store.can_share_raw_checkpoint_prefix(spent)
                     || spent.checked_add(protected_data).is_none_or(|total| total > data_append_credit(capacity, free))
                 {
-                    return Ok(false);
+                    return Ok(SharedCheckpointStart::Unchanged);
                 }
             }
         }
         if mirror {
-            let Some(predecessor) = root.predecessor.as_ref() else { return Ok(false) };
+            let Some(predecessor) = root.predecessor.as_ref() else { return Ok(SharedCheckpointStart::Unchanged) };
             self.verify_mirror_checkpoint_predecessor(predecessor)?;
         } else if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, indices) {
-            return Ok(false);
+            return Ok(SharedCheckpointStart::Unchanged);
         }
         let placement = root.placement.as_ref().expect("successful root planning");
         if placement.targets.len() != indices.len()
             || indices.iter().any(|idx| !placement.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(*idx)))
         {
-            return Ok(false);
+            return Ok(SharedCheckpointStart::Unchanged);
         }
         // The first publication after an administrative epoch change keeps
         // the general handoff. Until then the named inventory cannot prune.
@@ -13071,7 +13190,12 @@ impl Pool {
         };
         let result = self.put_prepublication_batch_and_dependent(
             IoClass::Data, entries, Some(BatchParent::SharedCheckpoint(&mut attempt)),
-        );
+        ).and_then(|batch| {
+            let shared = batch.shared_root.ok_or(StoreError::InvalidOptions {
+                reason: "shared checkpoint did not prepare a root",
+            })?;
+            self.select_shared_checkpoint(indices, shared, before_unscoped)
+        });
         if result.is_err() && *write_started {
             for &idx in indices {
                 self.devices[idx].clear_prepublication_batch_readback();
@@ -13079,7 +13203,7 @@ impl Pool {
             self.canonical_root_selection_uncertain = true;
             self.raw_store_mutation_allowed.set_receipt_allowed(false);
         }
-        result.map(|_| true)
+        result
     }
 
     /// Durably publish one immutable filesystem-metadata transaction batch.
@@ -19632,6 +19756,7 @@ impl Pool {
     #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub fn clear_host_selector(&mut self) {
+        self.abandon_posted_shared_checkpoint();
         for device in &mut self.devices {
             device.store_mut().clear_host_selector();
         }
@@ -40528,6 +40653,77 @@ mod tests {
             let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
             assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(next.as_slice()));
             assert_eq!(cold.get(IoClass::Data, key).unwrap().as_deref(), Some(body.as_slice()));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a disposable Linux root namespace for the private host socket"]
+    fn posted_shared_checkpoint_keeps_the_exact_barrier_obligation() {
+        assert_eq!(rustix::process::geteuid().as_raw(), 0);
+        for disturbance in [None, Some("final barrier"), Some("abandon")] {
+            let dir = tempfile::tempdir().unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            let config = single_regular_file_pool_config(dir.path());
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            let choice = pool.raw_primary_store().read_raw_canonical_choice().unwrap().unwrap().bytes;
+            let full_syncs = pool.raw_primary_store().full_sync_calls;
+            let claim = tempfile::tempfile_in(dir.path()).unwrap();
+            rustix::fs::flock(&claim, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+            let (release, worker) = crate::store::held_selector_test_listener(dir.path());
+            pool.configure_host_selector(dir.path().into(), claim).unwrap();
+
+            let leaf = ObjectKey::from_name(b"exact prepared leaf");
+            let mut started = false;
+            let next = b"successor";
+            assert_eq!(pool.start_shared_checkpoint(
+                &[(leaf, b"contents")], next.len(), 0, false, &mut started,
+                &mut || panic!("the parked path cannot borrow an unscoped callback"), |_| next.to_vec(),
+            ).unwrap(), SharedCheckpointStart::Posted);
+            assert!(started);
+            assert!(pool.posted_shared_checkpoint_completion().is_some());
+            assert!(!pool.try_finish_posted_shared_checkpoint().unwrap());
+            assert!(!pool.mutation_requires_reopen());
+            assert!(pool.put(IoClass::Data, root, b"competing root").is_err());
+            assert!(pool.raw_primary_store_mut().sync_data().is_err());
+            assert_eq!(pool.raw_primary_store().read_raw_canonical_choice().unwrap().unwrap().bytes, choice);
+            if disturbance == Some("final barrier") {
+                // Simulate an uncovered Store obligation after parking; the
+                // worker's successful status cannot cover those pending bytes.
+                pool.devices[0].store_mut().pin_snapshot_extent("extra", ReclaimObjectKey([0x31; 32]));
+            }
+            release.send(()).unwrap();
+            worker.join().unwrap();
+            if disturbance == Some("abandon") {
+                pool.abandon_posted_shared_checkpoint();
+                assert!(pool.mutation_requires_reopen());
+                assert!(pool.posted_shared_checkpoint_completion().is_none());
+                assert!(pool.put(IoClass::Data, root, b"retry").is_err());
+                assert_eq!(pool.raw_primary_store().read_raw_canonical_choice().unwrap().unwrap().bytes, choice);
+            }
+            if disturbance == Some("final barrier") {
+                let error = pool.try_finish_posted_shared_checkpoint().unwrap_err().to_string();
+                assert!(error.contains("lost its final barrier coverage"), "{error}");
+                assert!(pool.mutation_requires_reopen());
+            } else if disturbance.is_none() {
+                assert!(pool.try_finish_posted_shared_checkpoint().unwrap());
+                assert!(!pool.mutation_requires_reopen());
+                assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(next.as_slice()));
+            }
+            assert!(pool.try_finish_posted_shared_checkpoint().is_err());
+            assert!(pool.posted_shared_checkpoint_completion().is_none());
+            assert_eq!(pool.raw_primary_store().full_sync_calls, full_syncs);
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            // The worker completed the barrier even when the owner declined
+            // to install the result. A new owner selects the sealed choice.
+            assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(next.as_slice()));
         }
     }
 

@@ -119,3 +119,22 @@ Proof.
 Qed.
 
 Print Assumptions pending_can_only_open_after_exact_durable_result.
+
+(* The worker result is necessary but does not, by itself, fund the Pool tail. *)
+Definition completes_pool (a : admission) c (exact_receipt quiet high_water : bool) :=
+  match a, collect a c with
+  | Pending _, Available => exact_receipt && quiet && high_water
+  | _, _ => false
+  end.
+
+Theorem completion_requires_the_same_receipt_and_final_barrier attempt c receipt quiet bound :
+  completes_pool (Pending attempt) c receipt quiet bound = true ->
+  c = Terminal attempt true /\ receipt = true /\ quiet = true /\ bound = true.
+Proof.
+  unfold completes_pool.
+  destruct (collect (Pending attempt) c) eqn:E; try discriminate.
+  intros H. apply pending_can_only_open_after_exact_durable_result in E.
+  repeat rewrite andb_true_iff in H. tauto.
+Qed.
+
+Print Assumptions completion_requires_the_same_receipt_and_final_barrier.
