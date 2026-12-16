@@ -587,6 +587,14 @@ supported queue records without changing the replacement. Restoring the
 manifest-first rule fails on the missing historical manifest. This is a
 file-backed worker regression, not another mounted or refill measurement.
 
+The file-backed fixture at `c6de7271eb` also verified the old inode's exact
+receipt after the mid-scan reopen using a pinned reader, with the Pool owner
+available for other work. It reads at most four records (inode, typed root,
+superblock, and inline manifest), capped at 8, 4, 16, and 64 KiB respectively.
+Wrong-dataset, non-older, over-budget, and wrong-subject checks returned no
+candidate; the append position stayed unchanged. This test does not hand
+the verified receipt back to the worker for deletion.
+
 ### Earlier reclaim worker trials
 
 The opt-in owned-metadata trial at `41f1000a67` ran this workload on Linux

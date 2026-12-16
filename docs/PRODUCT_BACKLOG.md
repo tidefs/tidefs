@@ -7146,10 +7146,12 @@ The resumed scan drained other supported records; restoring the old rule
 failed the same regression. Private commits `352c0e3250` and `10913c71eb`
 do not change production behavior or enable completion.
 
-**Taken — snajpagent a013, verify one historical inode through the pinned member reader.**
-Exercise the private singleton's exact receipt, typed root, and signed
-inline manifest under an explicit per-read bound and without the Pool
-owner. Verify nomination only; do not authorize retirement or completion.
+**The pinned reader verifies one historical inode after cold reopen.**
+The private Linux fixture verified the exact receipt and signed inline
+manifest without holding the Pool owner or appending records. It refused
+a different dataset, a non-older transaction, and a manifest over the
+read limit. Private commit `c6de7271eb` verifies a candidate only; the
+worker still does not authorize retirement of that inode.
 
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
