@@ -33023,6 +33023,10 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
+**Taken — session 1550, check CPU placement on the warm read comparison.**
+Compare a shared client and separate owner vCPU assignment with
+unpinned reads. Record steal on the selected vCPUs.
+
 **Check writable close retention at the owner cache limit.**
 In the [mounted comparison](../validation/owner-cache-scan/README.md#check-writable-close-at-the-owner-cache-limit),
 127 synced overwrites needed no refills after close. A 254-file scan
