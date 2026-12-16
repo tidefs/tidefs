@@ -5900,6 +5900,11 @@ unchanged. A subsequent valid edit persisted through export and reopen,
 without carrying the refused flag. The successful persistence and policy
 refresh paths are unchanged.
 
+**Taken — snajpagent a013, keep feature prerequisites enabled.**
+Refuse strategy edits that remove a prerequisite while an enabled feature
+still depends on it. Cover offline and live planning before persistence; do
+not alter unknown-feature mount compatibility.
+
 **Offline strategy mutations validate the whole edit before writer activation.**
 Previously an invalid class could initialize a fresh filesystem before the
 command refused. Linux checks now verify that a missing root, an invalid
