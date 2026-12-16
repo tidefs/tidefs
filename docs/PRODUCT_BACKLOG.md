@@ -64154,6 +64154,15 @@ Another warm byte cache does not address the remaining carrier gap.
 | Matched Linux 7.0.0-44 console | `9f7cf9b5dc9e0cd0821e7ee099fb409dbb89b721b633c5e5a7669dc9398ea356` |
 | Matched run timings | `f2aa5ebc6529f32b0aef6f3d26465417806536ea237dc4486e611d51f2345244` |
 
+**Taken — session three, wide ublk write handoff to native read-only.**
+After 256 synced 128 KiB overwrites and a QEMU cut, ordinary ublk
+recovered the exact 8 MiB logical volume. The existing native read-only
+module refused the same fresh, exported member with `EOPNOTSUPP`.
+Compare a clean close, a cold cut and an ordinary userspace reopen;
+locate the exact refusal. Fix a valid in-budget handoff through the
+existing native reader, or verify and expose the existing bound. This
+does not take native write publication, serial span handoff, or mirrors.
+
 **M3 ordinary native block append readback cost.**
 After the preparation sync, the native writer now reads the entire
 staged append once and checks exact bytes, including every authentication
