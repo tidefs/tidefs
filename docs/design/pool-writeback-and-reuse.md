@@ -2025,6 +2025,17 @@ since observation, but it cannot tell which birth the historical selection
 covered. Establish that binding independently of those mutable receipts
 before starting a legacy handoff.
 
+A member record frontier is a cutoff, not an ownership record. In the
+private Linux singleton probe `e153735290`, an early receipt-selected
+Pool root's cutoff distinguished the original payload and receipt records
+from a later same-byte rewrite. A later selected root named the identical
+typed filesystem root and reclaim index, but its cutoff included the
+rewrite. Even the early cutoff included an unqueued write. After destroy,
+the ordinary named inventory checkpoint removed both historical selections;
+the queued and unqueued objects were still readable after cold reopen.
+Do not use the latest cutoff in place of exact birth evidence, or rely on
+ordinary ancestry surviving long enough for a detached worker to use it.
+
 The private trial now routes leaf-only batches through the same admission
 and receipt construction as its other owned payload writes. That closes
 one entry point without a new record or barrier. The wire is still not a
