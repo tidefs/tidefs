@@ -960,6 +960,21 @@ pub struct IngestDependencyIdentity {
     pub receipt_digest: [u8; 32],
 }
 
+/// Stable identity of one strictly verified, funded singleton stage.
+/// The member and topology qualify the birth. No offset grants access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SealedRawDependency {
+    pub key: ObjectKey,
+    pub member: [u8; 16],
+    pub topology: u64,
+    pub payload_sequence: u64,
+    pub receipt_sequence: u64,
+    pub receipt_generation: u64,
+    pub payload_digest: [u8; 32],
+    pub payload_checksum: IntegrityDigest64,
+    pub payload_len: u64,
+}
+
 /// The exact predecessor receipt checked before a protected staging seal.
 pub struct SealedReplacementDependencies {
     pub predecessor: PlacementReceipt,
@@ -11777,6 +11792,48 @@ impl Pool {
             });
         }
         self.seal_canonical_replacement_batch(expected, entries, BatchParent::ProtectedStaging(protected_data), credit)
+    }
+
+    /// Seal one plain singleton dependency for a parent that binds its raw birth.
+    /// A returned identity describes the verified records, not a root selection.
+    /// The caller still owns the other stages and the one ordered publication.
+    pub fn stage_canonical_mapping_dependency(
+        &mut self,
+        expected: RawCanonicalSelection,
+        object: (ObjectKey, &[u8]),
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+    ) -> Result<Option<SealedRawDependency>> {
+        let Some(sealed) = self.stage_canonical_replacement_dependencies(
+            expected, &[object], protected_data, credit,
+        )? else { return Ok(None); };
+        let (key, payload) = object;
+        let receipt = &sealed.placements[0];
+        // Exclusive Pool custody covers both the strict seal and this index
+        // lookup. The seal already verified both frames; do not read them
+        // again or predict a record sequence from the receipt generation.
+        let pair = self.raw_replacement_pair(key).filter(|pair| {
+            receipt.object_key == key
+                && self.raw_replacement_predecessor_matches_roster(receipt)
+                && pair.payload.payload_len == payload.len() as u64
+        });
+        let Some(pair) = pair else {
+            self.fail_staged_batch_readback(&[0]);
+            return Err(StoreError::InvalidOptions {
+                reason: "funded mapping stage lost its verified raw birth",
+            });
+        };
+        Ok(Some(SealedRawDependency {
+            key,
+            member: pair.member,
+            topology: pair.topology,
+            payload_sequence: pair.payload.sequence,
+            receipt_sequence: pair.receipt.sequence,
+            receipt_generation: receipt.generation,
+            payload_digest: receipt.payload_digest,
+            payload_checksum: pair.payload.payload_checksum,
+            payload_len: pair.payload.payload_len,
+        }))
     }
 
     /// Seal one immutable leaf and its dependent parent with the same Data
