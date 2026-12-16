@@ -88,7 +88,7 @@ if [ "$slot" -le 3 ]; then
     fail 'voter exited unexpectedly'
 fi
 case "$mode" in
-    first|lost|lost-replay|recover-return|native-owner-loss|native-staged-stop|native-recall-drain|native-recall-retain) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+    first|lost|lost-replay|recover-return|native-owner-loss|native-staged-stop|native-recall-drain|native-recall-retain|directory-cursor) who=1; id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
     replacement|status|recall-successor|recall-refused) who=2; id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
     blocked) who=3; id=cccccccccccccccccccccccccccccccc ;;
     *) fail 'invalid holder mode' ;;

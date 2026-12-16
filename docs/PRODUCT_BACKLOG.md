@@ -16059,7 +16059,20 @@ only the temporary standard-library import mapping. Proof log:
 Linux publication boundary for held `getdents` buffers and cookies; compare
 normal, minority and recalled descriptors with the existing clustered FUSE
 carrier. This claim does not cover local listing, new namespace mutations or
-settlement of unresolved edits.
+settlement of unresolved edits. The [Linux syscall audit and proposed output
+boundary](design/locking-audit-recommendation.md#publish-clustered-native-directory-entries-at-the-syscall-boundary)
+keep native iteration disabled rather than publishing through a faulting
+actor or writing the last cookie after STOP. On pinned Linux 7.3.8 the
+same 24-byte `getdents64` probe failed on the native mount with
+`EOPNOTSUPP` and passed on FUSE. FUSE preserved a pre-rename cursor,
+returned `EIO` without touching the supplied buffer with one voter left,
+resumed on the same descriptor after the voters restarted, and showed the
+renamed entry on a new open. All three cold members had one rename at
+index 3. VM evidence for the native refusal and FUSE success respectively:
+`e8640ce20d7610f3725b514e025bdd39f7299fc9facc848daf0b78e32ca15cc3`,
+`13c4dc7b462de6a76b1af50963ee96235e13d2f45636ee341d09d24c6656eab6`.
+The fixture ran against the `b37a64cd8` CLI, kernel and module; no runtime
+or performance change is claimed.
 
 Still open: held directory cursors, verified settlement with an unresolved
 edit, fenced re-admission, and the full M5 operations and performance gates. Nested VMs on one physical host do not supply independent

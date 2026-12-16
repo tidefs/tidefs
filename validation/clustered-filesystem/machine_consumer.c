@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
+#include <limits.h>
+#include <dirent.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -155,6 +159,88 @@ static int native_recall(void)
     return 0;
 }
 
+/* Exercise the Linux ABI, including short buffers and opaque resume cookies. */
+struct record64 {
+    uint64_t ino;
+    int64_t next;
+    unsigned short len;
+    unsigned char type;
+    char name[];
+};
+
+static int one_entry(int dir, const char *want, unsigned char type, uint64_t ino,
+                     int64_t *next_inout)
+{
+    union {
+        char bytes[32];
+        struct record64 entry;
+    } u;
+    const size_t count = strlen(want) <= 2 ? 24 : sizeof(u.bytes);
+    errno = 0;
+    long n = syscall(SYS_getdents64, dir, u.bytes, count);
+    if (n != (long)count || u.entry.len != count || u.entry.type != type
+        || u.entry.ino != ino || memchr(u.entry.name, 0, count - 19) == NULL
+        || strcmp(u.entry.name, want) || u.entry.next <= *next_inout) {
+        fprintf(stderr, "getdents64 expected %s (%zu bytes), got %ld, errno %d\n",
+                want, count, n, errno);
+        return -1;
+    }
+    *next_inout = u.entry.next;
+    return 0;
+}
+
+static int blocked_directory(int dir)
+{
+    unsigned char bytes[32];
+    memset(bytes, 0xa5, sizeof(bytes));
+    if (rejected("held getdents64", syscall(SYS_getdents64, dir, bytes, sizeof(bytes))))
+        return -1;
+    for (size_t i = 0; i < sizeof(bytes); ++i)
+        if (bytes[i] != 0xa5)
+            return -1;
+    return 0;
+}
+
+static int directory_cursor(void)
+{
+    int64_t cookie = 0;
+    char bytes[32];
+    struct stat attr, root;
+    int dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+
+    if (dir < 0 || fstat(dir, &root) || stat(SOURCE, &attr)
+        || one_entry(dir, ".", DT_DIR, root.st_ino, &cookie)
+        || one_entry(dir, "..", DT_DIR, root.st_ino, &cookie))
+        return 1;
+    const int64_t resume = cookie;
+    marker("FS-READY-WRITE");
+    if (require_command("MUTATE\n") || rename(SOURCE, DEST) || fsync(dir))
+        return 1;
+    marker("FS-ACKED-EDIT");
+    if (require_command("MINORITY\n") || blocked_directory(dir))
+        return 1;
+    marker("FS-MINORITY-REFUSED");
+    if (require_command("CHECK\n") || one_entry(dir, "source", DT_REG, attr.st_ino, &cookie)
+        || syscall(SYS_getdents64, dir, bytes, sizeof(bytes)) != 0
+        || lseek(dir, resume, SEEK_SET) != resume)
+        return 1;
+    cookie = resume;
+    if (one_entry(dir, "source", DT_REG, attr.st_ino, &cookie) || after_edit(-1, RENAME))
+        return 1;
+    marker("FS-SURVIVING-QUORUM-EXACT");
+    if (require_command("CHECK\n") || close(dir))
+        return 1;
+    dir = open("/mnt", O_RDONLY | O_DIRECTORY);
+    cookie = 0;
+    if (dir < 0 || one_entry(dir, ".", DT_DIR, root.st_ino, &cookie)
+        || one_entry(dir, "..", DT_DIR, root.st_ino, &cookie)
+        || one_entry(dir, "destination", DT_REG, attr.st_ino, &cookie)
+        || syscall(SYS_getdents64, dir, bytes, sizeof(bytes)) != 0 || close(dir))
+        return 1;
+    marker("FS-COLD-QUORUM-EXACT");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3], "reuse")
@@ -177,6 +263,8 @@ int main(int argc, char **argv)
         return 2;
     if (!strcmp(argv[1], "native-owner-loss"))
         return native_owner_loss();
+    if (!strcmp(argv[1], "directory-cursor"))
+        return directory_cursor();
     if (!strcmp(argv[1], "native-recall"))
         return native_recall();
     if (!strcmp(argv[1], "replacement")) {

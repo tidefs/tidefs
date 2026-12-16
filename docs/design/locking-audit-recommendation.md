@@ -404,6 +404,75 @@ latency misses the matched gate, try bounded verified cohorts rather than
 silent attribute/cache TTLs or weakening quorum. Neither the first rename nor
 an improved timing qualifies the full M5 interface matrix.
 
+### Publish clustered native directory entries at the syscall boundary
+
+The pinned Linux 7.3.8 `fs/readdir.c` does not give a module a safe
+publication boundary through `iterate_shared` alone. `filldir64` can
+fault while writing the current record and the preceding record's
+cookie. The syscall then writes the final cookie after `iterate_dir`
+returns. Wrapping `dir_emit` in the endpoint mutex would block STOP on
+userspace page faults and would still leave the final cookie outside
+the gate. Prefaulting alone does not pin the mapping. `fault_in_writeable`
+also writes bytes; using it for preparation would clobber the caller's
+buffer even when STOP wins. Native iteration currently refuses with
+`EOPNOTSUPP`; that is a known missing operation, not a successful empty
+listing.
+
+Use the clustered FUSE cursor as the semantic reference. The flat root
+captures one authenticated view per open directory description. The
+capture supplies stable names, inode numbers and cookies across a
+concurrent rename; it supplies no permission to answer. Each `getdents`
+request, including EOF and an explicit seek followed by a read, must still
+obtain a current majority and publish against the exact live mount. A new
+open after the rename captures the renamed entry. Do not select an arbitrary
+new view mid-stream, retest against the current pathname, or let a cached
+capture keep a revoked grant readable.
+
+Prototype a narrow opt-in in the **matching packaged Linux kernel** for
+64-bit `getdents64`. Keep the ordinary fd-position serialization, inode
+lock, LSM, fsnotify and atime path. The kernel syscall owns the record
+layout, available byte count and cookie convention; the module must not
+reverse-engineer an opaque actor or use `container_of` to find its buffer.
+Pass only a bounded kernel-owned batch to a syscall-owned prepared output
+operation. The kernel packs complete records (including the final cookie)
+into that batch. Before committing, make only the actual destination
+range writable with a **non-destructive** preparatory operation outside the
+endpoint gate. A concurrent remap may still race: do one bounded nofault
+copy under the gate, report `EFAULT` if it is incomplete, and advance no
+cookie on failure. As with other faulting Linux user copies the failing
+buffer may be partially written while the gate is open. If STOP wins, no
+user bytes, cookie progress or EOF success may be published. `getdents64`
+must not perform a second final-cookie write after this operation. Do
+not add a generic late finishing callback for legacy or kernel-only
+actors. Leave those unsupported on this experimental mount unless their
+complete copy and offset semantics are implemented and tested explicitly.
+
+Use at most one Names-frame capture per admitted open and one prepared
+output batch per active syscall. Bound both retained captures across a
+mount and total memory across mounts; account for allocation rounding and
+names, not just row count. The work within the gate must be bounded by
+bytes touched, with no allocation, fault or network progress necessary.
+Do not wait for destination faults during STOP; a blocked thread still
+owns a live descriptor and prevents drain even if STOP has closed the
+endpoint. Copies, transport crossings and majority rounds should be
+measured separately from CPU packing. Batch records at one fresh
+confirmation per syscall; one new confirmation per name is not the
+intended fast path. Do not infer the all-filesystem performance gate
+from the existing bounded workload or the clustered FUSE timing.
+
+Reject the design if short buffers skip a record, a saved cookie resumes
+at a different row, or minority/recall changes the buffer or cursor. On
+pinned Linux compare FUSE and native on the same rename, per-record small
+buffers, expired/stopped output, EOF, seek, cold voter restart and exact
+successor readback. Additionally test a demand-zero/COW destination, a page
+boundary and a destination stalled before commit: the stalled fault must
+not block the real recall from closing publication, and resolving it must
+not leak the old capture or advance its cookie. Use `FilesystemMount.v`
+for authority over a retained capture and `NativeFilesystemPublication.v`
+for stop ordering. Extend the model to include prepared bytes, the last
+cookie and failed copy before enabling the ABI. These are design and test
+conditions, not implemented guarantees.
+
 ## Earliest safe work, in order
 
 | Slice | Exact pass/fail boundary | Deliberately unchanged |

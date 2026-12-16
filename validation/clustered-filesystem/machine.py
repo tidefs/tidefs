@@ -898,7 +898,8 @@ def workload(opts):
             m.start(leader, 'rotated', root_cut=initial_cut)
             m.wait('rejoined target', lambda: m.quorum(VOTERS), 45)
             leader = next(i for i in pair if m.heard(i, 'confirmed a fresh majority'))
-        mode = (f'native-recall-{opts.native_recall}' if opts.native_recall else
+        mode = ('directory-cursor' if opts.directory_cursor else
+                f'native-recall-{opts.native_recall}' if opts.native_recall else
                 'native-staged-stop' if opts.native_staged_stop else
                 'native-owner-loss' if opts.native_owner_loss else
                 'lost-replay' if combined else 'lost' if opts.reply_cut else 'first')
@@ -1073,7 +1074,9 @@ def workload(opts):
                 m.stop(slot, cut=True)
             require(set(m.active) == {leader, 4}, 'minority did not isolate one voter')
             m.send(4, 'MINORITY')
-            if opts.native_holder:
+            if opts.directory_cursor:
+                label = 'held directory getdents64'
+            elif opts.native_holder:
                 label = 'warm positive and negative names, held read and stat, and both syncs'
             else:
                 label = 'read, write and both syncs'
@@ -1181,6 +1184,8 @@ def main():
                    help='drop the protected edit reply and kill that voter before its delivery')
     p.add_argument('--warm-reply-cut', action='store_true',
                    help='require the lost overwrite reply on an already-used TLS edit flow')
+    p.add_argument('--directory-cursor', action='store_true',
+                   help='check a held directory cursor through rename, minority and cold quorum')
     p.add_argument('--minority', action='store_true',
                    help='leave one voter alive after an acknowledged overwrite and verify refusal')
     p.add_argument('--replay-cut', action='store_true',
@@ -1230,7 +1235,10 @@ def main():
         p.error('counter sampling requires the acknowledgement before the leader cut')
     if args.warm_reply_cut and (not args.reply_cut or args.operation != 'overwrite'):
         p.error('--warm-reply-cut requires --reply-cut --overwrite')
-    if args.minority and (args.operation != ('rename' if args.native_holder else 'overwrite')
+    if args.directory_cursor and (not args.minority or args.operation != 'rename'
+                                  or args.passive_status or args.holder_return_cut):
+        p.error('--directory-cursor needs its own rename and minority scenario')
+    if args.minority and (args.operation != ('rename' if args.native_holder or args.directory_cursor else 'overwrite')
                           or args.reply_cut or args.replay_cut or args.measure_raw_frontier
                           or args.native_owner_loss or args.native_staged_stop or args.native_recall):
         p.error('--minority needs its own native rename or FUSE overwrite scenario')

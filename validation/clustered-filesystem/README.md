@@ -4469,3 +4469,19 @@ or demonstrate a benefit at larger network-bound ranges.
 | Candidate trace summary | `e8bb4a912e93f83fd08792daead09eba7d5c972e9257691f813c0ece5e287c30` |
 | Runner | `26fb31b38ee5039a2cd17dff9c7eb94b2ca845fbac52ecf9acdd0f19ac98aed4` |
 | Rocq audit | `a07dd21bcc5cbb17c0a0e72808e17099b91a4b713bd56370b3319fd08d567117` |
+
+
+### Compare a held clustered directory cursor
+
+Run `machine.py CLI KERNEL BUSYBOX NEW_OUTPUT --directory-cursor --minority`
+in private mount and network namespaces. The Linux probe reads each dot
+record in a separate short `getdents64` call and saves the cursor before a
+synced rename. It expects no buffer change on minority `EIO`, then checks
+resume, EOF, seek and the old inode/name with the same descriptor after
+quorum restarts. A new descriptor enumerates the new name and the same
+inode. The test returns the grant, checks a distinct FUSE successor and
+verifies the single committed rename on all three cold members.
+
+Add `--native-holder MODULE` for the native version on the matching kernel.
+The current native profile fails the first entry with `EOPNOTSUPP`; this
+is the missing product behavior, not an accepted native cursor run.
