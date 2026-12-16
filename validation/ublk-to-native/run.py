@@ -133,7 +133,7 @@ def main():
     p.add_argument('--zfs', type=lambda s: Path(s).resolve())
     p.add_argument('--zfs-userspace', type=lambda s: Path(s).resolve(), help='extracted distro packages with sbin tools and libraries')
     mode.add_argument('--measure-indexed', action='store_true', help='alternate three runs per indexed population')
-    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
+    mode.add_argument('--profile', action='append', choices=('flat', 'indexed', 'native-rw', 'native-cut', 'native-indexed-cut', 'native-indexed-corrupt', 'native-flush-trace', 'native-replay-trace', 'native-flush-error', 'native-checkpoint-error-cut', 'native-ext4-cut', 'native-flat-promotion-cut', 'native-zero-cut', 'native-height-refusal', 'native-height-cut', 'native-height-mixed-cut', 'ordinary-native-split', 'ordinary-native-read', 'ordinary-native-range', 'ordinary-native-range-io-error', 'ordinary-native-refusal', 'ordinary-native-write', 'ordinary-native-write-cut', 'ordinary-native-write-prefix', 'ordinary-native-write-error', 'ordinary-native-reservation-error', 'ordinary-native-write-repeat-cut', 'ordinary-native-space-cut', 'ordinary-native-rollover-cut', 'ordinary-native-reuse-cut', 'ordinary-native-retained-cut', 'ordinary-native-mixed-cut', 'ordinary-native-mixed-cycle-cut', 'ordinary-native-mixed-changed-cut', 'ordinary-native-rollover-fault', 'ordinary-native-retained-fault', 'ordinary-native-mixed-fault', 'ordinary-ext4-cut', *PENDING_HEIGHT_CUTS))
     p.add_argument('--expect-ordinary-native-write-refusal', action='store_true',
                    help='require the old read-only native block behavior and unchanged predecessor')
     p.add_argument('--ext4-tools', type=Path, help='directory containing mkfs.ext4 and e2fsck')
@@ -627,6 +627,10 @@ def exercise(opts, dst, profile):
         boot(opts, dst, disk, 'ordinary-native-split-check', log_name='ordinary-native-split-restored')
         boot(opts, dst, disk, 'ordinary-native-split-live-damage', receipt_fault_offset=at + 4096)
         return
+    if profile == 'ordinary-native-range-io-error':
+        boot(opts, dst, disk, 'ordinary-native-range-seed')
+        boot(opts, dst, disk, profile)
+        return
     if profile == 'ordinary-native-range':
         boot(opts, dst, disk, 'ordinary-native-range-seed')
         for trial in range(1, 4):
@@ -862,9 +866,12 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         if profile.startswith('ordinary-native-range-') and not profile.endswith('-seed'):
             markers += ['M3B:ordinary-range-member-unchanged',
                         f'M3B:ordinary-range-request-limit={4 if opts.ordinary_range_stock else 128}']
-        if profile == 'ordinary-native-range-damage':
+        fault = profile.endswith(('-damage', '-io-error'))
+        if fault:
             markers.append('M3B:ordinary-range-damaged-no-bytes')
-        if lines.count(exact) != (2 if profile == 'ordinary-native-range-damage' else 1):
+        if profile.endswith('-io-error'):
+            markers.append('M3B:ordinary-range-lower-error-observed')
+        if lines.count(exact) != (2 if fault else 1):
             raise SystemExit(f'incomplete full range data verification; see {console}')
         if profile.endswith('-cost'):
             samples = [int(m[1]) for line in lines if (m := re.fullmatch(RANGE_TIMINGS, line))]

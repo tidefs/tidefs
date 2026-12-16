@@ -284,7 +284,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         tidefsctl volume create "$target" --size 8388608 --devices /dev/vda
         ublk_check ordinary-range-seed ordinary-range-verify
         exit 0;;
-    ordinary-native-range-cost|ordinary-native-range-damage)
+    ordinary-native-range-cost|ordinary-native-range-damage|ordinary-native-range-io-error)
         before=$($bb sha256sum /dev/vda)
         exec 9</dev/vda
         $bb insmod /block.ko ordinary_member_fd=9 "ordinary_target=$target"
@@ -293,6 +293,25 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         echo "M3B:ordinary-range-request-limit=$maxkb"
         if [ "$mode" = ordinary-native-range-cost ]; then
             indexed-cost ordinary-range-cost /dev/tidefs
+        elif [ "$mode" = ordinary-native-range-io-error ]; then
+            [ "$maxkb" = 128 ]
+            indexed-cost ordinary-range-verify /dev/tidefs
+            $bb mount -t debugfs debugfs /sys/kernel/debug
+            fault=/sys/kernel/debug/fail_make_request
+            echo 0 >"$fault/verbose"
+            echo -1 >"$fault/times"
+            echo 1 >"$fault/interval"
+            echo 1 >/sys/class/block/vda/make-it-fail
+            echo 3 >/proc/sys/vm/drop_caches
+            echo 100 >"$fault/probability"
+            indexed-cost ordinary-range-damaged /dev/tidefs
+            echo 0 >"$fault/probability"
+            echo 0 >/sys/class/block/vda/make-it-fail
+            # Distinguish a real lower error from a failure in upper staging.
+            $bb dmesg | $bb grep -Ei 'I/O error, dev vda, sector' | $bb head -1
+            echo M3B:ordinary-range-lower-error-observed
+            echo 3 >/proc/sys/vm/drop_caches
+            indexed-cost ordinary-range-verify /dev/tidefs
         else
             [ "$maxkb" = 128 ]
             indexed-cost ordinary-range-verify /dev/tidefs
