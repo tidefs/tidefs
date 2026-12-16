@@ -21625,18 +21625,14 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
-**Taken — foreground redesign, grouped file seal failure validation.**
-Observe exact post-barrier grouped leaf readback failure through a
-mounted `fsync()`. This is a failure fixture only, not a change to
-placement, readback policy, or commit selection.
-
 **Not shipped — reuse checked evidence from grouped file drains.**
 The [mounted trial](../validation/performance/hosted-singleton/GROUPED-FILE-SEAL-EVIDENCE.md)
 reused the Pool seal for 47 additional chunks per 48-file commit. All
 eight process cuts after successful file sync recovered exact bytes.
-Sync timings overlapped. Keep the candidate off `master` until a
-matched run establishes the benefit and fault tests cover the grouped
-carrier. The ordered barrier and independent file-close path did not change.
+In a separate mounted fault pair, bad grouped leaf readback returned
+`EIO`, fenced later mutations, and preserved all three selector records
+and the exact predecessor. Keep the candidate off `master`: sync timings
+overlapped, and there is no uninstrumented matched OpenZFS result.
 
 **Where the small-file placement batch spends time.** On a QA-only build
 from `d688dc0d`, every 67th eligible one-member data batch timed placement,
