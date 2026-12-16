@@ -1984,6 +1984,14 @@ envelope while any row is unclassified. Before attempting release, account
 for unqueued legacy births separately and revalidate the exact queue page
 and receipt identities under the owner.
 
+On both closed singleton fixtures, the selected page nominated an older
+untagged root. Its authenticated manifest accounted for the other four
+previously unknown records. A valid Pool receipt over changed manifest
+bytes did not establish historical authority: the probe left all five
+unknown. This locates historical dependencies without a Pool-wide scan;
+it does not establish that the queue contains every dependent or that
+any named birth can be retired.
+
 #### Measure detached reclaim before moving it into writer admission
 
 The [paced FUSE comparisons](../../validation/local-dataset-identity/README.md#space-after-destroy)

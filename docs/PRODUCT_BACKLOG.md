@@ -7294,6 +7294,16 @@ read-only probes preserved the image hashes and modification times. Private
 commits `9e09bf77c6` and `e35818527b` leave retirement unchanged. A future
 handoff must account for unclassified rows and unqueued legacy births.
 
+**One older signed transaction explained all five unclassified queue rows.**
+On both saved Linux images, the typed root key and authenticated manifest
+matched five untagged receipts: the root, superblock, manifest, inode,
+and directory. Skipping the page produced no legacy classification.
+Giving the manifest changed bytes with a valid new Pool receipt left all
+five rows unknown. The restored untagged inode from the newer transaction
+remained separate. Private commits `5653ed3f7a` and `51cf3d9546` only
+classify one older transaction on a closed member. The lookup does not
+cover unqueued legacy births or authorize retirement.
+
 **Singleton idle reclaim checks one manifest page per turn.** The Linux
 6,100-directory fixture refused damage in the final page without using an
 earlier row. It also refused a page changed between authentication and use.
