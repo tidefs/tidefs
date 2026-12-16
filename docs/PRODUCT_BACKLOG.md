@@ -22085,7 +22085,9 @@ missed the performance gate. A [two-edit commit](../validation/performance/hoste
 matched OpenZFS's member flush count for the ready-pair workload, but the
 [first sync](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#measure-the-first-sync-separately)
 still spent substantial owner CPU time before handing off to WRITE.
-Keep the runtime off `master`. Queue overload,
+A [reclaim phase split](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-selected-page-checks-from-queue-encoding)
+found that a bounded exact reader made the selected-page check slower.
+Keep both prototypes off `master`. Queue overload,
 bounded large-file replay, grant conversion, and power-loss recovery
 remain open.
 

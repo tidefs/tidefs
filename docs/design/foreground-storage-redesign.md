@@ -5188,6 +5188,14 @@ repeated predecessor verification and staging work before widening the
 cohort. A wider cohort also needs a quote that can refuse without leaving
 a tentative live layout.
 
+The [reclaim phase split](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-selected-page-checks-from-queue-encoding)
+put selected-page verification ahead of successor encoding as a cost
+worth reducing. A bounded exact reader still walked the selected pages
+and slowed the check. Test a publication that authenticates only the
+changed paths, using [the existing path-quote design](#price-the-exact-changed-paths).
+Keep strict verification of the full inherited tree on cold reopen and
+keep the current format's foreground damage checks unchanged.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

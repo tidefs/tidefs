@@ -1807,6 +1807,50 @@ changing either check. Keep both barriers and the owner readback.
 | Untraced six-round comparison | `4ab2a4c85ec8fbb2eb68903901966ddff62ab613376806602beb0a0732fb93fd` |
 | Three-round TideFS phase trace | `813505609f9502fabcc15ae9d761b13f9dfe44572c919e3929ba57419812820c` |
 
+#### Separate selected-page checks from queue encoding
+
+Checking the selected reclaim pages took most of the queue planning time.
+In three rotated rounds, both arms grouped the same two ready edits and
+used the same build. The candidate quoted a bounded roster of current
+singleton raw page and receipt locations. It read each admitted page
+between two receipt observations and checked its digest against the
+selected index. The ordinary strict path handled quotes that declined
+before any page I/O. Both arms used the same queue encoder, append, and
+selector. All six runs reopened with the exact files and snapshot, and
+both arms used 13 active member flushes per run.
+
+| Phase | Ordinary read CPU (ms) | Exact-read trial CPU (ms) |
+| --- | ---: | ---: |
+| Read selected index | 0.09 | 0.09 |
+| Check selected pages, including quote and fallback if needed | 13.51 | 48.75 |
+| Encode successor queue | 0.14 | 0.17 |
+
+Each cell is the median thread CPU time across 18 commits. The exact
+reader admitted 11 of 18 quotes within the 128-page and 128 KiB framed
+read limits. The other seven used the ordinary path. The smaller
+admitted checks still took a median 49.81 ms of thread CPU time. First
+`fsync()` medians moved in both directions across rounds. Keep the
+prototype off `master`; the narrower reader did not reduce the work.
+
+On disposable Linux media the candidate produced the same successor
+index and page bytes as the ordinary encoder. Flipping a byte in an
+untouched selected page made the admitted exact check fail without
+advancing the member frontier or changing selection. Restoring the byte
+made the original queue readable again. This checks preparation, not
+power-loss recovery.
+
+Focus on how many selected pages a foreground edit has to read. A
+changed-path layout needs authenticated inherited references, an exact
+publication cut, and a cold read that still refuses damaged inherited
+pages. Do not remove the all-page verification from the current format.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and test runner | `7886749990871c63ab236a46d9379c74e16450b3` |
+| Mounted CLI | `da047e84533a5e86f4e939c691d34498927f4da237be2d4a0757534eeb089339` |
+| Six mounted phase runs | `5436ae79d2f9790ba8833c5f6275d8274fd180c244fae1b2d6f6b5d263386ddc` |
+| Linux focused tests | `e7271fd59e01645e0664b8dcf4a138535ccc552e12c5f5ce96c3a7ddc50e9f85` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
