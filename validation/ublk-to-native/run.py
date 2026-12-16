@@ -625,6 +625,7 @@ def exercise(opts, dst, profile):
                     raise SystemExit('short split fixture restoration')
                 os.fdatasync(raw.fileno())
         boot(opts, dst, disk, 'ordinary-native-split-check', log_name='ordinary-native-split-restored')
+        boot(opts, dst, disk, 'ordinary-native-split-live-damage', receipt_fault_offset=at + 4096)
         return
     if profile == 'ordinary-native-range':
         boot(opts, dst, disk, 'ordinary-native-range-seed')
@@ -833,6 +834,8 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
         cut_at_ack(argv, console, ack, checkpoint_error=profile == 'native-checkpoint-error-cut', event_label=event)
     elif profile in ('ordinary-native-read-damage', 'ordinary-native-range-damage'):
         ordinary_read_damage(argv, console, disk, range_test=profile == 'ordinary-native-range-damage')
+    elif profile == 'ordinary-native-split-live-damage':
+        mutate_during_read(argv, console, disk, {'body': receipt_fault_offset})
     else:
         with console.open('xb') as log:
             sp.run(argv, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, timeout=100, check=True)
@@ -845,6 +848,14 @@ def boot(opts, dst, disk, profile, expected_root=None, seed_generation=None, rec
             markers.append('M3B:ordinary-split-member-unchanged')
     if profile == 'ordinary-native-split-corrupt':
         markers = ['M3B:ordinary-split-corruption-refused', 'M3B:ordinary-split-member-unchanged', 'M3B:exit=0']
+    if profile == 'ordinary-native-split-live-damage':
+        markers = ['M3B:ordinary-split-live-damaged-no-bytes', 'M3B:ordinary-split-member-unchanged', 'M3B:exit=0']
+        if lines.count('M3B:ordinary-split-exact blocks=6144') != 2:
+            raise SystemExit(f'incomplete split live checks; see {console}')
+    if profile == 'ordinary-native-split-check':
+        timing = r'M3B:ordinary-split-cost reads=2048 elapsed_ns=[1-9]\d* p95_ns=[1-9]\d*'
+        if sum(re.fullmatch(timing, line) is not None for line in lines) != 1:
+            raise SystemExit(f'incomplete split timings; see {console}')
     if profile.startswith(('ordinary-native-range-', 'ordinary-zvol-range-')):
         exact = 'M3B:ordinary-range-exact blocks=2048'
         markers = ['M3B:exit=0']
@@ -1257,10 +1268,18 @@ def ordinary_read_damage(argv, console, disk, range_test=False):
     points = {'body': at + len(needle) - 4096}
     if not range_test:
         points['trailer'] = at + len(needle) + 16 + 48
+    mutate_during_read(argv, console, disk, points)
+
+
+def mutate_during_read(argv, console, disk, points):
+    with disk.open('rb', buffering=0) as raw:
+        initial = {part: os.pread(raw.fileno(), 1, offset) for part, offset in points.items()}
+    if any(len(value) != 1 for value in initial.values()):
+        raise SystemExit('short read of fixture mutation point')
     responses = {f'M3B:ordinary-read-{verb}-{part}'.encode(): (offset, value, reply)
                  for part, offset in points.items()
-                 for verb, value, reply in [('ready', seed[offset] ^ 0x80, b'damaged\n'),
-                                            ('checked', seed[offset], b'restored\n')]}
+                 for verb, value, reply in [('ready', initial[part][0] ^ 0x80, b'damaged\n'),
+                                            ('checked', initial[part][0], b'restored\n')]}
     with disk.open('r+b', buffering=0) as raw, console.open('xb') as log, selectors.DefaultSelector() as poll, \
             sp.Popen(argv, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as vm:
         poll.register(vm.stdout, selectors.EVENT_READ)
@@ -1288,8 +1307,8 @@ def ordinary_read_damage(argv, console, disk, range_test=False):
             if vm.poll() is None:
                 vm.kill()
                 vm.wait(timeout=5)
-            for offset in points.values():
-                if os.pwrite(raw.fileno(), seed[offset:offset + 1], offset) != 1:
+            for part, offset in points.items():
+                if os.pwrite(raw.fileno(), initial[part], offset) != 1:
                     raise SystemExit('short fixture restoration')
             os.fdatasync(raw.fileno())
 

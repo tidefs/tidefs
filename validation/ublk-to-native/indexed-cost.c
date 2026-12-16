@@ -503,7 +503,14 @@ static int ordinary_split(const char *mode, const char *path)
                 put(fd, group * STRIDE + i, 0xfd);
         if (fdatasync(fd)) fail("ordinary split second fdatasync");
     }
-    if (!seed) {
+    if (!strcmp(mode, "ordinary-split-damaged")) {
+        memset(actual, 0x5e, BLOCK);
+        if (pread(fd, actual, BLOCK, (off_t)(GROUPS - 1) * STRIDE * BLOCK) != -1 || errno != EIO)
+            fail("damaged split object did not return EIO");
+        memset(expected, 0x5e, BLOCK);
+        if (memcmp(expected, actual, BLOCK)) fail("damaged split read copied bytes");
+        puts("M3B:ordinary-split-live-damaged-no-bytes");
+    } else if (!seed) {
         for (unsigned b = 0; b < bytes / BLOCK; b++) {
             unsigned group = b / STRIDE, i = b % STRIDE;
             unsigned value = group >= GROUPS || i >= PAGES ? 0 : i % 2 ? 0xfd : (group + i) % 253 + 1;
@@ -512,6 +519,23 @@ static int ordinary_split(const char *mode, const char *path)
                 fail("ordinary split exact readback");
         }
         printf("M3B:ordinary-split-exact blocks=%llu\n", (unsigned long long)(bytes / BLOCK));
+        if (!strcmp(mode, "ordinary-split-cost")) {
+            enum { SAMPLES = 2048 };
+            static uint64_t latency[SAMPLES];
+            uint64_t begin = stamp();
+            for (unsigned n = 0; n < SAMPLES; n++) {
+                unsigned group = n * 19 % GROUPS, page = (n / GROUPS % (PAGES / 2)) * 2;
+                memset(expected, (group + page) % 253 + 1, BLOCK);
+                uint64_t start = stamp();
+                if (pread(fd, actual, BLOCK, (off_t)(group * STRIDE + page) * BLOCK) != BLOCK ||
+                    memcmp(expected, actual, BLOCK)) fail("ordinary split timed readback");
+                latency[n] = stamp() - start;
+            }
+            uint64_t elapsed = stamp() - begin;
+            qsort(latency, SAMPLES, sizeof(*latency), cmp);
+            printf("M3B:ordinary-split-cost reads=%u elapsed_ns=%" PRIu64 " p95_ns=%" PRIu64 "\n",
+                   SAMPLES, elapsed, latency[(95 * SAMPLES + 99) / 100 - 1]);
+        }
     }
     if (close(fd)) fail("ordinary split close");
     return 0;
@@ -595,7 +619,8 @@ int main(int argc, char **argv)
     if (argc == 3 && (!strcmp(argv[1], "ordinary-range-seed") || !strcmp(argv[1], "ordinary-range-cost") ||
                       !strcmp(argv[1], "ordinary-range-verify") || !strcmp(argv[1], "ordinary-range-damaged")))
         return ordinary_range(argv[1], argv[2]);
-    if (argc == 3 && (!strcmp(argv[1], "ordinary-split-seed") || !strcmp(argv[1], "ordinary-split-verify")))
+    if (argc == 3 && (!strcmp(argv[1], "ordinary-split-seed") || !strcmp(argv[1], "ordinary-split-verify") ||
+                      !strcmp(argv[1], "ordinary-split-cost") || !strcmp(argv[1], "ordinary-split-damaged")))
         return ordinary_split(argv[1], argv[2]);
     if (argc == 3 && (!strcmp(argv[1], "ordinary-read-cost") || !strcmp(argv[1], "ordinary-read-damaged")))
         return ordinary_read_sample(argv[1], argv[2]);

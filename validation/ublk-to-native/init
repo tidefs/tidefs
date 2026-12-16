@@ -244,7 +244,7 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
         tidefsctl volume create "$target" --size 25165824 --devices /dev/vda
         ublk_check ordinary-split-seed ordinary-split-verify
         exit 0;;
-    ordinary-native-split-check|ordinary-native-split-corrupt)
+    ordinary-native-split-check|ordinary-native-split-corrupt|ordinary-native-split-live-damage)
         before=$($bb sha256sum /dev/vda)
         exec 9</dev/vda
         if [ "$mode" = ordinary-native-split-corrupt ]; then
@@ -259,7 +259,20 @@ ordinary-ext4-cut|ordinary-ext4-recovery|ordinary-native-read-cost|ordinary-nati
                 exit 78
             fi
             [ "$($bb cat /sys/class/block/tidefs/ro)" = 1 ]
-            indexed-cost ordinary-split-verify /dev/tidefs
+            if [ "$mode" = ordinary-native-split-live-damage ]; then
+                indexed-cost ordinary-split-verify /dev/tidefs
+                $bb dmesg -n 1
+                echo M3B:ordinary-read-ready-body
+                read -r go; [ "$go" = damaged ]
+                echo 3 >/proc/sys/vm/drop_caches
+                indexed-cost ordinary-split-damaged /dev/tidefs
+                echo M3B:ordinary-read-checked-body
+                read -r go; [ "$go" = restored ]
+                echo 3 >/proc/sys/vm/drop_caches
+                indexed-cost ordinary-split-verify /dev/tidefs
+            else
+                indexed-cost ordinary-split-cost /dev/tidefs
+            fi
             $bb rmmod tidefs_block_kmod
         fi
         exec 9<&-
