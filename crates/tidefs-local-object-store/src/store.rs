@@ -4779,6 +4779,32 @@ impl LocalObjectStore {
         )
     }
 
+    /// Cost of writing the next strict Pool generation marker and immediately
+    /// syncing its dedicated authority, at this Store's actual append head.
+    /// A deferred batch or a selector repair cannot use the exact quote.
+    pub(crate) fn next_receipt_generation_append_cost(&self, len: u64) -> u64 {
+        let bound = self.receipt_generation_append_cost(len);
+        let frame = Self::checked_record_total_len_u64(len);
+        let Some(span) = self.raw_span else { return bound; };
+        if span.needs_repair() || self.raw_span_transition_uncertain
+            || self.prepublication_tail_verification_deferred
+            || !self.prepublication_append_bytes.is_empty()
+        {
+            return bound;
+        }
+        // Strict Pool authority bytes bypass transforms and the ordinary
+        // transaction. Its barrier does not stage unrelated reclaim rows.
+        let Some(after) = self.current_offset.checked_add(frame)
+            .filter(|&after| after <= span.end) else { return bound; };
+        match span.prepare_seal(after) {
+            Ok(None) => frame,
+            Ok(Some(step)) => step.next.start.checked_sub(after)
+                .and_then(|gap| frame.checked_add(gap))
+                .filter(|&exact| exact <= bound).unwrap_or(bound),
+            Err(_) => bound,
+        }
+    }
+
     /// Append records from pending raw state and the barriers that prepare
     /// and publish a Pool checkpoint. The member's terminator is already
     /// excluded by `pool_member_append_capacity`.
@@ -18852,6 +18878,43 @@ mod block_device_open_tests {
                 reason: "selected raw checkpoint digest differs"
             })
         ));
+    }
+
+    #[test]
+    fn raw_next_receipt_generation_quote_matches_each_side_of_serial_seal() {
+        for crosses_seal in [false, true] {
+            let dir = tempdir().unwrap();
+            let image = create_blank_block_image(&dir);
+            std::fs::OpenOptions::new().write(true).open(&image).unwrap()
+                .set_len(raw_span::TARGET * 3).unwrap();
+            let id = block_test_identity();
+            LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+            let open = || LocalObjectStore::open_block_device_writable_existing(
+                &image, block_options(raw_span::TARGET), id,
+            ).unwrap();
+            let mut store = open();
+            let marker = crate::pool_receipt_generation_high_water_key();
+            let payload = [0x42; 64];
+            let frame = LocalObjectStore::checked_record_total_len_u64(payload.len() as u64);
+            if crosses_seal {
+                let fill = raw_span::TARGET - RECORD_HEADER_LEN_U64 - frame;
+                store.put_direct(ObjectKey::from_name(b"fill until next marker seals"),
+                    &vec![0x76; fill as usize]).unwrap();
+            }
+            let span = store.raw_span.unwrap();
+            let before = store.current_offset;
+            let quote = store.next_receipt_generation_append_cost(payload.len() as u64);
+            assert_eq!(quote > frame, crosses_seal);
+            assert!(quote <= store.receipt_generation_append_cost(payload.len() as u64));
+            store.put_pool_internal(marker, &payload).unwrap();
+            store.sync_receipt_generation_authority().unwrap();
+            assert_eq!(store.current_offset - before, quote);
+            assert_eq!(store.raw_span.unwrap().epoch(), span.epoch());
+            drop(store);
+            let reopened = open();
+            assert_eq!(reopened.current_offset - before, quote);
+            assert_eq!(reopened.get(marker).unwrap().as_deref(), Some(payload.as_slice()));
+        }
     }
 
     #[test]

@@ -52,3 +52,38 @@ Proof.
 Qed.
 Print Assumptions serial_seal_keeps_record_epoch.
 Print Assumptions bounded_retirement_with_serial_seals.
+
+(* The next receipt authority barrier is quoted from the cursor after
+   its fixed-size frame. A price for a later barrier cannot be reused
+   after the cursor or the seal decision has changed. *)
+Definition marker_spend (frame : nat) (successor : option nat) (cursor : nat) :=
+  frame + match successor with
+          | Some start => start - (cursor + frame)
+          | None => 0
+          end.
+
+Theorem next_marker_tracks_append_frontier cursor frame successor free held :
+  (forall start, successor = Some start -> cursor + frame <= start) ->
+  marker_spend frame successor cursor + held <= free ->
+  (match successor with Some start => start | None => cursor + frame end)
+      + held <= cursor + free.
+Proof.
+  unfold marker_spend. destruct successor as [start|]; simpl; intros H Fit.
+  - specialize (H start eq_refl).
+    assert (cursor + frame + (start - (cursor + frame)) = start) as Exact.
+    { rewrite Nat.add_comm. now apply Nat.sub_add. }
+    lia.
+  - lia.
+Qed.
+
+Theorem next_marker_within_serial_bound cursor frame successor bound :
+  (forall start, successor = Some start -> start <= cursor + frame + bound) ->
+  marker_spend frame successor cursor <= frame + bound.
+Proof.
+  unfold marker_spend. destruct successor as [start|]; simpl; intros H.
+  - specialize (H start eq_refl). lia.
+  - lia.
+Qed.
+
+Print Assumptions next_marker_tracks_append_frontier.
+Print Assumptions next_marker_within_serial_bound.

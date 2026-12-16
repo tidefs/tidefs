@@ -10832,6 +10832,17 @@ impl Pool {
         count: usize,
         publishing_root: bool,
     ) -> Result<BTreeMap<usize, u64>> {
+        self.batch_member_credit_at(class, authority_indices, count, publishing_root, false)
+    }
+
+    fn batch_member_credit_at(
+        &self,
+        class: IoClass,
+        authority_indices: &[usize],
+        count: usize,
+        publishing_root: bool,
+        immediate: bool,
+    ) -> Result<BTreeMap<usize, u64>> {
         let count = u64::try_from(count).map_err(|_| StoreError::NoSpace)?;
         let receipts = self.placement_receipt_record_bytes()?
             .checked_mul(count)
@@ -10851,12 +10862,16 @@ impl Pool {
             let Some((capacity, free)) = device.store().pool_member_append_capacity() else {
                 continue;
             };
-            let marker = if extends_generation_bound {
-                device.store().receipt_generation_append_cost(
+            let marker = if !extends_generation_bound {
+                0
+            } else if immediate {
+                device.store().next_receipt_generation_append_cost(
                     RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
                 )
             } else {
-                0
+                device.store().receipt_generation_append_cost(
+                    RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
+                )
             };
             let free = free.checked_sub(marker).ok_or(StoreError::NoSpace)?;
             if !is_authority {
@@ -11138,7 +11153,7 @@ impl Pool {
                 return Ok(None);
             }
             let mut credit =
-                self.batch_member_credit(class, &authority_indices, count, publishing_root)?;
+                self.batch_member_credit_at(class, &authority_indices, count, publishing_root, true)?;
             let protected_data = if let Some(plan) = checkpoint {
                 self.reserve_root_append(plan, &authority_indices, &mut credit)?;
                 plan.protected_data.map(|bytes| (bytes, plan.len as u64))
@@ -19265,7 +19280,7 @@ impl Pool {
                 continue;
             };
             let marker = if extends_generation_bound {
-                device.store().receipt_generation_append_cost(
+                device.store().next_receipt_generation_append_cost(
                     RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
                 )
             } else {
@@ -19297,7 +19312,7 @@ impl Pool {
         if extends_generation_bound && self.devices.iter().any(|device| {
             let store = device.store();
             store.pool_member_append_capacity().is_some_and(|(_, remaining)| {
-                remaining < store.receipt_generation_append_cost(
+                remaining < store.next_receipt_generation_append_cost(
                     RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
                 )
             })
@@ -28369,7 +28384,7 @@ mod tests {
             assert_eq!(frontier(&closed), before);
             let inspection = inspect();
             let uncharged = inspection.raw_data_append_credit().unwrap().unwrap();
-            let refill = closed.raw_primary_store().receipt_generation_append_cost(
+            let refill = closed.raw_primary_store().next_receipt_generation_append_cost(
                 RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
             );
             assert!(uncharged > refill && refill > 0);
