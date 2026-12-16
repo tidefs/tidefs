@@ -112,6 +112,20 @@ impl PayloadClaim {
         dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
         next: u64,
     ) -> Result<()> {
+        self.replace_filesystem_with_ceiling(runtime, dataset, local_floor, dirty_siblings, next, None)
+    }
+
+    /// Experimental upper bound on the same ledger, not replacement capacity.
+    #[doc(hidden)]
+    pub fn replace_filesystem_with_ceiling(
+        &mut self,
+        runtime: &PoolRuntime,
+        dataset: DatasetId,
+        local_floor: u64,
+        dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
+        next: u64,
+        ceiling: Option<u64>,
+    ) -> Result<()> {
         let held = self.reserved_bytes();
         let growth = next.saturating_sub(held);
         let protected = if growth == 0 {
@@ -126,7 +140,7 @@ impl PayloadClaim {
         // for its growth, so an error must report headroom beyond the held
         // prefix. The shared runtime borrow keeps this claim's root price
         // fixed across the quote and resize.
-        self.resize(runtime, protected, next, growth, next != 0).map_err(|error| match error {
+        self.resize_below(runtime, protected, next, growth, next != 0, ceiling).map_err(|error| match error {
             PoolRuntimeError::PhysicalNoSpace { requested_bytes, available_bytes } => {
                 PoolRuntimeError::PhysicalNoSpace {
                     requested_bytes,
@@ -144,6 +158,18 @@ impl PayloadClaim {
         next: u64,
         request: u64,
         rooted: bool,
+    ) -> Result<()> {
+        self.resize_below(runtime, floor, next, request, rooted, None)
+    }
+
+    fn resize_below(
+        &mut self,
+        runtime: &PoolRuntime,
+        floor: u64,
+        next: u64,
+        request: u64,
+        rooted: bool,
+        ceiling: Option<u64>,
     ) -> Result<()> {
         if !Arc::ptr_eq(&self.owner, &runtime.pending_payload) {
             return Err(PoolRuntimeError::InvalidPayloadClaim);
@@ -166,6 +192,15 @@ impl PayloadClaim {
         if next > old {
             let protected = others.checked_add(floor).ok_or(PoolRuntimeError::Bounds)?;
             runtime.check_payload_capacity(next, protected, request)?;
+            if let Some(ceiling) = ceiling {
+                let available = ceiling.saturating_sub(protected);
+                if next > available {
+                    return Err(PoolRuntimeError::PhysicalNoSpace {
+                        requested_bytes: request,
+                        available_bytes: available,
+                    });
+                }
+            }
             // With a peer, neither publisher may borrow the other's barrier
             // space. A solo checkpoint can use the Pool's commit reserve.
             if roots > 1 {

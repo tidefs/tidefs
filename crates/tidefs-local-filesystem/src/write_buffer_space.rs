@@ -117,6 +117,12 @@ impl PoolDatasetOwner {
     }
 
     fn change_buffered_claim(&mut self, id: InodeId, next: u64, grain: u32, converting: u64) -> Result<()> {
+        self.change_buffered_claim_below(id, next, grain, converting, None)
+    }
+
+    fn change_buffered_claim_below(
+        &mut self, id: InodeId, next: u64, grain: u32, converting: u64, ceiling: Option<u64>,
+    ) -> Result<()> {
         if next == 0 {
             self.filesystem.buffered_space.remove(&id);
             return Ok(());
@@ -133,7 +139,7 @@ impl PoolDatasetOwner {
         debug_assert_eq!(claim.grain, grain);
         let claim = &mut claim.claim;
         let old = claim.reserved_bytes();
-        let mut result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next);
+        let mut result = claim.replace_filesystem_with_ceiling(&self.store, dataset, protected, siblings, next, ceiling);
         if converting != 0 && old == 0
             && matches!(result, Err(PoolRuntimeError::PhysicalNoSpace { .. }))
         {
@@ -141,7 +147,7 @@ impl PoolDatasetOwner {
             match self.store.make_file_grant_room(dataset, protected, peers, next) {
                 Ok(true) => {
                     let siblings = Self::dirty_parked_file_reservations(&self.parked_filesystems);
-                    result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next);
+                    result = claim.replace_filesystem_with_ceiling(&self.store, dataset, protected, siblings, next, ceiling);
                 }
                 Ok(false) => {}
                 Err(error) => result = Err(error),
@@ -166,6 +172,7 @@ impl PoolDatasetOwner {
         selected_layout: Option<&ContentLayout>,
     ) -> Result<()> {
         let held = self.filesystem.buffered_space.get(&id);
+        let first = held.is_none();
         let mut layout = selected_layout;
         let initial_layout;
         let (mut next, chunk_size) = if let Some(held) = held {
@@ -256,6 +263,15 @@ impl PoolDatasetOwner {
         } else {
             converted
         };
+        if first && converted == 0 && end.checked_sub(offset) == Some(4096) {
+            if let Some((charge, ceiling, shape)) = self.fixed_admission(
+                base.size, size, offset, layout, next,
+            )? {
+                let result = self.change_buffered_claim_below(id, charge, chunk_size, credit, Some(ceiling));
+                eprintln!("TIDEFS_MAPPING_ADMISSION shape={shape} flat={next} charge={charge} ceiling={ceiling} accepted={}", result.is_ok());
+                return result;
+            }
+        }
         self.change_buffered_claim(id, next, chunk_size, credit)
     }
 
@@ -384,6 +400,48 @@ fn mapping_quote_chunk(eof: u64, next: u64, offset: u64) -> Option<u64> {
 }
 
 impl PoolDatasetOwner {
+    // Price one qualified first buffer before dirty admission. This trial
+    // changes the actual Pool hold, but the writer still emits a flat layout.
+    fn fixed_admission(
+        &self, eof: u64, next: u64, offset: u64, layout: Option<&ContentLayout>, flat: u64,
+    ) -> Result<Option<(u64, u64, &'static str)>> {
+        if mapping_quote_chunk(eof, next, offset).is_none() {
+            return Ok(None);
+        }
+        let Ok(policy) = std::env::var("TIDEFS_EXPERIMENT_MAPPING_ADMISSION") else {
+            return Ok(None);
+        };
+        let Some((mode, ceiling)) = policy.split_once(':') else { return Ok(None); };
+        let Ok(ceiling) = ceiling.parse::<u64>() else { return Ok(None); };
+        let pool = self.store.pool();
+        if self.filesystem.mounted_dataset_id != ROOT_DATASET_ID || self.filesystem.dedup_enabled
+            || self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+            || !pool.has_single_raw_checkpoint_inventory()
+        {
+            return Ok(None);
+        }
+        let Some(ContentLayout::Chunked(manifest)) = layout else { return Ok(None); };
+        if u64::from(manifest.chunk_size) != MAPPING_QUOTE_CHUNK {
+            return Ok(None);
+        }
+        let Some(row) = content::find_chunk_in_manifest(manifest, offset / MAPPING_QUOTE_CHUNK) else { return Ok(None); };
+        if row.is_hole() || row.placement_receipt_generation == 0 || u64::from(row.len) != MAPPING_QUOTE_CHUNK {
+            return Ok(None);
+        }
+        let Some(fixed) = (match mode {
+            "flat" => return Ok(Some((flat, ceiling, "flat"))),
+            "fixed" => pool.data_object_append_cost(MAPPING_QUOTE_PAGE)?.checked_mul(2)
+                .and_then(|v| v.checked_add(pool.data_object_append_cost(MAPPING_QUOTE_FILE_ROOT).ok()?))
+                .and_then(|v| v.checked_add(pool.data_object_append_cost(encoding::chunk_wire_len(MAPPING_QUOTE_CHUNK)).ok()?))
+                .and_then(|v| v.checked_add(self.store.canonical_root_append_cost())),
+            _ => return Ok(None),
+        }) else {
+            return Err(FileSystemError::SizeOverflow { requested: u64::MAX });
+        };
+        // The current flat writer must still be fully funded.
+        Ok(Some((flat.max(fixed), ceiling, "fixed")))
+    }
+
     pub(super) fn observe_fixed_mapping_quote(
         &self, inode: InodeId, old: &InodeRecord, next: &InodeRecord, layout: &ContentLayout,
         patches: &[ContentOverlayPatch<'_>],
