@@ -700,6 +700,43 @@ fill a Pool, or simulate a crash.
 | Runtime (same as the byte-count trial) | `19eb77d4af3255d11671167bc0eedaaabe246821` |
 | Four rotated rounds and exact checks | `f082a90cfdfbc655afe14df99714862907e31f54da59b4cc12051710e9693cb1` |
 
+#### Verify a 4 KiB unit inside one selected 128 KiB body
+
+The shared READ worker fetched one 4 KiB unit and the two ends of its
+raw frame from one 128 KiB placement. The three positioned reads returned
+4,320 bytes. The Pool read the selected mapping separately. This trial
+met the body-byte target, but used one more member range than the
+mapped-hit target of two. It did not use a warm mapping or a FUSE mount.
+
+The writer sealed one ordinary dependency and verified its full readback
+before preparing the small-unit mapping. The canonical Pool selector then
+selected the mapping. The selected root tied the unit digests to their
+ordinals and the exact member, record, and receipt locations. Before
+selection, the reader still saw the predecessor. Preparation could not be
+published after the parent changed or the same key gained a new placement.
+
+The fixture checked exact bytes before and after a read-only reopen. It
+verified a good unit while a sibling remained damaged. The damaged unit
+and the whole-body reader both refused the corrupted body. Changing the
+header, footer, or integrity trailer also caused refusal. Rewriting the
+body with identical bytes under a new birth did not satisfy the old root.
+The existing whole-body verification path and raw record format were
+unchanged.
+
+This is a disposable raw Pool trial. Its mapping is an experimental root
+payload, and its fixture uses a private claim file rather than the live
+import protocol. The trial does not qualify mounted routing, read cost
+including lookup, power-loss recovery, or write, reclaim and scrub cost.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `7a1fca8a38acf5832a568650be5a894ae2e819eb` |
+| Linux fixture | `e2b091b7be40c46e33d124e97f707c4e28f81cee` |
+| Host READ binary | `877fe2f206881d485f90f9343459ac7a3dcec4a2f25ac805c284f5aecab4eaa9` |
+| Selected-unit test binary | `b786332f3e969440b7d43a7c1910f8ee31ebfafcd77488210050171bc8438078` |
+| Two Linux tests and worker trace checks | `bd194294d0053f65b28ce8ba0f0bd33ed3a4d0051451900a15c625a1594923a9` |
+| Rocq compile and kernel check | `c04113218e61621e6ae288bbc2211491308d8d99c572c277b4f50e50d1801713` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

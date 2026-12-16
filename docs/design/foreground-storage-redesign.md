@@ -4968,6 +4968,15 @@ or misses the existing matched write-and-drain and saturation gates. Exercise
 buffered and direct requests, first and repeated reads, and comparison against
 matched OpenZFS before calling the design a throughput improvement.
 
+The [selected raw body trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#verify-a-4-kib-unit-inside-one-selected-128-kib-body)
+verified one 4 KiB unit from a 128 KiB placement through the host READ
+worker. The 4,320 body and frame bytes came from three ranges, before
+counting the selected mapping lookup. Do not waive the two-range hit
+budget. Test a mapping that can verify the exact requested unit and bind
+its birth without fetching both frame ends on each hit. Keep the existing
+whole-body checks for scrub and charge the added metadata and preparation
+work on the mounted writer.
+
 #### Bound the metadata work for a fixed read window
 
 Use fixed logical leaf spans for the first prototype, not a split by the
