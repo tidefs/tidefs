@@ -1186,6 +1186,72 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn overlay_matches_full_queue_encoding_and_checks_unedited_pages() {
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            dir.path(), std::slice::from_ref(&member), StoreOptions::default(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let keyspace = fs.object_keyspace();
+        let row = |prefix, suffix: u16, delta| {
+            let mut key = [prefix; 32];
+            key[30..].copy_from_slice(&suffix.to_be_bytes());
+            ReclaimQueueEntry::new(ReclaimObjectKey(key), delta, ReclaimQueueFamily::Extent)
+        };
+        let mut old = BPlusTreeReclaimQueue::new();
+        for prefix in [1, 2] {
+            for i in 1..=800 {
+                old.insert(row(prefix, i, -1));
+            }
+        }
+        let selected = pending_checkpoint(&fs.store, keyspace, &old).unwrap().unwrap();
+        selected.persist(&mut fs.store, keyspace).unwrap();
+        let PendingQueue::Paged { index: prior, pages } = selected else { panic!("expected pages") };
+        let untouched = pages[1].0;
+        assert!(old.encoded_len() > 64 * 1024);
+        let edits = [row(1, 0, -2), row(1, 5, -3), row(3, 0, -7)];
+        let mut next = old.clone();
+        for entry in edits { next.insert(entry); }
+        let reference = pending_checkpoint(&fs.store, keyspace, &next).unwrap().unwrap();
+        let PendingQueue::Paged { index, pages } = &reference else { panic!("expected pages") };
+        assert_eq!(pages.len(), 2);
+        assert!(!pages.iter().any(|(key, _)| *key == untouched));
+        let exact = std::mem::size_of_val(&edits) + index.len()
+            + pages.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+        assert!(exact < 64 * 1024);
+        let prepare = |budget| pending_checkpoint_overlay(&fs.store, keyspace, &old, &edits, budget);
+        let root = fs.store.generation();
+        let frontier = fs.store.pool().raw_member_next_records();
+        assert_eq!(prepare(exact - 1).unwrap(), None);
+        assert_eq!(prepare(exact).unwrap(), Some(Some(reference)));
+        assert_eq!(fs.store.generation(), root);
+        assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+        assert_eq!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap(), Some(prior));
+        assert_eq!(load(&fs.store, keyspace).unwrap().entries(), old.entries());
+
+        // The overlay still freshly verifies a selected page with no edited row.
+        let offset = fs.store.pool().raw_primary_store().location_of(untouched).unwrap().payload_offset;
+        let disk = OpenOptions::new().read(true).write(true).open(member).unwrap();
+        let mut before = [0];
+        disk.read_exact_at(&mut before, offset).unwrap();
+        disk.write_all_at(&[before[0] ^ 1], offset).unwrap();
+        disk.sync_data().unwrap();
+        assert!(prepare(exact).is_err());
+        assert_eq!(fs.store.generation(), root);
+        assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+        disk.write_all_at(&before, offset).unwrap();
+        disk.sync_data().unwrap();
+        let update = prepare(exact).unwrap().unwrap().unwrap();
+        update.persist(&mut fs.store, keyspace).unwrap();
+        assert_eq!(load(&fs.store, keyspace).unwrap().entries(), next.entries());
+    }
+
+    #[test]
     fn mounted_queue_staged_pages_do_not_select_debt_and_missing_selected_page_refuses() {
         let root = tempfile::tempdir().unwrap();
         let member = root.path().join("member.img");
