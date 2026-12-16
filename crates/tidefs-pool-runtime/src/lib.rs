@@ -2084,6 +2084,9 @@ impl PoolRuntime {
             || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
             || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
         {
+            if std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some() {
+                eprintln!("QA checkpoint-gate pool_reason=runtime-eligibility");
+            }
             return Ok(false);
         }
         let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(

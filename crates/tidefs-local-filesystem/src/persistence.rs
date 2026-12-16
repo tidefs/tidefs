@@ -594,8 +594,14 @@ impl CombinedFilesystemCheckpoint {
             // the complete roster. The default singleton's split fallback
             // cannot publish a named filesystem or a mirror.
             runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
-        } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
-            runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+        } else {
+            let combined = runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)?;
+            if std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some() {
+                eprintln!("QA checkpoint-gate pool_combined={combined}");
+            }
+            if !combined {
+                runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+            }
         }
         match self.candidate {
             CheckpointQueue::Replacement(candidate) => *queue = candidate,
@@ -906,16 +912,28 @@ fn stage_filesystem_checkpoint<'q>(
         let mut queue = queue.lock().unwrap();
         const QUEUE_BYTES: usize = 64 * 1024;
         const NEW_ENTRIES: usize = 256;
-        let ordinary_overlay = try_combined && purpose == CheckpointPurpose::Ordinary;
+        let observe = std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some();
+        let ordinary_overlay = try_combined && purpose == CheckpointPurpose::Ordinary
+            && !(observe && std::env::var_os("TIDEFS_QA_NO_RECLAIM_OVERLAY").is_some());
         #[cfg(all(test, target_os = "linux"))]
         let ordinary_overlay = ordinary_overlay && !capture_combined;
         if ordinary_overlay && obsolete.len() <= NEW_ENTRIES {
             let mut edits: Vec<_> = obsolete.iter().map(row).collect();
             edits.sort_unstable_by_key(|entry| entry.object_key);
             edits.dedup_by_key(|entry| entry.object_key);
-            if let Some(pending) = crate::reclaim_persistence::pending_checkpoint_overlay(
+            let pending = crate::reclaim_persistence::pending_checkpoint_overlay(
                 runtime, keyspace, &queue, &edits, QUEUE_BYTES,
-            )? {
+            )?;
+            if observe {
+                let (index_bytes, page_bytes, pages) = match &pending {
+                    Some(Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages })) =>
+                        (index.len(), pages.iter().map(|(_, p)| p.len()).sum::<usize>(), pages.len()),
+                    _ => (0, 0, 0),
+                };
+                eprintln!("QA checkpoint-gate overlay=true queue_bytes={} queue_limit={QUEUE_BYTES} fits={} edits={} index_bytes={index_bytes} rewritten_bytes={page_bytes} rewritten_pages={pages}",
+                    queue.encoded_len(), pending.is_some(), edits.len());
+            }
+            if let Some(pending) = pending {
                 let checkpoint = CombinedFilesystemCheckpoint {
                     keyspace,
                     publication: FilesystemStatePublication {
@@ -940,7 +958,11 @@ fn stage_filesystem_checkpoint<'q>(
             // Bound the tentative queue copy and encoding separately from
             // Pool append credit. The predecessor queue remains untouched
             // unless the new checkpoint was selected.
-            if !ordinary_overlay && queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
+            let fits = queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES;
+            if observe && !ordinary_overlay {
+                eprintln!("QA checkpoint-gate overlay=false queue_bytes={} queue_limit={QUEUE_BYTES} fits={fits}", queue.encoded_len());
+            }
+            if !ordinary_overlay && fits {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
                 let with_payload = if purpose == CheckpointPurpose::SnapshotRollback {
