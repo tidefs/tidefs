@@ -32950,6 +32950,10 @@ complete sample on 77 of 123 status calls that overlapped reads in the
 same-Pool case. Diagnose busy owner replies separately from unavailable
 cache samples before changing the status path.
 
+**Taken — session 1550, measure the mounted refill planning cost.**
+Check the cost of pricing eviction before mutation, including the
+weighted case. Preserve the existing victim order and byte accounting.
+
 **Recycling complete-file buffers did not meet the latency gate.**
 The [paired mounted comparison](../validation/owner-cache-scan/README.md#compare-same-size-buffer-recycling)
 counted 4,064 reused allocations and unchanged cache activity and charge.
