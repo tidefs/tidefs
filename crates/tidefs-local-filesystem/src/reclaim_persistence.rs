@@ -215,6 +215,12 @@ fn encode_paged(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
 ) -> Result<Option<PendingQueue>> {
+    let packed = std::env::var_os("TIDEFS_EXPERIMENT_RECLAIM_PACK_32").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && keyspace.dataset_id() == tidefs_pool_runtime::ROOT_DATASET_ID
+        && runtime.pool().has_single_raw_checkpoint_inventory();
+    let (shift, limit) = if packed { (3, 128) } else { (0, PAGE_ENTRIES) };
+    let phase = tidefs_local_object_store::pool::MappingPhase::start;
+    let verify = phase(true, "reclaim_verify_selected_pages");
     let current_rows = current.map(index_rows).transpose()?;
     let mut previous = std::collections::BTreeSet::new();
     if let Some(rows) = current_rows {
@@ -227,7 +233,19 @@ fn encode_paged(
             }
         }
     }
-    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+    drop(verify);
+    let selected = previous.len();
+    let encode = phase(true, "reclaim_encode_candidate");
+    let candidate = encode_paged_from_checked_index(keyspace, queue, current, previous, shift, limit);
+    drop(encode);
+    if std::env::var_os("TIDEFS_EXPERIMENT_RECLAIM_PACK_STATS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let (pages, body, index) = match &candidate {
+            Some(PendingQueue::Paged { index, pages }) => (pages.len(), pages.iter().map(|(_, p)| p.len()).sum::<usize>(), index.len()),
+            _ => (0, 0, 0),
+        };
+        eprintln!("TIDEFS_MAPPING_RECLAIM_PACK selected={selected} new_pages={pages} body={body} index={index}");
+    }
+    Ok(candidate)
 }
 
 fn encode_paged_from_checked_index(
@@ -235,11 +253,14 @@ fn encode_paged_from_checked_index(
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
     previous: std::collections::BTreeSet<[u8; 32]>,
+    prefix_shift: u8,
+    page_limit: usize,
 ) -> Option<PendingQueue> {
     let mut index = Vec::new();
     index.extend_from_slice(INDEX_MAGIC);
     let mut pages = Vec::new();
-    let mut page = Vec::with_capacity(PAGE_ENTRIES * ENTRY_BYTES);
+    let cap = page_limit * ENTRY_BYTES;
+    let mut page = Vec::with_capacity(cap);
     let mut prefix = None;
     let mut finish = |page: &mut Vec<u8>| {
         if page.is_empty() {
@@ -250,7 +271,7 @@ fn encode_paged_from_checked_index(
         index.extend_from_slice(&(count as u16).to_le_bytes());
         index.extend_from_slice(digest.as_bytes());
         if !previous.contains(digest.as_bytes()) {
-            let payload = std::mem::replace(page, Vec::with_capacity(PAGE_ENTRIES * ENTRY_BYTES));
+            let payload = std::mem::replace(page, Vec::with_capacity(cap));
             pages.push((page_key(keyspace.dataset_id(), digest.as_bytes()), payload));
         } else {
             page.clear();
@@ -259,8 +280,8 @@ fn encode_paged_from_checked_index(
     queue.for_each_ordered(|entry| {
         // A change cannot shift page boundaries in the next key prefix. The
         // secondary count limit also applies to an arbitrarily skewed prefix.
-        let next_prefix = entry.object_key.0[0];
-        if prefix != Some(next_prefix) || page.len() == PAGE_ENTRIES * ENTRY_BYTES {
+        let next_prefix = entry.object_key.0[0] >> prefix_shift;
+        if prefix != Some(next_prefix) || page.len() == cap {
             finish(&mut page);
             prefix = Some(next_prefix);
         }
@@ -386,6 +407,8 @@ pub(super) mod tests {
                 queue,
                 Some(&wave.index_bytes),
                 wave.pages.into_iter().map(|(digest, _)| digest).collect(),
+                0,
+                PAGE_ENTRIES,
             )
         }
     }
