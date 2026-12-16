@@ -228,6 +228,47 @@ assign that time to particular tasks, and a quieter host would be
 needed to isolate the filesystem cost. OpenZFS led both arms; neither
 arm qualifies the performance target.
 
+### Compare mapping advice on fixed reads
+
+Run `python3 -B validation/owner-cache-scan/mapped_read_advice.py TIDEFSCTL SCRATCH`
+in the [private mount namespace](#run-the-workload). Start without other
+FUSE mounts. The fixture warms the TideFS owner cache with 16 exact reads
+of 128 KiB files on a local read-only import. It drops clean Linux pages
+before each first mapping pass, then repeats the same access through new
+mappings without dropping pages. Four rounds rotate default advice and
+`MADV_RANDOM` for two patterns: one interior page per file, or every
+page in file order. The sparse pair uses the same offsets in each round.
+
+The fixture matches FUSE `READ` requests to successful replies by
+connection and request ID, including any readahead submitted off the
+faulting thread. It checks every requested 4 KiB page byte for byte and
+matches reply counts and payload bytes against owner hits. A first pass
+starts with cold Linux pages, not cold storage or an empty owner cache.
+
+Two runs on Linux `7.0.0-44-generic` used the release runtime from
+`tidefs/tidefs@29868f8430`. Both produced the same request and byte counts.
+The table reports each first pass. The sparse byte range reflects the
+four different sets of interior offsets.
+
+| Access pattern | Mapping advice | Requested KiB | FUSE `READ` replies | Reply payload KiB |
+| --- | --- | ---: | ---: | ---: |
+| Sparse | Default | 64 | 16 | 1,716–1,872 |
+| Sparse | `MADV_RANDOM` | 64 | 16 | 64 |
+| Sequential | Default | 2,048 | 16 | 2,048 |
+| Sequential | `MADV_RANDOM` | 2,048 | 512 | 2,048 |
+
+Across both runs, 16,896 mapped page slices matched, and all 32 file
+checks after reimport returned exact contents. No measured pass missed,
+filled, evicted, or invalidated an owner entry. The owner charge stayed
+at 2,098,608 bytes. The paired warm passes issued no FUSE payload reads.
+
+For this sparse pattern, `MADV_RANDOM` removed extra traffic between
+the kernel and the owner without changing the request count. For this
+sequential pattern, it made Linux request each page separately without
+saving payload bytes. Keep the default: this test measures one local
+read-only layout and does not qualify a mount-wide readahead change,
+storage I/O savings, or a throughput claim against OpenZFS or CephFS.
+
 ### Compare a complete-file hit branch
 
 At `tidefs/tidefs@b9d979d2bd`, the shared range path checks packed-window

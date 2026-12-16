@@ -33340,8 +33340,12 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
-**Taken — session 1550, compare sparse mapped read faults with per-mapping advice.**
-Count exact FUSE requests and bytes against the already warm owner cache.
+**Compare mapping advice on fixed reads.**
+The [mounted mapping comparison](../validation/owner-cache-scan/README.md#compare-mapping-advice-on-fixed-reads)
+found that `MADV_RANDOM` removed excess sparse reply bytes but raised
+sequential `READ` counts from 16 to 512 at the same payload volume.
+Keep the mount default. The comparison used cold Linux pages and a
+warm owner cache, not cold storage.
 
 **Keep the shared range path for complete-file hits.**
 The [complete-file probe trial](../validation/owner-cache-scan/README.md#compare-a-complete-file-hit-branch)
