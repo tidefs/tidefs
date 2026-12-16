@@ -49431,13 +49431,38 @@ Rust reader or media. Do not ship the spelling as a refill fix.
 | Six-pass Strict / Writeback, prefix on | `4c92a8f321af64a2592bb228965dd8d49e18524569909ccb19ae52efb027e419` / `e5907c134639b87ca41cc015caf8d960973d01b2490891c85a376c3dbc4fa51f` |
 | Six-pass Strict / Writeback, control | `899fe86ad34e7df74cb47d89ad44b280e9db6a0c366e9881b0ad4d78a41c4733` / `e8b562fbdb77c6da47588043141d3ddaf4e9400979abdc806e7535ceba51b72e` |
 
-**Taken — session three, variable spans in the root-bound singleton file trial.**
-Replace the fixed-slot custody of the private paged root-bound trial with
-sector spans charged to the exact encoded body. The canonical file graph,
-not an independent body receipt or raw inventory row, still grants access.
-Verify mounted reuse across mixed sizes, snapshot retention, selector cuts,
-and cold reopen on VM 104 before considering the shared-owner refill gate.
-This does not take ordinary admission, manifest work, or paired selection.
+**Measured — exact variable spans under the private singleton file root.**
+On VM 104, ordinary FUSE writes to 272 mixed 4 KiB and 128 KiB files
+occupied 4,386,816 bytes of body ranges for 3,272,704 file bytes. Those
+bodies would occupy 36,765,696 bytes with the trial's earlier fixed slots.
+This counts the body ranges, not directory or Pool metadata, and does
+not release unused arena space to other writers.
+
+A process cut before the first selector write retained the snapshot's
+range. A cut before the second released it; the next mounted write
+reused the exact offset under a later birth. Both runs recovered all
+274 files byte-exact. In the successful uncut run, snapshot deletion
+wrote two allocation groups: one lost the snapshot-only range, and one
+contained a file written after the snapshot. The initial checker expected
+one group and failed. The corrected checker kept both writes visible;
+damage to a selected group refused import, and restoring it recovered
+all files. The same runtime served all cases.
+
+Rocq checked abstract span bounds and exclusion, not the Rust allocator
+or media. The trial uses an exclusive arena on regular-file media and
+an allocation directory whose index is republished. It does not yet
+admit mounted truncate and refill against shared ordinary data and
+control space. Keep the runtime private. Use the actual staging charge
+and next-publication reserve on a common allocator before treating the
+measured packing difference as usable mixed capacity.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `adfe01d364` |
+| CLI | `074528de30e1355196f789ba90203c7624e082691423d7640e2ee0d3febd5dc9` |
+| Mixed case with corrected group check | `aba401fd680f8277d6b4353de0c4c8b4c21a3630d4e761662aef63fbf2a946ef` |
+| First / second selector cuts | `f9a88193be2b8e676a3a07027691a99cf7a0e5503d73d1bc7e2660c741dba630` / `4a8d16a9fc0f2a4a7d3c34d2bd59499e2f34343569ae53636dacc8294ab4285a` |
+| Initial group-check failure | `a0e938d20995e10e274af8bbb6bb99a7f2f2bf8d9f02ca101fa1573ecf343739` |
 
 **Not shipped — retire only verified obsolete singleton queue pages.**
 The private `4468a3f58f` build kept historical canonical roots and old

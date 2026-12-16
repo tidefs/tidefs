@@ -2043,6 +2043,19 @@ not tune the literal prefix or lower the reserve. Test removal of a
 separate live placement dependency with the actual retained roots and
 control publications charged.
 
+The follow-up variable-span trial packed both small and full bodies
+without a separate per-body receipt. Selector cuts confirmed reuse at
+an exact range and new birth only after selection; cold open rejected
+a corrupt selected allocation page. But an exclusive arena would trade
+one space failure for another: ordinary control records cannot borrow
+its idle sectors, and file writes cannot borrow ordinary idle space.
+The next mounted slice must fund both from the same existing Store gap
+calculation. Supply authenticated file ranges as occupied space, not as
+independently writable inventory rows. Keep predecessor and active I/O
+holds through the existing selector and charge the successor's actual
+staging demand. Do not copy the disposable arena or its full directory
+index into the production format.
+
 Before closing the serial replay window, settle the predecessor's ordinary
 Store transaction under the exclusive member owner. Take the next placement
 quote and encode the selected frontier only after that drain. The mapped
