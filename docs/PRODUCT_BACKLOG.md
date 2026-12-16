@@ -22024,9 +22024,12 @@ writing the flat layout. A [funded raw seal trial](../validation/performance/hos
 sealed actual mapping tiers with physical credit and exact recovery. A
 [serial mounted trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#keep-the-serial-mounted-stable-root-as-a-correctness-control)
 selected a two-row stable root and recovered exact live and snapshot
-bytes. It stays off master: the added flushes and worse sync tail do not
-justify promotion. Next test a single funded dependency seal. Bounded
-large-file replay, grant conversion, and power-loss recovery remain open.
+bytes. The [combined seal trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-the-stable-leaf-and-mapping-in-one-append)
+removed one dependency barrier and kept exact recovery. It still issued
+more flushes and had a worse sync tail than shared-WRITE TideFS. Keep it
+off master. Next isolate receipt renewal and test funding the checkpoint
+in the same append. Bounded large-file replay, grant conversion, and
+power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

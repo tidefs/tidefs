@@ -5115,6 +5115,14 @@ stable birth identities as part of the one member append plan and verify
 the batch before selection. Price receipt renewal separately so a fresh
 import can fund the same operation as a warm owner.
 
+The [combined seal trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-the-stable-leaf-and-mapping-in-one-append)
+computed both raw sequences in the Pool's append plan and verified them
+on readback. It recovered exact bytes and removed one dependency barrier,
+but still issued more flushes and had a worse sync tail than the matched
+flat control. Price receipt renewal independently and test including the
+filesystem checkpoint dependencies in the funded append. Preserve the
+separate ordered selection barrier.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

@@ -1313,6 +1313,60 @@ reclaim under pressure, or power loss.
 | Worker loss with both normal copies visible | `429404a1de3726f1b77ff8267711be1d9db2deb56b2f89a9d1dfa8fa0fa187f0` |
 | Owner loss with delegated claim | `d2377d9dec85edc27f1ab76cacee3b1d3293f51211ff358a9e6cc3e373c3fa17` |
 
+#### Seal the stable leaf and mapping in one append
+
+The Pool plans the new leaf's raw payload and receipt sequences from its
+append frontier. The mapping encoder uses those sequences along with the
+placement generation and digest. The Pool checks the plan before append
+and checks the actual pair after strict readback. The leaf and its sole
+mapping share one positioned append and data barrier. Receipt renewal and
+canonical selection remain separate.
+
+A Linux raw Pool test refused a write budget one byte short and an
+incorrectly sized mapping without moving either frontier. At equality,
+the seal used one positioned write and one data barrier. An exact retry
+reused the same birth without appending. Injected readback failure fenced
+mutation until reopen; the old root remained selected. The scoped Coq
+model checks identity agreement, not the underlying device behavior.
+
+All four mounted fault and release cases again recovered exact live and
+snapshot bytes. A witness-only cut kept the predecessor. Worker or owner
+loss after both normal copies became visible recovered the successor.
+The previous binary refused the trial format. The disjoint direct read
+completed while the selector was held. These were process cuts.
+
+Four rotated rounds used the same mounted overwrite workload as the
+serial trial. The controls used the same binary with the stable writer
+off. Medians are across per-run statistics; each run has 12 sync samples,
+so its p95 is its maximum.
+
+| Arm | `fsync` median / p95 (ms) | Through export (s) | Loop writes through export (MiB) | Flushes before / through export |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS inline | 38.86 / 154.81 | 1.088 | 1.99 | 38 / 42 |
+| TideFS shared WRITE enabled | 50.45 / 160.27 | 1.292 | 2.00 | 38 / 42 |
+| TideFS one-seal stable root | 37.89 / 226.00 | 1.179 | 2.00 | 41 / 45 |
+| OpenZFS | 5.60 / 121.13 | 0.637 | 3.43 | 14 / 22 |
+
+The combined seal removes a dependency barrier. The stable arm recorded
+45–46 flushes through export, compared with 57 in the earlier serial
+trial and 42–43 in the matched shared-WRITE control. Guest scheduling
+varied, and the two stable runs were not paired against each other.
+The remaining flushes and worse sync tail keep this prototype off master.
+Next isolate receipt renewal and test whether the same funded append can
+cover the filesystem checkpoint before the existing selector barrier.
+Do not infer larger-layout, migration, or power-loss readiness.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime, fixtures, and scoped model | `83b11990882b07a830162ec25e856a570b28d4fc` |
+| Mounted CLI | `8fec315169cb2d7c88a9cec70aa0a9aec57d55c19814fc74d8686acfd6e40a18` |
+| Sixteen matched arms | `6c79ad46958c4a3f6081fb9547456751b6c2e03b956f38e13b6828f9ef7e60b5` |
+| Exact budget, readback failure, and retry test | `6b29b0c436dcbce47b45c5f52f375f828527b458211994da7c1b2a2d8ffbcd68` |
+| Clean release and old reader refusal | `a62c0fe8aaf762eccc80e1ce9f24a215ba060bb1c50d30f319ba5f96571d0172` |
+| Witness-only cut | `550ec3fa0841f40cd7b9b5ee625c4ec41d0ab92415140766ea9346aa9509afbc` |
+| Worker loss with both normal copies visible | `6905f8531f1e55e86a09195d683b66c0723fec28f49693e8e62758417c16b735` |
+| Owner loss with delegated claim | `dd537d13910bee79bb3f803b481e35efee823042e0ef0d1215029bd973097473` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
