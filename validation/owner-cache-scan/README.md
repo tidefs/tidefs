@@ -900,6 +900,52 @@ separate. Asynchronous release can still consume owner capacity. This
 isolates remaining operations after payload reads move into Linux;
 it does not quantify a speedup or qualify performance against a reference.
 
+### Compare the open and release handle-table changes
+
+Run `python3 -B validation/owner-cache-scan/open_close_paired.py CONTROL CANDIDATE SCRATCH`
+in the [private mount namespace](#run-the-workload). The two read-only
+pools remain mounted throughout the comparison. Each arm warms 32 files
+of 128 KiB after a managed root remount. A pair uses the same file order
+and alternates which build runs first. The timer includes each open,
+full read, and close. Throughput also includes the byte check. The timer
+does not wait for final asynchronous `RELEASE` replies.
+
+The Linux `7.0.0-44-generic` candidate was a release build from
+`tidefs/tidefs@29868f8430` runtime sources. To build the control, use
+those same sources but restore only `fuse_vfs_adapter.rs` from
+`tidefs/tidefs@88c1079051`. That removes the exclusive-open flag check
+before locking, combined handle publication, and combined handle
+retirement. Keep read-only page retention in both arms. Use
+`cargo build --locked --release -p tidefsctl` for each build.
+
+The first run and its repeat each checked 2,048 timed reads across eight
+pairs and 64 files after fresh read-only import. Neither arm recorded
+owner payload hits, misses, or fills during timing. The table shows
+medians over the eight rounds. CPU steal is guest-wide for each batch.
+
+| Run | Build | Reopens/s | Reopen p95 (ms) | CPU steal |
+| --- | --- | ---: | ---: | ---: |
+| First | Control | 1,056.6 | 1.156 | 26.1% |
+| First | Candidate | 725.8 | 4.085 | 32.0% |
+| Repeat | Control | 590.4 | 3.266 | 33.7% |
+| Repeat | Candidate | 541.2 | 4.823 | 34.0% |
+
+The table lists individual rounds in round order, not execution order.
+
+| Run | Build | Reopens/s | Reopen p95 (ms) |
+| --- | --- | --- | --- |
+| First | Control | 810.3, 1565.0, 1067.9, 1756.5, 1207.7, 1045.3, 506.7, 691.7 | 4.082, 0.654, 0.691, 0.862, 1.297, 1.015, 3.175, 5.176 |
+| First | Candidate | 833.4, 579.2, 618.3, 939.9, 507.5, 1995.5, 522.6, 1388.2 | 3.222, 8.090, 5.860, 2.957, 9.033, 0.608, 4.948, 1.950 |
+| Repeat | Control | 573.4, 291.1, 231.1, 607.5, 828.9, 1029.6, 713.4, 154.0 | 2.632, 18.523, 28.643, 0.986, 1.515, 1.215, 3.900, 33.437 |
+| Repeat | Candidate | 398.7, 1505.3, 292.5, 482.8, 1859.7, 599.7, 2050.6, 207.4 | 12.129, 0.665, 11.674, 2.666, 0.689, 6.980, 1.145, 24.653 |
+
+The candidate led on both metrics in three of eight pairs in the first
+run and five of eight in the repeat. Its medians were worse in both
+runs. Guest CPU steal ranged from 19.1% to 44.1% across the
+batches, and the pairwise results varied widely. The comparison does
+not isolate a repeatable gain or regression. It checks the combined
+changes on warm reopens, not OpenZFS or CephFS parity.
+
 ### Check open references across unlink and name reuse
 
 Run `python3 -B validation/owner-cache-scan/open_ref_unlink.py TIDEFSCTL SCRATCH`

@@ -33529,8 +33529,12 @@ show that 128 closed inodes no longer occupy registry rows. The remaining
 row lasts until the final handle closes, and the mounted mapping stays
 readable after its source descriptor closes.
 
-**Taken — session 1550, measure warm open/close handle-table changes.**
-Compare matched builds without changing kernel retention, and report variation.
+**Measure warm opens and closes after the handle-table changes.**
+The [paired release-build comparison](../validation/owner-cache-scan/README.md#compare-the-open-and-release-handle-table-changes)
+verified 4,096 timed reads with no owner payload work. The candidate
+led on throughput and p95 in eight of 16 pairs, but its medians were
+worse in both runs. Guest CPU steal and timing variation leave the
+reopen performance effect unresolved.
 
 **Retire FUSE handles with their open references.**
 After any requested flush, the adapter captures the cache flags and
