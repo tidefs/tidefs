@@ -134,6 +134,62 @@ TideFS against OpenZFS or CephFS for this workload.
 | Other Pool | 0.65 / 3.68 | 0.66 / 9.88 |
 
 
+## Read during a simultaneous scan
+
+Run `python3 -B validation/owner-cache-scan/simultaneous.py TIDEFSCTL SCRATCH`
+in the [same private mount namespace](#run-the-workload). The workload
+mounts two disposable writable Pools. In each trial it warms 127 complete
+128 KiB copies in the first Pool, then runs 27 passes over those files.
+A separate reader scans 1,143 distinct 128 KiB files on the same Pool or
+the other Pool. The no-scan control skips that reader. The fixture records
+`pread` intervals to count overlap, with kernel page-drop advice outside
+the timed interval. A third worker samples both Pools in all three cases.
+
+Six rotated rounds at `tidefs/tidefs@2f1f8adf99` on Linux
+`7.0.0-44-generic` checked 61,722 timed warm reads, 13,716 scan reads,
+and 2,413 files after read-only reimport. The warm Pool held 16,657,680
+charged bytes in every trial, with no fills or evictions during the
+measured reads. In one same-Pool trial, the owner logged two more hit
+callbacks than warm reads and served 36,864 fewer hit bytes than the
+application read. The fixture reports the counts and bytes separately
+because an application read is not necessarily one owner probe.
+
+The same-Pool scan bypassed all 1,143 cold fills per trial. When the
+scan ran on the other Pool, that Pool admitted 1,143 fills and evicted
+1,016 copies per trial without evicting any warm copies. Warm reads
+with measured scan overlap totaled 11,055 in the same-Pool case and
+12,499 in the other-Pool case.
+
+The latency table gives medians of the three per-trial percentiles in
+each half of the run. The overlapping subset includes only warm reads
+whose `pread` interval intersected a cold `pread`. Timings include
+status polling and scheduling on this guest. The split shows run
+variation; this is not a service-level latency bound or a comparison
+against another filesystem.
+
+| Scan placement | All warm p50 / p95, rounds 1–3 | All warm p50 / p95, rounds 4–6 | Overlap p50 / p95, rounds 1–3 | Overlap p50 / p95, rounds 4–6 |
+| --- | ---: | ---: | ---: | ---: |
+| No scan | 1.10 / 23.06 ms | 0.75 / 3.45 ms | N/A | N/A |
+| Same Pool | 1.14 / 22.56 ms | 0.92 / 6.70 ms | 1.62 / 33.09 ms | 1.34 / 10.07 ms |
+| Other Pool | 1.12 / 15.33 ms | 0.86 / 3.53 ms | 1.27 / 21.59 ms | 0.89 / 4.03 ms |
+
+The status table counts only CLI calls whose intervals overlapped either
+reader. It separates `owner_busy` replies from successful status replies
+that did not have a complete read-cache sample. On complete samples the
+fixture checked Pool and dataset activity and residency for agreement.
+The latency includes the CLI process and is not the time spent inside the
+read-cache sampler.
+
+| Scan placement | Pool queried | Complete / busy / incomplete | Status median / p95 |
+| --- | --- | ---: | ---: |
+| No scan | Warm | 81 / 8 / 11 | 373 / 1269 ms |
+| No scan | Other | 84 / 14 / 0 | 261 / 1065 ms |
+| Same Pool | Warm | 77 / 37 / 9 | 355 / 1077 ms |
+| Same Pool | Other | 107 / 14 / 0 | 288 / 1036 ms |
+| Other Pool | Warm | 109 / 8 / 10 | 269 / 850 ms |
+| Other Pool | Other | 87 / 34 / 2 | 247 / 687 ms |
+
+
 ## Scan a partially warm cache at the byte limit
 
 Run `python3 -B validation/owner-cache-scan/mixed-byte.py TIDEFSCTL SCRATCH`

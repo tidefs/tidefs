@@ -32824,9 +32824,12 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — session 1550, measure concurrent warm reads and cold scans.**
-Compare idle, same-Pool, and other-Pool cases with overlapping readers.
-Check exact payloads and sample Pool status under load.
+**Concurrent scans preserved the tested hot set, but status could be incomplete.**
+In the [simultaneous comparison](../validation/owner-cache-scan/README.md#read-during-a-simultaneous-scan),
+neither scan placement evicted a warm copy. The hot Pool returned a
+complete sample on 77 of 123 status calls that overlapped reads in the
+same-Pool case. Diagnose busy owner replies separately from unavailable
+cache samples before changing the status path.
 
 **Interleaved one-pass scans left the tested hot set intact.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#interleave-a-scan-with-warm-reads)
