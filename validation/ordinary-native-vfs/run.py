@@ -918,8 +918,9 @@ def native_live_fold(seed):
         sp.run(['cp', '--sparse=always', seed, image], check=True)
         suffix = 'prepared' if armed else 'clean'
         if armed:
-            output = boot(image, 'inline', 'livefault', fault=f'blkdebug:{conf}:{image}')
-            assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
+            # The guest checks EUCLEAN in the captured CLI stderr before
+            # signaling; boot separately checks the lower I/O error on ttyS1.
+            boot(image, 'inline', 'livefault', fault=f'blkdebug:{conf}:{image}')
             staged = selected(image)
             folded = assert_prepared_intent_fold(original[0], staged, 32)
             boot(image, 'inline', 'pending', 'livefold-fault-pending')

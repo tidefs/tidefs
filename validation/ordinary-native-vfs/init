@@ -965,7 +965,8 @@ live|livefault)
     if [ "$phase" = livefault ]; then
         $bb umount /native
         if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 33; fi
-        $bb grep -F 'Structure needs cleaning' /refusal
+        # Check the exact errno before releasing the clean cut signal.
+        $bb grep -F 'Structure needs cleaning (os error 117)' /refusal
     fi
     signal "M3:ordinary-$phase-cut"
     while :; do $bb sleep 1; done;;

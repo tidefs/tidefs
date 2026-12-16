@@ -36735,17 +36735,23 @@ or near-full rebuild performance evidence.
 
 ### M3: ordinary named host-carrier handoffs on the M2 package
 
-**Taken — session b851, host owner loss and same-member handoffs on `220dd99e4`.**
-After the exact integrated bundle installs and passes the M2 replay, use its
-pinned kernel and signed modules for pending FUSE/ublk owner-loss refusal,
-native write/flush and cold ublk readback, and writable native VFS/FUSE
-handoff. Then run the existing supervised replacement and rebuild matrix
-with real loop devices, FUSE and ublk. This does not cover new read-only
-inventory work or performance.
-The native live-fold row hit a false failure: kernel I/O diagnostics split
-userspace's EUCLEAN text on ttyS0 after the guest's refusal check passed.
-This slice also owns the live-fold fixture fix, using its separate cut
-signal without dropping the independent kernel I/O check.
+**Host owner-loss and handoff rows passed on `220dd99e4`.** The
+same disconnected QA bundle rejected pending FUSE and ublk operations
+on owner loss, recovered native block writes through cold ublk readback,
+and passed the mounted native VFS/FUSE histories. The live-fold fixture
+now verifies exact EUCLEAN in captured guest stderr before the cut and
+requires the separate lower I/O error on ttyS1. This avoids treating
+interleaved ttyS0 bytes as a product failure without weakening the
+fault, selector, or recovery assertions. Only these two fixture files
+were overlaid for the rerun; the package and kernel were unchanged.
+Evidence is under `m7-b851-integrated-offline.uTP3bj/host-retry`, with
+`checks.sha256` SHA-256
+`5d08fa7992d80d6e1020442e0e76cc41cb96242075b01bfbd2540a52a94b9fd7`.
+
+**Taken — session b851, device lifecycle on `220dd99e4`.**
+After the host handoffs, run the supervised replacement and rebuild
+matrix with real loop devices, FUSE and ublk. This does not cover new
+read-only inventory work or performance.
 
 **Supervised device lifecycle passed on `1e5f9d063`.** The QA-signed
 candidate installed into an empty disconnected Nix store. On packaged
