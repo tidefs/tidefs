@@ -1,0 +1,45 @@
+diff --git a/crates/tidefs-guest-ring/src/file_statfs_tests.rs b/crates/tidefs-guest-ring/src/file_statfs_tests.rs
+index 3a5cdb8a6f86f8770cfc959b6577f8a4ba936b68..23545907b9b8a3655d8399af273a7b95390274f6 100644
+--- a/crates/tidefs-guest-ring/src/file_statfs_tests.rs
++++ b/crates/tidefs-guest-ring/src/file_statfs_tests.rs
+@@ -98,3 +98,40 @@ fn header_only_statfs_does_not_alias_init_or_destroy() {
+         assert_eq!(read::<4096>(&f.guest, 0), before);
+     }
+ }
++
++#[test]
++fn probe_bad_allocator_then_repair_at_guest_queue() {
++    use std::{fs, os::unix::fs::FileExt};
++    use tidefs_local_member::{AttachedNamespace,MemberReader};
++    fn frontend(t:&tempfile::TempDir, edit:bool) -> Frontend {
++        if !edit {return open(t);}
++        let path=t.path().join("member");
++        let root=MemberReader::open(&path,ID).unwrap().recover_root(0).unwrap();
++        let view=AttachedNamespace::writable_exact(&path,ID,FS,root.stamp.generation.get(),root.stamp.digest).unwrap();
++        let (b,g)=pair(); let m=FileQueueMemory::new(b,GPA,layout(),hiprio(),FileQueueBases::default()).unwrap();
++        let mut f=Frontend{export:crate::FileExport::from_namespace(view,OWNER,crate::FileGrants::UNLINK,1,m),guest:g};
++        post_init(&f.guest,0,4,7,41);assert_eq!(f.export.service_turn().unwrap().requests.unwrap(),1);f
++    }
++    fn complete(f:&mut Frontend, head:u32, errno:i32,len:u32) {
++        let base=index(&f.guest,US+2).unwrap();
++        let before=read::<80>(&f.guest,ENTRY);let v=f.export.service_turn().unwrap();
++        assert_eq!(v.requests.unwrap(),base.wrapping_add(1));assert_eq!(index(&f.guest,US+2).unwrap(),base.wrapping_add(1));
++        assert_eq!(read::<4>(&f.guest,OUT),len.to_le_bytes());assert_eq!(read::<4>(&f.guest,OUT+4),(-errno).to_le_bytes());assert_eq!(read::<8>(&f.guest,OUT+8),UNIQUE.to_le_bytes());
++        let used=US+4+8*usize::from(base%4);assert_eq!(read::<4>(&f.guest,used),head.to_le_bytes());assert_eq!(read::<4>(&f.guest,used+4),len.to_le_bytes());
++        if len==16 {assert_eq!(read::<80>(&f.guest,ENTRY),before);}
++    }
++    fn stat(f:&mut Frontend,node:u64,who:(u32,u32),errno:i32){let base=index(&f.guest,US+2).unwrap();post(f,base,node,who);complete(f,0,errno,if errno==0{96}else{16});}
++    fn unlink(f:&mut Frontend,errno:i32){let base=index(&f.guest,US+2).unwrap();post_lookup(&f.guest,base,b"other",OWNER.0,1);f.guest.as_volatile_slice().write_slice(&10u32.to_le_bytes(),HDR+4).unwrap();descriptor(&f.guest,3,GPA+OUT as u64,16,2,u16::MAX);complete(f,2,errno,16);}
++    for edit in [false,true] {
++        let (t,node)=fixture();let path=t.path().join("member");let mut f=frontend(&t,edit);
++        stat(&mut f,1,OWNER,0);let good=read::<80>(&f.guest,ENTRY);
++        // Exclusive writer owns the live member. Decode a private byte-for-byte copy to locate its selected allocator, not a byte-pattern guess.
++        let snapshot=t.path().join("snapshot");fs::copy(&path,&snapshot).unwrap();let root=MemberReader::open(&snapshot,ID).unwrap().recover_root(0).unwrap();let before=fs::read(&snapshot).unwrap();let off=root.roots.allocator.offset+64;
++        let raw=fs::OpenOptions::new().write(true).open(&path).unwrap();let alter=|flip|{raw.write_all_at(&[before[off as usize]^flip],off).unwrap();raw.sync_data().unwrap();};
++        alter(1);stat(&mut f,1,(OWNER.0^1,OWNER.1),13);stat(&mut f,node,OWNER,116);alter(0);stat(&mut f,1,OWNER,0);assert_eq!(read::<80>(&f.guest,ENTRY),good);
++        alter(1);stat(&mut f,1,OWNER,5);alter(0);stat(&mut f,1,OWNER,if edit{5}else{0});if edit{unlink(&mut f,5);}else{assert_eq!(read::<80>(&f.guest,ENTRY),good);}
++        drop(f);drop(raw);assert_eq!(fs::read(&path).unwrap(),before);let rr=MemberReader::open(&path,ID).unwrap();let v=rr.recover_pool(0).unwrap();assert_eq!(v.stamp(),root.stamp);assert_eq!(v.read_named_file(FS,b"other").unwrap(),b"second");drop(v);drop(rr);
++        if edit {let mut fresh=frontend(&t,true);stat(&mut fresh,1,OWNER,0);unlink(&mut fresh,0);drop(fresh);let rr=MemberReader::open(&path,ID).unwrap();let recovered=rr.recover_pool(0).unwrap();assert!(matches!(recovered.read_named_file(FS,b"other"),Err(tidefs_local_member::Error::NameNotFound)));assert_eq!(recovered.stamp().generation.get(),root.stamp.generation.get()+2);}
++        eprintln!("edit={edit}: damaged allocator after admission => EIO (16 bytes); unauthorized requests did not fence; restored writer remained fenced / restored reader recovered as expected");
++    }
++}
