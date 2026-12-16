@@ -580,8 +580,14 @@ impl CombinedFilesystemCheckpoint {
             // the complete roster. The default singleton's split fallback
             // cannot publish a named filesystem or a mirror.
             runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
-        } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
-            runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+        } else {
+            let combined = runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)?;
+            if std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some() {
+                eprintln!("QA checkpoint-gate pool_combined={combined}");
+            }
+            if !combined {
+                runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+            }
         }
         *queue = self.candidate;
         Ok(self.publication)
@@ -891,7 +897,13 @@ fn stage_filesystem_checkpoint<'q>(
             // unless the new checkpoint was selected.
             const QUEUE_BYTES: usize = 64 * 1024;
             const NEW_ENTRIES: usize = 256;
-            if queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
+            let queue_bytes = queue.encoded_len();
+            let new_entries = obsolete.len();
+            let fits = queue_bytes <= QUEUE_BYTES && new_entries <= NEW_ENTRIES;
+            if std::env::var_os("TIDEFS_QA_ORDERED_SYNC").is_some() {
+                eprintln!("QA checkpoint-gate queue_bytes={queue_bytes} new_entries={new_entries} queued_rows={} metadata_objects={} fits={fits}", queue.len(), entries.len());
+            }
+            if fits {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
                 let with_payload = if purpose == CheckpointPurpose::SnapshotRollback {
