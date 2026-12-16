@@ -851,6 +851,69 @@ alone does not justify adding residency accounting to every cache hit.
 If the tail remains a concern, measure a reader waiting for this lock
 while a full-table snapshot runs.
 
+### Measure warm read waits during cache status sampling
+
+Use `cache-sample-reader-wait.patch` in a separate Linux worktree at
+`tidefs/tidefs@8c1fe03f9a`. Apply it with `git apply` and build that
+worktree with `cargo build --locked --release -p tidefsctl`. Use this
+binary only for the diagnostic. The patch logs both intervals after
+releasing the read-cache mutex.
+
+Start with a cleanly exported, disposable single-file member `MEMBER`
+from Pool `POOL`. Seed the root with `entry-0` through `entry-1023`,
+using the 8 KiB bodies from `contents(i)` in `dense_status_poll.py`:
+repeat the little-endian 16-bit value `i + 1` 4,096 times. Set the soft
+file descriptor limit to at least 4,096. In the
+[private mount namespace](#run-the-workload), run:
+
+```sh
+python3 -B validation/owner-cache-scan/cache_sample_reader_wait.py \
+    TIDEFSCTL MEMBER SCRATCH --pool POOL
+```
+
+The fixture copies `MEMBER` into `SCRATCH` and imports the copy read-only.
+It fills all 1,024 owner-cache slots and rereads the same 32 files
+through held descriptors. It discards clean Linux pages and checks
+exact bytes on every read. Four paired rounds alternate the order of
+the no-polling and cache-only polling arms. The poller launches one CLI
+process at a time and aims for 100 ms between starts.
+
+The fixture matches one lock-acquisition interval to each foreground
+`pread` and one snapshot interval to its enclosing status call. It
+intersects intervals on the same live cache and monotonic clock. The
+read interval spans the call to acquire the mutex, not the cache lookup
+or copy. The status interval spans the snapshot itself. Scheduling can
+extend either interval. An intersection shows concurrent snapshot and
+acquisition intervals, not how long the reader slept or would have
+waited without polling. The logging also changes request timing, so
+use this diagnostic for overlap, not as a throughput benchmark.
+
+On Linux `7.0.0-44-generic`, two complete runs checked 32,768 exact
+owner hits at a stable charge of 8,480,784 bytes. Each run verified all
+1,024 files after a fresh read-only import. The source member digest
+was unchanged. Setup timeouts and one timed run that did not finish
+reimport are excluded.
+
+The table shows medians of batch p95 acquisition intervals, counts of
+intervals at least 100 µs, and overlap with a logged snapshot. Each arm
+contains 8,192 reads.
+
+| Run | Polling | Acquisition p95 (µs) | Acquisitions ≥100 µs | Overlaps (≥100 µs) | Longest overlap (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | Off | 5.00 | 12 | 0 (0) | — |
+| First | On | 5.09 | 41 | 28 (25) | 5.99 |
+| Repeat | Off | 5.34 | 13 | 0 (0) | — |
+| Repeat | On | 3.97 | 34 | 27 (25) | 20.20 |
+
+Across the polling arms, 308 queries returned complete samples and
+five returned partial samples. Of the 16,384 reads in those arms,
+55 overlapped a snapshot. Long acquisitions were more frequent with
+polling, but batch p95 did not move in the same direction in both
+runs. Guest CPU steal ranged from 38.1% to 43.6%. Keep the existing
+accounting: the experiment identifies a rare overlap, but does not
+establish the cost of a replacement on every foreground hit or show
+a throughput effect.
+
 ### Check cache status across dataset mounts
 
 Run the lifecycle check in a [private mount namespace](#run-the-workload).

@@ -33326,8 +33326,11 @@ keeps counting each mount after the first failed read-cache sample but
 skips the remaining residency and history walks. Missing retirement
 alone still permits complete live gauges.
 
-**Taken — session 1550, measure warm read waits across live status snapshots.**
-Join cache-lock wait and snapshot intervals on the same live cache.
+**Measure warm read waits across live status snapshots.**
+The [mounted overlap diagnostic](../validation/owner-cache-scan/README.md#measure-warm-read-waits-during-cache-status-sampling)
+joined 55 overlapping acquisitions to snapshots across 16,384 polled
+reads. Keep the existing accounting: the diagnostic shows overlap,
+not the delay attributable to polling or its effect on throughput.
 
 **Measure the mounted read-cache table walk under its lock.**
 The [snapshot diagnostic](../validation/owner-cache-scan/README.md#measure-the-mounted-cache-snapshot-under-its-lock)

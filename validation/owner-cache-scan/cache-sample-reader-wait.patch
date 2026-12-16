@@ -1,0 +1,55 @@
+diff --git a/apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs b/apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs
+index 61d9499c..2ebf809f 100644
+--- a/apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs
++++ b/apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs
+@@ -861,7 +861,13 @@ impl DatasetReplacementHandle {
+     }
+
+     pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheSample> {
+-        self.page_cache.try_lock().ok().map(|cache| cache.sample())
++        let cache = self.page_cache.try_lock().ok()?;
++        let start = crate::read_cache::ReadCache::diagnostic_monotonic_ns();
++        let sample = cache.sample();
++        let end = crate::read_cache::ReadCache::diagnostic_monotonic_ns();
++        drop(cache);
++        eprintln!("tidefs-cache-status-hold {start} {end}");
++        Some(sample)
+     }
+
+     pub(crate) fn read_cache_sample_available(&self) -> bool {
+diff --git a/apps/tidefs-posix-filesystem-adapter-daemon/src/read_cache.rs b/apps/tidefs-posix-filesystem-adapter-daemon/src/read_cache.rs
+index 6c13292c..c8304f66 100644
+--- a/apps/tidefs-posix-filesystem-adapter-daemon/src/read_cache.rs
++++ b/apps/tidefs-posix-filesystem-adapter-daemon/src/read_cache.rs
+@@ -2998,6 +2998,13 @@ impl ReadCache {
+         }
+     }
+
++    pub(super) fn diagnostic_monotonic_ns() -> u64 {
++        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
++        // SAFETY: now is valid writable storage for CLOCK_MONOTONIC.
++        assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) }, 0);
++        now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
++    }
++
+     pub(super) fn probe<T: AsRef<[u8]>>(
+         cache: &Mutex<Self>,
+         ino: u64,
+@@ -3008,13 +3015,17 @@ impl ReadCache {
+         sample: impl FnOnce() -> (std::time::Duration, Option<std::time::Instant>),
+     ) -> Option<ReadProbe<'_, T>> {
+         let (slot, window, recent_fixed_demand) = {
++            let waiting = Self::diagnostic_monotonic_ns();
+             let mut state = cache.lock().ok()?;
++            let acquired = Self::diagnostic_monotonic_ns();
+             if let Some(data) = state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit) {
+                 let (spent, page_start) = sample();
+                 if let Some(start) = page_start.filter(|_| !data.as_ref().is_empty()) {
+                     state.fixed_page_hit = Some(start);
+                 }
+                 state.record_probe_time(true, spent);
++                drop(state);
++                eprintln!("tidefs-cache-read-wait {waiting} {acquired}");
+                 return Some(ReadProbe::Hit(data, spent));
+             }
+             let window = if through_eof && size != 0 {
