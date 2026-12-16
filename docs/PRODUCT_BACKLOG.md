@@ -16050,6 +16050,12 @@ Coq 8.20.1 checked the delegation suite and existing close/drain properties with
 only the temporary standard-library import mapping. Proof log:
 `88d7fe129ccca675d73086506c322c2a255e774b1d43686c14c54f87e11a5454`.
 
+**Taken — session b851, clustered native directory observations.** Find the
+Linux publication boundary for held `getdents` buffers and cookies; compare
+normal, minority and recalled descriptors with the existing clustered FUSE
+carrier. This claim does not cover local listing, new namespace mutations or
+settlement of unresolved edits.
+
 Still open: held directory cursors, verified settlement with an unresolved
 edit, fenced re-admission, and the full M5 operations and performance gates. Nested VMs on one physical host do not supply independent
 fencing or release acceptance.
