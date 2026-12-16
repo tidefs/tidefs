@@ -584,6 +584,24 @@ capacity gain or the observed p95 increase. This does not isolate the
 cost of discovery from that of the cursor batches.
 CLI SHA-256: `5c339b020b658a898ae34950f0ff1b73d410c0cc3e7e18dcd9bc0ada2dd196b8`.
 
+The private capture-only control at `2d7256425f` used the same paced
+fixture. It verified all 128 candidates once per destroy arm, then
+stopped before writing a plan. Neither arm selected a retirement cursor
+or made an early reuse offer. The control, successor and paced files
+stayed exact.
+
+| First arm | Keep / destroy refill (MiB) | Keep / destroy p95 (ms) | Capture completed |
+| --- | ---: | ---: | ---: |
+| Destroy | 87 / 87 | 208.792 / 154.408 | 22.433 s |
+| Keep | 87 / 87 | 211.208 / 139.278 | 18.863 s |
+
+Read and verification time summed to 149 and 226 ms respectively across
+22 detached turns. Capture alone did not reproduce the p95 increase or
+the refill gain. Keep p95 also varied between runs, so these independent
+pairs do not quantify the latency added by any one retirement write or
+barrier.
+CLI SHA-256: `e2bcff95bab2c46777328fee1be4b0395719979ec7298367e9027dbd9a5fb15c`.
+
 ### Buffered payload custody through FUSE
 
 The private `7a24613977` CLI ran on Linux `6.8.0-147-generic` with the

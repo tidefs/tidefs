@@ -1858,6 +1858,15 @@ checkpoint's validation outside the owner. Evaluate the number of durable
 publications as well as their duration; smaller batches alone can increase
 the number of foreground interruptions and barriers.
 
+The [capture-only control](../../validation/local-dataset-identity/README.md#bounded-discovery-outside-the-owner-lock)
+verified the same signed candidates without publishing a plan and did
+not reproduce the p95 increase in either order. The next comparison
+should count and time the owner-held transitions that follow capture:
+plan selection, exact pair verification, durable handoff and cursor
+selection. Preserve the delete-before-cursor replay rule if testing a
+way to share an existing barrier. Do not trade away proof of exact absence
+or add a foreground barrier to improve the idle result.
+
 An empty pending receipt index is not evidence that the retired row can be
 removed. In the private singleton, the selected receipt frontier suppresses
 still-live receipts already covered by a checkpoint. In the paired Linux
