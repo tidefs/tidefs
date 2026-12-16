@@ -21633,6 +21633,11 @@ reopen. This fixes credit ownership, not the serial close barrier.
 power-cut coverage; the advantage did not repeat. Do not replace the
 existing Pool barrier with a range write on this evidence.
 
+**Taken — foreground redesign, attribute the ordered first-file sync.**
+Time the installed call path on disposable media from the mounted file
+flush through root selection and the final acknowledgement barrier.
+This covers measurement only, not storage or sync semantics.
+
 **Not shipped — reuse checked evidence from grouped file drains.**
 The [mounted trial](../validation/performance/hosted-singleton/GROUPED-FILE-SEAL-EVIDENCE.md)
 reused the Pool seal for 47 additional chunks per 48-file commit. The
