@@ -8,6 +8,7 @@
 
 let
   kernel = linuxKernelStable;
+  clang = kernel.stdenv.cc.cc;
   kernelSource = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/source";
   kernelBuild = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build";
 in
@@ -76,6 +77,10 @@ kernel.stdenv.mkDerivation rec {
 
   disallowedReferences = [ src kernel.dev ];
 
+  # Nixpkgs splits Clang 19's builtin headers out of the compiler binary's
+  # output. Use the same compiler's lib output, not host or libc headers.
+  TIDEFS_AVX2_INCLUDE = "${lib.getLib clang}/lib/clang/${lib.versions.major clang.version}/include";
+
   dontConfigure = true;
   dontPatchELF = true;
   dontStrip = true;
@@ -85,6 +90,7 @@ kernel.stdenv.mkDerivation rec {
 
     module_out="$TMPDIR/module-out/block-kmod"
     mkdir -p "$module_out"
+    test -f "$TIDEFS_AVX2_INCLUDE/immintrin.h"
 
     make -j"''${NIX_BUILD_CORES:-8}" \
       -C "$src/crates/tidefs-block-kmod" \
@@ -92,7 +98,7 @@ kernel.stdenv.mkDerivation rec {
       O="${kernelBuild}" \
       MO="$module_out" \
       LLVM=1 \
-      KBUILD_CC="${kernel.stdenv.cc.cc}/bin/clang" \
+      KBUILD_CC="${clang}/bin/clang" \
       KBUILD_RUSTC="${rustToolchain}/bin/rustc" \
       KBUILD_BINDGEN="${bindgen}/bin/bindgen" \
       KBUILD_RUST_LIB_SRC="${rustToolchain}/lib/rustlib/src/rust/library" \
