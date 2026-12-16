@@ -83,6 +83,28 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             }
         }
     }
+    const char *owner_trace = getenv("TIDEFS_TEST_HOST_UNIT_OWNER_LOG");
+    const char *target_file = getenv("TIDEFS_TEST_HOST_UNIT_OWNER_TARGET");
+    char owner_member[PATH_MAX];
+    int target_fd = target_file ? open(target_file, O_RDONLY | O_CLOEXEC) : -1;
+    ssize_t target_len = -1;
+    if (target_fd >= 0) {
+        target_len = read(target_fd, owner_member, sizeof owner_member - 1);
+        close(target_fd);
+    }
+    if (owner_trace && target_len > 0) {
+        owner_member[target_len] = '\0';
+        char proc_fd[40], path[PATH_MAX];
+        snprintf(proc_fd, sizeof proc_fd, "/proc/self/fd/%d", fd);
+        ssize_t size = readlink(proc_fd, path, sizeof path - 1);
+        if (size >= 0) {
+            path[size] = '\0';
+            if (!strcmp(path, owner_member)) {
+                int log = open(owner_trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+                if (log < 0 || dprintf(log, "%lld %zu %zd\n", (long long)offset, count, n) < 0 || close(log)) _exit(199);
+            }
+        }
+    }
     errno = saved;
     return n;
 }
