@@ -33302,6 +33302,9 @@ confirmed that detach drops residency and charge without losing activity
 since import. Reattach starts empty. Export removes the live view, and
 reimport resets the counters. A second Pool kept its own totals.
 
+**Taken — session 1550, skip discarded payload snapshots after a missed live sample.**
+Count each remaining mount without scanning residency and history.
+
 **Measure the mounted read-cache table walk under its lock.**
 The [snapshot diagnostic](../validation/owner-cache-scan/README.md#measure-the-mounted-cache-snapshot-under-its-lock)
 found median snapshot intervals of 13–18 µs with 32 resident files
