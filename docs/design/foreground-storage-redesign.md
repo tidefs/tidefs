@@ -5150,7 +5150,9 @@ showed that neither the append nor its prepare barrier can stall under the
 current owner without delaying a disjoint same-mount read. That read
 proceeded once the owner posted selection.
 
-Prototype the handoff in two stages:
+The [hosted prepare trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#park-the-mounted-prepare-on-host-write)
+kept the qualified same-Pool read moving under both holds. It exercised
+this two-stage handoff for one bounded mapping edit:
 
 1. The owner reserves the exact frontier, freezes the bounded coalesced
    prefix and witness plan, and submits them to the existing host WRITE

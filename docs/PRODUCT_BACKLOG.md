@@ -22045,9 +22045,12 @@ prototype off master. The [phase and read-count trial](../validation/performance
 removed one redundant read, but the append and barrier still held the
 owner. [Mounted holds](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#the-same-pool-read-stalls-before-selector-handoff)
 confirmed that a disjoint same-Pool read cannot reach host READ during
-prepare. Prototype a bounded append handoff to host WRITE and keep
-selection behind owner readback. Bounded large-file replay, grant
-conversion, and power-loss recovery remain open.
+prepare. An [opt-in hosted prepare trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#park-the-mounted-prepare-on-host-write)
+kept that read moving while host WRITE held either the append or the
+barrier. The owner still verifies the exact prefix before posting
+selection. Cross-Pool capacity and matched OpenZFS results are still
+needed. Bounded large-file replay, grant conversion, and power-loss
+recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

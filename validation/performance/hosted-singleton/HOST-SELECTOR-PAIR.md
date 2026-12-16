@@ -1605,6 +1605,47 @@ measure throughput.
 | Owner loss before prepare `fdatasync` | `9703a051511c51107852b040a4ead2f5aa94928d82fb4d45b53bfec9def88349` |
 | Rocq 9.3.0 compile and check log | `7d54591589cdab3d9b81c0844ce9f81eea1f918451fb34f76a2665d89ad7e1e3` |
 
+#### Park the mounted prepare on host WRITE
+
+A disjoint direct read on the same Pool completed while the shared WRITE
+worker held the mapping append. It also completed when the worker held
+just before `fdatasync`, after the append and first tail check. In both
+cases the old normal selectors stayed unchanged and the original
+`fsync()` was pending. The separate host READ worker transferred the
+exact 96-byte header and 4 KiB page. The owner-side hold control still
+blocked the read until release.
+
+This opt-in experiment covers the existing aligned small mapping
+update on a raw singleton in its initial append span. The owner passes
+sealed prepare bytes, the exact member, and import custody to the existing
+host WRITE service. The prepare worker writes the witness and bounded
+prefix, checks the tail, and syncs. After exact owner readback, the
+original mounted reply waits on the existing normal-selector request.
+The release cases checked current bytes, neighbors, size, EOF, the
+retained snapshot, and refusal by the previous format reader.
+
+Replacing a byte in the owner's readback, or killing the WRITE service
+before its append, returned `EIO` and fenced the retry. Killing the Pool
+owner left the import claim with the worker until its prepare finished.
+In all three cases no selector was posted, the normal copies stayed
+unchanged, and cold read-only import returned the exact predecessor.
+These are process and readback fault tests, not power-loss tests. The
+separate Pool replied, but the fixture saw no second Pool transfer on
+host READ. Cross-Pool capacity, overload recovery, and matched OpenZFS
+measurements remain open. Keep the runtime experiment off `master`.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixtures | `4959ad438163683680433328f84f4ff9c8beb639` |
+| Mounted CLI | `3932389f3acb31ecc7f9912562912062b3cf2f23560aef9f4c3461d3a28f985b` |
+| Owner-side append hold (control) | `e20d930ecc6aabe3faf46e6e977244d6ab7c59b95c25b6616f76ceb52bb817bb` |
+| Shared WRITE append hold | `cef8973ce79b60c13e46141d87062c0732f51381a1254a6ddf1b6cf404861f19` |
+| Shared WRITE barrier hold | `0d3dfd2fe17a089afe145e4daa7336a5e958282851b7f003740c878cb9db3f90` |
+| Corrupt owner readback | `9bee01b3c16092eb641b4676eb034c6f0ec66e0b0a27574dd11c1d46c11bbab6` |
+| Pool owner loss during append hold | `ea2aaaef8784735634ce785ebbf19e63b4f48e4fd46c3e28d0cf7966c8a97a5e` |
+| WRITE service loss during append hold | `8f5320012053d87e19bcd09a64cf43c7737c46f3857d39ea5d0e19f7979385e0` |
+| Rocq 9.3.0 compile and check log | `4e3c1bfa8a993aa4bf81f3da5c79d925211838411c3e33e2817b21d5cf9ec3ac` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
