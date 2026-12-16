@@ -28,6 +28,13 @@ pub(super) struct WrittenWitness {
 #[derive(Debug)]
 pub(super) struct PreparedActivation(WrittenWitness);
 
+/// The exact normal writes have returned, but have not crossed a barrier.
+/// Dropping this value cannot roll back either write.
+struct WrittenNormals {
+    witness: WrittenWitness,
+    bytes: [u8; LEN],
+}
+
 /// Constructed only after verifying all three durable copies of the choice.
 struct VerifiedActivation {
     predecessor: Selection,
@@ -75,31 +82,48 @@ impl WrittenWitness {
         Selection::verify_written_copy(file, path, WITNESS, &self.next.encode(self.predecessor.id))
     }
 
-    fn execute(self, file: &File, path: &Path, prepared_barrier: bool) -> Result<VerifiedActivation> {
-        let predecessor = self.predecessor;
-        let bytes = self.next.encode(predecessor.id);
+    fn execute_serial(self, file: &File, path: &Path) -> Result<VerifiedActivation> {
+        let bytes = self.next.encode(self.predecessor.id);
         let first = self.next.first_normal();
-        if prepared_barrier {
-            // Recheck the two live choices and witness before changing
-            // either normal. Only serial recovery can use a lone witness.
-            predecessor.verify_predecessor(file, path, 1 << WITNESS)?;
-            self.verify_witness(file, path)?;
-            Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
-            Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
-            RawPositionedIo::SingleAttempt.sync_data(file)
-                .map_err(|source| io_error("publish raw receipt selector", path, source))?;
-        } else {
-            // A general caller already sealed the receipt, but this witness
-            // has not crossed a barrier. Keep the two ordered writes here.
-            Selection::write_copy(file, path, first, &bytes)?;
-            self.verify_witness(file, path)?;
-            Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::Recovery)?;
-            Selection::sync_choices(file, path)?;
-        }
+        // The general caller sealed the receipt, but not this witness.
+        Selection::write_copy(file, path, first, &bytes)?;
+        self.verify_witness(file, path)?;
+        Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::Recovery)?;
+        Selection::sync_choices(file, path)?;
+        self.verify_all(file, path, &bytes)
+    }
+
+    fn verify_all(self, file: &File, path: &Path, bytes: &[u8; LEN]) -> Result<VerifiedActivation> {
         for slot in 0..OFFSETS.len() {
-            Selection::verify_written_copy(file, path, slot, &bytes)?;
+            Selection::verify_written_copy(file, path, slot, bytes)?;
         }
-        Ok(VerifiedActivation { predecessor, next: self.next })
+        Ok(VerifiedActivation { predecessor: self.predecessor, next: self.next })
+    }
+}
+
+impl PreparedActivation {
+    fn write_normals(self, live: &Selection, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<WrittenNormals> {
+        let Self(witness) = self;
+        if *live != witness.predecessor || witness.next.receipt != receipt {
+            return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
+        }
+        // Recheck the two live choices and witness before changing either
+        // normal. Only serial recovery can use a lone witness.
+        live.verify_predecessor(file, path, 1 << WITNESS)?;
+        let bytes = witness.next.encode(live.id);
+        Selection::verify_written_copy(file, path, WITNESS, &bytes)?;
+        let first = witness.next.first_normal();
+        Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
+        Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
+        Ok(WrittenNormals { witness, bytes })
+    }
+}
+
+impl WrittenNormals {
+    fn seal(self, file: &File, path: &Path) -> Result<VerifiedActivation> {
+        RawPositionedIo::SingleAttempt.sync_data(file)
+            .map_err(|source| io_error("publish raw receipt selector", path, source))?;
+        self.witness.verify_all(file, path, &self.bytes)
     }
 }
 
@@ -278,7 +302,7 @@ impl Selection {
     pub fn activate(&mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>) -> Result<()> {
         self.repair(file, path)?;
         let activation = WrittenWitness::write_witness(*self, file, path, receipt, RawPositionedIo::Recovery)?;
-        self.accept(activation.execute(file, path, false)?)
+        self.accept(activation.execute_serial(file, path)?)
     }
 
     pub(super) fn clear_folded_intent(
@@ -297,11 +321,8 @@ impl Selection {
     pub(super) fn activate_prepared(
         &mut self, file: &File, path: &Path, receipt: Option<ReceiptBirth>, activation: PreparedActivation,
     ) -> Result<()> {
-        let PreparedActivation(activation) = activation;
-        if *self != activation.predecessor || activation.next.receipt != receipt {
-            return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
-        }
-        self.accept(activation.execute(file, path, true)?)
+        let written = activation.write_normals(self, file, path, receipt)?;
+        self.accept(written.seal(file, path)?)
     }
 
     fn accept(&mut self, verified: VerifiedActivation) -> Result<()> {
@@ -406,7 +427,7 @@ mod tests {
         Selection::initialize(file, path, id).unwrap();
         let mut current = Selection::recover(file, path, id).unwrap();
         let predecessor = current;
-        let verified = WrittenWitness::write_witness(predecessor, file, path, receipt, RawPositionedIo::Recovery).unwrap().execute(file, path, false).unwrap();
+        let verified = WrittenWitness::write_witness(predecessor, file, path, receipt, RawPositionedIo::Recovery).unwrap().execute_serial(file, path).unwrap();
         assert_eq!(current, predecessor);
         assert_eq!(Selection::recover(file, path, id).unwrap().receipt(), receipt);
 
@@ -422,6 +443,39 @@ mod tests {
         let selected = [Selection::read_slot(file, 0), Selection::read_slot(file, 1)];
         assert!(WrittenWitness::write_witness(predecessor, file, path, None, RawPositionedIo::Recovery).is_err());
         assert_eq!([Selection::read_slot(file, 0), Selection::read_slot(file, 1)], selected);
+    }
+
+    #[test]
+    fn prepared_normals_need_barrier_and_all_readbacks_before_live_install() {
+        let id = BlockStoreIdentity { pool_guid: [1; 16], device_guid: [2; 16] };
+        let receipt = Some(ReceiptBirth { sequence: 24, digest: [3; 32] });
+        for damage in (0..OFFSETS.len()).map(Some).chain([None]) {
+            let disk = tempfile::NamedTempFile::new().unwrap();
+            let file = disk.as_file();
+            let path = disk.path();
+            Selection::initialize(file, path, id).unwrap();
+            let mut live = Selection::recover(file, path, id).unwrap();
+            let predecessor = live;
+            let witness = WrittenWitness::write_witness(live, file, path, receipt, RawPositionedIo::SingleAttempt).unwrap();
+            RawPositionedIo::SingleAttempt.sync_data(file).unwrap();
+            let prepared = witness.verify_prepared(file, path).unwrap();
+            let written = prepared.write_normals(&live, file, path, receipt).unwrap();
+            assert_eq!(live, predecessor);
+            let expected = written.bytes;
+            assert_eq!([0, 1, WITNESS].map(|slot| Selection::read_slot(file, slot)), [expected; 3]);
+            if let Some(slot) = damage {
+                Selection::overwrite_slot(file, slot, &[0; LEN]);
+                assert!(written.seal(file, path).is_err());
+                assert_eq!(live, predecessor);
+                assert_eq!(Selection::read_slot(file, slot), [0; LEN]);
+                continue;
+            }
+            let verified = written.seal(file, path).unwrap();
+            assert_eq!(live, predecessor);
+            live.accept(verified).unwrap();
+            assert_eq!(live.receipt(), receipt);
+            assert_eq!(Selection::recover(file, path, id).unwrap(), live);
+        }
     }
 
     #[test]
