@@ -340,7 +340,7 @@ pub struct RetireHolderArgs {
 pub struct RecoverReturnArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
-    /// Current DER reissue for the same holder key and CA; only for a saved drain
+    /// Current DER reissue for the same holder key and CA; only for return recovery
     #[arg(long)]
     holder_certificate: Option<PathBuf>,
     /// Original absolute owner-only holder state directory
@@ -348,11 +348,11 @@ pub struct RecoverReturnArgs {
     state_dir: PathBuf,
     /// Recover a managed Linux ublk grant that could not have admitted a device
     #[cfg(target_os = "linux")]
-    #[arg(long, conflicts_with = "holder_certificate")]
+    #[arg(long)]
     unused_ublk: bool,
     /// Recover a managed Linux ublk writer after rebooting its original holder node
     #[cfg(target_os = "linux")]
-    #[arg(long, conflicts_with_all = ["unused_ublk", "holder_certificate"])]
+    #[arg(long, conflicts_with = "unused_ublk")]
     rebooted_ublk: bool,
     /// Exact grant serial to replay; never inferred from a missing row
     #[arg(long)]
@@ -1380,7 +1380,7 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
         use tidefs_delegation_rpc::UblkRecovery;
         let boot = args.rebooted_ublk.then(crate::commands::quorum_holder::ublk_boot_id).transpose()?;
         let mode = boot.as_ref().map_or(UblkRecovery::Unused, UblkRecovery::Rebooted);
-        let (client, stopped) = owner.recover_stopped_ublk(args.grant, mode)?;
+        let (client, stopped) = owner.recover_stopped_ublk(args.grant, enrollment.holder.leaf.clone(), mode)?;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         rt.block_on(client.discover_block_service(scope, roster));
         let permit = if let Some(permit) = stopped.saved_return()? {

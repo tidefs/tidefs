@@ -15,6 +15,26 @@ const ASK: u16 = 0x0309;
 const ROUND: u16 = 0x030a;
 const POLL: u16 = 0x030b;
 const POLLED: u16 = 0x030c;
+const STOPPED_UBLK: u16 = 0x0321;
+const STOPPED_ROUND: u16 = 0x0322;
+
+#[derive(Clone, Copy)]
+enum Close {
+    Ask,
+    Poll,
+    StoppedUblk([u8; 32]),
+}
+
+impl Close {
+    fn wire(self) -> (u16, u16, usize) {
+        match self {
+            Self::Ask => (ASK, ROUND, ASK_BYTES),
+            Self::Poll => (POLL, POLLED, ASK_BYTES),
+            Self::StoppedUblk(_) => (STOPPED_UBLK, STOPPED_ROUND, STOPPED_BYTES),
+        }
+    }
+}
+
 pub enum RecallPoll {
     NoRecall,
     Draining,
@@ -22,6 +42,7 @@ pub enum RecallPoll {
 }
 const ACK: u16 = 0x0104;
 const ASK_BYTES: usize = 40;
+const STOPPED_BYTES: usize = ASK_BYTES + 32;
 const ROUND_BYTES: usize = 56;
 const ACK_BYTES: usize = 40;
 fn call_digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
@@ -48,43 +69,53 @@ impl Server {
             incarnation: nz(&h, 52)?,
         };
         let round = nz(&h, 60)?;
-        let voluntary = match u16::from_le_bytes(h[8..10].try_into().unwrap()) {
-            ASK => true,
-            POLL => false,
+        let op = u16::from_le_bytes(h[8..10].try_into().unwrap());
+        let len = match op {
+            ASK | POLL => ASK_BYTES,
+            STOPPED_UBLK => STOPPED_BYTES,
             _ => return Err(bad()),
         };
-        let (call, reply_kind) = if voluntary {
-            (ASK, ROUND)
-        } else {
-            (POLL, POLLED)
-        };
-        if h != header(
-            scope.pool,
-            scope.holder,
-            scope.incarnation,
-            round,
-            call,
-            ASK_BYTES,
-        ) {
-            return Err(bad());
+        if h != header(scope.pool, scope.holder, scope.incarnation, round, op, len) {
+            return Err(denied());
         }
-        let b = body(s, ASK_BYTES).await?;
+        let b = body(s, len).await?;
         if b[..16] != scope.dataset || n(&b, 16) != self.id || nz(&b, 24)? != self.inc {
-            return Err(bad());
+            return Err(denied());
         }
         let grant = nz(&b, 32)?;
-        // Only a poll may use a reissue. The existing poll planner can
-        // refresh an already-closing row, but cannot start its recall.
-        let reissued = if direct && !voluntary {
-            self.reissued_block_holder(scope, leaf)
-        } else {
-            None
+        let close = match op {
+            ASK => Close::Ask,
+            POLL => Close::Poll,
+            _ => Close::StoppedUblk(b[ASK_BYTES..].try_into().map_err(|_| bad())?),
         };
-        let enrolled = reissued.map_or(leaf, |row| &row.holder.leaf);
+        let (_, reply_kind, _) = close.wire();
+        let enrolled = match close {
+            Close::Ask => leaf,
+            Close::Poll => direct.then(|| self.reissued_block_holder(scope, leaf)).flatten()
+                .map_or(leaf, |row| &row.holder.leaf),
+            Close::StoppedUblk(roster) => {
+                // Only an expired original writer can use this reissued
+                // identity to initiate recall. This is not a remote drain proof.
+                use tokio_rustls::rustls::pki_types::UnixTime;
+                if !direct || v.block_genesis_seal() != Some(roster) {
+                    return Err(denied());
+                }
+                let original = &self.reissued_block_holder(scope, leaf)
+                    .filter(|row| row.maximum == tidefs_delegation_rpc::Access::Write)
+                    .ok_or_else(denied)?.holder.leaf;
+                if UnixTime::now().as_secs() <= tls::not_after(original)? {
+                    return Err(denied());
+                }
+                original
+            }
+        };
         v.barrier().await?;
-        let plan = v
-            .inspect(|t| t.close_plan(scope, grant, enrolled.as_ref(), voluntary))
-            .ok_or_else(denied)?;
+        let plan = v.inspect(|t| {
+            if matches!(close, Close::StoppedUblk(_)) && t.writer_leaf(scope, grant) != Some(enrolled) {
+                return None;
+            }
+            t.close_plan(scope, grant, enrolled.as_ref(), !matches!(close, Close::Poll))
+        }).ok_or_else(denied)?;
         let pending = match plan {
             SelfClose::NoRecall => None,
             SelfClose::Pending(p) => Some(p),
@@ -199,7 +230,7 @@ impl Client {
         if !self.domain.filesystem || self.domain.root != seed || leaf != &self.leaf {
             return Err(denied());
         }
-        self.recall_round(id, scope, grant, true).await?.ok_or_else(bad)
+        self.recall_round(id, scope, grant, Close::Ask).await?.ok_or_else(bad)
     }
 
     /// Recall only the exact writer bound to this stopped managed ublk launch.
@@ -210,18 +241,23 @@ impl Client {
         stopped: &tidefs_delegation_rpc::StoppedUblkWriter,
     ) -> io::Result<Recall> {
         let (scope, roster, grant, leaf) = stopped.binding();
-        if !self.domain.canonical_volume() || leaf != &self.leaf {
+        if !self.domain.canonical_volume() || !self.matches_return_leaf(leaf) {
             return Err(denied());
         }
-        let view = self.volume_reservations(id, scope, roster).await?;
-        if !view.grants.blockers.iter().any(|row| row.holder == scope.holder
-            && row.incarnation == scope.incarnation && row.serial == grant
-            && row.mode == tidefs_delegation_rpc::Access::Write)
-        {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                "no exact committed stopped ublk writer grant"));
-        }
-        self.recall_round(id, scope, grant, true).await?.ok_or_else(bad)
+        let close = if leaf == &self.leaf {
+            let view = self.volume_reservations(id, scope, roster).await?;
+            if !view.grants.blockers.iter().any(|row| row.holder == scope.holder
+                && row.incarnation == scope.incarnation && row.serial == grant
+                && row.mode == tidefs_delegation_rpc::Access::Write)
+            {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    "no exact committed stopped ublk writer grant"));
+            }
+            Close::Ask
+        } else {
+            Close::StoppedUblk(roster)
+        };
+        self.recall_round(id, scope, grant, close).await?.ok_or_else(bad)
     }
 
     /// Pull only an existing authority recall. NoRecall is an observation;
@@ -236,7 +272,7 @@ impl Client {
         if !self.domain.canonical_volume() {
             return Err(denied());
         }
-        self.recall_round(id, scope, grant, true)
+        self.recall_round(id, scope, grant, Close::Ask)
             .await?
             .map(|r| r.correlation)
             .ok_or_else(bad)
@@ -248,7 +284,7 @@ impl Client {
         if !self.matches_return_leaf(leaf) {
             return Err(denied());
         }
-        self.recall_round(id, r.scope, r.grant, false)
+        self.recall_round(id, r.scope, r.grant, Close::Poll)
             .await?
             .ok_or_else(bad)
     }
@@ -264,7 +300,8 @@ impl Client {
         if leaf != &self.leaf {
             return Err(denied());
         }
-        let Some(recall) = self.recall_round(id, scope, grant, voluntary).await? else {
+        let close = if voluntary { Close::Ask } else { Close::Poll };
+        let Some(recall) = self.recall_round(id, scope, grant, close).await? else {
             return Ok(RecallPoll::NoRecall);
         };
         h.recall(&recall)
@@ -280,13 +317,9 @@ impl Client {
         id: u64,
         scope: Scope,
         grant: Nz,
-        voluntary: bool,
+        close: Close,
     ) -> io::Result<Option<Recall>> {
-        let (call, reply_kind) = if voluntary {
-            (ASK, ROUND)
-        } else {
-            (POLL, POLLED)
-        };
+        let (call, reply_kind, request_bytes) = close.wire();
         let p = self.recall_peer(id)?;
         if (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset) {
             return Err(denied());
@@ -299,13 +332,16 @@ impl Client {
             for num in [id, p.incarnation.get(), grant.get()] {
                 b.extend(num.to_le_bytes())
             }
+            if let Close::StoppedUblk(roster) = close {
+                b.extend(roster);
+            }
             let h1 = header(
                 scope.pool,
                 scope.holder,
                 scope.incarnation,
                 round,
                 call,
-                ASK_BYTES,
+                request_bytes,
             );
             let want = call_digest(&h1, &b);
             send(&mut s, &h1, &b).await?;
@@ -327,7 +363,7 @@ impl Client {
             if b[..32] != want {
                 return Err(bad());
             }
-            if !voluntary && b[32..].iter().all(|&x| x == 0) {
+            if matches!(close, Close::Poll) && b[32..].iter().all(|&x| x == 0) {
                 return Ok(None);
             }
             Ok(Some(Recall {

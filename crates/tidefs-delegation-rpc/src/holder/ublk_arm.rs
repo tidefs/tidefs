@@ -66,10 +66,11 @@ impl StoppedUblkWriter {
         grant: NonZeroU64,
         recovery: UblkRecovery<'_>,
         roots: RootCertStore,
-        chain: Vec<CertificateDer<'static>>,
+        leaf: CertificateDer<'static>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
-        let leaf = chain.first().ok_or(io::ErrorKind::InvalidInput)?.clone();
+        // Both the arm and the saved return remain authenticated by the
+        // sealed original leaf even if the RPC client presents a reissue.
         let outbox = Arc::new(Outbox::new(state_dir.canonicalize()?, &leaf, &key));
         let lock = outbox.open_arm(scope, SUFFIX)?;
         Outbox::lock_arm(&lock, "Linux ublk")?;
@@ -91,7 +92,7 @@ impl StoppedUblkWriter {
                 }
             }
         }
-        let tls = tls_client(roots, chain, key, ALPN)?;
+        let tls = tls_client(roots, vec![leaf.clone()], key, ALPN)?;
         Ok(Self { _lock: lock, outbox, scope, roster, grant, leaf, tls })
     }
 

@@ -78,6 +78,25 @@ Theorem reissued_return_cannot_start_recall holder live exact quorum :
   reissue_can_refresh holder live exact false quorum = false.
 Proof. unfold reissue_can_refresh. now rewrite andb_false_r. Qed.
 
+(* The dedicated stopped-ublk request can start a recall for the exact
+   writer on the sealed block roster after the original enrollment expires.
+   The operator's local arm is evidence at the client, not remote attestation.
+   Recall does not remove a row. A return still needs a saved, exact drain
+   and a committed release. The common ASK and POLL rules are unchanged. *)
+Definition stopped_reissue_can_recall same_holder live_direct expired same_roster exact_writer quorum :=
+  same_holder && live_direct && expired && same_roster && exact_writer && quorum.
+
+Theorem stopped_reissue_requires_expired_exact_writer holder live expired roster writer q :
+  stopped_reissue_can_recall holder live expired roster writer q = true ->
+  holder = true /\ live = true /\ expired = true /\ roster = true /\ writer = true /\ q = true.
+Proof. unfold stopped_reissue_can_recall. now rewrite !andb_true_iff; intuition. Qed.
+
+Definition stopped_reissue_can_checkpoint arm recall := arm && recall.
+
+Theorem stopped_reissue_needs_local_arm_to_checkpoint recall :
+  stopped_reissue_can_checkpoint false recall = false.
+Proof. reflexivity. Qed.
+
 Definition reissue_can_release (same_holder live_direct saved exact_current committed : bool) :=
   same_holder && live_direct && saved && exact_current && committed.
 

@@ -131,6 +131,7 @@ set -- "$@" expired_endpoint_stops_block_exchange block_exchange_ends_at_first_l
 set -- "$@" service_expiry_stops_both_listeners stopped_service_does_not_restart_on_clock_change
 set -- "$@" filesystem_status_in_minority_is_unknown
 set -- "$@" filesystem_replay_requires_synced_exact_drain filesystem_saved_drain_requires_committed_receipt
+set -- "$@" stopped_reissue_requires_expired_exact_writer stopped_reissue_needs_local_arm_to_checkpoint
 set -- "$@" reissued_return_cannot_start_recall reissued_release_still_needs_saved_drain_exact_round_and_commit \
   reissue_does_not_authorize_acquisition frame_source_return_profile_is_client_only \
   reissued_reader_return_preserves_other_grants

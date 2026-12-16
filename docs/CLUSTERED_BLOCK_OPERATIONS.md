@@ -67,6 +67,7 @@ Use the evidence you still have to choose the recovery procedure.
 | Status is `unknown` or attachment reports `grant unconfirmed` | Restore voter connectivity and check the deployment identities. An unknown result is neither an empty grant list nor evidence that a request did not commit. Do not reset holder state or attempt to replace the grant. |
 | An existing holder still owns a grant | [Request exact recall](../validation/clustered-ublk-cut/README.md#request-recall-of-a-live-block-grant) or use [orderly writer handoff](../validation/clustered-ublk-cut/README.md#request-an-orderly-writer-handoff). Close users of the old device and wait for the committed return. A recall receipt alone does not confirm drain or return. |
 | A writer stopped after receiving a ticket but before attaching | [Cancel the exact pending writer ticket](#cancel-an-abandoned-writer-ticket) with that writer's credential. Return any existing grants separately. |
+| A managed Linux writer stopped before device admission or lost its kernel | Recover only the exact grant on the original node: use `--unused-ublk` before admission, or [reboot recovery](#recover-a-managed-linux-writer-after-its-original-node-reboots) after admission. |
 | The holder drained but could not confirm return | [Recover the exact return](../validation/clustered-ublk-cut/README.md#recover-a-drained-block-grant-return) on the original holder with its key, state, and grant serial. This requires the valid saved checkpoint. |
 | The slot's journal was lost along with its member, or the journal no longer matches | Do not use member rebuild to replace the journal. Keep the remaining copies and check whether a live quorum is still available. |
 | No quorum can be restored, or a holder cannot prove drain | Preserve the remaining journals, member disks, and holder state. Do not reinitialize them, infer a return from process exit, or treat a disappeared device as a fence. The CLI has no force-release or lost-quorum recovery operation for this volume. |
@@ -79,7 +80,8 @@ existing holder or prove that a machine or RDMA endpoint is fenced.
 An expired holder or operator certificate stays in the sealed roster. It does not
 prevent voters from reopening an existing journal or another, valid holder
 from authenticating. Expiry does not release a grant, lift a maintenance hold,
-or fence a machine. Return grants before their holder certificates expire.
+or fence a machine. Return grants before their holder certificates expire when possible. A recovery reissue does
+not replace the sealed enrollment.
 Do not remove an expired row or replace its certificate in the deployment:
 either edit changes the roster seal.
 
@@ -215,8 +217,13 @@ holder state, or if the old kernel can resume. A process kill in the same
 boot, missing or old-format admission evidence, and a minority do not
 release the grant. This option is only for the managed Linux ublk writer,
 not guest, card, or native attachments, readers, or external consumers.
-The original enrollment is required to start recall; a certificate reissue
-can only recover an exact already-saved return as described below.
+If the original writer leaf has expired, issue a client-only holder leaf
+from the original request and CA as described below. Add
+`--holder-certificate /secure/holder-reissue/leaf.der` to the same command.
+The voters may recall the exact stopped writer grant on the sealed roster;
+the managed command still requires the original authenticated local record.
+The same recovery leaf works with `--unused-ublk` if the writer never admitted
+a device. Neither flag allows a replacement node or a new attachment.
 
 ### Recover a saved holder return after certificate expiry
 
@@ -262,9 +269,11 @@ reader return leaves the frame source's grant alone. The source must confirm
 its own return before a writer can acquire the volume. A recovered source
 return likewise leaves a still-attached reader's reservation alone.
 
-The reissue cannot attach a writer or reader, serve frames, start recall,
-replace a key, or recover an undrained grant. Use a distinct enrolled holder
-for the next attachment. Do not reissue for a lost or compromised key.
+The reissue cannot attach a writer or reader, serve frames, replace a key,
+or start an ordinary recall. Only the exact expired managed writer recovery
+above can initiate recall before a checkpoint exists. Use a distinct
+enrolled holder for the next attachment. Do not reissue for a lost or
+compromised key.
 
 ### Recover after a voter credential expires
 

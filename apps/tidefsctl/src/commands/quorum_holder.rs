@@ -107,10 +107,11 @@ impl Owner {
     pub fn recover_stopped_ublk(
         self,
         grant: Nz,
+        enrolled: CertificateDer<'static>,
         recovery: tidefs_delegation_rpc::UblkRecovery<'_>,
     ) -> io::Result<(Client, tidefs_delegation_rpc::StoppedUblkWriter)> {
         let stopped = tidefs_delegation_rpc::StoppedUblkWriter::recover(
-            &self.dir, self.scope, self.seal, grant, recovery, self.roots, self.chain, self.key,
+            &self.dir, self.scope, self.seal, grant, recovery, self.roots, enrolled, self.key,
         )?;
         Ok((self.client, stopped))
     }
