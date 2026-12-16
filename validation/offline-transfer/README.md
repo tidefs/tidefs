@@ -1516,3 +1516,14 @@ and 18,048 KiB accepted and recovered the write from both slots.
 | --- | --- |
 | `loop-capacity-sweep` | `79db9a2ce508578f95e6dfe99b9e2b40be09065b4a41dfa40a1eb68730fb7922` |
 | `loop-capacity-sweep-intact` | `7dbaa82e18742ad591c43b26dc2d110e81930c6a9b348066b67d41d6704e4789` |
+
+VM102 retains the QA bundle and these checks on its dedicated archive
+volume, serial `tidefsqab851`, ext4 UUID
+`617d3550-2e2d-4c96-a70a-f6a124497f1f`. If the guest has restarted,
+mount that volume before looking for
+`qa-1fe24b6b03d8537da3217c3f689750dc115f1f33/archive.sha256`.
+The verified archive manifest SHA-256 is
+`be32f0b342bb8c36a46e77ff6e0700ccddbe12f8db1b189b56f01f00c5060298`.
+The archive includes the QA public key, not a private key. This is
+persistent guest storage, not independent retention or a qualification
+of physical storage durability.
