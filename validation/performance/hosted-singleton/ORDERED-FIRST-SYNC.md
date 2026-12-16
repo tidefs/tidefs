@@ -565,10 +565,17 @@ Cold read-only reopen verified the new range, the zero-filled gap, and
 all original bytes. The seed images did not change. The four grouped
 extent tests and 19 extent-map tests passed on Linux.
 
-These fixtures had reusable standalone records. They do not establish
-whether allocating a new placement for a sibling saves work, whether a
-replacement group keeps the siblings packed, or whether the change
-improves latency. The writer still does not form groups.
+The mounted fixtures had reusable standalone records. A separate
+file-backed Linux checkpoint test retired the old standalone body and
+receipt through the Pool, reopened the Pool, and confirmed the key was
+vacant. Growing the other file then selected a new receipt for the exact
+old sibling bytes, with the original logical birth. Cold reopen selected
+that same new receipt and returned both files. Five grouped-extent tests
+and 19 extent-map tests passed with this case included.
+
+These checks do not establish whether allocating a new placement saves
+work, whether a replacement group keeps siblings packed, or whether the
+change improves latency. The writer still does not form groups.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -580,3 +587,5 @@ improves latency. The writer still does not form groups.
 | Candidate mounted output | `c3e74feadd5684db1f84f0b97f9d7b49d32db1df96d6f735b782d1072d00bffd` |
 | Historical placement readback | `7ebbbe472aa23f89c8b2336fe40d58277b409cb63abb5ce74da007379de68bb7` |
 | Linux test output | `51ee09e0cffed9d4761c2201b69ac5858a1b1f48454cd549fe0abea9d58b6b57` |
+| Vacant-placement checkpoint test | `526f4feba449a941a931dff2ab4ee0c8a160bc81` |
+| Linux output with vacancy case | `0742b32b96890aae5e3549b2d7d36ad4e700a3922b64bcd9f39ac7256c9234eb` |
