@@ -5178,6 +5178,14 @@ progress, but still leaves the barrier on the sync's critical path.
 Keep the prototype off `master`. Cold reopen remains a trial fence for
 tentative layout failures, not a production retry contract.
 
+The [two-edit commit trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-two-ready-mapping-edits-under-one-selector)
+shared those two barriers across already-buffered edits. It matched
+OpenZFS's active flush count while leaving a wider p95 gap. Retain the
+prepare-before-selector ordering. Measure the first sync's work before
+selection separately from its following clean sync. Do not widen the
+cohort until the quote can refuse without changing the tentative layout
+and the measured first sync justifies more work per commit.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed

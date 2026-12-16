@@ -1703,6 +1703,58 @@ power-loss qualification remain open.
 | 2 WRITE, 2 READ | `c761ddbcf78618f93d06566f3e69552f261fd4260a1c65c0450d1a61e4001ebd` |
 | Six matched rounds | `8fadd316640a6a1ca7cf0abea8f66e8154d4b7555358552ae4af57edcaf431c6` |
 
+#### Seal two ready mapping edits under one selector
+
+Two already-buffered mapping edits shared one prepare barrier and one
+selector barrier. The first file's `fsync()` took both funded edits into
+the existing whole-root commit. The owner did not wait for a second sync
+caller. It reserved exact births for both leaves under one predecessor,
+then passed the bounded append to host WRITE. The owner checked both
+leaves, their placement receipts, and the checkpoint before posting the
+normal selectors. The experiment keeps the ordinary 256 KiB prepare cap;
+the exact two-edit request has a separate 384 KiB cap plus the tail guard.
+
+A mounted hold stopped the WRITE worker before its 286,592-byte append.
+The disjoint page returned through host READ while `fsync()` stayed
+pending. Release recovered both edited files and the original snapshot.
+Killing the owner at the same hold kept the import claim with the worker
+until its I/O ended. Cold reopen returned both predecessors, with no
+selector handoff. In the raw Pool fixture, stale or oversized inputs left
+both frontiers unchanged. Corrupt owner readback fenced publication and
+kept the predecessor selected. The Rocq model checks pair selection and
+fencing given exact observations; neither it nor the process cuts qualify
+power-loss recovery.
+
+Six matched rounds staged two edits at a time and then synced both open
+files, in order. Each run made 12 aligned 4 KiB overwrites and verified
+the current files and original snapshot. The TideFS control used the same
+binary with pair mode disabled. It sealed each mapping separately before
+its whole-root commit. No arm used hold hooks or per-phase traces.
+
+| Arm | Median run median `fsync()` (ms) | Median run p95 `fsync()` (ms) | Median active edits/s | Active member flushes |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS, pair disabled | 29.85 | 312.06 | 8.38 | 25–26 |
+| TideFS, two ready edits | 20.45 | 404.80 | 9.69 | 13 |
+| OpenZFS | 10.52 | 136.31 | 14.12 | 13 |
+
+The pair matched OpenZFS's active flush count in all six rounds. It beat
+the TideFS control on p95 in two rounds and OpenZFS in none. The median
+and p95 mix the first sync with the following clean sync, and guest CPU
+steal varied. Keep the prototype off `master`. Attribute the first sync
+separately before widening the cohort. Concurrent sync callers, clean
+fallback after tentative layout preparation, and power loss remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and raw regression | `842b296282` |
+| Mounted fixture, benchmark runner, and model | `00c5376bfa8f7b96eb40c52695f943441305cb3c` |
+| Mounted CLI | `7fdb0c0d70908d28f5e4ca9228c7a01cbc9e3959655399e09661cc6855c0457b` |
+| Mounted pair release | `4343b5de484f4bbb2f64e979bc287ecf14a54ad3fd4050bc17064b1a3d96aa13` |
+| Mounted owner loss | `9505ba7580015312ed0bae1aba8e75f2655383af2f36ef6423ef3ab0e8a9478c` |
+| Linux raw Pool tests | `bf2964ebcfe8afee501b4a967d1950e39778f482ae7a4cd5a66718ab2c31c28f` |
+| Rocq 9.3.0 compile and check | `e2d1fd043a09378bc03467ebd7fb0045072a8bb52c587633cfac1f21bcfb2e8c` |
+| Six matched rounds | `01c7c90dfff3d60e8a67240f8990ea698d5d6a69d9597b24b3462e8655b5444e` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
