@@ -21986,9 +21986,11 @@ The [paired direct read](../validation/performance/hosted-singleton/HOST-SELECTO
 returned exact same-mount bytes through the distinct host READ pool
 before releasing the WRITE worker. The [two-Pool control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#two-pool-owners-share-read-and-write-capacity)
 proved that these opt-in paths share READ and WRITE capacity across
-independent owners. Route ordinary foreground requests through the same
-services next; fair admission, general mutation scheduling, and matched
-performance remain open.
+independent owners. The [no-WRITE control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#a-direct-read-uses-the-host-service-without-a-pending-write)
+also routes a clean direct page without a pending publication. Timeout
+and interrupt retain its physical pin until worker completion; owner
+loss retains the import claim. General foreground routing, fair
+admission, overlapping mutation, and matched performance remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

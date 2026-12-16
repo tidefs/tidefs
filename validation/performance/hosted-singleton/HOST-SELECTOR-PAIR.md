@@ -570,6 +570,44 @@ matched OpenZFS qualification remain open.
 | Two WRITE, one READ | `10dd4b03f4fc09e584f93d64e1396a6816253666b72e744b7223d03f349c26d1` |
 | Two WRITE, two READ | `de707901f446eb8501fb1b61aeb9f8a9208f74b71052d238b5e9687c3c30cef4` |
 
+#### A direct read uses the host service without a pending write
+
+On a writable singleton mount, an aligned 4 KiB `O_DIRECT` read from a
+clean, already-open file returned the exact page through the host READ
+service. No WRITE service was running and no `fsync()` was pending. The
+worker issued four member reads for 132,682 bytes. With READ disabled in
+the same binary, the page was exact and the host worker issued no member
+reads.
+
+| Cut | Observed result |
+| --- | --- |
+| READ deadline while the worker was held | The original FUSE read returned `EIO`. The mount refused a mutation until the worker finished. The next mutation succeeded without reopening. |
+| Kernel interrupt while the worker was held | The original read returned `EINTR`. The mount again refused a mutation until the worker finished, then accepted it. |
+| Pool owner killed while the worker was held | Replacement import failed while the worker retained the import claim. It succeeded after the worker released the claim. |
+
+Each arm reopened with the expected namespace and file bytes. The nine
+earlier mounted selector arms passed on the same runtime. The Rocq
+model checks that ending the reply retains the pin, and that a fenced
+owner cannot reuse member space after late worker status.
+
+The opt-in path still gives a single read custody of the mount's
+foreground admission until the worker ends. It does not solve general
+mutation overlap, buffered reads, or read amplification. No matched
+OpenZFS performance claim follows from these trials.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `ed171c217555c17efd6098f02650ed5d35c1467c` |
+| Mounted fixture | `e19d13f5f14fc2aaaf1c5f0cd6d86b48e57444c4` |
+| Linux CLI | `104530e9ff598c8d59da6e849df501e503efd3a4193413bd80128d8219dc1f2c` |
+| Linux worker | `6c7958f5d6a5d93dfead48402e00d1ec5846fb19bb5dbf67c25ef7a4efde05c7` |
+| Direct read, no WRITE service | `bf8b5da9fd5b35c3a18df7cf1d7138625d4f831f813a6c6ad5bcfd8df71e30fe` |
+| READ-disabled control | `b533ce7ca59695e5ffcf33ed15ce18ea17fce61bdaebed86c71b9fe344eab1f5` |
+| Deadline | `09ee184c29a14e0c9a6a5feb0cdcbbde2e50d320594c044b6876796b29c97686` |
+| Kernel interrupt | `6d39109f682b78d8fcea69c7c55c9bed15527560097bfab52abe1e4694e02555` |
+| Owner loss | `52f450859acc978233a03c96870d61d144f1557b856f92bb421bf44e8d9582a2` |
+| Rocq compile and kernel check | `53a84fa91c301f9a3d5554ff0d8744a3dff1b23e389b1ca8e22d1559ac84e315` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.
