@@ -36808,6 +36808,12 @@ signature, independent reproduction, carrier recovery or any hardware gate.
 
 ### M5: installed deployment generator and clustered recovery
 
+**Taken — session b851, virtiofs with three voter VMs on `1e5f9d063`.**
+Repeat the archived cold restart and leader-loss retry fixtures against the
+QA-signed candidate. Require exact journals and a fresh FUSE readback; use
+only separate Linux kernels on the existing Proxmox guest, not physical
+independence or fencing evidence.
+
 **Taken — session b851, clustered native carriers on `1e5f9d063`.**
 After the userspace runs, test the exact installed kernel and its native VFS
 and block modules for lost replies, minority fences and stable handback.
