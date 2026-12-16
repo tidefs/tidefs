@@ -22102,10 +22102,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, reserve host WRITE worker service for a prepared selector.**
-Compare the same total WRITE budget with and without one protected host
-selector worker. Hold the remaining prefix workers and verify real
-mounted selector progress, exact recovery and the unchanged Pool owner.
+**Measured — protect host WRITE service for a prepared selector.**
+The [protected worker trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#protect-service-for-prepared-selectors)
+let a prepared selector finish while all prefix workers were held, within
+the same host WRITE budget. The shared control waited. Keep the runtime
+experimental: active throughput and p95 did not improve, and the trial
+does not cover a blocked selector worker or shared backing device.
 
 **Measured — reserve private host WRITE capacity before mounted staging.**
 The [mounted credit trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#reserve-host-write-capacity-before-mounted-staging)

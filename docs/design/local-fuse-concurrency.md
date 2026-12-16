@@ -743,6 +743,13 @@ one fixed host roster and a separate control socket. It did not back
 separate Pool reservations or reserve actual service for the control
 socket. Use those stronger requirements for the release design.
 
+The [protected selector trial](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#protect-service-for-prepared-selectors)
+reassigned one worker within the same WRITE budget. An already-prepared
+selector on a disjoint member made progress under a prefix stall. The
+same partition reduced active throughput in the matched single-Pool
+workload. Treat this as a service isolation result, not a release default
+or a guarantee against a shared device stall.
+
 Start with two Pool reservations and a separate control reservation. Back
 their sum with actual host capacity before admitting either Pool. Within
 each reservation, admit the descriptor and worst-case resident bytes in

@@ -1788,6 +1788,86 @@ coordination, and failure coverage beyond the qualified singleton.
 | Six rotated benchmark rounds | `7863226e764adc9ac94f56a03d4c1b98fa54e9c3a83571500c5cb7450e72a7dd` |
 | Guest software | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
 
+#### Protect service for prepared selectors
+
+A prioritized socket cannot preempt a worker blocked on a prefix. In the
+opt-in trial, one worker from the existing host WRITE budget listens only
+for prepared selectors. The remaining workers take prefixes. The separate
+host READ service is unchanged. The selector worker still checks the exact
+predecessor and prepared witness, writes and seals the two normal copies,
+and returns the result to the same Pool owner. There is no new media
+format, wire message, or publication authority.
+
+The mounted trial used three independent Pool owners and the same two
+WRITE threads in both arms. The fixture stopped C's owner before its
+prefix provider could reply, let that provider finish, and filled the
+prefix workers before resuming C. With shared workers, A and B were both
+held in prefix I/O. C posted its prepared selector with the normal copies
+unchanged. C did not acknowledge until A released a worker. With protected
+service, A held the only prefix worker and B was queued. C acknowledged
+on the protected thread while A and B stayed pending. In both arms the
+separate READ process returned the exact disjoint 4 KiB page during the
+hold. Import after killing C without export recovered its acknowledged
+successor. A and B drained and all three snapshots matched.
+
+A separate run failed C's first normal-copy write before it could change
+media. C's sync and its live retry returned `EIO`. The normal copies stayed
+at the predecessor, with the prepared witness present. After C's owner
+was killed, cold import recovered the predecessor and the snapshot. A and
+B still finished. These process cuts do not simulate power loss. The
+experiment does not promise progress if the selector worker itself or its
+backing device stalls. It does not cover live-owner admin commands or
+reserve service for an individual Pool.
+
+Rocq checked `ProtectedHostSelector.v` on the experiment branch. The model
+shows that prefix work cannot dispatch on the protected worker and that
+dispatch eligibility does not relax exact owner acceptance. It assumes
+the protected worker is available; it does not prove a Linux scheduling
+bound or that the Rust carrier satisfies the model.
+
+Six rotated rounds compared two shared workers, one prefix and one
+selector worker, and OpenZFS. Each run synced 12 ordinary 4 KiB overwrites
+and retained the original snapshot. Both TideFS arms used the same binary,
+credit budget and six paired appends per run, with no hooks or tracing.
+All 18 runs checked exact current and snapshot bytes. The table shows
+medians of run results. The p95 includes both sync positions.
+
+| Arm | First sync (ms) | Second sync (ms) | p95 sync (ms) | Active edits/s | Active member flushes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS, two shared workers | 159.48 | 0.76 | 286.26 | 9.30 | 13 |
+| TideFS, protected selector worker | 121.36 | 0.97 | 308.81 | 8.25 | 13 |
+| OpenZFS | 19.10 | 9.81 | 216.74 | 17.62 | 13 |
+
+Protecting the selector improved first sync in five of six rounds and
+active runtime in two. OpenZFS led on first sync in all six. Guest CPU
+steal varied. The single-Pool timing workload has no competing Pool stalled
+on a prefix, so it measures the cost without that stall, not the throughput
+of the partition under saturated cross-Pool load. Keep the runtime off
+`master`; it proves a progress property but does not close the performance
+gap. Both TideFS arms wrote about 1.85 MB on the active member during the
+run, compared with about 0.70–0.73 MB on OpenZFS. All three arms made 13
+active flushes. Investigate the stored bytes and exact replay dependencies
+before tuning the lane again.
+
+To reproduce the mounted trial, run `cross-pool.py` from
+`validation/host-prepared-selector` with two WRITE and two READ workers
+and `TIDEFS_TEST_COHORT_RESERVE=3:8388608`. Use `selector-shared`,
+`selector-protected`, or `selector-fault`. For timing, use `pair-pooled`,
+`pair-protected`, and `zfs` in `matched-range-sync.py` with `two-ready`.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment branch, proof and fixtures | `2f30cc43f94ef79bec43d6f99a8938d191f5f61c` |
+| Runtime source | `419bfbc4b5e6f5f46bb56189d506336d8a5b0dd8` |
+| Linux release CLI | `b534d8db88659aa10ab14da6c46544b8e869d6e5def89d7b8a1722840ab63e31` |
+| Linux release host service | `f448297f45f70c6e71dba120e39c65bb25699beb65e06651ba707f5f62cf11b1` |
+| Mounted shared-worker control | `1692bcc38110a7ae9404e5cefe193ee3e0984a4545b1e30b4bb7e21f5f191914` |
+| Mounted protected selector and acknowledged owner cut | `5e1f1d13a99af505b9ffe9ec538ae6ba0f7a31b12a7ac9cfe022a296df7a5d0a` |
+| First normal-copy failure and owner cut | `6a62b2073455335f4912d6d847c250b0ad6a26f5897df0777e4531017a26e999` |
+| Rocq 9.3 compile and kernel check | `d16c0901882dfef149904ca68cd0ecd9589c1ccc6c70ba2c7d9cb88886b9e8e2` |
+| Six rotated benchmark rounds | `b9638d436cf303672cf5baa2de3c498655a937666674f967b0f53265d16a4c02` |
+| Guest software | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
+
 #### Compare parked prepare with OpenZFS
 
 Parked prepare passed the progress tests but missed the performance gate.
