@@ -28,10 +28,14 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-claim-reuse': 'release', 'park-claim-late': 'loss',
                'park-small-map-read-control': 'release', 'park-small-map-read-once': 'release',
                'park-small-map-read-bad': 'release',
+               'park-small-map-prefix-append': 'release', 'park-small-map-prefix-barrier': 'release',
+               'park-small-map-prefix-barrier-cut': 'release',
                'park-small-map-release': 'release', 'park-small-map-witness': 'early-loss',
                'park-small-map-late': 'loss', 'park-small-map-owner-loss': 'owner-loss'}
 small_map_case = mode.startswith('park-small-map-')
 owner_read_case = mode.startswith('park-small-map-read-')
+prefix_cut = mode == 'park-small-map-prefix-barrier-cut'
+prefix_stage = mode.removeprefix('park-small-map-prefix-').removesuffix('-cut') if mode.startswith('park-small-map-prefix-') else None
 read_bad = mode == 'park-small-map-read-bad'
 claim_case = mode.startswith('park-claim-')
 claim_reuse = mode == 'park-claim-reuse'
@@ -86,10 +90,19 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
     owner_log = root / 'live.log'
     fds = []
     sync_pid = probe = None
+    peer_owner = peer_disk = peer_fd = peer_pid = None
+    if prefix_stage:
+        prefix_arm, prefix_held, prefix_release = (root / f'prefix-{part}' for part in ('arm', 'held', 'release'))
+        peer_mount = root / 'peer-mnt'
+        peer_mount.mkdir()
+        peer_name = f'{name}_peer'
+        peer_log = root / 'peer-preads'
+        peer_bytes = hashlib.shake_256(b'other Pool committed page').digest(256 << 10)
 
-    def mounted():
+
+    def mounted(path=mnt):
         # Unlike stat(2), mountinfo reports a disconnected FUSE mount.
-        return any(row.split()[4] == str(mnt) for row in Path('/proc/self/mountinfo').read_text().splitlines())
+        return any(row.split()[4] == str(path) for row in Path('/proc/self/mountinfo').read_text().splitlines())
 
     def wait_worker_detaches_claim():
         claim, = [p for p in Path('/run/tidefs/import').iterdir() if len(p.name) == 32]
@@ -126,6 +139,16 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                         env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
                     if read_bad:
                         env['TIDEFS_TEST_OWNER_READ_BAD'] = '1'
+            if prefix_stage:
+                env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
+                if prefix_stage == 'append':
+                    env.update(LD_PRELOAD=str(bin_dir / 'hold.so'),
+                               TIDEFS_TEST_OWNER_PREFIX_ARM=str(prefix_arm),
+                               TIDEFS_TEST_OWNER_PREFIX_HELD=str(prefix_held),
+                               TIDEFS_TEST_OWNER_PREFIX_RELEASE=str(prefix_release),
+                               TIDEFS_TEST_SELECTOR_MEMBER=str(disk))
+                else:
+                    env['TIDEFS_EXPERIMENT_HOLD_MAPPING_BARRIER'] = str(root)
             if claim_case:
                 env['TIDEFS_EXPERIMENT_MAPPING_ADMISSION'] = f'{"flat" if claim_flat else "fixed"}:{claim_ceiling}'
             if quote:
@@ -155,6 +178,34 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
     def choices():
         with disk.open('rb', buffering=0) as f:
             return [os.pread(f.fileno(), 216, offset) for offset in (282624, 286720, 290816)]
+
+    def read_page(fd, offset=8192):
+        import mmap
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.pread.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int64]
+        libc.pread.restype = ctypes.c_ssize_t
+        with mmap.mmap(-1, 4096) as page:
+            aligned = ctypes.c_char.from_buffer(page)
+            count = libc.pread(fd, ctypes.addressof(aligned), 4096, offset)
+            del aligned
+            if count < 0:
+                raise OSError(ctypes.get_errno(), 'direct probe')
+            return page[:count]
+
+    def start_page_probe(fd):
+        source, sink = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(source)
+            try:
+                result = read_page(fd)
+            except OSError as error:
+                result = str(error.errno).encode()
+            with contextlib.suppress(BrokenPipeError):
+                os.write(sink, result)
+            os._exit(0)
+        os.close(sink)
+        return pid, source
 
     def child_sync(fd):
         if case == 'interrupt':
@@ -195,6 +246,21 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         env = dict(os.environ, LD_PRELOAD=str(bin_dir / 'hold.so'),
                    TIDEFS_TEST_SELECTOR_ARM=str(arm), TIDEFS_TEST_SELECTOR_REACHED=str(reached),
                    TIDEFS_TEST_SELECTOR_RELEASE=str(release), TIDEFS_TEST_SELECTOR_MEMBER=str(disk))
+        if prefix_stage:
+            image = root / 'peer-member'
+            with image.open('xb') as f:
+                os.posix_fallocate(f.fileno(), 0, 512 << 20)
+                os.fsync(f.fileno())
+            peer_disk = Path(command('losetup', '--find', '--show', image))
+            peer_dev = peer_disk.stat().st_rdev
+            for attempt in range(10):
+                create = sp.run([cli, 'pool', 'create', '--no-mount', peer_name, '--devices', peer_disk],
+                                capture_output=True, text=True, timeout=25)
+                if create.returncode == 0:
+                    break
+                assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
+                time.sleep(.15)
+            env.update(TIDEFS_TEST_HOST_READ_PEER=str(peer_disk), TIDEFS_TEST_HOST_READ_PEER_LOG=str(peer_log))
         if case == 'timeout':
             env['TIDEFS_TEST_SELECTOR_LONG_HOLD'] = '1'
         if case == 'early-loss':
@@ -207,6 +273,21 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             read_worker = sp.Popen([bin_dir / 'tidefs-host-selector', '--read', endpoint, '1'],
                 env=dict(env, TIDEFS_TEST_HOST_READ_LOG=str(read_trace)))
             until(lambda: (endpoint / 'read').is_socket())
+        if prefix_stage:
+            with (root / 'peer.log').open('xb') as log:
+                peer_owner = sp.Popen([cli, 'pool', 'import', peer_name, '--foreground', '--devices', peer_disk,
+                                      '--mountpoint', peer_mount, '-o', 'noatime'],
+                                     env=dict(os.environ, TIDEFS_EXPERIMENT_HOST_READ=str(endpoint),
+                                              TIDEFS_EXPERIMENT_HOST_SELECTOR=str(endpoint),
+                                              TIDEFS_EXPERIMENT_PARK_SELECTOR='1',
+                                              TIDEFS_EXPERIMENT_HOST_READ_PAGES='1'),
+                                     stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+            until(lambda: peer_owner.poll() is not None or mounted(peer_mount), timeout=12)
+            assert peer_owner.poll() is None, (root / 'peer.log').read_text()
+            with (peer_mount / 'committed').open('xb', buffering=0) as seed:
+                assert seed.write(peer_bytes) == len(peer_bytes)
+                os.fsync(seed.fileno())
+            peer_fd = os.open(peer_mount / 'committed', os.O_RDONLY | os.O_DIRECT)
         owner = mount()
         names = ['edited'] if range_edit else [f'f{i:02d}' for i in range(4)]
         if claim_case:
@@ -297,6 +378,12 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             assert len(read_trace.read_text().splitlines()) == 4
             read_trace.unlink()
         prior = choices()
+        if prefix_stage:
+            assert read_page(peer_fd, 4096) == peer_bytes[4096:8192]
+            peer_log.unlink(missing_ok=True)
+            # Witness is written before the coalesced append. Observe the
+            # bytes named by that append (and the predecessor tail guard).
+            prefix_arm.touch(exist_ok=False)
         arm.touch(exist_ok=False)
         sync_pid = os.fork()
         if sync_pid == 0:
@@ -326,6 +413,59 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 command('umount', '--lazy', '--no-canonicalize', mnt)
             print('cold reopen returned exact predecessor after retained read failure', flush=True)
             raise SystemExit(0)
+        if prefix_stage:
+            until(prefix_held.is_file)
+            if prefix_stage == 'append':
+                print(f'held before {int(prefix_held.read_text().strip())}-byte prepared append', flush=True)
+            else:
+                print('held after append and tail check, before prepare fdatasync', flush=True)
+            assert not reached.exists() and choices()[:2] == prior[:2]
+            assert choices()[2] != prior[0], 'prepare witness was not written'
+            same_pid, same_source = start_page_probe(read_fd)
+            probe = same_pid
+            try:
+                peer_pid, peer_source = start_page_probe(peer_fd)
+                try:
+                    assert select.select([peer_source], [], [], 3)[0], 'no cross-Pool READ reply'
+                    assert os.read(peer_source, 8192) == peer_bytes[8192:12288]
+                    print('other Pool returned the exact direct page during prepare; shared READ transfers: '
+                          + ('; '.join(peer_log.read_text().splitlines()) if peer_log.exists() else 'none observed'), flush=True)
+                finally:
+                    # The child inherited the edited writable descriptor.
+                    # Wait after selection; exit can block in FUSE_FLUSH.
+                    os.close(peer_source)
+                ready = bool(select.select([same_source], [], [], .25)[0])
+                if ready or read_trace.exists():
+                    result = os.read(same_source, 8192) if ready else b''
+                    detail = 'exact' if result == read_bytes[8192:12288] else repr(result[:32])
+                    raise AssertionError((prefix_stage, ready, len(result), detail, read_trace.read_text() if read_trace.exists() else 'no worker reads'))
+                assert not reached.exists() and os.waitpid(sync_pid, os.WNOHANG) == (0, 0)
+                print('same-Pool read had no kernel reply or shared READ transfer under owner hold', flush=True)
+                if prefix_cut:
+                    witness_only = choices()
+                    owner.kill()
+                    assert owner.wait(timeout=6) == -signal.SIGKILL
+                    if mounted():
+                        command('umount', '--lazy', '--no-canonicalize', mnt)
+                    assert not reached.exists() and choices() == witness_only
+                    for fd in fds:
+                        with contextlib.suppress(OSError):
+                            os.close(fd)
+                    fds.clear()
+                    owner = mount(read_only=True, recovery=True)
+                    assert (mnt / 'edited').read_bytes() == before_edit
+                    assert (mnt / 'committed').read_bytes() == read_bytes
+                    assert choices() == witness_only
+                    print('owner loss before prepare fdatasync: no selector handoff; cold import returned exact predecessor', flush=True)
+                    raise SystemExit(0)
+                prefix_release.touch(exist_ok=False)
+                until(reached.is_file)
+                assert select.select([same_source], [], [], 3)[0], 'same read did not resume after prepare'
+                assert os.read(same_source, 8192) == read_bytes[8192:12288]
+                assert [tuple(map(int, row.split()[1:])) for row in read_trace.read_text().splitlines()] == [(96, 96), (4096, 4096)]
+                print('same queued read used shared READ after prepare, while selector and fsync were still parked', flush=True)
+            finally:
+                os.close(same_source)
         until(reached.is_file)
         if owner_read_case:
             lines = (root / 'owner-preads').read_text().splitlines()
@@ -376,7 +516,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             assert os.pread(read_fd, 4096, 4096) == read_bytes[4096:8192]
             assert not read_trace.exists()
             print('buffered kernel cache hit while WRITE held: exact, no worker reads', flush=True)
-        if check_read:
+        if check_read and not prefix_stage:
             probe_r, probe_w = os.pipe()
             probe = os.fork()
             if probe == 0:
@@ -423,7 +563,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                     print('same binary with parking disabled: no direct READ result or host READ pread during hold', flush=True)
             finally:
                 os.close(probe_r)
-        elif park or mode == 'join-control':
+        elif not prefix_stage and (park or mode == 'join-control'):
             # This exact kernel STATFS enters the same mount but does not
             # authorize another publication. Avoid a page-cache false positive.
             probe_r, probe_w = os.pipe()
@@ -510,6 +650,13 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         if probe is not None:
             assert os.waitpid(probe, 0)[1] == 0
             probe = None
+        if prefix_stage:
+            assert os.waitpid(peer_pid, 0)[1] == 0
+            peer_pid = None
+            os.close(peer_fd)
+            peer_fd = None
+            command(cli, 'pool', 'export', peer_name)
+            assert peer_owner.wait(timeout=12) == 0
         sync_pid = None
         assert waited and status == 0, status
         if claim_reuse:
@@ -602,6 +749,20 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 print(log.read_text(), file=sys.stderr)
         raise
     finally:
+        if prefix_stage:
+            prefix_release.touch(exist_ok=True)
+            if peer_owner is not None and peer_owner.poll() is None:
+                peer_owner.kill()
+                peer_owner.wait(timeout=6)
+            if mounted(peer_mount):
+                command('umount', '--lazy', '--no-canonicalize', peer_mount)
+            if peer_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(peer_fd)
+            if peer_disk is not None:
+                assert peer_disk.stat().st_rdev == peer_dev
+                assert command('losetup', '-n', '-O', 'BACK-FILE', peer_disk).endswith(f'/{name}/peer-member')
+                command('losetup', '-d', peer_disk)
         release.touch(exist_ok=True)
         if worker is not None and worker.poll() is None:
             worker.kill()
@@ -614,7 +775,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             owner.wait(timeout=6)
         if mounted():
             command('umount', '--lazy', '--no-canonicalize', mnt)
-        for pending in (sync_pid, probe):
+        for pending in (sync_pid, probe, peer_pid):
             if pending is not None:
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pending, signal.SIGKILL)
