@@ -7442,6 +7442,41 @@ mod receipt_validation_tests {
     }
 
     #[test]
+    fn selected_small_extent_map_group_and_standalone_are_disjoint() {
+        use crate::transaction_extent_map::{encode, encode_group, object_key};
+        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
+        let mut inodes = (*initial_state().inodes).clone();
+        let map = tidefs_extent_map::ExtentMap::new();
+        let first = encode(InodeId(7), 3, &map).unwrap();
+        let peer = encode(InodeId(8), 4, &map).unwrap();
+        let third = encode(InodeId(9), 5, &map).unwrap();
+        for id in 7..=9 {
+            inodes.insert(InodeId(id), make_file_inode(id, 1, 0));
+        }
+        let group = encode_group(&[&first, &peer]).unwrap();
+        let row = |bytes: &[u8]| TransactionManifestEntry {
+            role: TransactionManifestObjectRole::TransactionExtentMap,
+            object_key: object_key(keyspace, bytes),
+            checksum: checksum64(bytes),
+        };
+        let open = |pairs: &[(TransactionManifestEntry, Vec<u8>)], tx| {
+            let entries: Vec<_> = pairs.iter().map(|(entry, _)| entry.clone()).collect();
+            let objects = pairs.iter().map(|(entry, bytes)| (entry.object_key, bytes.clone())).collect();
+            manifest_extent_maps(MetadataSource::Candidate(&objects), &entries, tx, &inodes, keyspace)
+        };
+        let peers = vec![(row(&group), group.clone()), (row(&third), third)];
+        assert_eq!(open(&peers, 6).unwrap().1,
+            BTreeMap::from([(InodeId(7), 3), (InodeId(8), 4), (InodeId(9), 5)]));
+        assert!(open(&peers, 3).is_err());
+        let mut duplicate = peers.clone();
+        duplicate.push((row(&first), first));
+        assert!(open(&duplicate, 6).is_err());
+        let mut damaged = peers;
+        damaged[0].1.pop();
+        assert!(open(&damaged, 6).is_err());
+    }
+
+    #[test]
     fn immutable_extent_map_owner_birth_and_payload_are_bound() {
         use crate::transaction_extent_map::{encode, object_key};
 

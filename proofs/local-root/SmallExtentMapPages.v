@@ -1,0 +1,80 @@
+From Stdlib Require Import Arith Bool List.
+Import ListNotations.
+
+(* One selected inode range owns these physical references. A row is the
+   exact logical map identity, including its birth, not its page's birth.
+   Authentication and canonical byte decoding supply the rows to this model. *)
+Definition inode := nat.
+Definition row := (nat * list nat)%type.
+Definition rows := inode -> option row.
+Definition replace (before : rows) (target : inode) (after : option row) : rows :=
+  fun id => if Nat.eqb id target then after else before id.
+
+Definition range (id : inode) := (id - 1) / 16.
+Definition in_range (group : nat) (maps : rows) : rows :=
+  fun id => if Nat.eqb (range id) group then maps id else None.
+
+Theorem edit_preserves_sibling before id desired peer :
+  peer <> id ->
+  in_range (range id) (replace before id desired) peer =
+  in_range (range id) before peer.
+Proof.
+  intro Other. unfold in_range, replace.
+  now apply Nat.eqb_neq in Other; rewrite Other.
+Qed.
+
+(* Splitting one grown map updates both sources in the same root. An
+   ambiguous selection cannot borrow a value from the predecessor. *)
+Definition lookup (page standalone : rows) (id : inode) : option row :=
+  match page id, standalone id with
+  | Some x, None | None, Some x => Some x
+  | _, _ => None
+  end.
+
+Theorem split_selects_exact_map page standalone id grown :
+  lookup (replace page id None) (replace standalone id (Some grown)) id = Some grown.
+Proof. unfold lookup, replace. now rewrite Nat.eqb_refl. Qed.
+
+Theorem split_preserves_peer page standalone id grown peer :
+  peer <> id ->
+  lookup (replace page id None) (replace standalone id (Some grown)) peer =
+  lookup page standalone peer.
+Proof.
+  intro Other. unfold lookup, replace.
+  now apply Nat.eqb_neq in Other; rewrite Other.
+Qed.
+
+Theorem duplicate_is_refused page standalone id a b :
+  page id = Some a -> standalone id = Some b -> lookup page standalone id = None.
+Proof. unfold lookup. intros -> ->. reflexivity. Qed.
+
+(* Completion of prepare is not selection. Only a selected, authenticated
+   successor can supply a successful lookup; damage does not select old data. *)
+Definition recovered (selected authenticated : bool) (before after : rows) : rows :=
+  if selected then if authenticated then after else fun _ => None else before.
+
+Theorem prepared_page_is_invisible authenticated before after id :
+  recovered false authenticated before after id = before id.
+Proof. reflexivity. Qed.
+
+Theorem damaged_selection_does_not_read_old before after id :
+  recovered true false before after id = None.
+Proof. reflexivity. Qed.
+
+(* The physical identity remains live while any retained view or reader
+   can reach that birth. No list entry denotes an unverified late claim. *)
+Definition release_ok (successor_durable : bool) (retained : list nat) (birth : nat) :=
+  successor_durable && negb (existsb (Nat.eqb birth) retained).
+
+Theorem retained_birth_cannot_retire durable retained birth :
+  In birth retained -> release_ok durable retained birth = false.
+Proof.
+  intros Held. unfold release_ok.
+  assert (existsb (Nat.eqb birth) retained = true) as Kept.
+  { apply existsb_exists. exists birth. now rewrite Nat.eqb_refl. }
+  rewrite Kept. now destruct durable.
+Qed.
+
+Theorem unselected_successor_cannot_retire retained birth :
+  release_ok false retained birth = false.
+Proof. reflexivity. Qed.

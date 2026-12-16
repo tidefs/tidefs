@@ -125,6 +125,92 @@ pub(crate) fn encode_storage(inode: InodeId, birth: u64, map: &ExtentMap) -> Res
     Ok(EncodedMap { root, pages })
 }
 
+const GROUP: &[u8; 8] = b"VFSEMGRP";
+const GROUP_ROWS: usize = 16;
+const GROUP_BYTES: usize = 4096;
+
+fn map_group(inode: u64) -> Result<u64> {
+    Ok(inode.checked_sub(1).ok_or_else(corrupt)? / GROUP_ROWS as u64)
+}
+
+/// The physical receipt covers this whole page. Members keep the original
+/// per-file encoding and birth; the containing page does not issue births.
+#[cfg(test)]
+pub(crate) fn encode_group(members: &[&[u8]]) -> Result<Vec<u8>> {
+    let mut bytes = GROUP.to_vec();
+    let count = u16::try_from(members.len()).map_err(|_| corrupt())?;
+    bytes.extend_from_slice(&count.to_le_bytes());
+    for &member in members {
+        if member.len() + 2 > GROUP_BYTES - bytes.len() {
+            return Err(corrupt());
+        }
+        bytes.extend_from_slice(&(member.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(member);
+    }
+    visit_group(&bytes, |_, _, _| Ok(()))?;
+    Ok(bytes)
+}
+
+fn visit_group(
+    bytes: &[u8],
+    mut visit: impl FnMut(InodeId, u64, ExtentMap) -> Result<()>,
+) -> Result<()> {
+    if bytes.len() > GROUP_BYTES {
+        return Err(corrupt());
+    }
+    let mut decoder = Decoder::new("immutable extent map group", bytes);
+    decoder.expect_magic(*GROUP)?;
+    let count = usize::from(decoder.read_u16()?);
+    if !(2..=GROUP_ROWS).contains(&count) {
+        return Err(corrupt());
+    }
+    let mut previous = 0;
+    let mut group = None;
+    for _ in 0..count {
+        let len = usize::from(decoder.read_u16()?);
+        let member = decoder.read_bytes(len)?;
+        let ((inode, birth), map) = decode_group_member(member)?;
+        let range = map_group(inode.get())?;
+        if previous >= inode.get() || *group.get_or_insert(range) != range {
+            return Err(corrupt());
+        }
+        previous = inode.get();
+        visit(inode, birth, map)?;
+    }
+    decoder.finish()
+}
+
+// Initially admit just the inline committed-data representation. Check
+// both embedded counts before calling the general allocating decoder.
+fn decode_group_member(bytes: &[u8]) -> Result<((InodeId, u64), ExtentMap)> {
+    const IDS: usize = 42;
+    const ID_BYTES: usize = 28;
+    const INLINE_ENTRY_BYTES: usize = 81;
+    if bytes.get(24..30) != Some(b"VXMP\x03\0") {
+        return Err(corrupt());
+    }
+    let id_count = bytes.get(38..IDS).ok_or_else(corrupt)?;
+    let count = u32::from_le_bytes(id_count.try_into().unwrap()) as usize;
+    if count > GROUP_BYTES / ID_BYTES {
+        return Err(corrupt());
+    }
+    let tail = IDS + count * ID_BYTES;
+    if bytes.get(tail..tail + 17) != Some(b"\0\0\0\0VXPM\x01\0\0VX11\x01\0") {
+        return Err(corrupt());
+    }
+    let rows = bytes.get(tail + 17..tail + 21).ok_or_else(corrupt)?;
+    if u32::from_le_bytes(rows.try_into().unwrap()) as usize != count
+        || bytes.len() != tail + 21 + count * INLINE_ENTRY_BYTES
+    {
+        return Err(corrupt());
+    }
+    let ((inode, birth), map) = decode(bytes)?;
+    if encode_storage(inode, birth, &map)?.root != bytes {
+        return Err(corrupt());
+    }
+    Ok(((inode, birth), map))
+}
+
 fn field(bytes: &[u8], at: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(
         bytes
@@ -149,7 +235,9 @@ fn descriptor(bytes: &[u8]) -> Result<(usize, usize)> {
 
 #[cfg(feature = "replication-io")]
 pub(crate) fn validate_record(bytes: &[u8]) -> Result<()> {
-    if bytes.starts_with(LEAF) {
+    if bytes.starts_with(GROUP) {
+        visit_group(bytes, |_, _, _| Ok(()))?;
+    } else if bytes.starts_with(LEAF) {
         if !(LEAF_HEADER + 1..=LEAF_HEADER + PAGE).contains(&bytes.len()) || field(bytes, 8)? == 0 {
             return Err(corrupt());
         }
@@ -178,6 +266,8 @@ pub(crate) fn load_records(
     use crate::types::TransactionManifestObjectRole;
     let mut roots = BTreeMap::new();
     let mut leaves = BTreeMap::new();
+    let mut maps = BTreeMap::new();
+    let mut births = BTreeMap::new();
     for row in rows
         .iter()
         .filter(|r| r.role == TransactionManifestObjectRole::TransactionExtentMap)
@@ -187,6 +277,18 @@ pub(crate) fn load_records(
             || object_key(keyspace, &bytes) != row.object_key
         {
             return Err(corrupt());
+        }
+        if bytes.starts_with(GROUP) {
+            visit_group(&bytes, |inode, birth, map| {
+                if birth > transaction || !inodes.get(&inode).is_some_and(InodeRecord::is_file_like)
+                    || maps.insert(inode, map).is_some()
+                {
+                    return Err(corrupt());
+                }
+                births.insert(inode, birth);
+                Ok(())
+            })?;
+            continue;
         }
         let inode = InodeId::new(field(&bytes, 8)?);
         if !inodes.get(&inode).is_some_and(InodeRecord::is_file_like) {
@@ -202,8 +304,6 @@ pub(crate) fn load_records(
             return Err(corrupt());
         }
     }
-    let mut maps = BTreeMap::new();
-    let mut births = BTreeMap::new();
     for (inode, bytes) in roots {
         let birth = field(&bytes, 16)?;
         if birth == 0 || birth > transaction {
@@ -233,11 +333,62 @@ pub(crate) fn load_records(
         } else {
             decode(&bytes)?.1
         };
-        maps.insert(inode, map);
+        if maps.insert(inode, map).is_some() {
+            return Err(corrupt());
+        }
         births.insert(inode, birth);
     }
     if !leaves.is_empty() {
         return Err(corrupt());
     }
     Ok((maps, births))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_extent_map_group_preserves_member_births_and_bytes() {
+        let inode = InodeId::new(1);
+        let peer = InodeId::new(2);
+        let before = ExtentMap::new();
+        use tidefs_types_extent_map_core::{ExtentMapEntryV2, LocatorId};
+        let next = ExtentMap::from_committed_entries(&[ExtentMapEntryV2::new_data(
+            4096, 4096, LocatorId(3), [7; 32], 1,
+        )]).unwrap();
+        let old = encode(inode, 4, &before).unwrap();
+        let new = encode(inode, 6, &next).unwrap();
+        let retained = encode(peer, 5, &before).unwrap();
+        let members = |bytes: Vec<u8>| {
+            let mut rows = Vec::new();
+            visit_group(&bytes, |id, birth, map| {
+                rows.push(encode(id, birth, &map)?);
+                Ok(())
+            }).unwrap();
+            rows
+        };
+        assert_eq!(members(encode_group(&[&old, &retained]).unwrap()), [old.clone(), retained.clone()]);
+        assert_eq!(members(encode_group(&[&new, &retained]).unwrap()), [new, retained]);
+    }
+
+    #[test]
+    fn small_extent_map_group_rejects_bad_membership_or_framing() {
+        let map = ExtentMap::new();
+        let first = encode(InodeId::new(1), 4, &map).unwrap();
+        let second = encode(InodeId::new(2), 5, &map).unwrap();
+        let foreign = encode(InodeId::new(17), 5, &map).unwrap();
+        assert!(encode_group(&[&first, &first]).is_err());
+        assert!(encode_group(&[&second, &first]).is_err());
+        assert!(encode_group(&[&first, &foreign]).is_err());
+        assert!(encode_group(&[&first]).is_err());
+        let mut oversized_count = first.clone();
+        oversized_count[59..63].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(encode_group(&[&oversized_count, &second]).is_err());
+        let mut valid = encode_group(&[&first, &second]).unwrap();
+        let check = |bytes: &[u8]| visit_group(bytes, |_, _, _| Ok(()));
+        assert!(check(&valid[..valid.len() - 1]).is_err());
+        valid.push(0);
+        assert!(check(&valid).is_err());
+    }
 }
