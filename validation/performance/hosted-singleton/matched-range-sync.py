@@ -13,7 +13,7 @@ from pathlib import Path
 
 bins, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count = sys.argv[3], *map(int, sys.argv[4:6])
-assert arm in ('inline', 'shared', 'stable', 'window', 'fused', 'zfs') and 1 <= count <= 16
+assert arm in ('inline', 'shared', 'stable', 'window', 'fused', 'one-read', 'zfs') and 1 <= count <= 16
 assert os.geteuid() == 0 and scratch.is_mount()
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert not any(k.startswith(('TIDEFS_TEST_', 'TIDEFS_QA_', 'TIDEFS_EXPERIMENT_')) for k in os.environ)
@@ -123,14 +123,17 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             argv += ['--read-only']
         if hosted:
             child_env['TIDEFS_EXPERIMENT_TRACE_MAPPING_RENEWAL'] = '1'
-        if hosted and arm in ('shared', 'stable', 'window', 'fused'):
+        if hosted and arm in ('shared', 'stable', 'window', 'fused', 'one-read'):
             child_env.update(TIDEFS_EXPERIMENT_HOST_SELECTOR=str(endpoint), TIDEFS_EXPERIMENT_PARK_SELECTOR='1')
-            if arm in ('stable', 'window', 'fused'):
+            if arm in ('stable', 'window', 'fused', 'one-read'):
                 child_env['TIDEFS_EXPERIMENT_SMALL_MAP'] = '1'
-                if arm in ('window', 'fused'):
+                if arm in ('window', 'fused', 'one-read'):
                     child_env['TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW'] = '1'
-                if arm == 'fused':
+                if arm in ('fused', 'one-read'):
                     child_env['TIDEFS_EXPERIMENT_MAPPING_FUSED'] = '1'
+                    child_env['TIDEFS_EXPERIMENT_MAPPING_PHASES'] = '1'
+                if arm == 'one-read':
+                    child_env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
         with log.open('ab') as out:
             child = sp.Popen(argv, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=child_env)
         try:
@@ -197,7 +200,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                     break
                 assert attempt < 9 and 'is locked by another holder' in create.stderr, create.stderr
                 time.sleep(.15)
-            if arm in ('shared', 'stable', 'window', 'fused'):
+            if arm in ('shared', 'stable', 'window', 'fused', 'one-read'):
                 worker = start_worker()
             owner = mount_tide()
         assert command('findmnt', '-nr', '-M', mountpoint, '-o', 'FSTYPE') == ('zfs' if zfs else 'fuse')
@@ -237,6 +240,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
         markers = []
         ordinary = []
         fused_appends = []
+        mapping_phases = {}
         if not zfs:
             evidence = log.read_text()
             markers = [int(x.rsplit('=', 1)[1]) for x in evidence.splitlines() if x.startswith('TIDEFS_MAPPING_RENEWAL stable ')]
@@ -246,11 +250,25 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
                 assert not any(markers[1:]), markers
             fused_appends = [dict((key, int(value)) for key, value in (item.split('=') for item in row.split()[1:]))
                              for row in evidence.splitlines() if row.startswith('TIDEFS_MAPPING_FUSED funded=')]
-            assert len(fused_appends) == (count if arm == 'fused' else 0), evidence
+            assert len(fused_appends) == (count if arm in ('fused', 'one-read') else 0), evidence
             assert all(row['append'] + row['marker'] <= row['funded'] for row in fused_appends)
-            if arm == 'fused':
+            for line in evidence.splitlines():
+                if line.startswith('TIDEFS_MAPPING_PHASE '):
+                    _, phase_name, duration = line.split()
+                    mapping_phases.setdefault(phase_name, []).append(int(duration.removeprefix('ns=')))
+            if arm in ('fused', 'one-read'):
                 assert not any(row['marker'] for row in fused_appends[1:]), fused_appends
-            assert evidence.count('TIDEFS_SMALL_MAP funded=') == (count if arm in ('stable', 'window', 'fused') else 0)
+                expected_phases = set(
+                    'read_changed_chunk read_retained_for_birth encode_and_fund_mapping materialize_and_prepare_sync '
+                    'prepare_commit_accounting verify_mapping_for_signer sign_and_stage_filesystem plan_reclaim_queue '
+                    'raw_checkpoint_quote append_and_prepare_barrier readback_raw_prefix raw_batch_prepare_and_readback '
+                    'verify_and_post_selector posted_to_collected_selector install_selected_and_sync_tail'.split())
+                assert set(mapping_phases) == expected_phases, mapping_phases
+                assert all(len(samples) == count for samples in mapping_phases.values()), mapping_phases
+                mapping_phases = {name: median_p95(samples) for name, samples in mapping_phases.items()}
+            else:
+                assert not mapping_phases
+            assert evidence.count('TIDEFS_SMALL_MAP funded=') == (count if arm in ('stable', 'window', 'fused', 'one-read') else 0)
             assert evidence.count('TIDEFS_SMALL_MAP sealed leaf=') == (count if arm in ('stable', 'window') else 0)
             assert evidence.count(' pair_barriers=1') == (count if arm in ('stable', 'window') else 0)
         remount(read_only=True)
@@ -288,7 +306,7 @@ with tempfile.TemporaryDirectory(prefix='qag', dir=scratch) as area:
             assert owner.wait(timeout=15) == 0
         print(json.dumps(dict(arm=arm, round=round_id, files=count, file_bytes=size, edited_bytes=page_size,
                               exact=True, active=active, export=drained, total=total,
-                              funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends,
+                              funded_marker_barriers=markers, ordinary_renewals=ordinary, fused_appends=fused_appends, mapping_phases=mapping_phases,
                               process_cpu_s=cpu_used, guest_steal_ticks=steal,
                               write_median_p95_ns=median_p95(writes), sync_median_p95_ns=median_p95(syncs))), flush=True)
     except BaseException:

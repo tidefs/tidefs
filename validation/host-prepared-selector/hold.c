@@ -106,6 +106,29 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             }
         }
     }
+    const char *owner_arm = getenv("TIDEFS_TEST_OWNER_READ_ARM");
+    const char *owner_reached = getenv("TIDEFS_TEST_OWNER_READ_REACHED");
+    const char *owner_count = getenv("TIDEFS_TEST_OWNER_READ_LOG");
+    if (owner_arm && owner_reached && owner_count && n >= 131072 && n <= 131328
+            && !access(owner_arm, F_OK) && access(owner_reached, F_OK)) {
+        char proc_fd[40], path[PATH_MAX];
+        snprintf(proc_fd, sizeof proc_fd, "/proc/self/fd/%d", fd);
+        ssize_t size = readlink(proc_fd, path, sizeof path - 1);
+        if (size >= 0) {
+            path[size] = '\0';
+            if (!strcmp(path, getenv("TIDEFS_TEST_SELECTOR_MEMBER"))) {
+                // The second full-frame observation during this fsync is
+                // the other (retained) chunk, before the signer.
+                static unsigned observations;
+                const unsigned ticket = __atomic_add_fetch(&observations, 1, __ATOMIC_RELAXED);
+                const int corrupt = ticket == 2 && getenv("TIDEFS_TEST_OWNER_READ_BAD");
+                int log = open(owner_count, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+                if (log < 0 || dprintf(log, "%lld %zd %s\n", (long long)offset, n, corrupt ? "corrupt" : "delay") < 0 || close(log)) _exit(199);
+                if (corrupt) ((unsigned char *)buf)[(size_t)n / 2] ^= 0x80;
+                else usleep(50000);
+            }
+        }
+    }
     errno = saved;
     return n;
 }

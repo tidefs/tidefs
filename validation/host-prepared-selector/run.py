@@ -3,6 +3,7 @@
 """Check real singleton selector custody and the bounded native receiver."""
 import contextlib
 import ctypes
+import collections
 import errno
 import fcntl
 import hashlib
@@ -25,9 +26,13 @@ range_cases = {'park-range-release': 'release', 'park-range-early-loss': 'early-
                'park-claim-short': 'release', 'park-claim-equal': 'release',
                'park-claim-flat': 'release', 'park-claim-witness': 'early-loss',
                'park-claim-reuse': 'release', 'park-claim-late': 'loss',
+               'park-small-map-read-control': 'release', 'park-small-map-read-once': 'release',
+               'park-small-map-read-bad': 'release',
                'park-small-map-release': 'release', 'park-small-map-witness': 'early-loss',
                'park-small-map-late': 'loss', 'park-small-map-owner-loss': 'owner-loss'}
 small_map_case = mode.startswith('park-small-map-')
+owner_read_case = mode.startswith('park-small-map-read-')
+read_bad = mode == 'park-small-map-read-bad'
 claim_case = mode.startswith('park-claim-')
 claim_reuse = mode == 'park-claim-reuse'
 claim_short = mode == 'park-claim-short' or claim_reuse
@@ -110,6 +115,17 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
                 env['TIDEFS_EXPERIMENT_MAPPING_FUSED'] = '1'
                 env['TIDEFS_EXPERIMENT_MAPPING_RECEIPT_WINDOW'] = '1'
                 env['TIDEFS_EXPERIMENT_TRACE_MAPPING_RENEWAL'] = '1'
+                if owner_read_case:
+                    env.update(LD_PRELOAD=str(bin_dir / 'hold.so'),
+                               TIDEFS_EXPERIMENT_MAPPING_PHASES='1',
+                               TIDEFS_TEST_OWNER_READ_ARM=str(arm),
+                               TIDEFS_TEST_OWNER_READ_REACHED=str(reached),
+                               TIDEFS_TEST_OWNER_READ_LOG=str(root / 'owner-preads'),
+                               TIDEFS_TEST_SELECTOR_MEMBER=str(disk))
+                    if mode != 'park-small-map-read-control':
+                        env['TIDEFS_EXPERIMENT_MAPPING_ONE_READ'] = '1'
+                    if read_bad:
+                        env['TIDEFS_TEST_OWNER_READ_BAD'] = '1'
             if claim_case:
                 env['TIDEFS_EXPERIMENT_MAPPING_ADMISSION'] = f'{"flat" if claim_flat else "fixed"}:{claim_ceiling}'
             if quote:
@@ -155,6 +171,8 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         try:
             (os.fdatasync if mode == 'park-data' else os.fsync)(fd)
         except OSError as error:
+            if read_bad:
+                os._exit(12 if error.errno == errno.EIO else 13)
             if case == 'owner-loss':
                 os._exit(0 if error.errno in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO) else 5)
             if case == 'release' or error.errno != errno.EIO:
@@ -283,7 +301,41 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
         sync_pid = os.fork()
         if sync_pid == 0:
             child_sync(accepted_fd if claim_short else fds[0])
+        if read_bad:
+            _, status = os.waitpid(sync_pid, 0)
+            sync_pid = None
+            assert os.waitstatus_to_exitcode(status) == 12, status
+            assert not reached.exists() and choices() == prior
+            lines = (root / 'owner-preads').read_text().splitlines()
+            assert any(line.endswith(' corrupt') for line in lines), lines
+            print(f'corrupt retained owner read: EIO, no selector handoff; {lines}', flush=True)
+            owner.kill()
+            owner.wait(timeout=10)
+            command('umount', '--lazy', '--no-canonicalize', mnt)
+            for fd in fds:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            fds.clear()
+            wait_worker_detaches_claim()
+            owner = mount(read_only=True, recovery=True)
+            with (mnt / names[0]).open('rb') as stable:
+                assert stable.read() == before_edit
+            owner.kill()
+            assert owner.wait(timeout=10) == -signal.SIGKILL
+            if mounted():
+                command('umount', '--lazy', '--no-canonicalize', mnt)
+            print('cold reopen returned exact predecessor after retained read failure', flush=True)
+            raise SystemExit(0)
         until(reached.is_file)
+        if owner_read_case:
+            lines = (root / 'owner-preads').read_text().splitlines()
+            by_offset = collections.Counter(line.split()[0] for line in lines if line.endswith(' delay'))
+            expected = [1, 3] if mode == 'park-small-map-read-control' else [1, 2]
+            assert sorted(by_offset.values()) == expected, lines
+            print(f'owner 128 KiB pread counts (50 ms delay each): {expected}', flush=True)
+            phases = [line for line in owner_log.read_text().splitlines() if line.startswith('TIDEFS_MAPPING_PHASE read_retained_for_birth ')]
+            assert len(phases) == 1, phases
+            print(phases[0], flush=True)
         if small_map_case:
             lines = owner_log.read_text().splitlines()
             funded = [line for line in lines if line.startswith('TIDEFS_SMALL_MAP funded=')]
@@ -544,7 +596,7 @@ with tempfile.TemporaryDirectory(prefix='qas', dir=scratch) as root:
             command('umount', '--no-canonicalize', mnt)
             assert owner.wait(timeout=15) == 0
             print('retained snapshot exported read-only: exact predecessor and disjoint file', flush=True)
-    except BaseException:
+    except Exception:
         for log in (owner_log, root / 'cold.log', root / 'recover.log', root / 'snapshot.log'):
             if log.exists():
                 print(log.read_text(), file=sys.stderr)
