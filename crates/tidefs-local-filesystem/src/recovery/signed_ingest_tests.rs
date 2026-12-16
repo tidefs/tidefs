@@ -169,7 +169,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
         let frame = encode_content_chunk(&inode, index, &vec![fill; grain as usize], &ContentCompressionPolicy::off()).unwrap();
         let (_, receipt) = pool.put_with_receipt(DeviceIoClass::Data, object, &frame).unwrap();
         chunks.push(ContentChunkRef { chunk_index: index, data_version: inode.data_version, len: grain,
-            checksum: checksum64(&frame), placement_receipt_generation: receipt.generation });
+            checksum: checksum64(&frame), placement_receipt_generation: receipt.generation, small_map_birth: None });
         operands.push(assigned(&pool, object));
     }
     let layout_key = keyspace.content(id, inode.data_version);

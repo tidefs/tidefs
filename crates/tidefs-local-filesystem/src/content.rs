@@ -6426,6 +6426,7 @@ mod tests {
                     len: if i == 1024 { 1 } else { chunk_size },
                     checksum: IntegrityDigest64(i),
                     placement_receipt_generation: i + 19,
+                    small_map_birth: None,
                 })
                 .collect(),
         };
@@ -7584,6 +7585,7 @@ mod tests {
             len: payload.len() as u32,
             checksum: IntegrityDigest64(0),
             placement_receipt_generation: 42, // non-zero, but pool is None
+            small_map_birth: None,
         };
 
         let result = read_chunk_bytes_with_receipt(&store, None, &chunk_ref, key)
@@ -8162,6 +8164,7 @@ mod rewrite_extent_trimming_tests {
             len,
             checksum: checksum64(&encoded),
             placement_receipt_generation: 1, // non-zero but no matching pool receipt
+            small_map_birth: None,
         }
     }
 

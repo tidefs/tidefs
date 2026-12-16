@@ -1760,6 +1760,63 @@ impl PoolRuntime {
         }))
     }
 
+    /// Seal a signed typed-root candidate with its fresh mapping and leaf.
+    /// A read-only builder receives planned facts, not a seal or a mutable
+    /// Pool. It must authenticate the candidate before returning its bytes.
+    #[doc(hidden)]
+    pub fn stage_filesystem_replacement_with_mapping<E: From<PoolRuntimeError>>(
+        &mut self, captured: &FilesystemRootReplacement,
+        leaf: (ObjectKey, &[u8]), mapping: (ObjectKey, usize),
+        staging_credit: &mut ReplacementCommitCredit,
+        encode_map: impl FnMut(tidefs_local_object_store::pool::RawDependencyBirth) -> Vec<u8>,
+        mut checkpoint: impl FnMut(&Pool, tidefs_local_object_store::pool::RawDependencyBirth, &[u8])
+            -> std::result::Result<(u64, Vec<u8>, Vec<(ObjectKey, Vec<u8>)>), E>,
+    ) -> std::result::Result<Option<StagedFilesystemReplacement>, E> {
+        self.ensure_publishable()?;
+        if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
+            return Ok(None);
+        }
+        let protected = self.protected_ordinary_root_bytes()?.ok_or(
+            PoolRuntimeError::InvalidFilesystem("mapping checkpoint requires a local raw singleton"),
+        )?;
+        let mut reference = None;
+        let mut builder_error = None;
+        let result = self.pool.stage_canonical_mapping_checkpoint(
+            captured.selection, leaf, mapping.0, mapping.1, protected, staging_credit, encode_map,
+            |pool, birth, bytes| {
+                let (generation, root, mut metadata) = match checkpoint(pool, birth, bytes) {
+                    Ok(candidate) => candidate,
+                    Err(error) => {
+                        builder_error = Some(error);
+                        return Err(StoreError::InvalidOptions { reason: "mapping checkpoint builder declined" });
+                    }
+                };
+                if metadata.is_empty() || generation <= captured.source.semantic_generation {
+                    return Err(StoreError::InvalidOptions { reason: "mapping checkpoint does not advance the filesystem" });
+                }
+                let typed = make_dataset_root_ref(captured.source.dataset_id, DatasetRootKind::Filesystem, generation, &root);
+                metadata.push((typed.object_key, root));
+                reference = Some(typed);
+                Ok(metadata)
+            },
+        );
+        if let Some(error) = builder_error { return Err(error); }
+        let Some(seal) = result.map_err(PoolRuntimeError::from)? else { return Ok(None); };
+        let reference = reference.ok_or(PoolRuntimeError::CorruptRoot("mapping seal lacks a typed root"))?;
+        let receipt = seal.placements.last().filter(|r| r.object_key == reference.object_key)
+            .ok_or(PoolRuntimeError::CorruptRoot("mapping seal lacks the final typed-root receipt"))?.clone();
+        let mut records = Vec::with_capacity(seal.placements.len());
+        if !self.pool.visit_raw_replacement_records(seal.placements.iter().map(|r| r.object_key), |key, birth| {
+            records.push((key, birth));
+            true
+        }) {
+            return Ok(None);
+        }
+        Ok(Some(StagedFilesystemReplacement {
+            attempt: Arc::clone(&captured.attempt), reference, receipt, predecessor: seal.predecessor, records,
+        }))
+    }
+
     /// Quote the staged typed-root reread without touching the member.
     /// Reserve this separately from signed dependency validation and the
     /// canonical selector. Selection rechecks the exact pair and the cost.

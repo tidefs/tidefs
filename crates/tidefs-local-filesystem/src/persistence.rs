@@ -1204,6 +1204,20 @@ fn stage_state_with_pool_at_transaction(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
+    stage_state_with_planned_content(pool, state, identity, root_authentication_key, prior,
+        chunk_evidence, retain_reclaim_evidence, None)
+}
+
+fn stage_state_with_planned_content(
+    pool: &Pool,
+    state: &FileSystemState,
+    identity: TransactionIdentity,
+    root_authentication_key: RootAuthenticationKey,
+    prior: Option<&AuthenticatedPredecessor>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+    planned_content: Option<(InodeId, &[TransactionManifestEntry])>,
+) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride, fold) = match identity {
         TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1, None),
@@ -1237,6 +1251,7 @@ fn stage_state_with_pool_at_transaction(
             ManifestContent::Receipts {
                 pool,
                 chunk_evidence: chunk_evidence.as_deref_mut(),
+                planned_content,
             },
             keyspace,
             prior_index,
@@ -1696,6 +1711,7 @@ pub(crate) fn persist_received_transaction_objects(
         ManifestContent::Receipts {
             pool,
             chunk_evidence: None,
+            planned_content: None,
         },
         FilesystemObjectKeyspace::new(state.dataset_id()),
         None,
@@ -1752,10 +1768,55 @@ fn raw_content_manifest_entries_for_state(
 
 // A Pool batch is private until it has checked every selected dependency.
 // Direct raw writers instead check content before borrowing the writer.
+#[cfg(all(test, target_os = "linux"))]
+fn planned_mapping_rows(
+    pool: &Pool, inode: &InodeRecord, wire: &[u8], leaf: &[u8],
+    birth: tidefs_local_object_store::pool::RawDependencyBirth, keyspace: FilesystemObjectKeyspace,
+) -> Result<Vec<TransactionManifestEntry>> {
+    let bad = || FileSystemError::CorruptState { reason: "planned mapping does not bind the exact leaf" };
+    let layout = decode_content_layout(wire)?;
+    validate_content_layout(inode.inode_id, inode, &layout)?;
+    let ContentLayout::Chunked(mapping) = layout else { return Err(bad()); };
+    if mapping.chunks.len() != 2 || mapping.chunks.iter().any(|row| row.small_map_birth.is_none()) {
+        return Err(bad());
+    }
+    let mut matched = false;
+    let authority = MountedContentReadAuthority::for_dataset(pool, keyspace.dataset_id());
+    let mut rows = vec![TransactionManifestEntry {
+        role: TransactionManifestObjectRole::VersionedContent,
+        object_key: keyspace.content(inode.inode_id, inode.data_version),
+        checksum: checksum64(wire),
+    }];
+    for row in &mapping.chunks {
+        let key = keyspace.content_chunk(inode.inode_id, row.data_version, row.chunk_index);
+        if key == birth.key {
+            let certificate = SmallMapBirth { pool: pool.pool_guid(), member: birth.member,
+                topology: birth.topology, payload_sequence: birth.payload_sequence,
+                receipt_sequence: birth.receipt_sequence, digest: birth.payload_digest };
+            let chunk = decode_content_chunk_exact(leaf, row.len)?;
+            if matched || birth.payload_len != leaf.len() as u64 || row.checksum != birth.payload_checksum
+                || row.placement_receipt_generation != birth.receipt_generation
+                || row.small_map_birth != Some(certificate)
+                || (chunk.inode_id, chunk.data_version, chunk.chunk_index) != (inode.inode_id, row.data_version, row.chunk_index)
+            {
+                return Err(bad());
+            }
+            matched = true;
+        } else {
+            authority.read_chunk(inode.inode_id, row)?;
+        }
+        rows.push(TransactionManifestEntry { role: TransactionManifestObjectRole::VersionedContentChunk,
+            object_key: key, checksum: row.checksum });
+    }
+    if !matched { return Err(bad()); }
+    Ok(rows)
+}
+
 enum ManifestContent<'a> {
     Receipts {
         pool: &'a Pool,
         chunk_evidence: Option<&'a mut PublicationChunkEvidence>,
+        planned_content: Option<(InodeId, &'a [TransactionManifestEntry])>,
     },
     #[cfg(test)]
     Prevalidated(&'a BTreeMap<InodeId, Vec<TransactionManifestEntry>>),
@@ -1871,10 +1932,14 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 ManifestContent::Receipts {
                     pool,
                     chunk_evidence,
+                    planned_content,
                 } if inode.size != 0 => {
                     // The same exact old inode bytes authorize reuse of its
                     // content span, unless its content needs receipt checks.
                     match (prior_manifest, inherited_inode.as_ref()) {
+                        _ if planned_content.is_some_and(|(id, _)| id == inode.inode_id) => {
+                            manifest_entries.extend_from_slice(planned_content.expect("matched planned content").1);
+                        }
                         (Some(prior), Some(entry))
                             if !state.dirty_content.contains(&inode.inode_id) =>
                         {
@@ -2588,6 +2653,7 @@ mod prior_manifest_tests {
             ManifestContent::Receipts {
                 pool: &pool,
                 chunk_evidence: None,
+                planned_content: None,
             },
             keyspace,
             None,
@@ -2922,6 +2988,128 @@ mod prior_manifest_tests {
         );
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         assert_eq!(runtime.dataset_root(id), Some(&root));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_mapping_checkpoint_seals_once_before_separate_selection() {
+        use crate::{LocalFileSystem, RecoveryPolicy};
+        use tidefs_local_object_store::{pool::{RawDependencyBirth, ReplacementCommitCredit, ReplacementReadCredit}, StoreOptions};
+        use tidefs_pool_runtime::{FilesystemReplacementOutcome, ROOT_DATASET_ID};
+
+        for select in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let devices = [dir.path().join("member.img")];
+            std::fs::File::create(&devices[0]).unwrap().set_len(64 << 20).unwrap();
+            let auth = RootAuthenticationKey::demo_key();
+            let open = |policy| {
+                let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                    dir.path(), &devices, "tidefs", Default::default(), StoreOptions::default(), auth, policy,
+                ).unwrap();
+                fs.stop_background_scheduler();
+                fs
+            };
+            let mut fs = open(RecoveryPolicy::default());
+            fs.create_file("/data", 0o640).unwrap();
+            let grain = content_chunk_size() as usize;
+            let original = vec![0x42; grain * 2];
+            fs.write_file("/data", 0, &original).unwrap();
+            fs.sync_all().unwrap();
+            fs.create_snapshot("before").unwrap();
+            fs.sync_all().unwrap();
+            let keyspace = fs.object_keyspace();
+            let inode_id = fs.stat("/data").unwrap().inode_id;
+            let runtime = &mut fs.store;
+            let captured = runtime.capture_filesystem_root_replacement(ROOT_DATASET_ID).unwrap();
+            let old = runtime.filesystem_replacement_source(&captured).unwrap();
+            let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
+            let (mut candidate, selected_root) = crate::recovery::load_canonical_committed_state(runtime, auth).unwrap();
+            let before = &candidate.inodes[&inode_id];
+            let reader = MountedContentReadAuthority::for_dataset(runtime.pool(), ROOT_DATASET_ID);
+            let ContentLayout::Chunked(mut mapping) = reader.read_layout(inode_id, before).unwrap() else { panic!("expected chunks"); };
+            mapping.chunks[0].small_map_birth = Some(reader.small_map_birth(inode_id, &mapping.chunks[0]).unwrap());
+            let pool_guid = runtime.pool().pool_guid();
+            candidate.generation += 1;
+            let next_inode = std::sync::Arc::make_mut(&mut candidate.inodes).get_mut(&inode_id).unwrap();
+            next_inode.data_version += 1;
+            let next_inode = next_inode.clone();
+            candidate.dirty_inodes.insert(inode_id);
+            candidate.dirty_content.insert(inode_id);
+            let tx = next_mounted_commit_transaction_id(candidate.generation, &selected_root.summary()).unwrap();
+            let leaf_key = keyspace.content_chunk(inode_id, next_inode.data_version, 1);
+            let map_key = keyspace.content(inode_id, next_inode.data_version);
+            let mut expected = original.clone();
+            expected[grain + 4096 .. grain + 8192].fill(0xce);
+            let leaf = encode_content_chunk(&next_inode, 1, &expected[grain..], &ContentCompressionPolicy::off()).unwrap();
+            mapping.data_version = next_inode.data_version;
+            let make_map = |birth: RawDependencyBirth, corrupt| {
+                let mut mapping = mapping.clone();
+                mapping.chunks[1] = ContentChunkRef {
+                    chunk_index: 1, data_version: next_inode.data_version, len: grain as u32,
+                    checksum: birth.payload_checksum, placement_receipt_generation: birth.receipt_generation,
+                    small_map_birth: Some(SmallMapBirth { pool: pool_guid, member: birth.member, topology: birth.topology,
+                        payload_sequence: birth.payload_sequence + u64::from(corrupt), receipt_sequence: birth.receipt_sequence,
+                        digest: birth.payload_digest }),
+                };
+                encode_content_manifest_sparse(&mapping)
+            };
+            let quoted = std::cell::Cell::new(0);
+            let checkpoint = |pool: &Pool, birth, wire: &[u8]| -> Result<_> {
+                let rows = planned_mapping_rows(pool, &next_inode, wire, &leaf, birth, keyspace)?;
+                let (prepared, entries) = stage_state_with_planned_content(pool, &candidate,
+                    TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
+                    Some((inode_id, &rows)))?;
+                let root = encode_root_commit(&prepared.signed);
+                let mut price = 96; // guard header is written, not consumed append capacity
+                for len in [leaf.len(), wire.len(), root.len()].into_iter().chain(entries.iter().map(|(_, b)| b.len())) {
+                    price += pool.data_object_append_cost(len as u64)?;
+                }
+                quoted.set(price);
+                Ok((prepared.signed.generation, root, entries))
+            };
+            let full = ReplacementCommitCredit {
+                read: ReplacementReadCredit { reads: 1024, bytes: 8 << 20 },
+                writes: 1, write_bytes: 256 << 10, data_barriers: 1,
+            };
+            let frontier = runtime.pool().raw_member_next_records();
+            let mapping = (map_key, SMALL_MAP_WIRE_BYTES as usize);
+            assert!(matches!(runtime.stage_filesystem_replacement_with_mapping(
+                &captured, (leaf_key, &leaf), mapping, &mut { full }, |birth| make_map(birth, true), checkpoint,
+            ), Err(FileSystemError::CorruptState { reason: "planned mapping does not bind the exact leaf" })));
+            assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut ReplacementCommitCredit { data_barriers: 0, ..full }, |birth| make_map(birth, false), checkpoint,
+            ).unwrap().is_none());
+            let price = quoted.get();
+            assert!(price > leaf.len() as u64);
+            let mut short = ReplacementCommitCredit { write_bytes: price - 1, ..full };
+            assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut short, |birth| make_map(birth, false), checkpoint,
+            ).unwrap().is_none());
+            assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, price - 1, 1));
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            let mut funding = ReplacementCommitCredit { write_bytes: price, ..full };
+            let staged = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut funding, |birth| make_map(birth, false), checkpoint).unwrap().expect("funded signed prefix");
+            assert_eq!((funding.writes, funding.write_bytes, funding.data_barriers), (0, 0, 0));
+            eprintln!("signed mapping checkpoint: fused_write_bytes={price} positioned_writes=1 data_barriers=1 select={select}");
+            assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+            assert!(runtime.pool().raw_primary_store().location_of(staged.reference().object_key).is_some());
+            assert_eq!(fs.read_file("/data").unwrap(), original);
+            if select {
+                let runtime = &mut fs.store;
+                let mut commit = ReplacementCommitCredit { writes: 8, write_bytes: 64 << 10, data_barriers: 2, ..full };
+                assert_eq!(runtime.publish_filesystem_root_replacement_with_credit(
+                    &captured, &staged, &mut { full.read }, &mut commit,
+                ).unwrap(), FilesystemReplacementOutcome::Selected);
+            }
+            // No installed FUSE state was edited by this fixture. Do not let
+            // teardown publish from its predecessor cache after raw selection.
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            drop(fs);
+            let mut reopened = open(RecoveryPolicy::ReadOnly);
+            assert_eq!(reopened.read_file("/data").unwrap(), if select { &expected } else { &original }.as_slice());
+            assert_eq!(reopened.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original);
+        }
     }
 
     #[cfg(target_os = "linux")]

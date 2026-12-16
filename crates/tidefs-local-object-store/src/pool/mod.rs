@@ -2315,10 +2315,15 @@ pub struct PrepublicationLeaf {
 
 type EncodeReceiptParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
 type EncodeRawBirthParent<'a> = dyn FnMut(RawDependencyBirth) -> Vec<u8> + 'a;
+type EncodeMappingCheckpoint<'a> = dyn FnMut(&Pool, RawDependencyBirth, &[u8]) -> Result<Vec<(ObjectKey, Vec<u8>)>> + 'a;
 
 enum EncodeBatchParent<'a> {
     Receipt(&'a mut EncodeReceiptParent<'a>),
-    RawBirth { len: usize, encode: &'a mut EncodeRawBirthParent<'a> },
+    RawBirth {
+        len: usize,
+        encode: &'a mut EncodeRawBirthParent<'a>,
+        checkpoint: Option<&'a mut EncodeMappingCheckpoint<'a>>,
+    },
 }
 
 enum BatchParent<'a, 'external> {
@@ -11371,7 +11376,7 @@ impl Pool {
                     .collect::<Vec<_>>();
                 let payload = match encode {
                     EncodeBatchParent::Receipt(encode) => encode(index, &leaves),
-                    EncodeBatchParent::RawBirth { len, encode } => {
+                    EncodeBatchParent::RawBirth { len, encode, .. } => {
                         if staging.is_none() || authority_indices != [0] || dependencies.len() != 1 || parents.len() != 1 {
                             return Err(StoreError::InvalidOptions { reason: "raw birth requires one funded singleton pair" });
                         }
@@ -11426,6 +11431,39 @@ impl Pool {
                 };
                 dependent_keys.push(key);
                 dependent_payloads.push((key, payload, checksum, existing));
+                if let EncodeBatchParent::RawBirth { checkpoint: Some(encode), .. } = encode {
+                    // A fused checkpoint owns only fresh names. A conflict
+                    // starts a different candidate; it may not split the seal
+                    // or try to adopt an older partially staged checkpoint.
+                    if all_leaves_exist || existing { return Ok(None); }
+                    let birth = planned_birth.expect("raw birth was planned");
+                    let mapping = &dependent_payloads.last().expect("encoded mapping").1;
+                    let tail = encode(self, birth, mapping)?;
+                    if tail.is_empty() || tail.len() > Self::MAX_REPLACEMENT_STAGING_OBJECTS - 2 {
+                        return Err(StoreError::InvalidOptions { reason: "mapping checkpoint exceeds object bound" });
+                    }
+                    for (key, payload) in tail {
+                        payload_bytes = payload_bytes.saturating_add(payload.len());
+                        if payload_bytes > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
+                            || key == Self::canonical_root_key()
+                            || !keys.insert(key)
+                            || expected_payloads.contains_key(&key)
+                            || crate::is_pool_placement_scan_internal_key(key)
+                            || crate::store::is_pool_pending_deletion_key(key)
+                        {
+                            return Err(StoreError::InvalidOptions { reason: "mapping checkpoint exceeds bounds or conflicts with authority" });
+                        }
+                        let credit = staging.as_deref_mut().expect("funded raw mapping checkpoint");
+                        match self.read_replacement_stage_input(key, &mut credit.read)? {
+                            None => return Ok(None),
+                            Some(Some(_)) => return Err(StoreError::ImmutableKeyOccupied { key }),
+                            Some(None) => {}
+                        }
+                        let checksum = crate::store::checksum64(&payload);
+                        dependent_keys.push(key);
+                        dependent_payloads.push((key, payload, checksum, false));
+                    }
+                }
             }
         }
         for (key, payload, checksum, existing) in &dependent_payloads {
@@ -12310,7 +12348,44 @@ impl Pool {
             &[leaf],
             BatchParent::Immutable {
                 parents: &[PrepublicationParent { key: parent, leaves: 0..1 }],
-                encode: EncodeBatchParent::RawBirth { len: parent_len, encode: &mut encode },
+                encode: EncodeBatchParent::RawBirth { len: parent_len, encode: &mut encode, checkpoint: None },
+                protected_data: Some(protected_data),
+            },
+            credit,
+        )
+    }
+
+    /// Seal one fresh raw mapping pair and its immutable filesystem checkpoint
+    /// dependencies. The pure encoder sees the exact planned leaf and mapping
+    /// bytes but cannot mutate the Pool. No canonical root can enter this batch.
+    /// Callers must still validate semantics and publish through the selected
+    /// Pool owner. A declined or failed seal confers no publication authority.
+    #[doc(hidden)]
+    pub fn stage_canonical_mapping_checkpoint(
+        &mut self,
+        expected: RawCanonicalSelection,
+        leaf: (ObjectKey, &[u8]),
+        parent: ObjectKey,
+        parent_len: usize,
+        protected_data: u64,
+        credit: &mut ReplacementCommitCredit,
+        mut encode: impl FnMut(RawDependencyBirth) -> Vec<u8>,
+        mut checkpoint: impl FnMut(&Pool, RawDependencyBirth, &[u8]) -> Result<Vec<(ObjectKey, Vec<u8>)>>,
+    ) -> Result<Option<SealedReplacementDependencies>> {
+        let canonical = Self::canonical_root_key();
+        if leaf.0 == canonical || parent == canonical || parent == leaf.0
+            || leaf.1.len().saturating_add(parent_len) > Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
+        {
+            return Err(StoreError::InvalidOptions { reason: "invalid funded mapping checkpoint" });
+        }
+        self.seal_canonical_replacement_batch(
+            expected,
+            &[leaf],
+            BatchParent::Immutable {
+                parents: &[PrepublicationParent { key: parent, leaves: 0..1 }],
+                encode: EncodeBatchParent::RawBirth {
+                    len: parent_len, encode: &mut encode, checkpoint: Some(&mut checkpoint),
+                },
                 protected_data: Some(protected_data),
             },
             credit,
@@ -42251,6 +42326,48 @@ mod tests {
         let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(reopened.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));
         assert_eq!(reopened.get_with_current_receipt(IoClass::Data, parent).unwrap().unwrap().0, encode(birth));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn funded_mapping_checkpoint_refuses_aliases_and_fences_failed_readback() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "mapping-checkpoint-fault", 64 << 20);
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let selected = pool.raw_canonical_selection().unwrap();
+        let before = pool.raw_member_next_records();
+        let first = pool.next_placement_receipt_generation;
+        let leaf = (ObjectKey::from_name(b"checkpoint leaf"), b"new data".as_slice());
+        let map = ObjectKey::from_name(b"checkpoint map");
+        let typed = ObjectKey::from_name(b"checkpoint typed root");
+        let full = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+            writes: 1, write_bytes: 4096, data_barriers: 1,
+        };
+        let encode = |birth: RawDependencyBirth| birth.payload_sequence.to_le_bytes().to_vec();
+        for forbidden in [root, leaf.0, map, receipt_generation_high_water_key()] {
+            assert!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
+                &mut { full }, encode, |_, _, _| Ok(vec![(forbidden, vec![1])])).is_err());
+        }
+        assert_eq!(pool.raw_member_next_records(), before);
+        assert_eq!(pool.next_placement_receipt_generation, first);
+        crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+        let mut fault = full;
+        assert!(matches!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
+            &mut fault, encode, |_, _, wire| Ok(vec![(typed, wire.to_vec())])),
+            Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure"));
+        assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
+        assert!(pool.mutation_requires_reopen());
+        assert!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
+            &mut { full }, encode, |_, _, _| panic!("a fenced owner encoded a checkpoint")).unwrap().is_none());
+        drop(pool);
+        let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(reopened.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));
     }
 
     #[test]
