@@ -1454,6 +1454,58 @@ power-loss result is claimed for this prefix.
 | Linux filesystem tests | `14b0860c41a6cdb32471ff8bc285103ab529643c7745440679844a4b25075050` |
 | Linux Pool tests | `e624f0048d5fdcd93b5184c1e2269b263dda99904a28b62bc478d890a012893a` |
 
+#### Use one shared checkpoint for the mounted mapping
+
+The mounted trial puts one buffered 4 KiB overwrite of a two-chunk file
+into the existing shared checkpoint. Its selecting append includes the
+changed chunk, the sole mapping, signed transaction, typed filesystem
+root, reclaim changes, and canonical checkpoint. The Pool places the
+planned leaf first and checks its exact birth against the sealed records
+before handing selection to the existing host WRITE worker. The trial
+holds 183,563 append units and checks the actual charge before the leaf
+append. It has no fallback that can publish an unsealed mapping. A refusal
+after tentative live state changes fences the mount until reopen; this is
+not a production admission or retry contract.
+
+All four release and process-loss cases recovered exact live and snapshot
+bytes. A witness alone kept the predecessor. Worker or owner loss with
+both normal copies visible recovered the successor. Delegated import
+custody survived owner loss until the worker finished. The disjoint
+direct read completed while selection was parked, and the previous
+binary refused the experimental format. These tests do not cover power
+loss or broader mapping, grant, and reader compatibility.
+
+Five rotated matched rounds used 12 aligned edits per arm. The two stable
+arms used the same receipt-window policy; the separate-seal arm kept the
+independent leaf-and-mapping seal. Values are medians across the five
+runs. Each run's p95 is its maximum of 12 sync samples.
+
+| Arm | `fsync` median / p95 (ms) | Through export (s) | Flushes before / through export |
+| --- | ---: | ---: | ---: |
+| TideFS inline | 135.27 / 309.19 | 2.124 | 38 / 42 |
+| TideFS shared WRITE enabled | 141.24 / 364.31 | 3.063 | 38 / 42 |
+| TideFS stable, separate seal | 128.90 / 332.86 | 2.385 | 37 / 41 |
+| TideFS stable, combined checkpoint | 116.31 / 389.93 | 2.815 | 25 / 29 |
+| OpenZFS | 10.24 / 78.29 | 0.723 | 14 / 22 |
+
+The combined checkpoint removed 12 flushes from every matched 12-file
+run. Guest scheduling varied, and fewer flushes did not improve the sync
+tail or elapsed time through export against the separate-seal control.
+Keep this runtime off master. Next measure where the remaining owner time
+goes, then move or remove the evidenced synchronous work without giving
+another worker authority to publish.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture branch | `05cc55a138ddfc0fc2759dec52e87ea2d51a0136` |
+| Mounted CLI | `43aed506d4f713fe70d094ff390147d18cc7c2e3300f22dbeb64785841aaa194` |
+| Twenty-five matched arms | `50367cbc4f4ca75e4fd929215db39a1822a0fae48c6b6d27b1c6c9b660baa84c` |
+| Linux filesystem regressions | `725592bc7762d81bbd5f835dd8f9f45ee388877aa26ee79685a87939cf6856a2` |
+| Release and previous reader refusal | `dbfc219cf330987a2c96018ffad2b3bea12cd5ca132839352ce53789f279371e` |
+| Witness-only cut | `10089cf1658082c152e83292332b0c3f67a7cfa18afcfbacda6de54871967646` |
+| Worker loss with both normal copies visible | `9a2500d71d150616333cdd60f773796fd85b9a2802ea5ae0e9b2333e839b9b19` |
+| Owner loss with delegated claim | `ded813461de472f15dd477c2fb2712124a7f3ba0be9654a7f3e4d9cc872c6ba5` |
+
 ### Data-only sync cost
 
 The continuation improved dispatch but did not meet the performance gate.

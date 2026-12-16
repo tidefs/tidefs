@@ -22030,9 +22030,11 @@ removed one dependency barrier and kept exact recovery. The
 avoided a second renewal and matched the flat shared-WRITE flush count.
 Keep the prototype off master while the OpenZFS latency gap remains.
 A [signed prefix fixture](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-the-mapping-with-the-signed-filesystem-checkpoint)
-funded the mapping and filesystem checkpoint in one append. Next wire
-that prefix into mounted publication with allocation and reclaim updates.
-Bounded large-file replay, grant conversion, and power-loss recovery remain open.
+funded the mapping and filesystem checkpoint in one append. The
+[mounted combined checkpoint](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#use-one-shared-checkpoint-for-the-mounted-mapping)
+removed one flush per edit, but did not improve the sync tail. Keep the
+prototype off master and measure the remaining synchronous work. Bounded
+large-file replay, grant conversion, and power-loss recovery remain open.
 
 **Measured — first-file sync waits on root publication.**
 The [mounted traces](../validation/performance/hosted-singleton/ORDERED-FIRST-SYNC.md)

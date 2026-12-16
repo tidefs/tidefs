@@ -5138,6 +5138,14 @@ selector ran. The fixture did not use mounted `fsync()`. To qualify that
 route, include its allocation and reclaim changes in the same candidate
 and hand off selection through the existing host WRITE path.
 
+The [mounted combined checkpoint](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#use-one-shared-checkpoint-for-the-mounted-mapping)
+now carries the mapping, allocation, and reclaim work to the existing
+host WRITE selector. It removed a flush per edit without improving the
+matched sync tail. Keep it as an experimental correctness control.
+Before changing the carrier again, separate owner preparation and exact
+readback time from member barriers and worker handoff. A tentative
+layout must not escape on refusal; cold reopen is only a trial fence.
+
 #### Remove truncated mappings before publishing the new size
 
 A shrink must change the live mapping, not just lower EOF. With fixed
