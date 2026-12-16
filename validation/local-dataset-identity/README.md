@@ -646,6 +646,16 @@ Paired sync changes ranged from −38.24 to +221.68 ms and from −38.25 to
 +109.50 ms, respectively. The small test prices the write footprint; it
 does not establish latency neutrality or measure mounted refill.
 
+The private `717a0886cb` pressure test started each arm from a synced copy
+of the same filled 128 MiB member, with about 9.77 MiB of raw append credit
+on open. Ordinary unlink sync removed both raw slots for all 96 chunk
+pairs in both arms, before destroy. The enabled arm issued 96 certificates
+during unlink, but no certificates remained selected after the unrelated
+sync. The detached worker had nothing to retire. Both arm orders synced
+and verified 3.75 MiB of refill after reopen, for zero gain. The enabled
+arm started refill with 10,370 fewer bytes of append credit. This Linux
+library fixture did not mount FUSE or measure concurrent foreground latency.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
