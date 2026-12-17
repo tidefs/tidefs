@@ -865,3 +865,6 @@ fn spend_checkpoint_window(fs: &mut LocalFileSystem, release: bool) -> (ObjectKe
     pool.sync_all().unwrap();
     (key, body)
 }
+
+#[path = "mixed_span_owner_cut_test.rs"]
+mod owner_cut;
