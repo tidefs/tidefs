@@ -3285,3 +3285,42 @@ fixture that blocks the owner without blocking the READ worker.
 | Private diagnostic source | `a787427a573d47a9ed74af0c2f344afc59d4d967` |
 | Four-client diagnostic repeat | `60533edb08d4c7018ff9db734d877586ac24b2b680f1998e535a4b581ecc7474` |
 | Original binary repeat | `0446c5af7e07d0d765147db68285aefe0ecf2b6c6321b6e8970c7ddb2e7df089` |
+
+### Retain a queued direct read across a busy owner turn
+
+A private trial keeps the original FUSE read at the head of the queue
+when the Pool owner is busy. The receiver arms an unlock notification
+and rechecks the borrow before waiting. The notification shares the
+existing completion poll and grants no read authority. To post to host
+READ, the receiver still needs an exact open handle and a usable member
+view. The original request deadline stays in force.
+
+A mounted fixture withdrew a preopened view with a rename, then held
+the actual Pool owner while leaving the READ workers idle. The receiver
+posted no member I/O while the owner was held. On unlock, the original
+4 KiB read returned exact bytes in four worker preads. Holding the
+owner past the deadline returned `EIO` without posting any worker read.
+Interrupting the request returned `EINTR`, also without posting a read.
+The selected checkpoint stayed unchanged. A read-only reopen verified
+the live files and the prior snapshot for all three cases.
+
+All 16 mixed four-client repeats verified exact live and snapshot data.
+Those repeats did not establish how often contention occurred. Separate
+mounted regressions preserved the existing queued-read and cross-chunk
+corruption behavior. A Rocq model checks the arm/recheck order and the
+interrupt, deadline, and authority rules. It does not model Linux
+scheduling or test the runtime.
+
+Keep the runtime private. This trial uses the earlier, restricted
+queued-READ carrier. It does not qualify mixed queues across mounts or
+show matched performance against OpenZFS.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `eec3e5a74427bc5708fe0153107fda5814704160` |
+| Private mounted owner-hold fixture | `b67b23e4626fc9d7f9bf3ad7fb70a8b76172170e` |
+| Forced unlock, deadline, and interrupt | `2663e53fc86de4fd4e3b65a77a5c08252f8274db165a3e5a8d8f5dea215916c3` |
+| Four-client repeat | `43ac8172915bab7ad6318d50bdbc836f262b96eedc69fe7d140561094994c220` |
+| Queue and corruption regressions | `61b6c12155e45e1ee70f84e8ab8af5627d5b783c969bde49157cb8dd520a4908` |
+| Private Rocq model | `d709fbb750ef02db47fed8d0fbff8179ce8dca4e` |
+| Model compile and check | `cebd6b18c51c25ac4ef7117b7e2f705c7d0a79a2dc7d52e560a5a69836a85140` |
