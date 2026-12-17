@@ -22383,10 +22383,12 @@ the product path. Test the selected range root and its allocation,
 retirement, and recovery consumers together before claiming a shorter
 write path.
 
-**Taken — snajpagent 62fe, check selected range-root and snapshot custody.**
-Use a disposable typed Pool selection to check the exact allocation
-delta and the last use of a replaced frame. Keep the experimental
-filesystem layout and reclaim decision out of product code.
+**Measured — a selected snapshot holds the replaced range frame.**
+The [offline range-custody trial](design/foreground-storage-redesign.md#keep-the-replaced-frame-until-snapshot-removal-is-selected)
+selected a new range root without a flat output. The live mapping lost
+one frame, but reclaim waited for selected snapshot removal and refused
+an unreadable retained page. The product filesystem still refuses the
+trial format. Mounted allocation, recovery, and performance remain open.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

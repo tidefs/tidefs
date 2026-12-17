@@ -6630,6 +6630,54 @@ latency, throughput, or matched OpenZFS result for the in-memory trial.
 | Candidate and baseline off-path damage checks | `3743087220e5686ea2470f184e61717b02bcee2ff69e06d76c7f0fc529206198`, `841b4487506af2fc5b4ec3b74cb72a914df45382ea53dbd3b6c76ef249ebf82f` |
 | Rocq page and flat-row model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Keep the replaced frame until snapshot removal is selected
+
+A disposable Linux test selected a range root through the existing Pool
+publisher without encoding a flat file manifest. One 128 KiB overwrite in
+a dense 32 MiB file wrote one new mapping page and one new range root.
+The two objects held 3,424 bytes of mapping payload. Seven sibling pages
+kept their exact references. The strict input check still read all 255
+retained bodies. The mapping count excludes the new data frame, receipts,
+framing, and Pool publication.
+
+The live mapping gained one frame and lost one frame, but that was not a
+physical free. A typed catalog snapshot still selected the old frame. A
+cold reopen after staging the new page recovered the predecessor. After
+publication, reopen recovered the successor and the snapshot's complete
+old file. Dropping an unpublished snapshot removal did not release the
+hold; reopening after a selected removal did.
+
+The test-only retention walker read the selected pages again before
+calling the Pool's existing exact deletion path. An unreadable selected
+page blocked deletion without advancing the append frontier or changing
+the selection. After restoring that page, deletion and cold reopen left
+the replaced frame absent and the successor bytes intact. The test did
+not retire the old mapping page or test a product reclaim queue.
+
+| Boundary | Observation |
+| --- | --- |
+| Replacement data and map page staged | Predecessor selected; snapshot held |
+| New range root selected | Exact new live file; exact old snapshot; old frame still held |
+| Snapshot removal staged only | Hold survives reopen |
+| Snapshot removal selected, selected page unreadable | Retirement refused |
+| Page restored, exact retirement completed | Old frame absent on cold reopen; new file exact |
+
+Keep the prototype off the product path. The root is a synthetic semantic
+filesystem root; the stock filesystem refused both read-only and writable
+open without changing the selection. The fixture used the real typed Pool
+catalog and snapshot references, but did not change ordinary filesystem
+replay, allocation accounting, or reclaim. The next consumer must preserve
+that distinction: a bounded live mapping delta can nominate a frame, but
+only verified absence from the complete selected graph authorizes its
+retirement. This test does not qualify mounted performance or a power cut.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private test-only trial | `9ecf52e00322817af58d534de13e5f3ff60705a9`, `18d13ea23956e9c4307c3b4aa7f6f3ddf0d895a5` |
+| Linux test executable | `623b335d5cc5ba6c69638cffd1fa1b4b67b73b0900d65f8722a0858896d45e49` |
+| Two focused Linux tests | `b0e3266e9db9e24085004f10e352dd5b1214e501cdbd855ac7118937a5db6279` |
+| Rocq decision model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
