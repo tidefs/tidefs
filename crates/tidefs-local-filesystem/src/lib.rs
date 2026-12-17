@@ -10105,8 +10105,9 @@ impl PoolDatasetOwner {
         // retirement slice or raw checkpoint. Do not start a serial deletion
         // that cannot reserve its cleanup before it changes the member.
         let checkpoint_retirement = rotate && checkpoint_retirement_enabled(self.store.pool());
+        let defer_mirror_serial = self.store.raw_mirror_checkpoint_waits_for_payload_claims();
         let mut batched = BTreeSet::new();
-        if rotate && canonical_reclaim_evidence_enabled(self.store.pool()) {
+        if (rotate || defer_mirror_serial) && canonical_reclaim_evidence_enabled(self.store.pool()) {
             let candidates: Vec<_> = batch
                 .iter()
                 .map(|(key, _)| ObjectKey::from_bytes(key.0))
@@ -10117,7 +10118,6 @@ impl PoolDatasetOwner {
                 // redirect still needs the ordered filesystem handoff below.
                 match self
                     .store
-                    .pool_mut()
                     .try_delete_unreachable_raw_batch(keys, |bytes| !encoding::is_dedup_redirect(bytes))
                 {
                     Ok(completed) => batched.extend(completed),
@@ -10161,6 +10161,12 @@ impl PoolDatasetOwner {
                 }
                 Err(_) => continue,
             };
+
+            // Serial deletion (including redirect refcount maintenance) has
+            // no funded prefix. A live mirror claim must not be bypassed.
+            if defer_mirror_serial {
+                continue;
+            }
 
             if !crate::encoding::is_dedup_redirect(&payload) {
                 if checkpoint_retirement {

@@ -2369,6 +2369,16 @@ struct RootAppendPlan {
     protected_data: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+enum RawRetirementStop<'a> {
+    Standalone(Option<u64>),
+    Checkpoint {
+        entries: &'a [(ObjectKey, &'a [u8])],
+        root_len: usize,
+        protected_data: u64,
+    },
+}
+
 /// An immutable parent whose references use receipt generations from its leaf slice.
 pub struct PrepublicationParent {
     /// Immutable key in the Pool's data namespace.
@@ -15371,13 +15381,17 @@ impl Pool {
     /// are durable completions. A declined key stays pending; this path
     /// reserves all of its records before appending the first one. A singleton
     /// can complete the largest funded prefix of the verified objects.
+    /// `max_append_bytes` is the minimum remaining per-member spending
+    /// allowance after the caller sets aside its writer budget. The Pool
+    /// checks it against the entire prefix and counts no reclamation credit.
     /// Once the raw append starts, any error requires reopen, not fallback.
     pub fn try_delete_unreachable_raw_batch(
         &mut self,
         keys: &[ObjectKey],
         permits_payload: impl FnMut(&[u8]) -> bool,
+        max_append_bytes: Option<u64>,
     ) -> Result<Vec<ObjectKey>> {
-        self.try_raw_retirement(keys, permits_payload, None)
+        self.try_raw_retirement(keys, permits_payload, RawRetirementStop::Standalone(max_append_bytes))
     }
 
     /// Admit the exact set only if its successor checkpoint also fits. A
@@ -15393,7 +15407,9 @@ impl Pool {
         root_len: usize,
         protected_data: u64,
     ) -> Result<bool> {
-        let admitted = self.try_raw_retirement(keys, permits_payload, Some((entries, root_len, protected_data)))?;
+        let admitted = self.try_raw_retirement(
+            keys, permits_payload, RawRetirementStop::Checkpoint { entries, root_len, protected_data },
+        )?;
         Ok(!admitted.is_empty())
     }
 
@@ -15401,7 +15417,7 @@ impl Pool {
         &mut self,
         keys: &[ObjectKey],
         mut permits_payload: impl FnMut(&[u8]) -> bool,
-        checkpoint: Option<(&[(ObjectKey, &[u8])], usize, u64)>,
+        stop: RawRetirementStop<'_>,
     ) -> Result<Vec<ObjectKey>> {
         const MAX_DELETIONS: usize = 64;
         let roster: &[usize] = if self.has_complete_raw_protection_mirror() {
@@ -15417,13 +15433,15 @@ impl Pool {
             return Ok(Vec::new());
         };
         let mirror = roster.len() == 2;
-        let minimum = if mirror && checkpoint.is_none() { 2 } else { 1 };
+        let checkpoint = matches!(stop, RawRetirementStop::Checkpoint { .. });
+        // A protected mirror drain may not fall back to serial deletion.
+        let minimum = if mirror && matches!(stop, RawRetirementStop::Standalone(None)) { 2 } else { 1 };
         if !(minimum..=MAX_DELETIONS).contains(&keys.len()) {
             return Ok(Vec::new());
         }
         self.ensure_writable("batch raw deletions")?;
         self.validate_receipt_generation_high_water()?;
-        if checkpoint.is_some() && !self.pending_deletions.is_empty() {
+        if checkpoint && !self.pending_deletions.is_empty() {
             return Ok(Vec::new());
         }
         let mut absent = Vec::new();
@@ -15448,7 +15466,7 @@ impl Pool {
             }
             let (payload, receipt) = match self.get_with_current_receipt(IoClass::Data, key) {
                 Ok(Some(live)) => live,
-                Ok(None) if checkpoint.is_some() => {
+                Ok(None) if checkpoint => {
                     // A retry can follow durable deletion but precede the
                     // cursor checkpoint. Do not equate a split pair with absence.
                     let names = [key, placement_receipt_object_key(key)];
@@ -15521,7 +15539,7 @@ impl Pool {
             return Ok(Vec::new());
         }
 
-        if let Some((entries, root_len, protected_data)) = checkpoint {
+        if let RawRetirementStop::Checkpoint { entries, root_len, protected_data } = stop {
             // No partial nomination can authorize a different queue delta.
             if admitted.len() + absent.len() != keys.len()
                 || entries.iter().any(|(key, _)| {
@@ -15543,9 +15561,12 @@ impl Pool {
                 // funded queue publication before it may forget anything.
                 return Ok(absent);
             }
-        } else {
+        } else if let RawRetirementStop::Standalone(max_append_bytes) = stop {
             let funded = |count: usize| {
                 let bound = planned[count - 1].4;
+                if max_append_bytes.is_some_and(|limit| bound > limit) {
+                    return false;
+                }
                 roster.iter().all(|&idx| {
                     let store = self.devices[idx].store();
                     store.can_append_raw_deletion_prefix(bound)
@@ -39827,9 +39848,9 @@ mod tests {
         pool.put(IoClass::Data, guard, b"keep").unwrap();
         pool.sync_all().unwrap();
         let frontier = pool.raw_primary_store().raw_member_next_record().unwrap();
-        assert!(pool.try_delete_unreachable_raw_batch(&[dead], |_| false).unwrap().is_empty());
+        assert!(pool.try_delete_unreachable_raw_batch(&[dead], |_| false, None).unwrap().is_empty());
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier));
-        assert_eq!(pool.try_delete_unreachable_raw_batch(&[dead], |_| true).unwrap(), [dead]);
+        assert_eq!(pool.try_delete_unreachable_raw_batch(&[dead], |_| true, None).unwrap(), [dead]);
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier + 5));
         drop(pool);
         let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
@@ -39886,9 +39907,9 @@ mod tests {
         assert!(store.can_append_raw_deletion_prefix(one));
         assert!(!store.can_append_raw_deletion_prefix(2 * one));
         let frontier = store.raw_member_next_record().unwrap();
-        assert_eq!(pool.try_delete_unreachable_raw_batch(&[first, waiting], |_| true).unwrap(), [first]);
+        assert_eq!(pool.try_delete_unreachable_raw_batch(&[first, waiting], |_| true, None).unwrap(), [first]);
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier + 5));
-        assert!(pool.try_delete_unreachable_raw_batch(&[waiting], |_| true).unwrap().is_empty());
+        assert!(pool.try_delete_unreachable_raw_batch(&[waiting], |_| true, None).unwrap().is_empty());
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(frontier + 5));
         drop(pool);
         let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
@@ -40063,11 +40084,11 @@ mod tests {
         let first_handoff = pool_pending_deletion_object_key(IoClass::Data, first, first_receipt.generation);
         let second_handoff = pool_pending_deletion_object_key(IoClass::Data, second, second_receipt.generation);
         let frontier = pool.raw_primary_store().raw_member_next_record();
-        assert!(pool.try_delete_unreachable_raw_batch(&[first, first], |_| true).unwrap().is_empty());
-        assert!(pool.try_delete_unreachable_raw_batch(&[first, Pool::canonical_root_key()], |_| true).unwrap().is_empty());
+        assert!(pool.try_delete_unreachable_raw_batch(&[first, first], |_| true, None).unwrap().is_empty());
+        assert!(pool.try_delete_unreachable_raw_batch(&[first, Pool::canonical_root_key()], |_| true, None).unwrap().is_empty());
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier);
         let absent = ObjectKey::from_name(b"already absent");
-        assert_eq!(pool.try_delete_unreachable_raw_batch(&[first, second, guard, absent], |bytes| bytes != b"guard").unwrap(), vec![first, second]);
+        assert_eq!(pool.try_delete_unreachable_raw_batch(&[first, second, guard, absent], |bytes| bytes != b"guard", None).unwrap(), vec![first, second]);
         assert_eq!(pool.raw_primary_store().raw_member_next_record(), frontier.map(|next| next + 10));
         let a = pool.raw_primary_store().version_locations_of(first_handoff);
         let b = pool.raw_primary_store().version_locations_of(second_handoff);
@@ -40178,7 +40199,7 @@ mod tests {
         let births = [0, 1].map(|idx| pool.devices[idx].store().raw_member_next_record().unwrap());
         assert_eq!(
             pool.try_delete_unreachable_raw_batch(&[keys[0], guard, keys[1]], |bytes| bytes
-                != b"guard")
+                != b"guard", None)
                 .unwrap(),
             keys
         );

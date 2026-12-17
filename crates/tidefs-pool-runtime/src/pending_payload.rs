@@ -54,9 +54,14 @@ impl PendingPayload {
     /// An independent maintenance turn cannot convert the file grants.
     /// Charge the shared workspace once if any volume publication is held.
     pub(super) fn maintenance_turn_floor(&self, workspace: u64) -> Option<u64> {
+        self.maintenance_turn_budget(workspace).map(|(_, floor)| floor)
+    }
+
+    pub(super) fn maintenance_turn_budget(&self, workspace: u64) -> Option<(u64, u64)> {
         let ledger = self.lock();
-        ledger.total().checked_add(ledger.staged_preparation(ledger.roots)?)?
-            .checked_add(if ledger.volumes == 0 { 0 } else { workspace })
+        let floor = ledger.total().checked_add(ledger.staged_preparation(ledger.roots)?)?
+            .checked_add(if ledger.volumes == 0 { 0 } else { workspace })?;
+        Some((ledger.roots, floor))
     }
 
     pub(super) fn root_price(&self) -> u64 {

@@ -3741,6 +3741,28 @@ impl PoolRuntime {
             .sum()
     }
 
+    /// Hand off unreachable filesystem objects without borrowing a held
+    /// writer's append credit. The filesystem owns reachability and must
+    /// leave declined objects queued rather than using serial deletion.
+    pub fn try_delete_unreachable_raw_batch(
+        &mut self,
+        keys: &[ObjectKey],
+        permits_payload: impl FnMut(&[u8]) -> bool,
+    ) -> Result<Vec<ObjectKey>> {
+        let max_append_bytes = if self.raw_mirror_checkpoint_waits_for_payload_claims() {
+            let unwritten = self.root.file_reservations.total;
+            let backing = self.file_append_floor(unwritten)?;
+            let (turns, held) = self.pending_payload
+                .maintenance_turn_budget(self.pool.file_conversion_workspace(unwritten))
+                .ok_or(StoreError::NoSpace)?;
+            let floor = held.checked_add(backing).ok_or(StoreError::NoSpace)?;
+            Some(self.pool.raw_checkpoint_payload_limit(turns.max(1))?.unwrap_or(0).saturating_sub(floor))
+        } else {
+            None
+        };
+        Ok(self.pool.try_delete_unreachable_raw_batch(keys, permits_payload, max_append_bytes)?)
+    }
+
     /// Admit cursor work on a raw singleton or a complete direct mirror.
     /// Idle work must not spend any outstanding foreground append credit.
     pub fn has_mounted_volume_reclaim_work(&self) -> bool {
@@ -17088,7 +17110,7 @@ mod tests {
         }).collect();
         let guard = ObjectKey::from_name(b"filesystem fallback unrelated receipt");
         owner.pool_mut().put(DeviceIoClass::Data, guard, b"unrelated").unwrap();
-        assert_eq!(owner.pool_mut().try_delete_unreachable_raw_batch(&dead, |_| true).unwrap().len(), dead.len());
+        assert_eq!(owner.pool_mut().try_delete_unreachable_raw_batch(&dead, |_| true, None).unwrap().len(), dead.len());
         use_up_raw_payload_credit(&mut owner);
 
         let generation = owner.generation();
