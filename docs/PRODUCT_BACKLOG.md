@@ -5733,6 +5733,13 @@ without writing, kept the whole current volume exact, and restored the
 whole snapshot after replacing only the damaged byte. No format, repair,
 or sync policy changed.
 
+**Taken — session three, refuse volume clones from damaged retained data.**
+Use the Pool's complete pinned snapshot verifier before publishing an
+ordinary local volume clone, with bounded turns on live owners. Verify
+explicit offline and live creation, unchanged member bytes on refusal,
+and fresh named ublk readback of a valid clone. Do not change filesystem
+or clustered clones, clone placement, or the on-disk format.
+
 **Volume cloning authenticates the captured top-level map.** Linux preflight
 previously admitted a damaged map. Both preflight and publication now refuse
 without creating the clone or advancing the raw member frontier. Restoring
