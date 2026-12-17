@@ -1217,6 +1217,56 @@ No sampling or cache-policy change follows from this test.
 | 20 ms first run | `6c111b578afe2969647b21f03ba54b5d768db310de31dd0f99f8eafcba5400da` |
 | 20 ms repeat | `5a84c4270f81f1e22a5caee400841956429c45984e46f7a3d03129f335c6ee51` |
 
+### Watch one live cache import
+
+Run this check on Linux in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/cache_watch.py TIDEFSCTL SCRATCH
+```
+
+The fixture checks the CLI arguments, refusal without a live owner,
+and counter movement through a mounted FUSE read. It exports and
+reimports the same Pool while the watch is paused, then verifies that
+the watch refuses the new import ID rather than emitting its counters.
+A separate watch stops on export; closing the output pipe ends another
+watch cleanly. The fixture checks the exact file after a fresh import
+and compares the exported image byte for byte by digest.
+
+On Linux `7.0.0-44-generic`, compare the watch with repeated
+`--cache-activity-only --json` CLI invocations and with no polling.
+Use one release binary, the same two read-only Pools with 1,024 warm
+8 KiB files each, and 4,608 verified owner hits per batch. Rotate the
+three arms through five rounds; reverse their order for the repeat.
+Both polling arms target 20 ms and deliver about 50 samples per second
+within the timed read batches. They sample the Pool serving the reads.
+
+| Poll mode | Median batch time, first / repeat (ms) | Median read p99, first / repeat (µs) |
+| --- | ---: | ---: |
+| None | 450.1 / 439.5 | 121.6 / 123.1 |
+| Repeated CLI | 472.9 / 466.3 | 164.3 / 179.7 |
+| One watch | 452.5 / 444.0 | 122.2 / 118.4 |
+
+Against repeated launches, the watch lowered read p99 in all ten
+matched rounds, with paired median reductions of 26% and 32%. Its
+paired median p99 ratios to no polling were 1.01 and 0.97. This does
+not show that the watch is free: one round's p99 rose 28% against no
+polling. The watch also emits compact JSON, so the comparison measures
+the whole client change, not process startup in isolation.
+
+All 138,240 timed reads matched. No fill or eviction changed charge,
+and the idle Pool's counters did not move. The repeated CLI withheld
+seven incomplete read-cache aggregates; the watch withheld six. Neither
+reported a busy refusal in these runs. Each run checked 2,048 files in
+fresh imports and left both exported images unchanged. The watch adds
+no owner protocol, cache policy, or sampling change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Watch CLI | `ddb9c2ed31c0f79486feb96b6a73c60badedacf85d407fce3158f74eaa97a147` |
+| First run | `0f3345a4567b2206ee715950808a8b81a787f82659a84cf1e86d2b0c0350dabc` |
+| Repeat run | `c5c16e9bc9b8cea91de901ad01c89acdf56764a61c6f41384b6e5aef8ce28774` |
+
 ### Check the import identity of cache counters
 
 The same `cache_lifecycle.py` fixture checks `mounted_read_cache.import_id`
