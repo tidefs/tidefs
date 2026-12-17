@@ -42545,16 +42545,18 @@ carrier conformance separate. Start with the existing
 [observation models](../proofs/xfstests/). This does not claim the timed
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
-**Taken — snajpagent a013, report FUSE scoreboard exclusions in the xfstests inventory.**
-Distinguish the FUSE scoreboard wrapper's default exclusion file from
-the two VM guests' default requests and from static applicability. Verify
-against the pinned corpus without changing row selection, mounted behavior,
-runtime verdicts, or existing proof mappings.
-
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-42 current model mappings cover selected observations; the remaining rows
-are unmapped, not passed or declared unsupported. See the
-[whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
+74 current model mappings cover selected observations; the remaining rows
+are unmapped, not passed or declared unsupported. The inventory reports 75
+literal FUSE scoreboard exclusions separately from the two VM guest default
+requests and static applicability. The pinned Linux comparison found all
+prior columns unchanged. No row selection or runtime verdict changed. See
+the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
+
+The guest-control suite still stops at the FUSE mount-helper test: it expects
+`pool mount`, but the helper now uses `pool import --foreground`. This failure
+also occurs before the inventory change. The four inventory controls pass.
+
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
 adds `generic/028`. The pinned row and a separate 129-round companion
 passed on strict FUSE at `63bf9a7`; the companion requires successful

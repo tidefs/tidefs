@@ -38,6 +38,16 @@ gate and are reported as unresolved; this does not change their guest
 selection. `kmod-xfstests-smoke` tests two internal authority/mount labels,
 not upstream rows.
 
+`fuse_scoreboard_exclusion_listed` records literal membership in
+[`scripts/tidefs-xfstests-exclude`](../../scripts/tidefs-xfstests-exclude).
+The FUSE scoreboard wrapper supplies this file by default; neither VM
+guest uses it to select its default requests. For example, `generic/009`
+is requested by both guests and listed in the scoreboard exclusion file.
+Of the 1,890 registered rows, 75 are listed. The inventory rejects an
+unregistered entry or a nonliteral pattern instead of silently reporting
+an incomplete list. This column does not resolve custom exclude files or
+runner options, predict a skip, or record a pass.
+
 The prerequisite-gap columns report known carrier limitations for direct,
 unindented calls: ordinary FUSE does not provide FIEMAP, collapse range or
 insert range. Its scratch device is a FUSE mount label, not a block device
