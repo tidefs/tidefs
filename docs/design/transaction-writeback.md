@@ -1380,8 +1380,9 @@ Use a cold-verified 8 KiB body and a disjoint 4 KiB witness on each
 member, followed by two disjoint 4 KiB choice writes. Keep separate
 addresses and data patterns. Join and check full completions from both
 members after the first stage before submitting any choice. Run the
-same shape with explicit `fdatasync` at both boundaries on the same
-scratch NVMe backing and repeat on virtio-blk as a transport control.
+same shape with explicit `fdatasync` after the body and witness and
+after both choices. Join each choice write separately but do not add a
+barrier between them. Repeat on virtio-blk as a transport control.
 Record top-level completions and block issue/completion flags, and
 verify the exact ranges after VM death. Use equal backing and cache
 settings within each comparison. Measure time for the joined stages

@@ -2240,3 +2240,37 @@ byte before the redundant producer export was removed.
 
 This is a QA install, not selection of a release revision. The results
 from `c18ab8f1f` do not transfer to this package.
+
+#### M2 guest recovery on `aaf6e1b43`
+
+This install passed the raw loop capacity sweep, grant cuts before and
+after selection, the canonical selector cut, and a second cut in each
+repair slot. The external-boot fixture refused the wrong UUID and missing
+device, then verified the acknowledged rename and FLUSH after two QEMU
+cuts. The corrupt-frame boot returned `EIO` through both FUSE and ublk
+and confirmed fresh admission refusal. The host backing stayed powered.
+
+The pinned correspondence run checked the selected root publication,
+frame and receipt models, the software Join, and the extracted Kôika and
+clocked RTL fixtures. This is correspondence evidence for the checked
+paths, not proof of the complete mounted implementation or physical
+FPGA acceptance.
+
+The NVMe rehearsal's initramfs is retained for the
+[physical procedure](../power-cut/PHYSICAL.md). Its extracted `tidefsctl`
+matches the installed CLI; `init` and BusyBox match the recorded inputs.
+No physical cut ran.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Ordered recovery plan | `188521d5ca481e1f0bf8d94c59e270eee54468c06e52dc8810967fc486214003` |
+| Raw loop capacity | `468152c428cdefe947c7a5d030e635716aa7659537de3ce0f9c0cbfad5b6fcca` |
+| Grant cut after selector | `84349b5370b428b4066475182079d719291427a43bd96ba8efc773d27300c923` |
+| Grant cut before selector | `b704cf51182638b74e06ee2770be211399a9575b9b6cf6634d370c8e40cfaf16` |
+| Canonical selector cut | `73ce8106ba686d59855f571dd8ee70a809fad929ea024bd00df650f76159f653` |
+| Second cut, repair of slot 1 | `80bf7faf32e5b0bb91a31c01d3811db80efff8e359e9d08c545e0370a41af3fc` |
+| Second cut, repair of slot 0 | `d2f383efc5f76ab210e766dbe78614582ec54138e0367b6d4f27f858767305b6` |
+| Emulated NVMe run | `d6d2c49bb678bd46a45708d7309be81c40ac82ef019211864278ed1404977c80` |
+| Staged initramfs | `b62f76724df240b6aa9582b8fcf60e943f305e55f543d160517fe07fa90133ab` |
+| Staged boot inputs manifest | `ca25e227a36368288b2a9941c218c8b3d490d2b888ee7337387a2b0752060ad1` |
+| Proof and circuit correspondence | `187d356da3ddc74ddff705b55938bb7debaa67bde2cfd1631993d1889da71e61` |
