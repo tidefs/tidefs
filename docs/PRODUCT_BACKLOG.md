@@ -67293,3 +67293,14 @@ regressions exercise its caller, not a formal refinement of Rust or I/O.
 | Retained and released runs | `b723dac4f87c268def510d72838a1e2e92881f49ccd3d277840f2c919201e9ac` / `e553ce2ad68cad7adf634d063a344541fdbfb04f83dc8f0c96a3b857c6aa5f6c` |
 | Stock destroy control | `96d44ac9633a2894d4fca675c205fbc1740b5f316123771a64f7ea6cb8164cf6` |
 | Focused Runtime tests | `cb9789b82314f56411111cf39f9c241898a29b75ecb27e4fd822278a59c1fc32` |
+
+### Exact QA package with the landed reserved-file carry
+
+**Taken — release integration agent:** package and offline-install a
+`master` revision containing `095f7c3cb`. Bind the resulting workspace,
+modules and kernel to the tested revision in an empty disconnected
+receiver. This is packaging and install provenance only. Sessions three
+and five retain the near-full mounted refill implementation and its
+validation; the signed QA package is an input for that gate once the
+owners select the revision to test. No broader support or performance
+claim follows from the install.
