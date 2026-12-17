@@ -48755,12 +48755,19 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
-**Taken — session three, advance a later funded volume release plan.**
-After the first plan cleanly refuses at a mounted singleton's current
-append frontier, allow a later plan to use the ordinary funded turn if
-it fits. Retain the refused cursor and exact protections, bound total
-work per turn, stop on any uncertain mutation, and verify both outcomes
-through mounted FUSE and ublk recovery on a disposable Linux member.
+**Not shipped — checking a later plan after a funded release refusal.**
+A private Runtime change tried another bounded append after the first
+release plan cleanly refused. On a 64 MiB Linux loop member, both FUSE
+profiles held a 512 KiB file grant and two selected release plans with
+19 and 1 objects. With a shared member read pin blocking an inventory
+change, both candidates reached the one-object append quote but neither
+advanced its cursor. The stock controls kept both plans and recovered
+the zero-filled grant, a guard with its xattr, and the exact 8 MiB ublk
+image after owner loss. Read-only mount left the member unchanged.
+Without that pin the first plan could advance, so that run did not test
+the refusal. Keep stock scheduling; the later quote did not deliver
+reuse under this pressure. Driver SHA-256:
+`a07169d0747021c78216ca148035a3e2579cbd7d97f8313c21ede2dccbd4bfaf`.
 
 **Funded raw volume release can resume after a large protection scan.**
 Writable reopen tries a larger bounded scan when a live file reservation
