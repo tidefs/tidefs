@@ -2470,3 +2470,55 @@ these runs do not establish a repeatable benefit or close the OpenZFS gap.
 | Focused Linux tests | `b98b82ed0baf3538af2cb55c7584d824f07d88180980053de4550e5b8a873d2a` |
 | Rocq compile and kernel check | `f2dca3400756c62a6715283abc29a7cbc9706ee5c2997af1d03b17b15ef9a584` |
 | Guest software | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
+
+## Serve direct ranges while an ordinary file sync waits
+
+The disposable singleton trial parks the original FUSE `fsync()` reply
+while a shared WRITE worker transfers its prepared prefix. A separate
+shared READ worker serves a clean `O_DIRECT` handle on the same mount.
+The test holds WRITE after the prepared witness changes. Both normal
+selectors remain at the predecessor until release.
+
+| Direct reply | Chunks | Member preads | Member bytes |
+| ---: | ---: | ---: | ---: |
+| 4 KiB | 1 | 4 | 132,682 |
+| 64 KiB | 1 | 4 | 132,682 |
+| 128 KiB | 1 | 4 | 132,682 |
+| 128 KiB crossing a boundary | 2 | 6 | 264,515 |
+
+The reader checks the manifest, exact placement receipts and full chunks
+before returning any bytes. Corrupting or stalling the second chunk
+returned `EIO` without a partial reply. During the stalled READ, releasing
+WRITE alone did not publish the prefix. The original WRITE completed after
+the reader released its pin. Cold read-only reopens matched the live and
+snapshot bytes. The table counts member bytes, not storage-device traffic
+or end-to-end performance. Small requests still fetch a full chunk.
+
+### Share READ capacity after a retained view is withdrawn
+
+The test uses two owner processes, separate members, and distinct guard
+contents. It opens Pool B's handle and renames the guard before reading.
+The idle receiver can capture the current clean inode under a nonblocking
+owner turn after withdrawal. It cannot do so from a pending or fenced
+publication. With one READ worker held on Pool A, B kept a pending result
+file and did no worker member I/O until release. The same worker served
+both Pools. With two workers in the same service, B returned its exact
+128 KiB on a different worker before A was released. Two trials per
+width passed, including cold reopens and the pre-rename snapshot. The
+predecessor returned the correct B bytes through the owner but failed the
+shared-route assertion.
+
+Keep this runtime experimental. The test covers pre-opened, aligned,
+plain direct reads and scoped ordinary sync on raw singletons. It does
+not qualify general buffered reads, write ingress, deployment policy, or
+matched OpenZFS performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime | `2608cc504c136605c6c3786a254c7946224f4bc8` |
+| Trial and READ/WRITE worker binaries | `f8a1ea37181c95ecf792a63e203005605c64aa52a27cbab05813ff7a166523a1` / `02412fa0bfd34aa9cc1417db7ebcdc8767bd332f5065c92be8c9b818e961056d` |
+| Mounted range and byte counts | `399f8beac6d1dfb6210ba2d14e3b6ac8d22f1145f499495e9203449847552508` |
+| Release build, second-chunk faults and WRITE control | `59c1702ae27ae8311278c1da7c2080481608ccc2791e2369c09e581c7a598581` |
+| Four withdrawal trials | `32c3ca2d5ad2e9423239260ba31d4b1c4eb6883e083b32ad30a731c1b9077d4f` |
+| Predecessor route failure | `29e8caf6dc36e4b34a87c0fe3046b70b8d5079f8045f2b9d61de612fefdbcb92` |
+| Checked model of the crossing reply | `5e853e361e373d204ec57eb576d182f8bf436c25107a9200ccf43d7bfc416f26` |

@@ -25070,6 +25070,14 @@ Pool finished on the opposite service. Both Pools reopened byte-exact.
 In those trials `pwrite()` did not enter the WRITE service. Leave that
 runtime experimental.
 
+**Measured — direct READ progresses during ordinary singleton sync.**
+The [mounted range trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#serve-direct-ranges-while-an-ordinary-file-sync-waits)
+returned exact direct reads while the same mount held the original
+`fsync()` reply and kept its previous selectors. Two Pool owners shared
+one READ service: a second worker let the peer finish before release,
+even after its retained view was withdrawn. Keep the runtime experimental.
+General foreground admission and matched OpenZFS performance remain open.
+
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
 returned exact live bytes after a concurrent synced overwrite or truncate.
