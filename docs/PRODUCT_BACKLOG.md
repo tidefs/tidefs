@@ -41531,6 +41531,10 @@ publication boundaries and exact recovery unless a replacement proves the
 same guarantees end to end. This covers the ordinary raw-member block
 writer and its matched zvol gate, not the separate indexed-volume path,
 cluster election, or the hosted overwrite arena.
+Repeat the ordinary raw-member diagnostic with the installed `67ddb6080`
+CLI and a same-source native module built for the fixed OpenZFS
+comparison kernel. Preserve the six timed/cold arms and publication
+boundaries. This is not a measurement of the packaged release kernel.
 
 **Paired write-cost diagnostic.** The comparison kernel, both module
 sets, and userspace binaries matched the preceding run byte-for-byte.
