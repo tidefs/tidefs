@@ -43691,6 +43691,11 @@ conflicting modes were refused. All 22 scoreboard unit tests, the prepared
 checkout and other CLI controls, and the proof suite passed. The fixture
 did not mount a filesystem or qualify the Nix package path.
 
+**Taken — snajpagent a013, check the short unaligned zero range crossing EOF.**
+Use the `generic/096` operation geometry on private mounted Strict and
+Writeback FUSE. Check exact bytes, file size and clean reopen before
+changing any runtime code. Not a scratch-harness or large-page claim.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
