@@ -22,6 +22,7 @@ use crate::coherency_profile::CoherencyProfile;
 use crate::getattr_cache::{GetattrActivity, GetattrSample};
 use crate::read_cache::{ReadCacheReport, ReadCacheSample, ReadCacheStats};
 
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 #[cfg(feature = "block-volume")]
@@ -1805,8 +1806,19 @@ fn start_owner(
                     });
                     clients.push(client);
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(50));
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    // A connection can wake the listener immediately. Keep the
+                    // idle tick for shutdown sources that cannot wake this fd.
+                    let mut fds = [PollFd::new(&listener, PollFlags::IN)];
+                    let tick = Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
+                    match poll(&mut fds, Some(&tick)) {
+                        Ok(0) | Err(rustix::io::Errno::INTR) => (),
+                        Ok(_) if fds[0].revents().contains(PollFlags::IN) => (),
+                        result => {
+                            eprintln!("tidefs live owner: listener wait failed: {result:?}, events {:?}", fds[0].revents());
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                    }
                 }
                 Err(err) => {
                     eprintln!("tidefs live owner: accept failed: {err}");

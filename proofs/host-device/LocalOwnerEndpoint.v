@@ -121,3 +121,23 @@ Proof. destruct before; cbn; intro H; inversion H; auto. Qed.
 Print Assumptions local_read_wake_is_not_peer_disconnect.
 Print Assumptions uncancelled_monitor_preserves_peer_loss.
 Print Assumptions cancel_read_needs_terminal_carrier_and_preserves_reply.
+
+(* The wait only prompts the accept loop to recheck shutdown. It owns
+   no accepted stream and makes no admission or endpoint changes. The
+   kernel wakes the wait for readable backlog or at the existing tick. *)
+Inductive ListenerWake := ConnectionReady | ListenerTick | ListenerInterrupted.
+Inductive ListenerAction := RecheckAccept | EndAcceptLoop.
+
+Definition after_listener_wait (draining : bool) (_ : ListenerWake) :=
+  if draining then EndAcceptLoop else RecheckAccept.
+
+Theorem listener_wake_does_not_override_shutdown wake :
+  after_listener_wait true wake = EndAcceptLoop.
+Proof. reflexivity. Qed.
+
+Theorem ready_listener_retries_accept_without_another_tick :
+  after_listener_wait false ConnectionReady = RecheckAccept.
+Proof. reflexivity. Qed.
+
+Print Assumptions listener_wake_does_not_override_shutdown.
+Print Assumptions ready_listener_retries_accept_without_another_tick.
