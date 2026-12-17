@@ -37838,6 +37838,14 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, rebuild the `aaf6e1b43` QA package without
+substituting any of its four product outputs.** Compare their Nix closure
+hashes with the installed bundle after building the locked workspace,
+kernel and both native modules from source. This checks producer
+reproducibility on the QA guest, not the independent operator or release
+signing gate. It does not change the producer or receiver workflow.
+
+
 **Disconnected QA installation passed on `220dd99e4`.** The shared
 producer packaged the workspace, native VFS and block modules, and Linux
 7.3.8 from the clean pinned tree with no overlays. The disconnected
