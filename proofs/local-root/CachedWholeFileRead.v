@@ -1999,6 +1999,22 @@ Print Assumptions buffered_worker_preserves_eof.
 Print Assumptions revoked_buffered_worker_cannot_fill.
 Print Assumptions writable_buffered_read_stays_inline.
 
+(* At offset zero one verified data row covers the entire request.
+   The general reader appends that exact range and adds no zero tail.
+   Both readers receive the same checked outcome, including failure. *)
+Definition assemble_one_whole (n : nat) (outcome : option (list nat)) :=
+  option_map (fun bytes => firstn n bytes ++ repeat 0 (n - length bytes)) outcome.
+
+Theorem complete_verified_chunk_needs_no_assembly n outcome :
+  (forall bytes, outcome = Some bytes -> length bytes = n) ->
+  assemble_one_whole n outcome = outcome.
+Proof.
+  intros Exact. destruct outcome as [bytes|] eqn:Read; simpl; [|reflexivity].
+  rewrite <- (Exact bytes eq_refl), firstn_all, Nat.sub_diag. simpl.
+  now rewrite app_nil_r.
+Qed.
+Print Assumptions complete_verified_chunk_needs_no_assembly.
+
 (* Candidate filtering runs under the donor cache guard. The governor
    checks the post-transfer balance for the whole discarded copy, not
    just the credit moved to the recipient. *)

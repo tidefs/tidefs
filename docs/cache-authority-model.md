@@ -1104,6 +1104,23 @@ permits stale admission. Use local engine and adapter fixtures for the
 size witnesses, and mounted cold fills and warm hits against the prior
 build and OpenZFS for the performance comparison.
 
+### Test reusing the decoded buffer for a complete one-chunk read
+
+An inline whole-file read can allocate an output buffer just to copy
+one decoded chunk into it. If the validated layout names one non-hole
+chunk at offset zero and its length equals both the requested whole-file
+size and the manifest EOF, return the buffer from the existing chunk
+reader. It still checks the current receipt, stored checksum, frame
+identity and decoded length. Do not change sparse assembly, clipping,
+cache admission or where the read runs. A read error still fails the
+request rather than supplying zeros or trying another read.
+
+Compare the ordinary writable noatime mount on matching release builds.
+Exercise complete, partial, sparse and multi-chunk reads after reopen,
+then repeat the paired warm-reader and cold-scan workload in both
+orders. Reject if the receipt or checksum error changes or if removing
+the copy does not improve the mounted workload repeatably.
+
 ### Keep buffered hits moving during a fixed member read
 
 At `tidefs/tidefs@aa6da6978`, the ordinary FUSE session reads one

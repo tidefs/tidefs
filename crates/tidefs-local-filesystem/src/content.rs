@@ -1791,6 +1791,14 @@ impl<'a> MountedContentReadAuthority<'a> {
         match layout {
             ContentLayout::Inline(content) => Ok(content.bytes),
             ContentLayout::Chunked(manifest) => {
+                if let [row] = manifest.chunks.as_slice() {
+                    if row.chunk_index == 0 && !row.is_hole() && u64::from(row.len) == size
+                        && size == manifest.file_size
+                    {
+                        // The normal checked reader returns exactly row.len bytes.
+                        return self.read_chunk(manifest.inode_id, row).map(|chunk| chunk.bytes);
+                    }
+                }
                 read_chunked_content_with(&manifest, size, |inode_id, chunk_ref| {
                     self.read_chunk(inode_id, chunk_ref)
                 })
