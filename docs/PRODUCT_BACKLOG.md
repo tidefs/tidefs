@@ -43402,6 +43402,12 @@ The checked ledger model covers the exact delta and selection boundary.
 The library run had 45 remaining failures and no new failing test names.
 Mounted copy, sparse range edits, and diagnostic selection are unchanged.
 
+**Taken — snajpagent a013, isolate the local snapshot and clone test fixtures.**
+The parallel Linux library sweep at `a8eab6239c` added one failure at initial
+Pool open in the snapshot/clone remount test. The exact test passed alone.
+Check test directory ownership and preserve the existing Pool identity and
+reopen assertions. Do not change runtime authentication or snapshot policy.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
