@@ -566,6 +566,41 @@ predecessor's room. See the backlog's shared singleton space refill result.
 | Whole-frame checkpoint control | `93ce1dd46206e5dcbf2d2f7faf70593f023efaf624ae2b393fbaced8e0d3aea9` |
 | Rocq object reserve check | `eee6c3ee8858e928eb84a873c28e4b0fcfeafa33b297ab64da220290e66e1b5e` |
 
+#### Admit the mixed-span prefix and selection together
+
+On the quiet raw singleton, one exclusive Pool owner now checks the staged
+prefix and the selecting append together. Before staging, it prices the
+exact typed-root reread and canonical selector I/O, checks the combined raw
+window and receipt-generation range, and leaves the existing recovery and
+payload holds untouched. The staged stop header counts as I/O; the selector
+reuses its physical space. The existing final reread and selector still
+verify the sealed evidence. The two effects have separate durability points.
+
+On disposable Linux, a held Pool claim left enough space for the staged
+prefix but not the selecting pair. The combined path refused without moving
+the append frontier. Under the same hold, the split control staged the
+prefix, refused selection, and reopened the original files and snapshot.
+The combined path also refused a staging-only I/O grant and grants short by
+one read request, read byte, write request, write byte, or barrier. The
+exact grant selected the new root and cold reopen verified both files and
+the snapshot. It charged 33 read requests (155,036 bytes), five write
+requests (15,133 bytes), and three data barriers after source planning.
+These are grant charges, not syscall counts or a throughput comparison.
+
+This test does not qualify mounted custody, writable recovery, selector
+crash cuts or sustained refill. The ordinary publisher still uses its
+existing path.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline combined admission and fixture | `951ace50d10b8824071a74fc0ff56407054a6b90` |
+| Linux filesystem test executable | `eeffa25557224b44d59d574119c3aebd24026ec6bc55085892b1ff1c699d534f` |
+| Five mixed-span Linux tests | `946676d0453bc5a0f931635d635e9852e2f34e46f876455691e22895b4f1c1c8` |
+| Ordinary transaction retry control | `2d4169bdc9f375fd870ec9208fce6ce7b86b457dbaabb90652b2b53949fa3fc8` |
+| Whole-frame checkpoint control | `2d80b9fe8b7b9c193c866d83ff2158ec389c34a8937faf21bcf141a83936cfdb` |
+| Store failed-readback control | `ac937ca447a856b32ab50cb1d2f9fdad921265878d7937886a61cd6d0dff91eb` |
+| Rocq retained-space check | `6f94f0e5a3d7e21d244d5677c8ec14419723413187e24642ba1939edefa2d2d4` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`

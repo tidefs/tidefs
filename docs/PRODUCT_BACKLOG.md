@@ -22111,11 +22111,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, admit the fused mixed-span prefix and its selection together.**
-Try one offline replacement on the quiet raw singleton. Refuse before
-appending if the typed-root reread, canonical selection, or end of the raw
-window cannot be funded. Keep the existing split carrier for fault tests.
-This does not take mounted checkpoint custody or cross-dataset admission.
+**Measured — admit one mixed-span prefix and its selection together.**
+The [offline selection test](design/bounded-metadata-publication.md#admit-the-mixed-span-prefix-and-selection-together)
+refused before appending when only the prefix fit. Exact combined credit
+selected and reopened the new root. Mounted custody, selector crash cuts,
+writable recovery, and sustained refill remain separate gates.
 
 **Measured — bound the inline mixed-span draft before encoding.**
 The [offline draft test](design/bounded-metadata-publication.md#bound-the-inline-draft-before-encoding)
