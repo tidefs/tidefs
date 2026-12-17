@@ -34539,6 +34539,11 @@ selected four lanes on the benchmark guest and matched the portable
 build's digest fingerprint. Reusing the compact checksum's derived
 seed gave no repeatable gain. Keep the existing dispatch and hashes.
 
+**Taken — session 1550, test vectored transport for ordinary raw reads.**
+Try the bounded header-and-tail transfer on the ordinary read path.
+Keep the checked indexed frame, receipt and split fallback. Compare
+full mounted scan latency and throughput in both build orders.
+
 **Measured — raw transfers and digest passes dominate inline cold reads.**
 The [mounted stage trace](../validation/owner-cache-scan/README.md#split-inline-cold-member-work)
 put about 400–419 µs per chunk in the compact, trailer and placement
