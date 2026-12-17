@@ -760,6 +760,68 @@ read-cache sampler.
 | Other Pool | Other | 87 / 34 / 2 | 247 / 687 ms |
 
 
+### Compare foreground reads during a scan
+
+OpenZFS served the warm reader faster than TideFS in both runs, even
+though TideFS served every warm read from the owner cache and evicted
+nothing during the scan. TideFS led both CephFS clients in these runs.
+This comparison measures concurrent work, not the return after a scan.
+
+Use the [same private mount and network setup](#rotate-the-four-mounted-carriers):
+
+```sh
+bash validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 4 --owner-cache-overlap
+```
+
+Each trial warms 127 complete 128 KiB files, then checks nine timed
+passes through that set. A second reader scans 381 different files on
+the same mount, or stays out of the idle control. Readers keep file
+descriptors open and request clean Linux page discard before each
+`pread`. Overlap requires intersecting `pread` intervals. No cache
+status query runs during the timed passes. Per-read latency excludes
+the advice and byte check. Foreground throughput includes both, but
+ends with the warm reader, not the scanner. The fixture rotates the
+carrier order for each workload and alternates the order of the two
+workloads across four rounds.
+
+Two runs on Linux `6.8.0-147-generic` used TideFS
+`tidefs/tidefs@3fcfb242d7`, OpenZFS userspace and module `2.2.2-0ubuntu9.5`,
+and Ceph `19.2.3-0ubuntu0.24.04.3` with both client mounts. The runs
+checked 73,152 timed warm reads, 12,192 scan reads, and 4,064 file
+comparisons after reimport or remount. A separate smoke run through
+`--owner-cache-scan` checked 7,112 reads and another 2,032 files. The
+first setup attempt timed out before it produced samples and is not
+part of either comparison.
+
+The table gives medians of the four per-trial results in each run.
+Each cell lists run 1 / run 2. Overlap p95 includes only warm reads
+that intersected a cold `pread`; this subset covers a different share
+of each carrier's warm pass.
+
+| Carrier | Warm MiB/s, idle | Warm MiB/s, scan | Warm p95 ms, idle | Warm p95 ms, scan | Warm overlap p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS | 65.57 / 95.37 | 71.78 / 86.53 | 2.07 / 1.35 | 2.31 / 2.02 | 2.79 / 2.33 |
+| OpenZFS | 109.49 / 139.61 | 89.60 / 113.23 | 0.87 / 0.79 | 1.42 / 1.16 | 1.45 / 1.21 |
+| CephFS kernel | 35.43 / 47.18 | 26.66 / 51.66 | 4.96 / 3.94 | 6.54 / 3.24 | 7.47 / 3.77 |
+| CephFS/FUSE | 45.04 / 43.33 | 40.45 / 58.40 | 3.54 / 3.33 | 3.61 / 2.41 | 3.82 / 2.46 |
+
+Across eight scan trials, 3,283 warm reads overlapped on TideFS, 7,339
+on OpenZFS, 3,224 on kernel CephFS, and 6,871 on CephFS/FUSE. TideFS
+held 16,657,680 charged bytes. Each scan trial recorded 1,143 owner
+hits serving all warm bytes, 381 misses and bypasses, and no fills or
+evictions. OpenZFS recorded 1,143 ARC demand-data hits and 381 misses
+in each scan trial, with roughly 88–90 MiB of guest-wide ARC at the end.
+CephFS/FUSE issued 381 client read operations during each scan trial
+and none in the idle trials. Its configured client object-cache limit
+was 200 MiB. The fixture did not sample kernel CephFS cache counters.
+
+Guest CPU steal varied from 0% to 27% across timed samples. The
+CephFS clients shared one loopback server and its caches. The test
+neither matches memory budgets nor forces equal lower-layer residency.
+Use it to separate warm-copy retention from foreground read time,
+not to infer a physical-I/O count or a production performance ranking.
+
+
 ### Compare cache-only and full Pool status
 
 Use `tidefsctl pool status POOL --cache-only --json` when you need the
