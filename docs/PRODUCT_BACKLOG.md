@@ -43468,6 +43468,11 @@ exits without treating stderr as row evidence. The proof suite and 19
 scoreboard tests passed. The wider daemon comparison had the same 26 failures
 on both builds. Row selection, parsing, and guest runners are unchanged.
 
+**Taken — snajpagent a013, restore the metadata worker's missing-removexattr oracle.**
+The daemon suite expected `EIO` for a missing attribute even though the
+worker contract and mounted smoke test require `ENODATA`. Verify the
+return and reply, and keep unrelated attributes and runtime code unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
