@@ -267,6 +267,43 @@ Print Assumptions failed_live_walk_keeps_current.
 Print Assumptions stale_live_predecessor_cannot_select.
 Print Assumptions live_restore_needs_complete_exact_current_capture.
 
+(* A clone shares the retained graph under a new ID. A complete walk
+   confers no authority if its source or admitted destination changed. *)
+Definition clone_initial_graph (current captured : nat)
+    (same_owner same_placement admitted : bool) (walk : Report) : option nat :=
+  match walk with
+  | Failed => None
+  | Verified observed =>
+      if same_owner && same_placement && admitted &&
+         (current =? captured) && (observed =? captured)
+      then Some captured else None
+  end.
+
+Theorem clone_requires_complete_exact_admitted_graph reachable verify
+    current captured owner placement admit chosen :
+  clone_initial_graph current captured owner placement admit
+    (complete_volume_scrub reachable verify captured) = Some chosen ->
+  owner = true /\ placement = true /\ admit = true /\ current = captured /\
+  chosen = captured /\ forall obj, In obj (reachable captured) -> verify captured obj = true.
+Proof.
+  intro Selected. destruct (complete_volume_scrub reachable verify captured) as [|observed] eqn:Walk;
+    unfold clone_initial_graph in Selected; try discriminate.
+  destruct (owner && placement && admit && (current =? captured) &&
+    (observed =? captured)) eqn:Exact; try discriminate.
+  repeat rewrite andb_true_iff in Exact.
+  destruct Exact as [[[[Owner Placement] Admit] Current] Observed].
+  apply Nat.eqb_eq in Current. injection Selected as Chosen.
+  apply verified_volume_snapshot_requires_all_captured_objects in Walk.
+  intuition.
+Qed.
+
+Theorem failed_clone_walk_selects_nothing current captured owner placement admit :
+  clone_initial_graph current captured owner placement admit Failed = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions clone_requires_complete_exact_admitted_graph.
+Print Assumptions failed_clone_walk_selects_nothing.
+
 (* Erasure reconstruction is an ordinary-read outcome. Scrub additionally
    requires every receipt-named shard to verify before accepting the payload. *)
 Definition strict_erasure_scrub all_targets exact_receipt payload_digest :=
