@@ -43329,13 +43329,22 @@ carrier conformance separate. Start with the existing
 [observation models](../proofs/xfstests/). This does not claim the timed
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
-**Taken — snajpagent a013, model and verify the ACL count boundary in generic/026.**
-Check the accepted predecessor, exact-limit update, and oversized refusal
-against TideFS's own bound. Keep the unmodified upstream row's applicability
-and the runtime ACL policy unchanged.
+The `generic/026` ACL count model proves that a valid ACL at the limit
+replaces the full predecessor and that an oversized candidate preserves
+it. The Linux local VFS companion accepted 31 and 32 entries, refused 33
+without changing the selected root or ACL bytes across reopen, then
+accepted 16 and 17. The proof suite and three focused Linux checks passed.
+The unmodified row still skips because upstream defines no limit for
+`fuse` or `tidefs`; this is not mounted evidence. Runtime policy is unchanged.
+
+The full Linux library run finished with 1,953 passed, 26 failed, and 13
+ignored. The new ACL check passed. The additional mirror idle-cleanup
+failure reproduced on the same revision without this test: the idle
+handoff did not return the expected `NoSpace` after the selected-grant
+changes. It remains open and separate from ACL verification.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-74 current model mappings cover selected observations; the remaining rows
+75 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
 literal FUSE scoreboard exclusions separately from the two VM guest default
 requests and static applicability. The pinned Linux comparison found all
