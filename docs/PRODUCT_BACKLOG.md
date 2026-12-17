@@ -16960,11 +16960,24 @@ The [frontier design](design/foreground-storage-redesign.md#close-the-pool-repla
 now specifies the closed/exit/open cut order and the actual Pool append
 paths that must honor it. Rocq checked 39 closed assumption reports;
 check log SHA-256 `a746b262d6e477b3f167f64a22ca3e33b2f290288375c1d69962925c8a69ceb9`.
-This is not a wire change or a carrier pass. In particular a single
-native covering publish can sync its generation reservation before writing
-a successor receipt; guarding only receipt selection is insufficient.
-The next trial must check publisher coverage and the cost of a real mode
-exit at a fold before any production change.
+The model does not change the wire format or qualify the carrier.
+A separate nine-boot test of the installed `80fd3c4db` QA package
+(`refill-frontier` check list SHA-256
+`2a2173c69d1dd5dbce4cf1578d154ac39a36ab86c8a9e8181103428bdacc794d`)
+confirmed the generation-reservation counterexample on the current path.
+After two acknowledged overwrites, failing the covering fold after its
+first lower-device flush left all three choices unchanged: Pool receipt
+159 still selected filesystem head 168. The only persisted change was a
+new high-water record at byte 369081, advancing 12297 to 16400. Native
+VFS and FUSE both read the acknowledged file without changing the member.
+A second cold fold burned past 16400 before preparing a new receipt; a
+subsequent retry published and both readers checked the exact file.
+Native writable import refused a damaged copy of the newer high-water
+record without altering it. Cutting replay at head 168 would therefore
+hide a required record, even with no change to the receipt or the file.
+These are VM I/O faults, not physical cuts. The next trial must guard
+all required append paths and price a real mode exit at the fold before
+any production change.
 
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
