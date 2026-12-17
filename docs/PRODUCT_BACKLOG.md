@@ -42620,6 +42620,12 @@ library runs the same 53 tests failed in both arms; the candidate added
 three passing cases. This does not qualify the upstream `generic/084`
 race, mapped orphan recovery, or native K7.
 
+**Taken — snajpagent a013, repair local VFS error-contract tests.**
+The shipped read-only mutation refusal maps to `EROFS`, but two tests
+still assert `EIO` for that typed refusal. Test known capacity, read-only,
+and unclassified storage failures separately. Do not change runtime errno
+mapping or the mutation rules.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
