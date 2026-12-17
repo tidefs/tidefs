@@ -43167,6 +43167,11 @@ appending to the member. In matched Linux library runs the two former
 fallback expectations were the only failures removed (44 to 42). Recovery
 policy and raw history inspection are unchanged.
 
+**Taken — snajpagent a013, preserve required drain refusal with a selected file grant.**
+Keep the idle turn optional and propagate the funded queue publication
+error to the explicit drain. Leave the raw Pool budget and grant conversion
+policy unchanged.
+
 Idle reclaim refusal is now tested on the selected indexed queue for both
 singleton and mirror. Both tests reach the idle handoff: the optional turn
 reports no completion, the required drain returns `NoSpace`, and neither
