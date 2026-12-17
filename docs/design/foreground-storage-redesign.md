@@ -5448,6 +5448,45 @@ The legacy format and mixed-span writable-open guard stay unchanged.
 | Candidate FUSE log | `9d3594441df7a86d2944ac25cb5a647de2e8fa6d6977ca5690c04159da127879` |
 | Rocq check log | `c580bef1009ac5f3642c9b55fc1dc586b1d30c3ac10134c520d37535683786b5` |
 
+#### Keep the rewrite index off the normal write path
+
+The candidate did not establish a repeatable mounted write improvement.
+Three runs per shape and carrier used fresh 128 MiB regular-file members
+on the same disposable Linux guest. Each run seeded a dense 2 MiB file and
+an independent peer, retained a snapshot, then timed 16 buffered overwrites
+with one `fsync` after each write. TideFS used ordinary FUSE writeback with
+128 KiB chunks. OpenZFS 2.4.1 used 128 KiB records, `ashift=12`, and no
+compression. The carriers ran in rotating order. All 27 runs verified the
+exact live bytes, peer file and snapshot after export and read-only reopen.
+
+| Overwrite | TideFS baseline median / sample p95 | TideFS candidate median / sample p95 | OpenZFS median / sample p95 |
+| --- | ---: | ---: | ---: |
+| Aligned 4 KiB | 249.68 / 489.83 ms | 144.76 / 435.60 ms | 4.51 / 62.03 ms |
+| 4 KiB across a 128 KiB boundary | 300.71 / 545.25 ms | 256.15 / 614.89 ms | 6.56 / 88.78 ms |
+| Contiguous 1 MiB | 234.23 / 648.30 ms | 268.19 / 607.18 ms | 59.87 / 227.40 ms |
+
+Each tail number is an order statistic of 48 observations. The candidate
+lost at least one paired batch in every shape; its 1 MiB median was 14%
+higher. These runs do not isolate the cost of the new index. The TideFS
+owner's median bytes submitted to write syscalls differed by less than
+0.1% between binaries in each shape. The owner counters do not measure
+physical media I/O, heap allocations or copies. Nor does this sample
+qualify performance on production devices or under sustained pressure.
+
+Keep the candidate off `master`. Moving the retirement lookup into the
+allocation index did not close the gap to the OpenZFS control. Keep the
+legacy writer unchanged while testing whether bounded work on the affected
+range and its exact retained dependencies removes work from the sync path.
+Require no 1 MiB regression as well as a repeatable small-write benefit.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Baseline CLI | `cadf816ec7aaffd42921cefc4944ee3ff4a5f5537ec25c0cd0132b2d10f17833` |
+| Candidate CLI from a clean target directory | `364d392becfb1d38cfe7612d55fddc3486378ff925231bda54a7d5ee3eaf29c2` |
+| Mounted samples | `caf9d6328c405dc7eb31014c094ac5ae5a5eb61e23b7921c3c3123c84792c9bb` |
+| Fixture | `ea58d7716d3b76d3bf733ac8fc9ff27087f6aaa63ebfcba1eebe5ec423dd6e0e` |
+| Disposable runner | `ee05e0333d7f4d2409b2317fc8020354105f73b9e64561535830146ed408b087` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

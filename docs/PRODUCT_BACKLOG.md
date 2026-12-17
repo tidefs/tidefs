@@ -22147,10 +22147,10 @@ kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
 **Measured — reuse the allocation keys for ordinary rewrite retirement.**
-The [candidate](design/foreground-storage-redesign.md#reuse-the-ordinary-allocation-index-for-retirement-candidates)
-passed the same mounted refusal, retry, and cold reopen as the baseline
-with the same reclaim read grant. Keep it off `master` until the affected
-allocation, copy, and performance gates pass.
+The candidate passed mounted refusal, retry and cold reopen. The
+[paired write test](design/foreground-storage-redesign.md#keep-the-rewrite-index-off-the-normal-write-path)
+found no repeatable win; the 1 MiB median rose from 234 to 268 ms.
+Keep the candidate off `master` and the legacy writer unchanged.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
