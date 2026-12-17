@@ -46578,6 +46578,16 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, match quoted and selected mapped recovery space.**
+The private VM 104 Strict trace quoted 12,574,720 successor bytes on the
+first file turnover, but the selected view showed 12,566,528. Check the
+frozen serial births that share a name with mapped control records: a
+mapped replacement does not itself retire the serial birth. Use exact
+lifetime custody for the successor gap calculation and verify the refusal
+and selected/reopened available space against a real Linux raw member.
+Do not treat this correction as new capacity, change the stable on-disk
+layout, or duplicate the mounted admission or manifest work.
+
 **Rejected — fitting the known control records did not restore refill.**
 The same private binary on VM 104 quoted the retained canonical pair,
 generation marker and exact replacement pages on predecessor-free sectors
