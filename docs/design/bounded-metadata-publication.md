@@ -631,6 +631,35 @@ qualify writable reopen, selector repair, or mounted writes.
 | Whole-frame checkpoint control | `baf0f5bf59143880e4c9f9d0062c17a47336272e804b2f5dd175ca54f989f604` |
 | Rocq choice model | `ffed7261f29ceb556e5f9c2d0c767b1124aabc8be283f0ced9de4a42e8290611` |
 
+#### Keep a selected mixed-span root read-only
+
+After either process cut that left the predecessor selected, a writable
+reopen supported an ordinary 4 KiB overwrite and sync. The first writable
+open did not need to rewrite a newer prepare witness. The subsequent
+publication left both normal selectors and the witness in agreement. A
+fresh read-only open verified the overwritten file, the unrelated file,
+and the original snapshot bytes.
+
+After the cut that selected the mixed successor, the same writable open
+refused with `mixed span trial requires read-only root dataset`. The full
+member image was byte-for-byte unchanged. On the same image, the ordinary
+patch-predecessor decoder rejected the selected mixed layout even though
+the test-only read path returned the exact bytes. Removing the open guard
+would not make the next ordinary overwrite work.
+
+Keep the guard until the writer can carry the authenticated spans into a
+new layout, and until reclaim accounts for each span still referenced by
+live roots or snapshots. The cut test uses the local filesystem API on a
+disposable Linux member. It does not exercise FUSE or power loss.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Writable reopen fixture | `979f0690873d06f2779009fe7d5fa545e89fd8de` |
+| Linux test executable | `30ce58cfdb21b2086d3ba4f47140ac495a6b9b089de2d5459c2bc4a3cd3e3c5f` |
+| Six mixed-span Linux tests | `572ada2e2b350a687ed10f92dcaec9b60ca3b16d94da2d91954c5aab4374608a` |
+| Ordinary transaction retry control | `8f7126440baf3474a89b10357319634c693dc98447ccdd34ce26ebc52c8fe47d` |
+| Whole-frame checkpoint control | `8587a8264d6f740a6f0ebd97c1ecfa602de468a4aceac3d7ed4d97bb91dfed9b` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`
