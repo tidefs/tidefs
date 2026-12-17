@@ -22375,6 +22375,11 @@ owners and a failed publication in the Pool fault test. It still visits
 every retained row. Keep the prototype off the product path and measure
 the selected range consumer before claiming a performance improvement.
 
+**Taken — snajpagent 62fe, measure a copied file path at the legacy output boundary.**
+Try one bounded, owner-local range tree on an ordinary aligned overwrite.
+Keep the existing selected bytes, allocation, and retirement contracts.
+Count copied rows separately from flat output and retained body checks.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
