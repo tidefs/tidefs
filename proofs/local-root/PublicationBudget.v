@@ -312,6 +312,22 @@ Proof.
   simpl in *. lia.
 Qed.
 
+(* A second selecting writer must fund the already staged filesystem's
+   preparation in addition to its root. The first selector may be either
+   writer; the other bill and the progress floor survive that turn. *)
+Theorem stage_before_peer floor peers file_root prepare peer spent limit :
+  floor + peers + file_root + prepare + peer <= limit ->
+  (spent <= peer -> floor + peers + file_root + prepare <= limit - spent) /\
+  (spent <= file_root + prepare -> floor + peers + peer <= limit - spent).
+Proof. lia. Qed.
+
+Theorem root_only_peer_charge_misses_preparation floor peers file_root prepare peer :
+  0 < prepare ->
+  ~ (floor + peers + file_root + prepare + peer <= floor + peers + file_root + peer).
+Proof. lia. Qed.
+
+Print Assumptions stage_before_peer.
+Print Assumptions root_only_peer_charge_misses_preparation.
 Print Assumptions stage_before_edit.
 Print Assumptions price_summary.
 Print Assumptions preview_growth.
