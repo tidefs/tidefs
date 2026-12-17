@@ -47113,6 +47113,30 @@ Strict and Writeback 1 MiB driver logs, SHA-256:
 `9ef3f07918edfe33dcbb1582076ec1a9f6d2820684ca1c6e59a1422409eac974` /
 `734f457db3b0fb8d7f1ce237a358017f66a490fc9a59dc43630967d8b108446d`.
 
+**Rejected — holding the whole shared conversion workspace for unrelated files.**
+In the failing 1 MiB Strict arm, staged data left 185,007 bytes of
+append credit. The predecessor still owned 1,232,128 bytes of backing;
+the exact selector quote was 62,468 bytes. Neither exact named-history
+retirement nor a retaining inventory move reopened the required window.
+This was an ordinary mixed mounted workload, not artificial padding.
+
+Charging unrelated file writes the same shared workspace as the named
+writer did not fix the workload. Writeback converted the 1 MiB file and
+recovered it exactly after 16,121,856 bytes of synced fill, but Strict
+refused the fill file's `fsync`. Both 12 MiB mixed arms converted only
+by refusing the first unrelated write. Without named writes, both
+1 MiB arms accepted the conversion after 22,282,240 bytes of synced fill
+and still refused its `fsync`; both 12 MiB arms refused the fill file's
+`fsync`. Keep the patch private. A floor that just moves the failure or
+eliminates all concurrent growth is not an acceptable replacement.
+Fund both the staged write and its selecting closure before admission,
+with the old grant recoverable until selection. Do not charge a full
+additional workspace per writer. A checked byte inequality is not a
+placement, reusability, or durability result.
+Observer log / matched Writeback 1 MiB mixed log, SHA-256:
+`41bb5aefbf5e6c307203473f350568ca24429c30ff32e3d3a859fce50739228e` /
+`f9ef18b960189635dc0b1693557755f8ca03c23ee6658d6fc0a9627110d03e37`.
+
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named
 ublk [gate](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)
