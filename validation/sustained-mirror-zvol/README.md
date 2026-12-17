@@ -2660,3 +2660,27 @@ zvol variation nor shows a performance regression across revisions.
 `checks.sha256`, covering both the smoke and sustained results in the
 QA archive, has SHA-256
 `08a828dd485d4fedff855867a36205397dbdd7e320cba79bc44916ea0e4ed122`.
+
+### Repeat the installed mirror gate on `aaf6e1b43`
+
+On December 17, 2026 UTC, the [offline install](../offline-transfer/README.md#offline-verified-aaf6e1b43)
+provided the exact CLI, SHA-256
+`10551ce8d56716f1900358b6b5003dbd149265f4c2dfc27fc9e247e33ee478c9`.
+The comparison used the same stock `7.0.0-44-generic` kernel and
+OpenZFS reference as above. Each of three alternating pairs ran 12,288
+4 KiB direct overwrites at queue depth one, each followed by `fdatasync`.
+Both smoke arms and all six sustained arms recovered all 16,384 expected
+pages after killing QEMU. The host backing remained powered.
+
+| Arm | Median writes/s | Median p95 (ms) | Max deviation in writes/s | Max deviation in p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS ublk | 482.253 | 2.597350 | 3.577% | 0.244% |
+| OpenZFS zvol | 2,177.645 | 0.510826 | 5.703% | 1.139% |
+
+`stable: false`, `matched_durable_write_target: false`. OpenZFS throughput
+exceeded the 5% deviation limit; no trial was discarded. TideFS reached
+22.146% of reference median throughput at 5.085 times its median p95.
+This does not replace the previous stable failure or establish a change
+in performance between revisions. The full smoke and sustained manifest,
+`checks.sha256`, has SHA-256
+`e049b5677438535f1aa4dd7dea60e67ca87222814e9e0d81b44337c1137acc3c`.

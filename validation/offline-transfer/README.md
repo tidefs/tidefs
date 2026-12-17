@@ -2301,3 +2301,9 @@ physical power-loss evidence.
 | Device lifecycle | `b801928df05bf7c53ba4427c18f566c50decbf6d657485b035a301651f383a97` |
 | M4 seven-row result | `f11f56372cbd1135f7cfa72fe9225ee713c69db9ddfd851b6c13ce0dc8ed8027` |
 | Mounted FUSE handoff | `fe9450fc4484e6293c9dea49a51c03494c6bfe6aa4a4defe893448038522a09f` |
+
+#### Sustained performance on `aaf6e1b43`
+
+The [installed ublk comparison](../sustained-mirror-zvol/README.md#repeat-the-installed-mirror-gate-on-aaf6e1b43)
+passed cold byte verification in every arm but missed the sustained
+write target. The OpenZFS reference also exceeded the stability limit.
