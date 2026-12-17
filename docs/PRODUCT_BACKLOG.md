@@ -46513,6 +46513,14 @@ from receipt absence. Paired capture and exact read logs:
 `linux-abf2376e2-synced-queue.tar.gz` and
 `linux-abf2376e2-receipt-cross.tar.gz` in the same handoff.
 
+**Taken — session three, fund mounted singleton deletion before an accepted FLUSH.**
+The raw singleton deletion prefix can append without charging pending
+writers. Apply the same no-return budget at its one member and keep a
+refused or unpriced handoff queued. Compare an already accepted named
+write with short and funded deletion on a mounted singleton, then read
+both siblings cold. Do not change inventory placement, grant admission,
+or the distinct mirror scheduling rule. This is not a refill fix.
+
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
 for the raw singleton. Pool/Store owns the exact body/receipt release and
