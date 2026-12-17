@@ -109,6 +109,55 @@ def run(cli, scratch, mode):
         finally:
             os.close(fd)
 
+    def preallocated_half_block():
+        length = 128 * 1024
+        half = 2048
+        first = bytes([0xaa]) * half
+        second = bytes([0xbb]) * half
+        third = bytes([0xdd]) * half
+        before = bytearray(length)
+        before[4096:6144] = first
+        before[65536:67584] = second
+        after = bytearray(before)
+        after[67584:69632] = third
+
+        def verify(fd, label, phase, expected, inode):
+            st = os.fstat(fd)
+            observed = os.pread(fd, length + 1, 0)
+            assert (st.st_ino, st.st_size) == (inode, length), (label, phase, st)
+            assert observed == expected, label
+
+        for label in ('strict', 'writeback'):
+            options = ('--coherency', label, '--options', 'noatime')
+            if label == 'writeback':
+                options += ('--writeback-cache',)
+            path = mount / f'{label}-preallocated-half'
+            start(f'{label}-preallocated-half-initial', options=options)
+            with path.open('x+b', buffering=0) as writer:
+                fd = writer.fileno()
+                inode = os.fstat(fd).st_ino
+                assert os.pwrite(fd, first, 4096) == half
+                assert fallocate(fd, 0, 0, length) == 0, (label, ctypes.get_errno())
+                assert os.pwrite(fd, second, 65536) == half
+                os.fsync(fd)
+                verify(fd, label, 'first-live', before, inode)
+            sync_dir()
+            stop()
+            start(f'{label}-preallocated-half-rewrite', options=options)
+            with path.open('r+b', buffering=0) as writer:
+                fd = writer.fileno()
+                verify(fd, label, 'first-reopened', before, inode)
+                assert os.pwrite(fd, third, 67584) == half
+                verify(fd, label, 'second-live', after, inode)
+                os.fsync(fd)
+            stop()
+            start(f'{label}-preallocated-half-readonly', options=options + ('--read-only',))
+            with path.open('rb', buffering=0) as reader:
+                assert os.fstatvfs(reader.fileno()).f_flag & os.ST_RDONLY
+                verify(reader.fileno(), label, 'second-reopened', after, inode)
+            stop()
+        print('preallocated half-block writes preserved both halves and all holes', flush=True)
+
     def truncate_into_hole():
         kib = 1024
         initial = b'\xaa' * (128 * kib)
@@ -1052,6 +1101,7 @@ def run(cli, scratch, mode):
         if mode is not None:
             {'allocate-eio': allocate_fault, 'allocation-times': allocation_times,
              'punch': punch_reservations, 'punch-eio': punch_fault,
+             'preallocated-half': preallocated_half_block,
              'shrink': shrink_reservations, 'truncate-into-hole': truncate_into_hole,
              'same-size': same_size_truncate,
              'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
@@ -1148,6 +1198,8 @@ if __name__ == '__main__':
                       help='check ordinary allocation with an injected member read error')
     mode.add_argument('--allocation-times', dest='mode', action='store_const', const='allocation-times',
                       help='check ordinary allocation and KEEP_SIZE timestamps after reopen')
+    mode.add_argument('--preallocated-half', dest='mode', action='store_const', const='preallocated-half',
+                      help='check writes into both halves of a preallocated block after reopen')
     mode.add_argument('--punch', dest='mode', action='store_const', const='punch',
                       help='check unwritten reservation release past EOF')
     mode.add_argument('--punch-eio', dest='mode', action='store_const', const='punch-eio',

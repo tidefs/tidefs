@@ -15,6 +15,12 @@ may extend EOF. After clean export and reopen, the fixture verifies the
 contents, block counts, and sparse gap. It tests a real FUSE mount, not
 physical power loss.
 
+Use `--preallocated-half` for the `generic/086` operation geometry. The
+fixture writes half a block, preallocates 128 KiB, writes the first half of a
+later block, and cleanly reopens before writing that block's second half. It
+runs in Strict and Writeback and checks the complete file live and after a
+read-only reopen. It does not drop host caches or qualify the upstream row.
+
 Use `--allocate-eio` to inject a member read error during ordinary allocation
 past an existing short tail. This arm also requires a C compiler and dynamic
 linker support for `LD_PRELOAD`. After the syscall returns `EIO`, export and
