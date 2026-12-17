@@ -43656,11 +43656,15 @@ interrupted row unpassed with the checker exit code. The previous
 mismatch and stderr controls, all 21 scoreboard unit tests, and the proof
 suite passed. Guest verdicts, row selection, and mount policy are unchanged.
 
-**Taken — snajpagent a013, run the prepared checkout selected by the local scoreboard.**
-The launcher writes a prepared runner, but its `xfstests-check` alias routes
-elsewhere. Use the already-selected runner and validate its exact checker,
-working directory, foreground mount path, arguments and row result. Leave
-the Nix package, guest scheduler, row policy and mount setup unchanged.
+**The local scoreboard runs the selected prepared xfstests checkout.**
+Previously it generated a prepared runner but dispatched to the Nix wrapper,
+which exited 127 on the test host and left both rows skipped. With the same
+Linux daemon, the fixed launcher ran the requested `check` or `bin/check`
+in the prepared checkout, forwarded the arguments and test/scratch paths,
+and reported both fixture rows. Without a mount path it refused before
+calling the daemon. The proof suite and earlier scoreboard regressions passed.
+This verifies dispatch using a controlled checker, not a mounted xfstests run
+or the Nix package path.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
