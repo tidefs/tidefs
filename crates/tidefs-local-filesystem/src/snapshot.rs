@@ -2082,41 +2082,23 @@ fn sort_snapshot_summaries(summaries: &mut [SnapshotSummary]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
     use crate::{ReclaimQueueEntry, ReclaimQueueFamily};
     use tidefs_recovery_loop::RecoveryPolicy;
     use tidefs_types_reclaim_queue_core::ObjectKey as ReclaimObjectKey;
 
-    fn setup_auth_env() {
-        env::set_var("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "A".repeat(64));
-    }
-
-    fn temp_dir() -> std::path::PathBuf {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "tidefs-clone-test-{}-{}",
-            std::process::id(),
-            nanos
-        ))
+    fn temp_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("tidefs-clone-test-")
+            .tempdir()
+            .expect("create private snapshot fixture")
     }
 
     fn new_fs(dir: &std::path::Path) -> LocalFileSystem {
-        use crate::LocalFileSystem;
-        use tidefs_local_object_store::StoreOptions;
-        setup_auth_env();
-        let _ = std::fs::remove_dir_all(dir);
-        LocalFileSystem::open_with_options(dir, StoreOptions::default()).expect("open fs")
+        LocalFileSystem::open(dir).expect("open fs")
     }
 
     fn reopen_fs(dir: &std::path::Path) -> LocalFileSystem {
-        use crate::LocalFileSystem;
-        use tidefs_local_object_store::StoreOptions;
-        setup_auth_env();
-        LocalFileSystem::open_with_options(dir, StoreOptions::default()).expect("reopen fs")
+        LocalFileSystem::open(dir).expect("reopen fs")
     }
     fn seed_file(fs: &mut LocalFileSystem, path: &str, content: &[u8]) {
         use crate::DEFAULT_FILE_PERMISSIONS;
@@ -2204,7 +2186,7 @@ mod tests {
     #[test]
     fn clone_create_delete() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         seed_file(&mut fs, "/test.txt", b"hello");
 
@@ -2240,8 +2222,6 @@ mod tests {
         // Clone gone but snapshot remains
         assert!(fs.delete_snapshot("snap1").is_ok());
         assert_eq!(retained_snapshot_count(&mut fs), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2443,7 +2423,7 @@ mod tests {
     #[test]
     fn snapshot_deadlist_origin_delete_with_live_clone_skips_shared_root() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
         fs.stop_background_scheduler();
 
         seed_file(&mut fs, "/base.txt", b"shared clone root");
@@ -2461,15 +2441,12 @@ mod tests {
         assert_eq!(retained_snapshot_count(&mut fs), 1);
         assert_eq!(mounted_queue_row(&fs, manifest), None);
         assert_eq!(fs.extract_snapshot_file_from_open_pool("live-clone", "/base.txt").unwrap(), b"shared clone root");
-
-        drop(fs);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn snapshot_deadlist_clone_delete_enqueues_last_shared_root() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
         fs.stop_background_scheduler();
 
         seed_file(&mut fs, "/base.txt", b"clone final root");
@@ -2491,15 +2468,12 @@ mod tests {
         assert_eq!(mounted_queue_row(&fs, manifest), Some(
             ReclaimQueueEntry::new(manifest, -1, ReclaimQueueFamily::FilesystemMetadata),
         ));
-
-        drop(fs);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn snapshot_deadlist_held_snapshot_refusal_does_not_enqueue() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
         fs.stop_background_scheduler();
 
         seed_file(&mut fs, "/held.txt", b"held snapshot");
@@ -2516,15 +2490,12 @@ mod tests {
         assert!(fs.dataset_catalog().contains("root@held"));
         assert_eq!(retained_snapshot_count(&mut fs), 1);
         assert_eq!(mounted_queue_rows(&fs), before);
-
-        drop(fs);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clone_promote() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         seed_file(&mut fs, "/data.bin", b"original");
 
@@ -2554,15 +2525,13 @@ mod tests {
         assert_eq!(retained_snapshot_count(&mut fs), 1);
         fs.delete_snapshot("origin").expect("delete origin");
         assert_eq!(retained_snapshot_count(&mut fs), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "replication-io")]
     #[test]
     fn vfssend2_promotion_mutation_uses_clone_lifecycle() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("origin").expect("snapshot");
         fs.create_clone("myclone", "origin").expect("clone");
@@ -2587,15 +2556,13 @@ mod tests {
         assert_eq!(entry.kind, SnapshotKind::Snapshot);
         assert!(entry.origin.is_none());
         assert!(!catalog_clone_flag(&fs, "myclone"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "replication-io")]
     #[test]
     fn vfssend2_promotion_rejects_unknown_clone_root() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("origin").expect("snapshot");
         fs.create_clone("myclone", "origin").expect("clone");
@@ -2624,15 +2591,13 @@ mod tests {
             .find(|entry| entry.name == "myclone")
             .expect("clone remains");
         assert_eq!(entry.kind, SnapshotKind::Clone);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "replication-io")]
     #[test]
     fn vfssend2_deletion_mutation_defers_held_snapshot() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("held").expect("snapshot");
         let root_id = record_root_id(&fs, "held");
@@ -2664,15 +2629,13 @@ mod tests {
             fs.snapshot_summary("held"),
             Err(FileSystemError::SnapshotNotFound { .. })
         ));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "replication-io")]
     #[test]
     fn vfssend2_deletion_mutation_uses_clone_delete_lifecycle() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("origin").expect("snapshot");
         fs.create_clone("clone1", "origin").expect("clone");
@@ -2688,15 +2651,13 @@ mod tests {
         }
         assert!(fs.list_clones().is_empty());
         assert!(fs.snapshot_summary("origin").is_ok());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "replication-io")]
     #[test]
     fn vfssend2_deletion_mutation_records_deadlist_failure_without_blocking_receive() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         seed_file(&mut fs, "/retained.bin", b"deadlist receive trigger");
         fs.create_snapshot("released").expect("snapshot");
@@ -2751,11 +2712,9 @@ mod tests {
         ));
 
         drop(fs);
-        let fs = reopen_fs(&dir);
+        let fs = reopen_fs(dir.path());
         assert!(matches!(fs.snapshot_summary("released"), Err(FileSystemError::SnapshotNotFound { .. })));
         assert_eq!(fs.read_file("/retained.bin").unwrap(), b"deadlist receive trigger");
-        drop(fs);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(feature = "replication-io")]
@@ -2788,7 +2747,7 @@ mod tests {
     fn clone_reopen_refuses_missing_catalog_authority() {
         let dir = temp_dir();
         {
-            let mut fs = new_fs(&dir);
+            let mut fs = new_fs(dir.path());
             seed_file(&mut fs, "/data.bin", b"clone-reconcile");
             fs.create_snapshot("snap1").expect("snapshot");
             fs.create_clone("clone1", "snap1").expect("clone");
@@ -2801,9 +2760,7 @@ mod tests {
             assert!(!fs.dataset_catalog().contains("root@clone1"));
         }
 
-        use tidefs_local_object_store::StoreOptions;
-        setup_auth_env();
-        let err = LocalFileSystem::open_with_options(&dir, StoreOptions::default())
+        let err = LocalFileSystem::open(dir.path())
             .expect_err("reopen must refuse missing canonical snapshot catalog authority");
         assert!(matches!(
             err,
@@ -2811,14 +2768,12 @@ mod tests {
                 reason: "canonical Pool catalog does not match filesystem snapshot state"
             }
         ));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rollback_rejects_snapshot_catalog_authority_mismatch() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         seed_file(&mut fs, "/data.bin", b"catalog-mismatch");
         fs.create_snapshot("snap1").expect("snapshot");
@@ -2829,40 +2784,34 @@ mod tests {
 
         let err = fs.rollback_to_snapshot("snap1").unwrap_err();
         assert_snapshot_authority_error(err);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clone_rejects_duplicate_name() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("snap1").expect("snapshot");
         fs.create_clone("clone1", "snap1").expect("first clone");
 
         let err = fs.create_clone("clone1", "snap1").unwrap_err();
         assert!(matches!(err, FileSystemError::SnapshotAlreadyExists { .. }));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clone_rejects_self_reference() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("snap1").expect("snapshot");
         let err = fs.create_clone("snap1", "snap1").unwrap_err();
         assert!(matches!(err, FileSystemError::Unsupported { .. }));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn hold_and_release() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("important").expect("snapshot");
 
@@ -2881,14 +2830,12 @@ mod tests {
         // Now deletable
         fs.delete_snapshot("important")
             .expect("delete after release");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn hold_on_clone() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("origin").expect("snapshot");
         fs.create_clone("myclone", "origin").expect("clone");
@@ -2900,14 +2847,12 @@ mod tests {
 
         fs.release_snapshot("myclone").expect("release");
         fs.delete_clone("myclone").expect("delete clone");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bookmark_create_delete() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("snap1").expect("snapshot");
         fs.set_auto_commit(false).unwrap();
@@ -2931,14 +2876,12 @@ mod tests {
         fs.delete_bookmark("repl-anchor").expect("delete bookmark");
         assert!(fs.list_bookmarks().is_empty());
         assert_eq!(fs.uncommitted_mutation_count(), 0);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn multiple_holds() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("critical").expect("snapshot");
 
@@ -2960,14 +2903,12 @@ mod tests {
 
         fs.delete_snapshot("critical")
             .expect("delete after all releases");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clone_origin_tracking() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("base").expect("snapshot");
         fs.create_clone("fork", "base").expect("clone");
@@ -2977,14 +2918,12 @@ mod tests {
 
         // Non-clone has no origin
         assert_eq!(fs.clone_origin("base").unwrap(), None);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn retention_prunes_oldest_regular_snapshots_by_count() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("old").expect("old snapshot");
         fs.create_snapshot("middle").expect("middle snapshot");
@@ -3003,14 +2942,12 @@ mod tests {
         assert!(fs.snapshot_summary("old").is_err());
         assert!(fs.snapshot_summary("middle").is_ok());
         assert!(fs.snapshot_summary("new").is_ok());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn retention_prune_removes_catalog_entry_and_retained_root() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("old").expect("old snapshot");
         fs.create_snapshot("middle").expect("middle snapshot");
@@ -3034,20 +2971,18 @@ mod tests {
         fs.sync_all().expect("sync pruned snapshot state");
         drop(fs);
 
-        let mut fs = reopen_fs(&dir);
+        let mut fs = reopen_fs(dir.path());
         assert!(fs.snapshot_summary("old").is_err());
         assert!(!fs.dataset_catalog().contains("root@old"));
         assert!(fs.dataset_catalog().contains("root@middle"));
         assert!(fs.dataset_catalog().contains("root@new"));
         assert_eq!(retained_snapshot_count(&mut fs), 2);
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn retention_prunes_regular_snapshots_by_generation_age() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("old").expect("old snapshot");
         fs.create_snapshot("middle").expect("middle snapshot");
@@ -3063,14 +2998,12 @@ mod tests {
             vec!["middle", "new"]
         );
         assert!(report.skipped_held_snapshots.is_empty());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn retention_skips_held_snapshots_that_match_policy() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("held-old").expect("old snapshot");
         fs.create_snapshot("middle").expect("middle snapshot");
@@ -3093,14 +3026,12 @@ mod tests {
         assert!(fs.snapshot_summary("held-old").is_ok());
         assert!(fs.snapshot_summary("middle").is_err());
         assert!(fs.snapshot_summary("new").is_ok());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn retention_excludes_clones_and_bookmarks() {
         let dir = temp_dir();
-        let mut fs = new_fs(&dir);
+        let mut fs = new_fs(dir.path());
 
         fs.create_snapshot("base").expect("base snapshot");
         fs.create_snapshot("extra").expect("extra snapshot");
@@ -3129,8 +3060,6 @@ mod tests {
         assert!(!entries
             .iter()
             .any(|entry| entry.name == "base" || entry.name == "extra"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── Clone divergence: writable snapshot data integrity ────────────────
@@ -3157,7 +3086,7 @@ mod tests {
         let clone_data = b"clone-diverged-write-data";
 
         {
-            let mut fs = new_fs(&dir);
+            let mut fs = new_fs(dir.path());
             seed_file(&mut fs, "/doc.txt", og_data);
             let readback = fs.read_file("/doc.txt").expect("read original");
             assert_eq!(readback, og_data);
@@ -3202,8 +3131,6 @@ mod tests {
             let clone_readback = fs.read_file("/doc.txt").expect("read clone write");
             assert_eq!(clone_readback, clone_data, "clone writes must persist");
         }
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── Clone divergence: writable snapshot data integrity across remount ──
@@ -3229,7 +3156,7 @@ mod tests {
 
         // Phase 1 — create origin, snapshot, clone, overwrite, rollback, write clone data.
         {
-            let mut fs = new_fs(&dir);
+            let mut fs = new_fs(dir.path());
             seed_file(&mut fs, "/doc.txt", og_data);
             let readback = fs.read_file("/doc.txt").expect("read original");
             assert_eq!(readback, og_data);
@@ -3280,7 +3207,7 @@ mod tests {
 
         // Phase 2 — reopen: clone-written data survived.
         {
-            let fs = reopen_fs(&dir);
+            let fs = reopen_fs(dir.path());
 
             let after_remount = fs.read_file("/doc.txt").expect("read after remount");
             assert_eq!(
@@ -3297,8 +3224,6 @@ mod tests {
             assert_eq!(clone_entry.kind, SnapshotKind::Clone);
             assert_eq!(clone_entry.origin.as_deref(), Some("origin-snap"));
         }
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Snapshot and clone metadata integrity across close/reopen.
@@ -3308,7 +3233,7 @@ mod tests {
         let data = b"metadata-persistence-data";
 
         {
-            let mut fs = new_fs(&dir);
+            let mut fs = new_fs(dir.path());
             seed_file(&mut fs, "/data.bin", data);
             fs.sync_all().expect("sync after write");
 
@@ -3321,7 +3246,7 @@ mod tests {
 
         // Reopen and verify snapshot/clone metadata survived.
         {
-            let fs = reopen_fs(&dir);
+            let fs = reopen_fs(dir.path());
 
             let snaps = fs.list_snapshots();
             assert_eq!(snaps.len(), 2, "snapshot and clone must survive remount");
@@ -3347,7 +3272,5 @@ mod tests {
             let readback = fs.read_file("/data.bin").expect("read after remount");
             assert_eq!(readback, data);
         }
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
