@@ -9508,6 +9508,14 @@ suffix is irrelevant only when the exact selected interval excludes it.
 Do not silently expand the data-only overwrite parser or mix the two
 entry kinds within the first prefix implementation.
 
+[`OrdinaryNativeAppend.v`](../../proofs/local-root/OrdinaryNativeAppend.v)
+checks the contiguous byte and size transition, a monotonic timestamp,
+the bound on staged payload and refusal of missing selected entries. It
+also checks that the covering view matches before clearing and reuses the
+existing byte-and-record credit theorem. Rocq 9.3.0 checked seven closed
+results. The model takes authenticated entries and a whole-fold quote as
+inputs; it does not produce either of them or verify carrier behavior.
+
 Quote the complete fold, including a possible short base tail, the newly
 filled chunks, exact placement receipts, metadata pages, Pool publication
 and retirement records, before acknowledging an append. Bound the first
