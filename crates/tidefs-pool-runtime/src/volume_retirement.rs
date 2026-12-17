@@ -30,8 +30,12 @@ pub(super) fn administrative_release_protection(
     runtime: &PoolRuntime, scope: ReleaseScope,
 ) -> Result<Option<ReleaseProtection>> {
     let mounted = release_protection(runtime, MOUNTED_RELEASE_SCAN_LIMIT)?;
+    // Writable import can afford one larger bounded scan before handing
+    // the singleton to foreground work. Reuse its funded cursor path even
+    // without a grant; supported mirror recovery keeps its grant-only rule.
     if mounted.is_some() || scope != ReleaseScope::WritableReopen
-        || runtime.root.file_reservations.total == 0
+        || !(runtime.pool.has_single_raw_checkpoint_inventory()
+            || runtime.root.file_reservations.total != 0)
     {
         return Ok(mounted);
     }
