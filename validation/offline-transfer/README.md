@@ -2762,3 +2762,34 @@ restart are not part of this run. All voter VMs shared one physical host.
 
 Clustered native block check list SHA-256:
 `072532101100f92fa4e16ae906b31b0d4e24dd721fd4452b345420fbbef8e85e`.
+
+#### Clustered software guests on `67ddb6080`
+
+Each runner installed the same signed QA bundle into a fresh empty
+store in a disconnected namespace. With three Linux voter VMs, the
+virtiofs guest kept its open inode across durable overwrite, resize, and
+rename; returned `EIO` without a majority; recovered in the same guest;
+and handed the exact bytes back to host FUSE after a cold quorum boot.
+All three reopened members agreed on three edits. The retry case killed
+the leader before forwarding the protected edit reply. Guest `fsync`
+recovered the edit without another commit or publication, and all three
+reopened members agreed on four edits.
+
+With separate voter processes, live virtiofs recall drained and returned
+the grant without an extra edit. Stopping the guest after suppressing its
+committed edit reply retained the outstanding grant and refused a
+successor.
+
+The vhost-user-blk guest verified flushed writes and a hole after a
+leader cut and driver rebind. A minority direct write returned `EIO`;
+the restored majority retained the unresolved grant. The lost-receipt
+case cut the leader before delivering the committed write reply, retried
+the exact write, and handed back to host ublk. A fresh guest then read
+the ublk successor's synced block, both earlier blocks, and the hole.
+The guests and voters shared one physical host.
+
+| Installed checks | SHA-256 of check list |
+| --- | --- |
+| virtiofs cold and retry, voter VMs | `2cd2aca6f0d22f31497ce26d728a5803254cc327afb5eb0e3e4effe89cbc6c79` |
+| virtiofs recall and lost-reply refusal, process voters | `d6579ce93368d0256d9af4bc926d775c74f4e8b5bf795abb5063be27d2f0b6e9` |
+| vhost-user-blk lost receipt and minority, voter VMs | `8cf35f911d4d900f1b71c8446ec2b6a446ab43120bf5e61d9673b04ed4efd4a1` |
