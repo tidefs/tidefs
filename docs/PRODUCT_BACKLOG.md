@@ -43159,6 +43159,11 @@ and randomized write-patch and persistence checks passed on Linux. The full
 library run had 30 failures, down from 31, with no new failing tests.
 Runtime write and accounting paths are unchanged.
 
+**Taken — snajpagent a013, verify recovery refuses an invalid selected filesystem root.**
+Give the Pool a receipt-valid root with invalid filesystem authentication.
+Keep valid raw history as a fallback control. Confirm both open modes refuse
+without changing the selection. Leave recovery and publication policy unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
