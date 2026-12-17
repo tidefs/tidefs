@@ -16883,6 +16883,42 @@ unplug or proof of a physical write order. The 20 admission observations are
 in guest `no-witness-control-classified`, checkset SHA-256
 `1f3a9b84dd3476dceb130d21bc9a0faa0feb49c82c58d117aaa773cd17ea124e`.
 
+The private native-writer trial `7812dcb64e0a` used the same wire format but
+made the existing exact successor witness durable before touching the old
+stop. Rocq checked the ordering model, including the requirement that a
+normal not publish before the body is stable. On Linux 7.3.8, the failed
+witness write left the old stop and old copies intact; the failed body
+write left the exact successor witness and old stop intact. Both cold
+readers returned the acknowledged first write. Three simulated body tears
+with a durable witness admitted a native replacement, checked by both
+cold readers. Both followed a one-normal cut constructed from the real
+prepared selector and refused damage to the then-selected row. The
+covering-root control still used the later Pool receipt. Evidence: 29
+fault/recovery and 17 covering-root boots in `witness-first-mounted`,
+checkset SHA-256 `caec601f5e5476bb65d09f5fcc78425554c9c564639b5aba9542527972c514ed`.
+The model assumes truthful flushes and does not qualify adjacent-byte
+preservation or physical recovery. The first overwrite is unchanged.
+
+**Keep the serial extra barrier off master.** Six paired VM runs on
+byte-identical seed media timed only 31 continuing five-byte `O_DSYNC`
+overwrite and `fdatasync` pairs, after one unmeasured first write and
+before the fold. Each run checked 32 selected rows and exact cold bytes.
+From the current two-barrier path to the three-barrier trial, median
+throughput fell from 3,091 to 2,068 operations/s and median run p95 rose
+from 429 to 685 microseconds. The trial lost both metrics in all six
+pairs. Run-to-run spread exceeded the 5% acceptance allowance; this was
+a directional latency diagnostic, not representative throughput or an
+OpenZFS or physical qualification. Timing checkset SHA-256
+`6135791c4adee3739ff4c5cea32516db298b248391b25d6e4e1cf6ee5fcc96f0`.
+
+The next candidate needs to bound the required Pool tail without a flush
+on each continuation. Before using a Pool frontier, identify the paths
+that can make a deletion, generation reservation, or covering root needed
+beyond it and make them disarm or advance that authority before appending.
+An old filesystem head alone does not provide that authority. Coordinate
+any shared Pool change before implementation; this claim does not take
+ownership of those publishers.
+
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
