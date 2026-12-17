@@ -3236,6 +3236,69 @@ shedding, a longer workload, writers, or parity with OpenZFS or CephFS.
 | First run | `2cb1a7a33bb7ec21ebbcbfa2412a938b817ba32041729389be7bdbb10e56c690` |
 | Repeat run | `d36938684a45891ce4c087363d07fc253d316aca99502019fabb9909a058fe5e` |
 
+### Compare early owner payload admission
+
+On Linux `7.0.0-44-generic`, use one diagnostic build and the same
+exported 128-file member for all arms within a run. Read each 64 KiB
+file once to prime, then repeat three times on the same descriptors.
+The shared arms put the owner and reader under `memory.high` at 22 MiB
+with no explicit page discard. The independent arms keep the owner
+outside the reader's cgroup and use `memory.reclaim` before each repeat.
+`mincore` verifies that all reader file pages are absent before those
+repeats. `memory.max` stays unlimited in both setups.
+
+Compare bypass with three ways to use a reserved slot: keep on the
+first completed whole-file read; wait for a second completed owner
+read of that file; or retain at most 2 MiB of payload and tables using
+the existing eviction policy. The second-completion trial keeps bounded
+inode history, not file data, until a second complete reply. It does not
+use a cgroup pressure signal. The cap comes from the earlier fixture's
+measured headroom, not from an automatic sizing rule.
+
+Each run rotates the arm order across four matched rounds; the second
+run reverses the order. The table gives median batch time summed over
+priming and all three repeats, in milliseconds. Batch time includes
+byte checks but excludes explicit reclaim requests, separate EOF
+checks, and import and export.
+
+| Admission | Shared, first / repeat | Independent, first / repeat |
+| --- | ---: | ---: |
+| Bypass | 195 / 186 | 417 / 382 |
+| First completion | 300 / 273 | 268 / 264 |
+| Second completion | 204 / 213 | 323 / 321 |
+| 2 MiB cap | 209 / 222 | 448 / 415 |
+
+With shared pressure, bypass, second completion, and the cap kept all
+2,048 Linux file pages resident before every repeat. None registered a
+`memory.high` event in the repeat batches. First-fill retention recorded
+679 high events in those batches. Second completion beat first-fill
+retention in all eight matched shared rounds; it took longer than
+bypass in six. Neither delayed nor capped admission needed an owner
+hit when Linux could serve the resident pages.
+
+With reader-only reclaim, second completion beat bypass in all eight
+rounds. It read from the backing path once more before filling, then
+served all 2,048 reads in the final two repeat batches across the eight
+rounds. First-fill retention served all three repeats from the owner
+cache and had the lower paired median total in both runs. The cap had
+zero hits and evicted 3,072 entries during the independent repeats.
+The explicit reclaim was outside the read timer; median requests took
+13–18 ms across the arms.
+
+All 32,768 priming and repeat reads returned exact bytes. Fresh
+read-only imports checked 256 files, and both exported members stayed
+unchanged. Aggregate guest CPU steal during the measured batches was
+0.13% and 0.11%. This compares the two ways clean file pages can come
+under reclaim for one read-only working set. It does not cover mixed
+hot and scan demand, writers, or parity with OpenZFS or CephFS. Keep
+the existing admission default.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| QA CLI (diagnostic revision `62fdee38`, not merged) | `49af857fc202bd81b4fcf102052af89d337849ebf615063528b3485adad549b0` |
+| First run | `ced9db18ff95b4d4b01b5c64dffd0762bdcbd945b19cf33366cf7114cacaad69` |
+| Repeat run | `aa0ac458f022314ad33be7e1ff14afac6736b93f263485d9c9dd59857370869d` |
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

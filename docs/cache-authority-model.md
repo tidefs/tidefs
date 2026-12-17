@@ -548,6 +548,12 @@ owner served the refills from its cache. The [clean payload shedding trial](../v
 found that dropping owner copies stopped repeat reclaim on that fixture.
 It did not recover time already spent priming or refilling Linux pages.
 Account for both residency and transition cost before changing admission.
+In the [early admission trial](../validation/mounted-ram-admission/README.md#compare-early-owner-payload-admission),
+waiting for a second completed owner read kept Linux's copy resident
+under shared pressure. After independent reader reclaim, the owner
+needed an extra cold pass before it could serve hits. A fixed byte cap
+avoided shared reclaim but did not serve hits under repeated independent
+reclaim on the same scan. Test mixed demand before changing admission.
 
 Select this policy at import. Opening one file read-only, setting a
 dataset property or disabling writes later does not establish a fixed

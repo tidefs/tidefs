@@ -33829,11 +33829,14 @@ the first refill made the short run slower overall than fixed retention.
 Keep the existing policy and leave the diagnostic control out of the
 product.
 
-**Taken — session 1550, compare early clean payload admission.**
-Compare a second completed owner read and a fixed payload allowance
-chosen from measured headroom against first-fill retention and bypass.
-Use the fixed read-only FUSE mount under shared and reader-only reclaim.
-No automatic pressure policy or production default change.
+**Compare admission on a second completed owner read.**
+In the [early admission trial](../validation/mounted-ram-admission/README.md#compare-early-owner-payload-admission),
+the second-completion rule avoided shared reclaim and beat first-fill
+retention in all eight shared rounds. With reader-only reclaim it beat
+bypass in all eight rounds, but paid for one extra cold pass. A fixed
+2 MiB cap filled and evicted without any hits in that reader-only
+workload. Keep the existing default. Check mixed workloads before
+choosing a production rule.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
