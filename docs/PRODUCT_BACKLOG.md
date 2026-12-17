@@ -43529,13 +43529,18 @@ mode, ownership, size, and bytes. The proof suite passed and only the
 `generic/087` model mapping changed. No upstream row or authorization
 policy changed; ACL, K7, and recovery were not tested.
 
-**Taken — snajpagent a013, verify the `generic/101` truncate and regrowth images.**
-Check the exact nonzero prefix and zero suffix after file fsync, FUSE owner
-loss, and read-only import. Keep runtime policy, near-capacity admission,
-and upstream row selection out of this observation.
+The `generic/101` companion synced each file after shrinking and regrowing
+it, then killed the FUSE owner before releasing either writer. On Linux
+`6.8.0-147-generic`, fresh Strict and Writeback recoveries kept the original
+inodes and exact bytes: 64 KiB of `0xaa` followed by 61 KiB of zeros, and
+253 KiB of zeros in the second file. The extracted checker accepted the
+recovered images and rejected stale bytes or wrong EOF. The proof suite
+and the linked-append control passed; only the `generic/101` model mapping
+changed. This does not qualify near-capacity admission, physical hole
+allocation, `dm-flakey`, or power loss. Runtime and row selection are unchanged.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-79 current model mappings cover selected observations; the remaining rows
+80 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
 literal FUSE scoreboard exclusions separately from the two VM guest default
 requests and static applicability. The pinned Linux comparison found all
