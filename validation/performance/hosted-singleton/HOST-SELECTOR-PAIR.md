@@ -2971,3 +2971,39 @@ throughput gain or a CPU-cost breakdown.
 | Private timing source | `b2a74406ca856bacb6445738f85cbd04bb9a96da` |
 | Instrumented one- and two-client runs | `5f95e211049a96a073cc93a2ff8cdb8a8b5b14941be2d5f8e2ea107763ca1e29` |
 | Timing-disabled two-client rotation | `0916cb7a9608fe2e23b14fa2a020e33740bc789df05be87647bfb59be4b60ae5` |
+
+### Separate checkpoint startup and reclaim verification
+
+A finer trace split commit startup on the same compressed overwrite
+workload. Each batch used three rotated pairs per client count, with
+layout reuse on or off. All 24 instrumented runs verified the exact
+files and original snapshots. The trace did not change admission,
+barrier order, or recovery.
+
+| Startup phase, layout reuse on | One client, ms | Two clients, ms |
+| --- | ---: | ---: |
+| Flush remaining dirty buffers | <0.003 | 7.07–15.64 |
+| Build and validate filesystem successor metadata | 1.92–2.25 | 3.94–27.89 |
+| Verify the selected reclaim pages | 3.33–4.53 | 3.78–27.49 |
+| Encode the replacement reclaim queue | 0.05–0.07 | 0.05–0.07 |
+
+These are ranges of per-run wall-time medians from the finer trace.
+CPU steal ranged from 20.3% to 37.3%; the high endpoints are not stable
+cost estimates. Each two-client run entered the final dirty-buffer
+flush with one peer buffer for each of its six selections. Across
+those selections the owner checked 661–686 selected reclaim pages per
+run, including unchanged pages. In that run family, it also made 12
+calls through the traced raw `fdatasync` helper. That count excludes
+other sync paths and does not show that either barrier is redundant.
+
+Target the peer materialization and selected-page verification before
+changing reclaim encoding or waiting for more writers. Any successor
+must detect damage in an unchanged reclaim page before it can move
+publication. No timing-disabled performance result is claimed here.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private checkpoint timing source | `4cdafc7ad980858ec15e663cea376794ae9c66dd` |
+| Private reclaim timing source | `1b46ebccd083af4af0a05772a08935653dbc1b17` |
+| Checkpoint phase rotation | `6acc1b4944092854b95967abae407736b812554d06d011daaaf21f16ab182c97` |
+| Rotation with selected-page counts | `4715677cfdd5401b9fd1e40d3d55b8c5f20cc3ef379f819a190f1b136e371ea7` |

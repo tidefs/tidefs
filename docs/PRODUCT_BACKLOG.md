@@ -25251,8 +25251,11 @@ verified frame consumption and slot retirement in a live receiver.
 A [retained layout](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#reuse-the-selected-layout-at-sync)
 avoided a sync reread but did not improve paired throughput. [Phase timing](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#attribute-the-mounted-write-and-sync-phases)
 puts commit startup and completion ahead of codec and append transfer
-cost in this workload. Isolate that publication work, test stale rejoin,
-and attribute the earlier READ error before accepting the runtime.
+cost in this workload. [Checkpoint timing](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#separate-checkpoint-startup-and-reclaim-verification)
+identifies peer materialization and selected reclaim page verification
+as substantial startup costs. Preserve the existing damage checks.
+Test stale rejoin and attribute the earlier READ error before accepting
+the runtime.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
