@@ -67409,3 +67409,11 @@ checked the workspace, modules and kernel in an empty disconnected
 receiver. Sessions three and five retain near-full mounted refill and
 its validation. This package is available to those owners; neither the
 install nor the emulated NVMe recovery qualifies their refill gate.
+
+### Frame and receipt correspondence on the reserved-file QA package
+
+**Taken — release integration agent:** rerun the M2 frame, receipt and
+publication correspondence checks from exact `fbded6dfa` and its locked
+vendor closure. Match the replay to the revision of the installed two-cut
+NVMe rehearsal. Scope is the archived software/circuit checks, not the
+mounted refill run, a different FPGA endpoint, or on-board qualification.
