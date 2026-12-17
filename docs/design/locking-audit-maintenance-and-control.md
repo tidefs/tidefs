@@ -28,6 +28,24 @@ reclaim entries but ran out of an aligned append window; transaction metadata
 retirement is independently tracked. Do not treat all exhaustion as starvation
 or try to solve it only by raising scheduler priority.
 
+## Verify a live volume rollback without holding the serving lock
+
+Volume rollback uses the same complete retained-volume verifier as snapshot
+scrub. The Pool captures the typed snapshot and its live predecessor and
+pins the retained graph. The serving owner releases the Pool lock after
+each turn of one map object or up to eight payload references. It does not
+hold the block export registry between turns. This bounds the objects per
+turn, not the latency of a read or of the complete scan.
+
+The final turn rechecks the owner, placement epoch, exact snapshot and live
+predecessor, and mutation admission before appending. A newly active export,
+changed predecessor or incomplete scan cannot select the snapshot. A refusal
+leaves the live root alone; callers can retry against the new state. Offline
+custody still runs the complete verifier under exclusive ownership. Neither
+path repairs damage or changes the selector protocol. Read verification
+assumes the pinned placement stays immutable under the same owner and epoch;
+it is not a guarantee against fresh media damage after a checked read.
+
 ## Serve the selected survivor during mirror copy
 
 Scope: one mounted, recovery-only, two-copy Pool with exactly one survivor.

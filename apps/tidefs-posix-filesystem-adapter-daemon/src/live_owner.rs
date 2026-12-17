@@ -3112,6 +3112,9 @@ fn snapshot_mutation(
                     Ok(targets) => targets,
                     Err(error) => return live_admin_typed_error(error),
                 };
+                if request.command == LivePoolAdminCommand::SnapshotRollback {
+                    return rollback_live_volume(request, admin, shutdown, block_export, &targets);
+                }
                 match with_volume_mutation_admission(block_export, &targets, || {
                     delegate_admin_request(request, admin)
                 }) {
@@ -3129,6 +3132,81 @@ fn snapshot_mutation(
             {
                 delegate_admin_request(request, admin)
             }
+        }
+    }
+}
+
+#[cfg(feature = "block-volume")]
+fn rollback_live_volume(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    shutdown: &AtomicBool,
+    block_export: &SharedBlockExport,
+    targets: &[&str],
+) -> LivePoolAdminResponse {
+    let target = match required_request_arg_str(&request.args, "target") {
+        Ok(target) => target,
+        Err(error) => return live_admin_typed_error(error),
+    };
+    let execute = || -> Result<_, String> {
+        let mut check = with_volume_mutation_admission(block_export, targets, || {
+            volume_scrub_turn(admin, shutdown, |runtime| runtime.begin_live_volume_rollback(target))
+        })??;
+        // Scrub holds neither the block export registry nor the Pool owner
+        // across turns. Final admission must still exclude a target attachment.
+        while !volume_scrub_turn(admin, shutdown, |runtime| check.step(runtime))? {
+            thread::yield_now();
+        }
+        with_volume_mutation_admission(block_export, targets, || match admin {
+            LiveOwnerAdmin::Fuse { pool_owner, .. } => {
+                let mut owner = pool_owner.borrow_mut();
+                if shutdown.load(Ordering::Acquire) {
+                    return Err("Pool owner is shutting down".to_string());
+                }
+                owner.select_checked_volume_snapshot_dataset(target, check).map_err(|error| error.to_string())
+            }
+            LiveOwnerAdmin::StandaloneBlock { runtime } => {
+                let mut runtime = runtime.lock().map_err(|_| "shared Pool runtime lock poisoned".to_string())?;
+                if shutdown.load(Ordering::Acquire) {
+                    return Err("Pool owner is shutting down".to_string());
+                }
+                runtime.select_live_volume_rollback(target, check).map_err(|error| error.to_string())
+            }
+        })?
+    };
+    volume_rollback_response(request, execute())
+}
+
+#[cfg(feature = "block-volume")]
+fn volume_rollback_response(
+    request: &LivePoolAdminRequest,
+    result: Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult, String>,
+) -> LivePoolAdminResponse {
+    let units = request.byte_units;
+    match result {
+        Ok(result) if request.output.wants_json() => LivePoolAdminResponse::ok_machine_json(
+            json!({
+                "ok": true,
+                "outcome": "restored",
+                "snapshot": tidefs_local_filesystem::volume_snapshot_json(&result.snapshot),
+                "size": result.geometry.capacity_bytes,
+                "generation": result.generation,
+                "resize_generation": result.resize_generation,
+                "snapshot_generation": result.snapshot_generation,
+            })
+            .to_string(),
+        ),
+        Ok(result) => LivePoolAdminResponse::ok_text(format!(
+            "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
+            result.snapshot.path,
+            result.snapshot.source_path,
+            units.display(result.geometry.capacity_bytes),
+            result.generation,
+            result.resize_generation,
+            result.snapshot_generation,
+        )),
+        Err(error) => {
+            LivePoolAdminResponse::error(1, format!("snapshot rollback: {error}"))
         }
     }
 }
@@ -4176,32 +4254,7 @@ fn standalone_block_admin_request(
                 Ok(target) => target,
                 Err(error) => return live_admin_typed_error(error),
             };
-            match runtime.restore_volume_snapshot(target) {
-                Ok(result) if wants_json => LivePoolAdminResponse::ok_machine_json(
-                    json!({
-                        "ok": true,
-                        "outcome": "restored",
-                        "snapshot": tidefs_local_filesystem::volume_snapshot_json(&result.snapshot),
-                        "size": result.geometry.capacity_bytes,
-                        "generation": result.generation,
-                        "resize_generation": result.resize_generation,
-                        "snapshot_generation": result.snapshot_generation,
-                    })
-                    .to_string(),
-                ),
-                Ok(result) => LivePoolAdminResponse::ok_text(format!(
-                    "volume snapshot '{}' restored to '{}' (size={} generation={} resize_generation={} snapshot_generation={})",
-                    result.snapshot.path,
-                    result.snapshot.source_path,
-                    units.display(result.geometry.capacity_bytes),
-                    result.generation,
-                    result.resize_generation,
-                    result.snapshot_generation,
-                )),
-                Err(error) => {
-                    LivePoolAdminResponse::error(1, format!("snapshot rollback: {error}"))
-                }
-            }
+            volume_rollback_response(request, runtime.restore_volume_snapshot(target).map_err(|error| error.to_string()))
         }
         LivePoolAdminCommand::SnapshotList => match runtime.list_volume_snapshots() {
             Ok(snapshots) if wants_json => LivePoolAdminResponse::ok_machine_json(

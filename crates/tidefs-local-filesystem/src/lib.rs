@@ -6406,6 +6406,24 @@ impl PoolDatasetOwner {
     ) -> Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult> {
         self.ensure_mutation_allowed("restore Pool volume snapshot")?;
         let result = self.store.restore_volume_snapshot(path);
+        self.finish_volume_snapshot_restore(result)
+    }
+
+    /// Select a volume rollback verified in bounded turns by this serving owner.
+    pub fn select_checked_volume_snapshot_dataset(
+        &mut self,
+        path: &str,
+        check: tidefs_pool_runtime::VolumeRollbackCheck,
+    ) -> Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult> {
+        self.ensure_mutation_allowed("restore Pool volume snapshot")?;
+        let result = self.store.select_live_volume_rollback(path, check);
+        self.finish_volume_snapshot_restore(result)
+    }
+
+    fn finish_volume_snapshot_restore(
+        &mut self,
+        result: tidefs_pool_runtime::Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult>,
+    ) -> Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult> {
         if matches!(
             &result,
             Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))

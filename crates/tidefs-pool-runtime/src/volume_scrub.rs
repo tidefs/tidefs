@@ -23,7 +23,59 @@ pub struct VolumeScrubReport {
     pub payloads: u64,
 }
 
+/// A local rollback keeps the exact current and retained roots it observed.
+/// The owned scrub pins the retained graph while the serving owner yields.
+pub struct VolumeRollbackCheck {
+    live: DatasetRootRef,
+    snapshot: DatasetRootRef,
+    scrub: VolumeScrub,
+    complete: bool,
+}
+
+impl VolumeRollbackCheck {
+    /// Check one bounded scrub turn; completion alone cannot select a root.
+    pub fn step(&mut self, runtime: &PoolRuntime) -> Result<bool> {
+        self.complete = false;
+        self.complete = self.scrub.step(runtime)?.is_some();
+        Ok(self.complete)
+    }
+}
+
 impl PoolRuntime {
+    /// Capture the exact rollback target without starting a publication.
+    pub fn begin_live_volume_rollback(&self, path: &str) -> Result<VolumeRollbackCheck> {
+        self.ensure_volume_rollback_publishable()?;
+        let roots = self.volume_snapshot_rollback_roots(path)?;
+        let scrub = self.begin_captured_volume_snapshot_scrub(
+            roots.snapshot_reference, &roots.snapshot_root, roots.captured_root,
+        )?;
+        Ok(VolumeRollbackCheck {
+            live: roots.current.committed_reference,
+            snapshot: roots.snapshot_reference,
+            scrub,
+            complete: false,
+        })
+    }
+
+    /// Select only the complete capture and only if the serving owner,
+    /// placement, retained identity and live predecessor still agree.
+    pub fn select_live_volume_rollback(
+        &mut self,
+        path: &str,
+        check: VolumeRollbackCheck,
+    ) -> Result<VolumeSnapshotRestoreResult> {
+        self.ensure_volume_rollback_publishable()?;
+        if !check.complete {
+            return Err(PoolRuntimeError::InvalidSnapshot("rollback snapshot verification is incomplete"));
+        }
+        check.scrub.verify_owner_and_placement(self)?;
+        let roots = self.volume_snapshot_rollback_roots(path)?;
+        if roots.snapshot_reference != check.snapshot || roots.current.committed_reference != check.live {
+            return Err(PoolRuntimeError::InvalidSnapshot("rollback target changed during snapshot verification; retry rollback"));
+        }
+        self.select_volume_rollback(path, roots, false)
+    }
+
     /// Check every current placement target of a captured immutable root.
     pub fn verify_scrub_root(&self, reference: DatasetRootRef) -> Result<()> {
         if self.publication_requires_reopen() {
@@ -167,9 +219,7 @@ impl VolumeScrub {
         }
     }
 
-    /// Check one metadata object or at most eight payloads per owner turn.
-    /// A failed turn is terminal: the failing reference is not consumed.
-    pub fn step(&mut self, runtime: &PoolRuntime) -> Result<Option<VolumeScrubReport>> {
+    fn verify_owner_and_placement(&self, runtime: &PoolRuntime) -> Result<()> {
         if !Arc::ptr_eq(&self.pin.owner, &runtime.volume_read_pins) {
             return Err(PoolRuntimeError::InvalidVolume(
                 "scrub belongs to a different Pool owner",
@@ -183,6 +233,13 @@ impl VolumeScrub {
                 "placement changed during volume scrub; retry the scrub",
             ));
         }
+        Ok(())
+    }
+
+    /// Check one metadata object or at most eight payloads per owner turn.
+    /// A failed turn is terminal: the failing reference is not consumed.
+    pub fn step(&mut self, runtime: &PoolRuntime) -> Result<Option<VolumeScrubReport>> {
+        self.verify_owner_and_placement(runtime)?;
         let load = |reference| self.placement.load(&runtime.pool, reference);
         if !self.payloads.is_empty() {
             for _ in 0..8 {

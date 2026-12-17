@@ -51,7 +51,7 @@ pub use volume_read_turn::{MountedFileTurn, MountedReadWake, MountedVolumeRead};
 mod volume_packs;
 mod volume_retirement;
 mod volume_scrub;
-pub use volume_scrub::{VolumeScrub, VolumeScrubReport};
+pub use volume_scrub::{VolumeRollbackCheck, VolumeScrub, VolumeScrubReport};
 pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 use blake3;
@@ -2888,7 +2888,9 @@ impl PoolRuntime {
     /// Restore a volume from its exact captured root while retaining the
     /// snapshot as an independently reachable read-only object.
     pub fn restore_volume_snapshot(&mut self, path: &str) -> Result<VolumeSnapshotRestoreResult> {
-        self.restore_volume_snapshot_inner(path, false)
+        let mut check = self.begin_live_volume_rollback(path)?;
+        while !check.step(self)? {}
+        self.select_live_volume_rollback(path, check)
     }
 
     /// Restore under exclusive offline import custody. Unlike a serving
@@ -2897,19 +2899,18 @@ impl PoolRuntime {
         &mut self,
         path: &str,
     ) -> Result<VolumeSnapshotRestoreResult> {
-        self.restore_volume_snapshot_inner(path, true)
+        self.ensure_volume_rollback_publishable()?;
+        let roots = self.volume_snapshot_rollback_roots(path)?;
+        self.verify_volume_rollback_roots(&roots)?;
+        self.select_volume_rollback(path, roots, true)
     }
 
     /// Verify the entire retained volume without opening the Pool writable.
     pub fn check_volume_snapshot_rollback(&self, path: &str) -> Result<()> {
-        self.volume_snapshot_rollback_roots(path, true).map(drop)
+        self.verify_volume_rollback_roots(&self.volume_snapshot_rollback_roots(path)?)
     }
 
-    fn volume_snapshot_rollback_roots(
-        &self,
-        path: &str,
-        offline: bool,
-    ) -> Result<(DatasetId, SnapshotRoot, String, VolumeRoot, PoolVolume)> {
+    fn volume_snapshot_rollback_roots(&self, path: &str) -> Result<VolumeRollbackRoots> {
         let (snapshot_id, snapshot_reference, snapshot_root) = self.open_volume_snapshot(path)?;
         let (source_path, captured_root) =
             self.validate_volume_snapshot(path, snapshot_reference, &snapshot_root)?;
@@ -2926,33 +2927,39 @@ impl PoolRuntime {
             ));
         }
         self.require_local_volume_root_change(current.dataset_id)?;
-        if offline {
-            // Offline custody permits the complete scrub, not just the
-            // top-level check used by a serving owner under its live lock.
-            self.verify_complete_volume_snapshot(
-                snapshot_reference,
-                &snapshot_root,
-                captured_root.clone(),
-            )?;
-        } else {
-            verify_volume_map_root(&self.pool, &captured_root)?;
-        }
-        Ok((snapshot_id, snapshot_root, source_path, captured_root, current))
+        Ok(VolumeRollbackRoots {
+            snapshot_id, snapshot_reference, snapshot_root, source_path, captured_root, current,
+        })
     }
 
-    fn restore_volume_snapshot_inner(
-        &mut self,
-        path: &str,
-        offline: bool,
-    ) -> Result<VolumeSnapshotRestoreResult> {
+    fn verify_volume_rollback_roots(&self, roots: &VolumeRollbackRoots) -> Result<()> {
+        self.verify_complete_volume_snapshot(
+            roots.snapshot_reference,
+            &roots.snapshot_root,
+            roots.captured_root.clone(),
+        )
+    }
+
+    fn ensure_volume_rollback_publishable(&self) -> Result<()> {
         self.ensure_publishable()?;
+        if self.pool.is_read_only() {
+            return Err(StoreError::ReadOnly { operation: "restore volume snapshot" }.into());
+        }
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume snapshot restore",
             ));
         }
-        let (snapshot_id, snapshot_root, source_path, captured_root, current) =
-            self.volume_snapshot_rollback_roots(path, offline)?;
+        Ok(())
+    }
+
+    fn select_volume_rollback(
+        &mut self,
+        path: &str,
+        roots: VolumeRollbackRoots,
+        offline: bool,
+    ) -> Result<VolumeSnapshotRestoreResult> {
+        let VolumeRollbackRoots { snapshot_id, snapshot_root, source_path, captured_root, current, .. } = roots;
 
         let generation = next_generation(current.root.generation.max(captured_root.generation))?;
         let resize_generation = next_generation(
@@ -4697,6 +4704,15 @@ pub struct VolumeSnapshotSummary {
     pub source_generation: u64,
     pub snapshot_generation: u64,
     pub geometry: VolumeGeometry,
+}
+
+struct VolumeRollbackRoots {
+    snapshot_id: DatasetId,
+    snapshot_reference: DatasetRootRef,
+    snapshot_root: SnapshotRoot,
+    source_path: String,
+    captured_root: VolumeRoot,
+    current: PoolVolume,
 }
 
 /// Committed result of restoring a Pool volume snapshot.
