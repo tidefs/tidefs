@@ -17004,8 +17004,18 @@ before retiring the witness. Read-only behavior and the wire format do
 not change. A tear without a matching witness still does not authorize
 writable recovery.
 
-The 17-boot reservation row and 62-boot overwrite row passed on Linux
-7.3.8, using the `1dabe8891` workspace with the signed `80fd3c4db` QA
+The [exact signed QA install of `67ddb6080`](../validation/offline-transfer/README.md#offline-verified-67ddb6080)
+re-ran all 79 boots with no runtime overlays, then passed the emulated
+NVMe two-cut recovery and the two installed host handoffs.
+
+**Taken — session b851, M4 local guest reset and handback on `67ddb6080`.**
+Use the exact offline QA install for the local mounted member/device
+lifecycle prerequisites and seven virtiofs/vhost-user-blk reset and
+failure rows. This claims those installed-package checks only, not
+clustered carriers, physical media, or peer implementation work.
+
+The earlier mixed-runtime 17-boot reservation and 62-boot overwrite
+rows passed on Linux 7.3.8, using the `1dabe8891` workspace with the signed `80fd3c4db` QA
 kernel and modules in a disconnected receiver. Fixtures are from
 `3c9b1ef9a`, which changed no workspace build input. The original
 production fix and fixtures are byte-identical in `75cf7f02f` and

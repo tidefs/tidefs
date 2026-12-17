@@ -2640,3 +2640,48 @@ physical recovery, or the pre-witness continuation fix.
 | Bundle hash list | `5800467c7f4d92dbec54d31508a3d674b8393e835225c496dba30e0bf12f3338` |
 | Disconnected receiver check list | `82909a60fe7f25762b37dafbb77e4f650a19293c2397259de33c4e4970acd0cd` |
 | Mounted overwrite check list | `da4cd297a9e47ea25c6d1d37f1952710394cf104f5097a315adab069adb5d965` |
+
+### Offline-verified `67ddb6080`
+
+The QA bundle pins revision `67ddb60809d2bd54260d58b541f529785d5add0c`
+and tree `ff936f9b2034c9914e3191d42761554b709ffc43`. No source overlays
+were used. The pinned native output paths and bytes matched the previous
+QA build; the locked workspace was rebuilt for this revision. An empty,
+disconnected Nix store refused the unsigned bundle and a correctly signed
+bundle for a different revision, then verified and installed 42 paths
+(410,721,288 NAR bytes), including Linux 7.3.8 and both matching modules.
+
+Fresh disconnected installs of the same bundle passed these checks:
+
+- **Reservation and overwrite recovery:** 17 `--refill-frontier-only` and
+  62 `--overwrite-faults-only` boots. The selected reservation advanced
+  from 12,297 to 16,400 without a successor receipt. FUSE preserved an
+  intact reservation, refused torn records for writable import, and
+  retried witnessed repair after injected failures at both writes.
+- **Emulated NVMe:** wrong scratch identities were refused. The whole
+  VM was cut after the acknowledged FUSE rename and ublk flush, then
+  again after two recovery tears were persisted. Cold reopen returned
+  the expected name and volume blocks. Selected file and volume
+  corruption returned explicit I/O errors; writable attach was refused.
+- **Host handoffs:** the FUSE/native VFS backup-descriptor cut reopened
+  the exact selected bytes and hard link. The mixed native-block
+  pending-growth cut reopened all 2,048 blocks through ublk, with the
+  intended growth replayed.
+
+This is one QA package and one physical development host, not independent
+release signing, real NVMe power interruption, independent cluster fault
+domains, approved performance, or physical FPGA acceptance. A torn suffix
+without a matching successor witness still does not authorize writable
+repair.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `d3e76b5d984a1c10c351419121d8147f4419beb5c958956f5ad5a39fdb27f035` |
+| Compressed transfer (146,166,338 bytes) | `0b7161759cdc4629ae87aa43390a3f97fdfb409b8fab23ef62438e386a62b833` |
+| Bundle hash list | `8e720205f8e801489d9abb2e96d6ae469d7b64eeb1c642e649c21c24a65dcee4` |
+| Disconnected receiver check list | `7095908688f90f1d0003a2872240960b50cce0659060f07cf4818dd694f0f1f8` |
+| Installed `tidefsctl` | `4759ac7346cf8ad9862bed2c0c4d3216d4b39e4fda73dea4c75fb33400d30c19` |
+| Mounted reservation and overwrite check list | `eadee0b023dd2d12ab1757201ccd74ea591c026799c4e9cf39afbcfb05170ad3` |
+| Emulated NVMe recovery check list | `302e6204fd74be3f15eefd164256892529069d70e49543f19b0754e526a7337f` |
+| Rehearsed NVMe initramfs | `5d39fa88f37b736c8e1ed3ac2b949a3322ecc732144187efbc7a6a4212158b32` |
+| Installed host handoff check list | `c20e382a8a91f519165823cc0c7e33d2fe14ef65d8415669ab84c0dd78aa0b1a` |
