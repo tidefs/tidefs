@@ -217,6 +217,39 @@ Print Assumptions every_prefix.
 Print Assumptions short_member_cannot_borrow.
 End RawRetirement.
 
+Module QueueHandoff.
+(* A clean capacity refusal cannot publish a successor queue. Whether the
+   caller sees deferral or NoSpace does not change the funded plan. *)
+Inductive caller := Required | Maintenance.
+Inductive reply := Published | Deferred | NoSpace | Uncertain.
+Inductive publication := Selected | RefusedBeforeWrite | UnknownAfterWrite.
+Definition report (c : caller) (p : publication) : reply :=
+  match p with
+  | Selected => Published
+  | UnknownAfterWrite => Uncertain
+  | RefusedBeforeWrite => match c with Required => NoSpace | Maintenance => Deferred end
+  end.
+Definition starts_handoff (r : reply) : bool :=
+  match r with Published => true | _ => false end.
+
+Theorem capacity_refusal_is_visible_only_to_required_callers :
+  report Required RefusedBeforeWrite = NoSpace /\
+  report Maintenance RefusedBeforeWrite = Deferred.
+Proof. split; reflexivity. Qed.
+
+Theorem no_handoff_without_selection c p :
+  starts_handoff (report c p) = true <-> p = Selected.
+Proof. destruct c, p; cbn; intuition discriminate. Qed.
+
+Theorem uncertainty_is_not_deferral c : report c UnknownAfterWrite = Uncertain.
+Proof. destruct c; reflexivity. Qed.
+
+Print Assumptions capacity_refusal_is_visible_only_to_required_callers.
+Print Assumptions no_handoff_without_selection.
+Print Assumptions uncertainty_is_not_deferral.
+End QueueHandoff.
+
+
 Module Checkpoint.
 (* One fixed preparation target. A round admits a bounded group, then
    services the target, including work invalidated by that group. A

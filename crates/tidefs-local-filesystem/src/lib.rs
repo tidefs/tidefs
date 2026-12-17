@@ -2522,6 +2522,12 @@ enum IdleReclaimTrigger {
     AfterSyncedTruncate { queued_repack: bool },
 }
 
+#[derive(Clone, Copy)]
+enum ReclaimHandoff {
+    Required,
+    Maintenance,
+}
+
 /// One mounted maintenance slice. Planning does not delete any objects.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IdleReclaimSlice {
@@ -7076,7 +7082,13 @@ impl PoolDatasetOwner {
                 self.fsync_all()?;
             }
             if drain_idle_reclaim {
-                self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false, None, quiescent)?;
+                self.drain_local_reclaim_queue_with_limit(
+                    LOCAL_RECLAIM_BATCH,
+                    false,
+                    None,
+                    quiescent,
+                    ReclaimHandoff::Maintenance,
+                )?;
             }
             Ok(())
         })();
@@ -9951,9 +9963,16 @@ impl PoolDatasetOwner {
     ///
     /// Budget: at most 1024 entries per call, matching the object-store
     /// reclaim consumer's normal batch size and the background-service
-    /// DEFAULT_TICK item budget.
+    /// DEFAULT_TICK item budget. If the queue cannot be made durable before
+    /// handoff, return its publication error rather than deferring silently.
     pub fn drain_local_reclaim_queue_into_store(&mut self) -> Result<ReclaimDrainStats> {
-        self.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, false, None, false)
+        self.drain_local_reclaim_queue_with_limit(
+            LOCAL_RECLAIM_BATCH,
+            false,
+            None,
+            false,
+            ReclaimHandoff::Required,
+        )
     }
 
     fn drain_local_reclaim_queue_with_limit(
@@ -9962,6 +9981,7 @@ impl PoolDatasetOwner {
         rotate: bool,
         idle_protection: Option<&HashSet<ObjectKey>>,
         closing_clean: bool,
+        handoff: ReclaimHandoff,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain local reclaim queue")?;
         if self.store.pool().is_read_only() {
@@ -9985,7 +10005,9 @@ impl PoolDatasetOwner {
             && self.filesystem.reclaim_queue.lock().unwrap().encoded_len() <= 64 * 1024
             && self.pending_reclaim_queue_publication()?.is_none();
         if !close_batch {
-            if self.store.raw_reclaim_requires_funding() {
+            if matches!(handoff, ReclaimHandoff::Maintenance)
+                && self.store.raw_reclaim_requires_funding()
+            {
                 if !self.sync_reclaim_before_handoff()? {
                     return Ok(ReclaimDrainStats { entries_drained: 0 });
                 }
@@ -11032,7 +11054,11 @@ impl PoolDatasetOwner {
         // persist.
         if reclaim_limit != 0 {
             self.drain_local_reclaim_queue_with_limit(
-                reclaim_limit, self.idle_reclaim, protection.as_ref(), false,
+                reclaim_limit,
+                self.idle_reclaim,
+                protection.as_ref(),
+                false,
+                ReclaimHandoff::Maintenance,
             )?;
         }
 
@@ -25101,7 +25127,13 @@ mod orphan_index_integration_tests {
             Some(witness),
         );
         let drain = |fs: &mut LocalFileSystem| {
-            fs.drain_local_reclaim_queue_with_limit(LOCAL_RECLAIM_BATCH, true, None, false)
+            fs.drain_local_reclaim_queue_with_limit(
+                LOCAL_RECLAIM_BATCH,
+                true,
+                None,
+                false,
+                ReclaimHandoff::Maintenance,
+            )
                 .unwrap()
                 .entries_drained
         };
