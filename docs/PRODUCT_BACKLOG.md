@@ -42785,6 +42785,13 @@ bytes, topology, and the independent filesystem. All five focused tests
 passed after rebasing. In the matched library suite, this was the only
 failure removed (47 to 46). Runtime behavior did not change.
 
+**Taken — snajpagent a013, exercise the canonical local integrity verifier.**
+Make the two-device diagnostics tests exercise the verifier used by offline
+`pool integrity-check`: accept exact off-primary content with placement
+receipts and refuse the same bytes presented without a receipt. Check the
+selected root and ensure inspection does not write. Leave raw root-slot
+history, recovery policy, and raw mirror durability work unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
