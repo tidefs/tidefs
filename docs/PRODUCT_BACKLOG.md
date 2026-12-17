@@ -42926,6 +42926,12 @@ also passed. The Linux library run had 38 failures, down from 39, with
 no new failing tests. Missing-member admission, repair, and foreground
 read policy did not change.
 
+**Taken — snajpagent a013, exercise the Pool-selected checkpoint in the crash matrix.**
+Use the mounted publisher for the written and synced root cases. Keep raw
+staging cases separate and prove they do not replace the canonical root.
+Check recovered namespace and bytes together. Do not change runtime
+publication, replay, or physical power-cut policy.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
