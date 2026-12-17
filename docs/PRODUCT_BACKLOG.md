@@ -42729,10 +42729,13 @@ sparse copy or truncate. All ten focused Linux tests passed, including after
 rebasing. Runtime behavior did not change; the upstream mounted row was
 not run.
 
-**Taken — snajpagent a013, stabilize the device-removal recovery fixture.**
-The test sometimes finds no receipt-backed chunk on the second member
-before it reaches evacuation. Make the placement fixture reproducible
-without changing placement, evacuation, or recovery behavior.
+The device-removal recovery test now fixes the identities of its two fresh
+members so the chunk placement is reproducible. The old fixture failed
+before evacuation in 3 of 32 isolated Linux runs. The repaired test passed
+32 of 32, keeping the checks on predecessor manifest bytes, survivor file
+bytes, topology, and the independent filesystem. All five focused tests
+passed after rebasing. In the matched library suite, this was the only
+failure removed (47 to 46). Runtime behavior did not change.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
