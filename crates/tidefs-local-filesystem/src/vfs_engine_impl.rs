@@ -22387,7 +22387,7 @@ mod tests {
 
     #[test]
     fn fsyncdir_clean_directory_does_not_commit_unrelated_dirty_state() {
-        let (engine, _td) = temp_fs();
+        let (engine, _td, _devices) = temp_fs_with_block_devices(2);
         engine
             .fs
             .borrow_mut()
@@ -22438,7 +22438,7 @@ mod tests {
         use crate::types::FilesystemCommitBoundary::TransactionObjectsWritten;
 
         for mixed in [false, true] {
-            let (engine, _td, _devices) = temp_fs_with_block_devices(1);
+            let (engine, _td, _devices) = temp_fs_with_block_devices(2);
             let root = engine.get_root_inode(&ctx()).unwrap();
             let other = engine.mkdir(root, b"other-dir", 0o750, &ctx()).unwrap();
             let before = {
@@ -22546,7 +22546,7 @@ mod tests {
 
     #[test]
     fn fsyncdir_displaced_directory_does_not_publish_its_replacement() {
-        let (engine, _td) = temp_fs();
+        let (engine, _td, _devices) = temp_fs_with_block_devices(2);
         let root = engine.get_root_inode(&ctx()).unwrap();
         let replaced = engine
             .mkdir(root, b"destination", 0o755, &ctx())
