@@ -22218,6 +22218,12 @@ let a disjoint writer finish and sync on the same mount before release.
 The original sync still required the ordinary barrier. Keep the probe off
 `master`; replace the fixture wake with bounded shared preparation.
 
+**Taken — foreground redesign, frame a directly encoded sealed leaf.**
+Test the filesystem's plain chunk encoder writing into immutable shared
+storage and a separate process preparing the actual Store frame from it.
+Do not add an encoded heap buffer or give the worker a member handle.
+This covers byte custody and framing, not mounted dispatch or publication.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
