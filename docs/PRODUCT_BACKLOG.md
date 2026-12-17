@@ -47056,6 +47056,15 @@ each profile (CLI SHA-256
 `8a45c4604dfac4010e491f0b3bb6a0111efb3484e80b738b06177c19a05dd95e`).
 The sustained mixed refill and OpenZFS baseline remain open.
 
+**Taken — session three, keep a selected raw file grant convertible under mounted fill.**
+Replace the artificial raw padding in the idle reclaim test with ordinary
+synced mounted writes. On a local singleton, hold a real unwritten file,
+fill from other files (and a separately checked named-volume arm), then
+convert and recover the original grant. If it refuses, address the shared
+Pool budget at its first failing transition, not the mounted caller's
+write-admission or batching policy. Check Strict and Writeback with exact
+cold bytes; do not lower the append reserve or drop another accepted claim.
+
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named
 ublk [gate](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)
