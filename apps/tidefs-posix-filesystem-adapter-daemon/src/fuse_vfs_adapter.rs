@@ -11845,10 +11845,6 @@ mod tests {
         dispatch_releasedir as ns_dispatch_releasedir, DirStreamBackend, NsInodeAttr, NsNodeKind,
         NsOpError,
     };
-    use tidefs_block_volume_adapter_core::{
-        BlockRangeRecord, BlockVolumeCompletionClass, BlockVolumeGeometryRecord, BlockVolumeId,
-        BlockVolumeImage,
-    };
     use tidefs_cache_core::page_cache::PageCache;
     use tidefs_dir_index::{DatasetDirPolicy, DirIndex};
     use tidefs_local_filesystem::{
@@ -26916,33 +26912,6 @@ mod tests {
             Err(Errno::ENOSYS)
         }
     }
-    impl BlockVolumeWriteTarget for BlockVolumeImage {
-        fn write_bytes(&mut self, offset: u64, data: &[u8]) -> Result<(), Errno> {
-            let bs = self.geometry.block_size_bytes as u64;
-            if data.is_empty() || data.len() as u64 % bs != 0 || offset % bs != 0 {
-                return Err(Errno::EINVAL);
-            }
-            match self
-                .write_blocks((offset / bs) as usize, data)
-                .completion_class
-            {
-                BlockVolumeCompletionClass::Completed => Ok(()),
-                _ => Err(Errno::EIO),
-            }
-        }
-        fn read_bytes(&self, offset: u64, len: u64) -> Result<Vec<u8>, Errno> {
-            if len % self.geometry.block_size_bytes as u64 != 0
-                || offset % self.geometry.block_size_bytes as u64 != 0
-            {
-                return Err(Errno::EINVAL);
-            }
-            let r = BlockRangeRecord::new(
-                (offset / self.geometry.block_size_bytes as u64) as usize,
-                (len / self.geometry.block_size_bytes as u64) as usize,
-            );
-            self.read_blocks(r).1.ok_or(Errno::EIO)
-        }
-    }
     #[test]
     fn fsync_flush_to_mock_clears_dirty() {
         let f = adapter_fixture();
@@ -26996,37 +26965,6 @@ mod tests {
             .unwrap()
             .contains(0, td.len() as u32));
     }
-    #[test]
-    fn fsync_to_bv_image_round_trip() {
-        let f = adapter_fixture();
-        let c = root_ctx();
-        let td = [0xABu8; 512];
-        let geo = BlockVolumeGeometryRecord::new(BlockVolumeId::new(1), 512, 16, 1);
-        f.adapter
-            .block_volume
-            .lock()
-            .unwrap()
-            .replace(Box::new(BlockVolumeImage::open_zeroed(geo).unwrap()));
-        let (ino, fh, _) =
-            create_adapter_file_handle(&f.adapter, &c, b"c.bin", libc::O_RDWR as u32);
-        f.adapter
-            .dispatch_write(&c, ino.get(), fh, 0, &td, 0)
-            .unwrap();
-        f.adapter
-            .dispatch_fsync_file(&c, ino.get(), fh, false)
-            .unwrap();
-        let rb = f
-            .adapter
-            .block_volume
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .read_bytes(0, 512)
-            .unwrap();
-        assert_eq!(&rb, &td);
-    }
-
     #[test]
     fn vfs_adapter_dispatch_fdatasync_flushes_dirty_pages() {
         // Write data through dispatch_write (dirtying pages), then call

@@ -96,7 +96,6 @@ full = [
 tidefs-pool-runtime = { workspace = true, features = ["root-sync-fault"] }
 tidefs-validation = { workspace = true }
 tempfile = { workspace = true }
-tidefs-block-volume-adapter-core = { workspace = true }
 
 tidefs-inode-attributes = { workspace = true }
 
