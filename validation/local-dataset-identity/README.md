@@ -656,6 +656,17 @@ and verified 3.75 MiB of refill after reopen, for zero gain. The enabled
 arm started refill with 10,370 fewer bytes of append credit. This Linux
 library fixture did not mount FUSE or measure concurrent foreground latency.
 
+At private revision `1321e0519e`, the same pressure member was tested
+without unlinking the named filesystem's file. All 96 pairs survived
+destroy and cold reopen. The active worker retired all 96 in six steps;
+the paused control verified the candidates but preserved all 96. The
+completed reuse offer returned zero and left append credit unchanged.
+In both arm orders the active worker synced 3.8125 MiB of refill versus
+3.6875 MiB in the control, a gain of 128 KiB for 12 MiB of retired payload.
+Final reopen verified the pairs, retained root and queue index, refill,
+and sibling file. This library test did not mount FUSE or measure
+concurrent foreground latency.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
