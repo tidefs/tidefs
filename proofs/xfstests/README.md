@@ -64,7 +64,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **75 rows to partial models** and leaves **1,815 unmapped**.
+The TSV maps **76 rows to partial models** and leaves **1,814 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1349,6 +1349,21 @@ profiles recovered the precise punched image after file-only fsync of
 the punches, with unchanged EOF and both mutation times newer than
 before the punches. This does not qualify the pinned `dm-flakey` write
 drop, a whole-machine power cut, or native K7.
+
+## Linked file extension: generic/090
+
+`DataRecovery.v` models the second file receipt after adding a durable
+hard link. The extracted checker requires exactly 32 KiB of `0xaa`
+followed by 32 KiB of `0xbb` and rejects stale EOF or a shifted boundary.
+
+On Linux, run `python3 -B proofs/xfstests/recover_linked_append.py TIDEFSCTL SCRATCH`
+with an existing scratch directory and permission to create and unmount FUSE
+mounts. Each profile uses a fresh file-backed Pool. The companion syncs the
+parent after linking, extends the original file, and kills the writing owner
+without closing the writer or syncing the parent again. Fresh read-only
+import must recover the same inode, both names, two links, and exact bytes.
+This tests FUSE owner loss, not the pinned row's `dm-flakey` media cut or
+native K7. It does not change upstream row admission.
 
 ## Insert-range images and refusals: generic/058, generic/060, generic/061, and generic/063
 

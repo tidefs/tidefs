@@ -22,10 +22,41 @@ Proof. reflexivity. Qed.
    union of the punched intervals, not a dropped page or a stale byte. *)
 Definition punched := [(8000,4096);(15000,100)].
 Definition solid n b := File n (fun _ => b).
+(* 090: persist the link before the second file receipt. Both names now
+   designate the same enlarged inode, not two separately saved images. *)
+Definition linked_extension n first second :=
+  let initial := solid n first in
+  file_receipt (write_run n n second initial)
+               (add_alias (Saved initial false false)).
+
+Theorem linked_extension_reopens_with_both_runs n first second i :
+  0 < n ->
+  alias_present (linked_extension n first second) = true /\
+  read (payload (linked_extension n first second)) i =
+  if i <? n then Some first else if i <? n + n then Some second else None.
+Proof.
+  intro H. split; [reflexivity |].
+  unfold linked_extension; cbn [file_receipt payload].
+  rewrite write_run_reads by exact H.
+  unfold solid, contains, cell; cbn [eof contents].
+  rewrite (Nat.max_r n (n + n)) by lia.
+  destruct (i <? n) eqn:L.
+  - apply Nat.ltb_lt in L.
+    rewrite (proj2 (Nat.leb_gt n i)) by lia.
+    rewrite (proj2 (Nat.ltb_lt i (n + n))) by lia.
+    reflexivity.
+  - apply Nat.ltb_ge in L.
+    rewrite (proj2 (Nat.leb_le n i)) by lia.
+    now destruct (i <? n + n).
+Qed.
+
+Print Assumptions linked_extension_reopens_with_both_runs.
+
 Definition expected row : file :=
   match row with
   | 56 => solid 4096 170
   | 57 => write_run 8192 4096 204 (solid 8192 170)
+  | 90 => payload (linked_extension 32768 170 187)
   | _ => zero_all punched (solid 16384 34)
   end.
 Theorem punched_bytes_at i :
