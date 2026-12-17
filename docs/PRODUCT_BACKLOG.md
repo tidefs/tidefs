@@ -47863,6 +47863,17 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, restore repeated near-full file refill with a named writer.**
+Use the unchanged six-copy Linux loop/FUSE/ublk fixture, in Strict and
+Writeback, on current `master`. Own the direct-singleton Pool/Store
+release-to-reuse transition between a selected replacement or truncate and
+the next file publication. Preserve the first-fill floor, every first-fill
+file length on all five refills, an overlapping durable named write on
+each refill, and exact independent cold recovery. Do not rely on a smaller
+fill, another durability barrier, consuming a peer or recovery reserve,
+or a separate allocator in an adapter. This does not claim FUSE writeback
+scheduling, native writes, hosted WRITE custody, or small-sync performance.
+
 **Rejected — merging adjacent placement leaves did not restore mixed refill.**
 On VM 104, the same private build with merging on and off filled
 257,687,552 bytes and 61 complete files in both profiles. All four
