@@ -22137,6 +22137,13 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Next — connect range references to the ordinary patch consumer.**
+The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
+separates logical coverage from frame custody and pins the write, replay,
+and reclaim handoffs. Preserve legacy bytes and costs first. Keep mixed
+writable reopen guarded until the mounted next write, replay, and
+retirement work through the same contract.
+
 **Measured — plan an aligned overwrite against an authenticated mixed span.**
 The [offline patch test](design/bounded-metadata-publication.md#plan-an-aligned-overwrite-against-authenticated-mixed-spans)
 carried surviving frame references into one combined Pool selection and

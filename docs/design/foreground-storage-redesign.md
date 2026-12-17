@@ -5365,6 +5365,56 @@ count total member bytes, pages rewritten, pinned bytes, refill/checkpoint work
 and tail latency. A proof about a slot, a smaller frame, or less work charged
 to the foreground alone is not acceptance.
 
+#### Use one range contract in the ordinary writer
+
+Retain the existing chunked format as the control. Its `chunk_index`
+locates both the logical chunk and the stored object. The row length is
+fixed by that position and EOF. A mixed mapping needs two coordinates:
+a logical range and a checked source offset into a frame. Do not assign
+new meanings to legacy chunk indices or use a short row where the legacy
+decoder expects a full one. The
+[offline overwrite](bounded-metadata-publication.md#plan-an-aligned-overwrite-against-authenticated-mixed-spans)
+shows that the short write works in the mixed map. It also shows why the
+ordinary patch decoder cannot use the test wire as its predecessor.
+
+Use a versioned layout under the existing selected file root. For legacy
+rows, expose the implied source range at offset zero without allocating a
+second map or changing the disk bytes. For a mixed span, resolve each run
+to an immutable frame and its source range. Keep logical allocation state
+separate from frame custody: overwriting one of the slices of a dense frame
+can change logical accounting without returning any physical space. A hole
+or unwritten grant has no data-frame reference. An unverifiable data run
+must fail, not turn into a hole. Keep the existing Pool birth identity and
+current receipt checks when resolving a frame. Retained roots name the
+same immutable identities; append credit returns only when the Pool can
+reissue the storage safely.
+
+| Current owner at `8b66b337bf` | Required handoff |
+| --- | --- |
+| `MountedContentReadAuthority::read_patch_predecessor`, `LocalFileSystem::rewrite_content_with_patch_batch`, `write_mounted_content_with_patch_batch` | Read the selected layout under the existing inode, version, and receipt authority. Take the patch from the ordinary writeback path. Reuse unchanged runs; encode new data only where required. Keep the existing legacy fast path. |
+| `content_allocation_entries_for_layout`, `rewrite_side_state_after_content_write`, `obsolete_extent_keys_after_receipted_full_replace` | Use logical coverage for grants and capacity decisions. Compare exact frame sets for retirement candidates; the existing comparison by logical chunk index is valid only for legacy rows. Do not let a candidate refund physical credit. |
+| `validate_versioned_content_with_pool_in_keyspace`, `recover_canonical_committed_state_for_dataset`, `fold_selected_raw_intents` | Check the selected range map and its frame identities before replay or repair can write. Reuse the same patch rules when folding intent; one Pool publisher selects the existing root. |
+| `collect_canonical_reclaim_keys` and the Pool retire path | Check protection from selected and retained roots, plus in-flight custody. Reclaim a physical frame only after its last protection expires and the Pool checks the exact birth. |
+
+First wire the range contract into a real ordinary patch consumer with
+legacy bytes unchanged. The feature-off path must keep its format and
+allocation and copy bounds. Then qualify the new format behind an explicit
+incompatible dataset capability: an older reader cannot interpret these
+selected bytes, even read-only. Check mount, inspection, reclaim and
+transfer entry points; unsupported readers must refuse before mutation.
+Keep the trial's writable-open guard until the mounted writer, replay and
+retirement can all consume the selected layout. Do not enable writable
+mixed roots merely to obtain a performance sample.
+
+For the mounted comparison, hold the same dense sibling, initial layout,
+retained snapshot, sync contract, and member geometry. Compare against both
+the legacy whole-chunk writer and matched OpenZFS. Count reads as well as
+writes: without authenticated subunits, checking a surviving slice still
+reads the whole frame. Include the next ordinary edit after cold reopen,
+then snapshot release and a second reopen. A byte-damaged surviving frame
+must refuse before writeback, selection or release. A smaller append with
+more reads or no sustained refill is not by itself a performance win.
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
