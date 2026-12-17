@@ -2905,3 +2905,33 @@ performance result.
 | Disposable worker with post trace | `10c20195fe1450c27c17016ffa2603661cb75f58` |
 | Checked slot model | `b2e82e8125d8d43acb937204aab3dae704d222c75827b8dc6eb0b61be7e162c4` |
 | Mounted custody and encoding controls | `cd5040d7719b6f46f6f5c52364d220ef6831845ede9457d20c35d2b97ebe0353` |
+
+### Reuse the selected layout at sync
+
+The Pool owner retains the authenticated chunk table from write
+admission when it fits the cache budget. On sync, the owner checks the
+file version, size, and exact raw payload and receipt locations before
+using the table. A miss takes the existing checked read path. The
+retained table holds no member pin.
+
+The mounted test refused a second layout read for the edited inode.
+With reuse disabled, `fsync()` returned `EIO` and left the selectors
+and witness unchanged. With reuse enabled, sync passed under the
+same restriction. Cold reopen verified the edited file and the
+original snapshot. The admission read still runs on the receiver.
+
+All 16 runs of the rotated two-client test verified exact contents.
+With reuse, TideFS reached 8.2–15.8 edits/s and beat the same-binary
+hosted control in one of four rounds. OpenZFS reached 20.9–67.4 edits/s
+and beat the reuse trial in all four paired rounds. Guest CPU steal
+ranged from 28.4% to 41.5%. The test establishes one avoided layout
+read for the mounted case; it does not establish a speedup. Keep the
+runtime private.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial layout reuse | `736b57a6636043f5888bf109b5efbaa7993a2f6c` |
+| Mounted read-refusal control | `34187ac5cd39231316bb700d59e6045cf8ac14c0` |
+| Checked layout identity model | `79834fe086224b29f7ff6d5dd220e1f2b0387dbac5640a01b30382494ff08b5b` |
+| Mounted control and cold reopen | `4196a64e2650a5f985e6471fc63e13b18e5b5ff2a00597cc7ac9d31fb25e9067` |
+| Rotated two-client runs | `6b2a526389cf787429c6be96faa5d9425e82abbdcf05f070c1304ec071d0214d` |
