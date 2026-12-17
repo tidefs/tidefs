@@ -22102,6 +22102,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, price the selected filesystem envelope offline.**
+Authenticate the typed root and signed manifest through the experimental
+staging read budget. Exercise exact funding and a short or damaged read
+without changing the append frontier. Leave mounted publication unchanged.
+
 **Measured — fund retained mixed-span reads before the prefix seal.**
 The [offline publisher test](design/bounded-metadata-publication.md#charge-retained-reads-before-sealing-the-mixed-span-checkpoint)
 charged retained reads against the staging balance. Short credit or a
