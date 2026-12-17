@@ -837,6 +837,41 @@ entire 8 MiB snapshot, including its guard and holes. The offline case
 also passed. These tests use a Linux loop member; they do not simulate
 power loss or establish performance for a large retained volume.
 
+## Refuse a clone from a damaged retained volume
+
+Run the same `rollback-damage.py` fixture with `--operation clone`. Use
+`--mode offline`, `strict`, `writeback`, or `standalone`. The test corrupts
+one byte of a page retained only by the snapshot. The pre-fix CLI reported
+successful clone creation in all four modes. A fresh named ublk attachment
+then returned `EIO` for that page but still read the other end of the volume.
+
+The fixed command reports the same integrity failure as snapshot scrub. It
+leaves the clone name absent, writes no member sectors, and preserves both the
+whole member as found and the whole live source volume. Restoring only the
+changed byte lets the command create a writable clone. A new named attachment
+reads the entire 8 MiB snapshot exactly and can change the clone without
+changing the source. The retained snapshot still passes verification.
+
+The Pool Runtime tests also cover damage after offline preflight and an
+incomplete or stale live verification. [RetainedSnapshotScrub](../../proofs/local-root/RetainedSnapshotScrub.v)
+checks the selection rule, assuming the verifier can identify and authenticate
+the reachable objects. This does not qualify clone setup latency on a large
+volume, physical power loss, or clustered clones.
+
+On VM 104 (`7.0.0-44-generic`), all four clone cases and all four rollback
+regressions passed on the same release-profile functional build. The Pool
+Runtime suite reported 187 passed and two ignored. The build reduced Rust
+optimization for the larger crates; it is not a performance result.
+
+| VM 104 evidence | SHA-256 |
+| --- | --- |
+| Fixed CLI | `e008cdfa57f50a68a7a5361b83f07444652a8845f3eb5c229da9b41a145879cd` |
+| Rust delta on `e2a2ad183b` | `42fd2df01c7e1daeb9731547bc668ee9d6d63ca0d1d4b326f7cd07d1c021ae8b` |
+| Pool Runtime test log | `8b30e189b141dad8a674dda430839ed32d327a5caf61c3ee732925722021b3c9` |
+| Pre-fix clone control | `624b05e32f07c8f7a709ade1c9ba857e9f73d5645795c71e18a83c411c2ca84c` |
+| Fixed clone run | `0bfc5efd364ea4b7edc1875dbfeecee2be2fa6f44030e0133a466046e7b8c001` |
+| Fixed rollback run | `6090634f4b5924daf3bc4976c7e10a77f647c6273bcd3ac3f7e7b12bfccbd7d5` |
+
 ## Reuse released space on the same standalone attachment
 
 Run `release.py CLI NEW_SCRATCH_DIRECTORY` as root on a disposable Linux

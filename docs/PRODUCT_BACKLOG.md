@@ -5737,18 +5737,16 @@ without writing, kept the whole current volume exact, and restored the
 whole snapshot after replacing only the damaged byte. No format, repair,
 or sync policy changed.
 
-**Taken — session three, refuse volume clones from damaged retained data.**
-Use the Pool's complete pinned snapshot verifier before publishing an
-ordinary local volume clone, with bounded turns on live owners. Verify
-explicit offline and live creation, unchanged member bytes on refusal,
-and fresh named ublk readback of a valid clone. Do not change filesystem
-or clustered clones, clone placement, or the on-disk format.
-
-**Volume cloning authenticates the captured top-level map.** Linux preflight
-previously admitted a damaged map. Both preflight and publication now refuse
-without creating the clone or advancing the raw member frontier. Restoring
-the node allowed cloning and exact reopen. Snapshot inventory is unchanged;
-this bounded check does not replace full scrub.
+**Local volume clones refuse damaged retained payloads.** Explicit-device
+preflight and publication after writable recovery both verify the captured
+snapshot. Live owners verify it in bounded, pinned turns and recheck the
+source, destination parent, placement, and block export admission before
+publishing. The [Linux ublk fixture](../validation/standalone-zvol-read/README.md#refuse-a-clone-from-a-damaged-retained-volume)
+reproduced the unreadable clone offline, under a standalone owner, and under
+both mounted profiles. The fix refused with zero member writes and left the
+live source intact in all four cases. Repairing only the changed byte allowed
+an exact, writable clone; changing it left the source and retained snapshot
+intact. Placement, on-disk format, and other clone modes are unchanged.
 
 **Ordinary volume snapshots authenticate the source's top-level map.** Linux
 preflight previously accepted a damaged map. Preflight and publication now
