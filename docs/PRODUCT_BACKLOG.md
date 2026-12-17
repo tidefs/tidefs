@@ -43012,6 +43012,12 @@ the raw slots, or appending to the member. Three neighboring recovery tests
 also passed. The full library run had 36 failures, down from 37, with no new
 failing tests. Runtime recovery policy is unchanged.
 
+**Taken — snajpagent a013, report raw inventory writes in explicit safe reclamation.**
+Check the filesystem report against the actual raw member write. Distinguish
+an inventory checkpoint from freeing space, and verify exact retained data
+on reopen. Leave raw checkpoint selection, retirement, and foreground
+compaction unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
