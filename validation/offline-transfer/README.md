@@ -1814,8 +1814,10 @@ run on this package repeated the first durable normal-selector cut,
 then killed the whole VM after the first selector sync inside
 `resume_missing_member_reconciled_root`. The pending GUID survived both
 cuts; a third boot completed that same replacement and a fresh reopen
-verified the live and retained contents. This run used one absence
-slot. It was not a physical NVMe power cut.
+verified the live and retained contents. The same two-cut sequence passed
+for the other missing-member slot, with the fixture checking the durable
+member index during the first cut, the repair cut and the final retry.
+Neither run was a physical NVMe power cut.
 
 | Guest artifact | SHA-256 |
 | --- | --- |
@@ -1826,3 +1828,20 @@ slot. It was not a physical NVMe power cut.
 | `m4-guests/checks.sha256` | `0062ec10987e1a57a12eff6af4a5ff53bdbb1e9308e980c71c670fc8eb84b9c6` |
 | `canonical-selector-vm-retry/checks.sha256` | `b59b833e060e30f847963a533ba2d8a4b3ef1024edbe730a45768bfd7921c26d` |
 | `canonical-repair-vm/checks.sha256` | `ad2584fa4e2d609b3b01d4d07dfb81366f5c7820b661f695bb09b0b5e86a7449` |
+| `canonical-repair-vm-first-slot/checks.sha256` | `481abcbb4a02e1365a68b6a7e0a9172bdce55a0566816eef273b1190f676492b` |
+
+#### Same-host clustered carriers
+
+On December 16–17, 2026 UTC, this package passed the same-host M5 fixture
+sequence: FUSE voter warm-reply cut and minority refusal; virtiofs retry,
+recall and lost reply; guest block receipt-leader cut and minority refusal;
+native block handoff, denial, holder loss and recall; native VFS mounted,
+staged and cold owner/recall paths; and cold and retry virtiofs with nested
+voters. The guests ran on one Proxmox Linux guest. They do not qualify
+quorum fencing or durability across independent power and data domains.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `m5-userspace/results.sha256` | `917d0454bfd351bf6e28f4d1f88a15f0b869d856c78a639b3b913e72a9fd90ba` |
+| `m5-native/results.sha256` | `8ba85f6e15d7c76ad34061d0a6b1799b9fe616ad44ab20c9f5063ab369da47aa` |
+| `m5-virtiofs-voter-vms/checks.sha256` | `3cbbbcff206585ac76093c34a43971f616474c65e4e58b1c1366e84e195f7d96` |

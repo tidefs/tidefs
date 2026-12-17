@@ -37078,10 +37078,12 @@ waiting for rebuild completion. The matched FUSE test verifies both the
 pre-opened read and the fresh open across two holds. The
 [exact installed rerun](../validation/offline-transfer/README.md#offline-verified-96076eebf)
 confirms this read result. Its first durable write still lags the pre-fix
-baseline; remove repeated fallback namespace loads without weakening
-selected-root verification. Cuts during the repair itself still need work. Raw
-media still uses the serialized path for recovery reads. Namespace writes stay refused until writable
-reimport. Near-full FUSE also exposed a separate recovery
+baseline; the same-open manifest reuse experiment did not recover that
+cost. Test the cost of full fallback namespace opens before changing the
+selection boundary. A second whole-VM loss inside canonical receipt
+repair passed for both missing slots on `96076eebf`; physical power loss
+is not covered. Raw media still uses the serialized path for recovery
+reads. Namespace writes stay refused until writable reimport. Near-full FUSE also exposed a separate recovery
 failure: verified receipts, `ENOSPC` before topology selection, and `EIO`
 on the still-mounted live file. The joined-roster receipt check now keeps
 that mount readable, with the old durable roster still selected. A fresh
