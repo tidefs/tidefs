@@ -43421,13 +43421,17 @@ the inventory changed only this row's model mapping. This is not an
 upstream scratch-harness pass, an eviction test, or a power-loss result.
 Runtime truncate and row admission are unchanged.
 
-**Taken — snajpagent a013, verify same-name xattr namespace isolation from generic/097.**
-Check the exact user and trusted namespace images before and after clean
-FUSE remount and trusted-only removal. Leave permission policy and
-upstream row admission unchanged.
+The `generic/097` companion checked separate `user.colour` and
+`trusted.colour` values through clean export and fresh import on Linux
+`6.8.0-147-generic`. Strict and Writeback both preserved all four initial
+attributes. Removing the two trusted names preserved the exact user
+names and values on a fresh read-only mount, with the original inode and
+file bytes. The proof suite passed, and the inventory changed only this
+row's model mapping. This is not a full upstream row, a permission test,
+or a power-loss result. Runtime and row admission are unchanged.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-77 current model mappings cover selected observations; the remaining rows
+78 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
 literal FUSE scoreboard exclusions separately from the two VM guest default
 requests and static applicability. The pinned Linux comparison found all
