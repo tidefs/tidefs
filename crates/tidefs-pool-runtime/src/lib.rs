@@ -1421,9 +1421,40 @@ impl PoolRuntime {
     // A volume cannot convert a file grant. Preserve the same floor
     // during admission, receipt refill and either publication path.
     fn volume_write_file_floor(&self) -> Result<u64> {
-        let unwritten = self.root.file_reservations.total;
+        self.file_grant_runway(self.root.file_reservations.total)
+    }
+
+    fn file_grant_runway(&self, unwritten: u64) -> Result<u64> {
         self.file_append_floor(unwritten)?
             .checked_add(self.pool.file_conversion_workspace(unwritten))
+            .ok_or(PoolRuntimeError::Bounds)
+    }
+
+    // A single main-filesystem conversion uses one bounded staging turn.
+    // Keep its selector in addition to the fresh framing cost. Do not copy
+    // the volume's full relocation floor into ordinary file admission.
+    fn independent_file_grant_floor(&self, unwritten: u64) -> Result<u64> {
+        let backing = self.file_append_floor(unwritten)?;
+        if unwritten == 0 || !self.can_protect_ordinary_root() {
+            return Ok(backing);
+        }
+        let one_batch = self.file_append_floor(unwritten.min(1024 * 1024))?;
+        backing.checked_add(one_batch)
+            .and_then(|bytes| bytes.checked_add(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES))
+            .ok_or(PoolRuntimeError::Bounds)
+    }
+
+    fn file_claim_grant_floor(&self, unwritten: u64, independent: bool) -> Result<u64> {
+        if !independent {
+            return self.file_append_floor(unwritten);
+        }
+        let floor = self.independent_file_grant_floor(unwritten)?;
+        if unwritten == 0 || !self.can_protect_ordinary_root() {
+            return Ok(floor);
+        }
+        // The independent writer's selecting work is separate from the
+        // protected conversion's selecting closure.
+        floor.checked_add(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)
             .ok_or(PoolRuntimeError::Bounds)
     }
 
@@ -1475,8 +1506,8 @@ impl PoolRuntime {
         let before = self.other_file_reservations(id, dirty_siblings)
             .and_then(|n| n.checked_add(live))
             .ok_or_else(no_space)?;
-        let before_cost = self.file_append_floor(before)?;
-        let after_cost = self.file_append_floor(before.checked_add(growth).ok_or_else(no_space)?)?;
+        let before_cost = self.independent_file_grant_floor(before)?;
+        let after_cost = self.independent_file_grant_floor(before.checked_add(growth).ok_or_else(no_space)?)?;
         let protected = self.pending_payload.total().checked_add(before_cost).ok_or_else(no_space)?;
         self.check_payload_capacity(after_cost - before_cost, protected, growth)
     }
@@ -2144,7 +2175,11 @@ impl PoolRuntime {
             // Selecting a larger grant costs append space itself. Protect the
             // successor floor alongside the dependencies and selector on each copy.
             let floor = next.file_reservations.total.max(self.root.file_reservations.total);
-            let protected = self.held_payload_with_grants(floor)?;
+            let protected = if floor == next.file_reservations.total {
+                self.held_independent_file_payload(floor)?
+            } else {
+                self.held_payload_with_grants(floor)?
+            };
             // Both classes share this complete replica roster. Price the
             // whole transaction before staging any immutable dependencies.
             self.validate_root_publication(&next)?;
@@ -2182,7 +2217,7 @@ impl PoolRuntime {
         self.validate_root_publication(&next)?;
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
-        let protected = self.held_administrative_payload_bytes()?;
+        let protected = self.held_independent_file_payload(self.root.file_reservations.total)?;
         let preview = self.protect_root_growth(protected, len)?;
         if !self
             .pool
@@ -2227,7 +2262,11 @@ impl PoolRuntime {
             std::slice::from_ref(update), reclaim,
         )?;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
-        let protected = self.held_payload_with_grants(floor)?;
+        let protected = if floor == next.file_reservations.total {
+            self.held_independent_file_payload(floor)?
+        } else {
+            self.held_payload_with_grants(floor)?
+        };
         entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
         self.validate_root_publication(&next)?;
         if protected == 0 && self.pending_metadata.is_none()
@@ -2341,7 +2380,7 @@ impl PoolRuntime {
         let floor = next.file_reservations.total;
         if floor > self.root.file_reservations.total {
             // Do not install a new promise over a previously admitted writer.
-            self.ensure_physical_capacity(self.file_append_floor(floor)?)?;
+            self.ensure_physical_capacity(self.independent_file_grant_floor(floor)?)?;
         }
         if let Some(update) = reclaim {
             append_reclaim_update(&mut next, update, &mut encoded_updates)?;
@@ -4475,6 +4514,12 @@ impl PoolRuntime {
             .maintenance_turn_budget(self.pool.file_conversion_workspace(unwritten))
             .ok_or(StoreError::NoSpace)?;
         Ok((turns, held.checked_add(backing).ok_or(StoreError::NoSpace)?))
+    }
+
+    fn held_independent_file_payload(&self, floor: u64) -> Result<u64> {
+        self.pending_payload.protected_turn_floor().ok_or(StoreError::NoSpace)?
+            .checked_add(self.independent_file_grant_floor(floor)?)
+            .ok_or_else(|| StoreError::NoSpace.into())
     }
 
     fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {
@@ -10466,7 +10511,7 @@ mod tests {
         let peer = volume.claim.reserved_bytes();
         drop(volume);
         let mut file = pool.payload_claim();
-        file.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(), root + 4096).unwrap();
+        file.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(), root + 4096, false).unwrap();
         let mut staged = file.into_staged_checkpoint();
         assert_eq!(pool.pending_payload.total(), root);
         let free = pool.pool().pool_stats().available_bytes;
@@ -13522,17 +13567,17 @@ mod tests {
         let local_floor = page;
         let fits = credit - 4 * owner.pool.data_object_append_cost(page).unwrap();
         let frontiers = owner.pool.raw_member_next_records();
-        claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits - 17).unwrap();
-        assert!(matches!(claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits + 1),
+        claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits - 17, false).unwrap();
+        assert!(matches!(claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits + 1, false),
             Err(PoolRuntimeError::PhysicalNoSpace { requested_bytes: 18, available_bytes: 17 })));
         assert_eq!(claim.reserved_bytes(), fits - 17);
-        claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits).unwrap();
-        assert!(matches!(claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits + 1),
+        claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits, false).unwrap();
+        assert!(matches!(claim.replace_filesystem(&owner, writer, local_floor, dirty.into_iter(), fits + 1, false),
             Err(PoolRuntimeError::PhysicalNoSpace { requested_bytes: 1, available_bytes: 0 })));
         assert_eq!(claim.reserved_bytes(), fits);
         assert_eq!(owner.pool.raw_member_next_records(), frontiers);
         // Releasing a previously admitted claim requires no new free space.
-        claim.replace_filesystem(&owner, writer, u64::MAX, [(parked, u64::MAX)].into_iter(), 0).unwrap();
+        claim.replace_filesystem(&owner, writer, u64::MAX, [(parked, u64::MAX)].into_iter(), 0, false).unwrap();
         assert_eq!(owner.physical_capacity().unwrap().available_bytes, credit);
     }
 

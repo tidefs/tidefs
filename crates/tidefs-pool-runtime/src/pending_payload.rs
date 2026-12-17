@@ -131,6 +131,7 @@ impl PayloadClaim {
 
     /// Protect the active filesystem's unconverted floor along with all peer grants.
     /// A nonempty bound includes one canonical root at the current price.
+    /// `independent` means this write converts none of the active file grant.
     pub fn replace_filesystem(
         &mut self,
         runtime: &PoolRuntime,
@@ -138,6 +139,7 @@ impl PayloadClaim {
         local_floor: u64,
         dirty_siblings: impl Iterator<Item = (DatasetId, u64)>,
         next: u64,
+        independent: bool,
     ) -> Result<()> {
         let held = self.reserved_bytes();
         let growth = next.saturating_sub(held);
@@ -147,7 +149,7 @@ impl PayloadClaim {
             let logical = runtime.other_file_reservations(dataset, dirty_siblings)
                 .and_then(|peers| peers.checked_add(local_floor))
                 .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: growth, available_bytes: 0 })?;
-            runtime.file_append_floor(logical)?
+            runtime.file_claim_grant_floor(logical, independent)?
         };
         // Admission prices the entire replacement claim. This caller asks
         // for its growth, so an error must report headroom beyond the held

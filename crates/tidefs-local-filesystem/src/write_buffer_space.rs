@@ -148,7 +148,7 @@ impl PoolDatasetOwner {
         debug_assert_eq!(claim.grain, grain);
         let claim = &mut claim.claim;
         let old = claim.reserved_bytes();
-        let mut result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next);
+        let mut result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next, converting == 0);
         if converting != 0 && old == 0
             && matches!(result, Err(PoolRuntimeError::PhysicalNoSpace { .. }))
         {
@@ -156,7 +156,7 @@ impl PoolDatasetOwner {
             match self.store.make_file_grant_room(dataset, protected, peers, next) {
                 Ok(true) => {
                     let siblings = Self::dirty_parked_file_reservations(&self.parked_filesystems);
-                    result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next);
+                    result = claim.replace_filesystem(&self.store, dataset, protected, siblings, next, converting == 0);
                 }
                 Ok(false) => {}
                 Err(error) => result = Err(error),
