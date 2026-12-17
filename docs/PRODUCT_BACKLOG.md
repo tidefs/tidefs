@@ -47105,18 +47105,44 @@ named-write dependencies and preserve independent mounted file funding.
 VM log SHA-256:
 `050182aeccb3b2a8a6a48d9a31d5486ef0c88e51db72ec9527d6af4b1fee9aa0`.
 
-**Taken — session three, carry a complete named write through mapped workspace turnover.**
+**Not shipped — a whole named selecting workspace keeps block I/O going but leaves short file refills.**
 The shipped six-copy singleton hit 253,231,104 bytes and 60 complete
 files on first fill in both profiles. The first named write refused;
-passes five and six wrote nothing. Both fresh imports were exact. The
-private control-only turnover does not carry a volume dependency or
-preserve a mounted writer's real grant. Test the exact bounded named
-replacement through two actual selections. Price its whole staged
-footprint and a distinct successor workspace; keep the existing floor,
-file grants and exact serial births. Take cuts before and after each
-selection and repeat the original uncapped mixed workload. Do not copy
-the archived private format into product code or change mounted ingress,
-volume maps, selector authority, native custody, or block reply policy.
+passes five and six wrote nothing. Both fresh imports were exact.
+
+A separate private mapped build staged all eight named data, map, root
+and receipt dependencies with the canonical pair and changed placement
+pages in one 64 KiB predecessor-free workspace. The exact successor
+quote reserved a disjoint 64 KiB workspace and kept the existing
+recovery floor, file funding and frozen serial births. With 56 MiB of
+copied files on a 64 MiB Linux loop member, both profiles selected 12
+such named overwrites while holding a real 128 KiB mounted file grant.
+Both converted and synced that file, then recovered it, the copied
+files, guard metadata and whole volume after killing the owner. The
+private control also succeeded with that headroom. Read-only import
+left the member unchanged. The model checks sector isolation before and
+after selection; no forced cut at the selector or power loss was tested.
+
+At full pressure on the same geometry, all four arms filled 63,700,992
+file bytes and the first named `pwrite` failed before accepting bytes.
+The candidate quoted 2,334,720 bytes after retirement; it needed
+2,079,744 for recovery plus 285,088 for the file, a 30,112-byte deficit.
+The file grant still converted and all four cold checks were exact.
+
+In the original uncapped six-copy workload, all four private arms reached
+257,687,552 bytes and 61 complete files initially. The candidate kept
+244–250 named flushes per refill in Strict and 247–249 in Writeback;
+the Writeback control refused its first write. The candidate still fell
+262,144–393,216 file bytes short on each of the five refills. All four
+recovered exactly. These are functional progress counts, not a
+performance result. Keep the implementation private: retaining a named
+workspace does not restore the file capacity, and it does not fund either
+writer at the tightest point with a live grant. Do not waive that floor.
+VM log SHA-256, full pressure, bounded success, Strict and Writeback mixed:
+`fef0d4010e32e9de42f06b409823ecc2bca004d8577feae904b00561016fb12d` /
+`9218a109e6c8b35763b79a753b0c72c27818114be770163896c5c4b187b2f7b9` /
+`6ad7a132c8f57abeceb51568d9c90b5335e851ec3d45528e96c507fe04e71cf9` /
+`436683c5b2c8969b866956bb40091d33c09c905589c4e38abeb147dc9df2b620`.
 
 **Verified privately — mapped recovery quotes retain the frozen serial birth.**
 The old Strict quote counted 12,574,720 successor bytes where the selected
