@@ -25002,6 +25002,14 @@ on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
 remains a constraint on any independent physical placement.
 
+**Measured — two mounted Pools share raw checkpoint transfer workers.**
+The [mounted prefix trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md)
+held the real checkpoint transfer during `fsync()`. The peer waited with one
+worker and synced before release with two. Worker loss preserved the old
+root, and owner loss refused takeover while the worker held import custody.
+The Pool still waits under its mutable turn. Keep the runtime private and
+qualify same-mount progress before treating the transfer as an async path.
+
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)
 held `pwrite()` before dirty admission. A second Pool synced with two
