@@ -1882,6 +1882,49 @@ are from this install; none is a physical power-cut result.
 | `canonical-repair-vm-first-slot/checks.sha256` | `2234cbfad6ddd46d46c51016412c91abb101280a0330a27904799fe802448ba1` |
 | `recovery/checks.sha256` | `54a4fa3dc22e1c4ddea778bb6f5bdceadd6de63c54374797b13280a387ecb724` |
 
-This is QA installation and guest recovery evidence on a historical
-`master` revision. It is not independent release signing, a comparison
-against OpenZFS, or M1–M7 acceptance.
+#### Correspondence and carrier checks on the same package
+
+On December 17, 2026 UTC, the installed package passed the frame, receipt
+and publication correspondence checks, including extracted Kôika, clocked
+RTL and the scheduled replay against file-backed receipts. Host owner-loss,
+native block and VFS, mounted mirror rebuild, and ordinary device lifecycle
+also passed. All seven M4 virtiofs and guest-block rows passed: named and
+pinned attachment, reset, in-flight loss, failed barrier and failed selector.
+The RTL checks did not run on a physical card.
+
+The FUSE handoff fixture used the same harness files, 128 MiB raw members
+and Linux 7.0.0-44 as the earlier installed `96076eebf` run. In three
+loaded rows per package, the first new durable write came at 924–926 ms
+from rebuild start, versus 1024–1027 ms before. The per-row p99 of exact
+16 KiB direct reads was 12.2–12.4 ms versus 26.4–26.7 ms. Two runs had
+maxima of 34.4 and 37.7 ms; the third had one 207.1 ms read during
+rebuild, versus 40.5–41.3 ms maxima in the earlier runs. The runs were
+not interleaved, and the long read's cause was not measured. This does
+not establish a bound on read stalls. With the new package, receipt,
+live-root and fallback-root holds each let 125 exact paced reads and a
+fresh open and read complete. Reads stayed excluded during the selector
+hold. In the separate re-arm check, one read that entered during that
+hold completed before the following hold released.
+
+The same-host M5 sequence passed on the same install: FUSE voter warm-reply
+loss and minority refusal; virtiofs retry, recall and lost reply; guest
+block receipt-leader loss and minority refusal; native block handoff,
+refusal, holder loss and recall; native VFS mounted, staged and cold
+owner/recall paths; and cold and retry virtiofs with nested voters. These
+runs do not establish fencing across independent hosts or power domains.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `correspondence/checks.sha256` | `549e753dda70cc1204730bd349c03f0169552fceec438dfbcfdcc72d411a19d2` |
+| `host-retry-again/checks.sha256` | `8c5fe2e5122bb0fe5b7c78ca15722c5c159f66de798699df4a1eb877bdc2868d` |
+| `mirror-rebuild/checks.sha256` | `f4dc65fc91df1117ba6f2400fa58604c3eb88b8ea31c4b1859e4d3eaceebb0b1` |
+| `device-lifecycle/checks.sha256` | `13d1c9e4fdebcd159bc12ff7cf0cd583302ecd0dd8f2ce49e6ebec91a8a00b3f` |
+| `m4-guests/checks.sha256` | `afed40b6ef550e8671d0c9b8c16e32ade466688fb9874fc30f42a5de6d3ec7ef` |
+| `installed-matched-handoff/selected/checks.sha256` | `25d38ecf12fc9b88a346fdf7a0a4f7a3928dbc4cdece0d53bddee004bb8365ae` |
+| `m5-userspace/results.sha256` | `60eb4c7372c62cce516095bf2dad9e29245ba2bcecc6c3276315b6c84da93b7a` |
+| `m5-native/results.sha256` | `b8e11f217fb612cfe7718bbe7d6f3294791eac26a5ee4ec6c368e272afdfc7c8` |
+| `m5-virtiofs-voter-vms/checks.sha256` | `040c4a50fe49e1ca14db80e7764090f855b659847161ac40bcda57780e384282` |
+
+This records QA evidence on a historical `master` revision, not
+independent release signing or M1–M7 acceptance. The FUSE timing does
+not substitute for the equal-durability OpenZFS comparison.
