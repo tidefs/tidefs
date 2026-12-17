@@ -1793,7 +1793,21 @@ impl<'a> MountedContentReadAuthority<'a> {
     }
 
     pub(crate) fn read_all(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
+        #[cfg(not(all(test, target_os = "linux")))]
         let layout = self.read_layout(inode_id, record)?;
+        #[cfg(all(test, target_os = "linux"))]
+        let layout = {
+            let key = content_object_key_for_version(inode_id, record.data_version);
+            let wire = self.read_current_object(key)?.map(|(wire, _)| wire);
+            if let Some(wire) = wire.as_deref() {
+                let size = usize::try_from(record.size)
+                    .map_err(|_| FileSystemError::SizeOverflow { requested: record.size })?;
+                if let Some(bytes) = crate::mixed_span_trial::read_selected(self.pool, self.keyspace, record, wire, 0, size)? {
+                    return Ok(bytes);
+                }
+            }
+            decode_content_layout_or_implicit_empty(inode_id, record, wire)?
+        };
         self.read_all_from_layout(layout, record.size)
     }
 

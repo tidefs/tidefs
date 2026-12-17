@@ -1700,6 +1700,10 @@ fn checked_pool_content_manifest_entries(
             expected_generation: 0,
         },
     )?;
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(rows) = crate::mixed_span_trial::recovery_rows(pool, keyspace, inode, &content_bytes)? {
+        return Ok(rows);
+    }
     let layout = decode_content_layout(&content_bytes)?;
     validate_content_layout(inode.inode_id, inode, &layout)?;
 
@@ -2283,6 +2287,8 @@ pub(crate) fn next_mounted_commit_transaction_id(
 
 #[cfg(all(test, target_os = "linux"))]
 mod mounted_reclaim_test;
+#[cfg(all(test, target_os = "linux"))]
+mod selected_mixed_span_test;
 
 #[cfg(test)]
 mod prior_manifest_tests {
