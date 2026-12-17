@@ -34408,6 +34408,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
+**Taken — session 1550, check native mount read-ahead on mixed file shapes.**
+Compare the shipped hint with the stock reader on the same sealed Pool
+with small, multi-chunk dense, and sparse files. Check all bytes and
+holes, virtual request sizes and sectors, and repeat mount timings.
+Do not change runtime or qualify memory pressure from this fixture.
+
 **Read ahead one selected file body during clean native mount.**
 One bounded `WILLNEED` hint on the held member lets Linux combine
 smaller reads without changing the mount's verification. The
