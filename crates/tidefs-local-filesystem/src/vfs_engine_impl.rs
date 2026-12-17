@@ -15334,7 +15334,8 @@ mod tests {
     fn create_file_records_namespace_create_intent() {
         use crate::intent_log::IntentLogEntryKind;
 
-        let (engine, _td) = temp_fs();
+        // The singleton commits creates directly instead of queuing an intent.
+        let (engine, _td, _devices) = temp_fs_with_block_devices(2);
         engine
             .fs
             .borrow_mut()
