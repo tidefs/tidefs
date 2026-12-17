@@ -166,7 +166,11 @@ impl PreparedSelectorIo {
         let bytes = self.next.encode(self.id);
         Selection::verify_written_copy(file, path, WITNESS, &bytes)?;
         let first = self.next.first_normal();
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        super::replacement_cut_fixture::reach(super::replacement_cut_fixture::Boundary::BeforeFirstNormal);
         Selection::write_choice(file, path, first, &bytes, RawPositionedIo::SingleAttempt)?;
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        super::replacement_cut_fixture::reach(super::replacement_cut_fixture::Boundary::BeforeSecondNormal);
         Selection::write_choice(file, path, first ^ 1, &bytes, RawPositionedIo::SingleAttempt)?;
         Ok(bytes)
     }

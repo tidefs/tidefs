@@ -12056,6 +12056,11 @@ impl Pool {
                 return Err(StoreError::InvalidOptions { reason: "raw birth changed after funded readback" });
             }
         }
+        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+        if birth.is_some() {
+            use crate::store::replacement_cut_fixture::{reach, Boundary};
+            reach(Boundary::PrefixVerified);
+        }
         Ok(())
     }
 

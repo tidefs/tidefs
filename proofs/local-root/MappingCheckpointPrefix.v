@@ -163,3 +163,21 @@ Proof.
 Qed.
 
 Print Assumptions combined_admission_preserves_hold.
+
+(* The process-cut cases have either two intact predecessor normals or
+   one intact successor normal and its prepared witness. The witness
+   alone cannot replace two intact predecessor normals. This model does
+   not predict what a storage device retains after a power cut. *)
+Definition owner_cut_choice (prefix_verified prepared first_normal : bool) :=
+  prefix_verified && prepared && first_normal.
+
+Theorem no_normal_no_selection prefix prepared :
+  owner_cut_choice prefix prepared false = false.
+Proof. unfold owner_cut_choice. apply andb_false_r. Qed.
+
+Theorem visible_successor_requires_preparation prefix prepared :
+  owner_cut_choice prefix prepared true = true -> prefix = true /\ prepared = true.
+Proof. unfold owner_cut_choice. rewrite andb_true_r, andb_true_iff. auto. Qed.
+
+Print Assumptions no_normal_no_selection.
+Print Assumptions visible_successor_requires_preparation.

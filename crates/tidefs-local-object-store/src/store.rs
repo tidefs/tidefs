@@ -350,6 +350,42 @@ pub(crate) fn held_mapping_pair_test_listener(directory: &Path, requests: usize)
 
 use blake3;
 mod raw_receipt_wire;
+#[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+#[doc(hidden)]
+pub mod replacement_cut_fixture {
+    use std::{cell::RefCell, fs::File, io, os::unix::fs::FileExt};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Boundary {
+        PrefixVerified,
+        BeforeFirstNormal,
+        BeforeSecondNormal,
+    }
+
+    type Hold = Box<dyn FnOnce()>;
+    thread_local! { static ARMED: RefCell<Option<(Boundary, Hold)>> = const { RefCell::new(None) }; }
+
+    pub fn arm(boundary: Boundary, hold: impl FnOnce() + 'static) {
+        ARMED.with(|slot| assert!(slot.replace(Some((boundary, Box::new(hold)))).is_none()));
+    }
+
+    pub(crate) fn reach(boundary: Boundary) {
+        if let Some((_, hold)) = ARMED.with(|slot| {
+            let matches = slot.borrow().as_ref().is_some_and(|(point, _)| *point == boundary);
+            matches.then(|| slot.replace(None).unwrap())
+        }) {
+            hold();
+        }
+    }
+
+    pub fn slots(file: &File) -> io::Result<[[u8; super::raw_receipt_wire::LEN]; 3]> {
+        let mut bytes = [[0; super::raw_receipt_wire::LEN]; 3];
+        for (slot, offset) in bytes.iter_mut().zip(super::raw_receipt_wire::OFFSETS) {
+            file.read_exact_at(slot, offset)?;
+        }
+        Ok(bytes)
+    }
+}
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use raw_receipt_wire::{
     LEN as RAW_RECEIPT_SELECTOR_LEN, OFFSETS as RAW_RECEIPT_SELECTOR_OFFSETS,
