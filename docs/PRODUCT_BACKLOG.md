@@ -47164,6 +47164,23 @@ Observer log / matched Writeback 1 MiB mixed log, SHA-256:
 `41bb5aefbf5e6c307203473f350568ca24429c30ff32e3d3a859fce50739228e` /
 `f9ef18b960189635dc0b1693557755f8ca03c23ee6658d6fc0a9627110d03e37`.
 
+**Rejected — initial preflight and a combined reclaim attempt.**
+The preflight checked staged data and a selector allowance before the
+first conversion write. Both profiles still synced the same fill as
+before; they refused the conversion before accepting any bytes and
+reopened with the original unwritten reservation. Earlier refusal alone
+is not a fix. Allowing the same pre-stage turn to use the verified file
+queue as well as named history also selected no new inventory. The 1 MiB
+arms passed 668 file nominations to the shared selection path, but the
+append credit stayed below 1.28 MB against a 2,596,122-byte demand. The
+12 MiB arms passed 346 file nominations and retained roughly 14.83 MB
+against a 23,174,144-byte demand. The original conversion `fsync` still
+failed and acknowledged independent data reopened exactly. Nominations
+are neither omissions nor available capacity. Keep both trials private.
+Reclaim observer logs (Strict; 1 MiB / 12 MiB), SHA-256:
+`0e177242c0e08085fef5644cda53441119046d7c7586f444f03c1534843902ee` /
+`41103cc3a9fdee3fcdcee2a3cb9be7c828bc172de15d8ed7f587dc827d80f6da`.
+
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named
 ublk [gate](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)
