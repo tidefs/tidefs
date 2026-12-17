@@ -22118,6 +22118,13 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, verify writable reopen after mixed-span owner loss.**
+Use the three existing process-cut images. Require predecessor cuts to
+reopen and mutate through the ordinary writer, or document the exact
+refusal. Require a selected mixed root to fail closed without changing
+the image. Do not remove the mixed read-only guard without exact next-turn
+and retirement evidence.
+
 **Measured — process loss during mixed-span selection.**
 The [offline owner-loss test](design/bounded-metadata-publication.md#reopen-after-owner-loss-during-mixed-span-selection)
 reopened the predecessor after staging and after the prepare witness. With
