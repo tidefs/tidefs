@@ -46240,16 +46240,26 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, keep small named replacement births out of file gaps.**
-On the private mapped singleton, place the complete exact named-block
-replacement's new objects, including its canonical pair, together in
-currently free control space when they fit. This owns Store placement
-only, not mounted file admission, native write ownership, or a new format.
-Retain the same protected promises, fallback addresses, and verified
-successor recovery floor. Run the unchanged mixed refill on both profiles;
-require the same initial capacity, complete files and overlapping named
-flushes, and exact cold recovery. Reject a first-fill tax or a relocation
-that only moves the refusal.
+**Rejected — placing named replacement births together did not restore full refills.**
+The private 256 MiB mixed trial kept the same 257,687,552-byte first
+fill and 61 complete files. The first version applied only to the
+reserve-restoring fallback and selected one packed replacement in Strict
+and none in Writeback. The ordinary retiring flush then used the same
+physical placement rule, with no change to its admission or successor
+floor. On the same binary, enabling the rule selected 163 Strict and
+117 Writeback replacements in contiguous free control space. The
+following five refills still had only 58 complete files in Strict and
+57–58 in Writeback. Disabled controls had 57–58 and 58, respectively.
+All eight runs made named progress during every refill and verified exact
+accepted filesystem data and the named volume after owner loss. Keep the
+private layout and the placement rule off master. This test does not
+qualify native writes or equal-durability performance.
+
+Ordinary-flush trial archives (Strict on / off, Writeback on / off):
+`6f85995a057a32d6fd4c89c430d718b480f7ba21711cbb40aa9b5ba38933b632` /
+`e79302fb3e831945b809ee02f8da7c31217b9b66e9a721a33ba3ff0e87becd69`,
+`5a33337f054eae09dcb18df5097eee8ad6aa24e8bdd30cee648792ee48884629` /
+`9be716b70e76dec4e8f0c8b0273dbe34c7ac45ae0ff3154e3d97509f8a302ebe`.
 
 **Measured — a named quote at every private mapped selection blocks file completion.**
 On the 256 MiB Linux loop, the bounded one-block named shape with the full
