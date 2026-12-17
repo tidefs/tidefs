@@ -43409,6 +43409,11 @@ when that owner exited. The guest lacked the built xfstests helpers, so
 this checks startup and cleanup, not an upstream row pass. Pinned inputs,
 row selection and verdict handling are unchanged.
 
+**Taken — snajpagent a013, verify the clean-remount observation from generic/098.**
+Check the exact truncated EOF and zero suffix with and without a file
+barrier after the distant write. Do not change mounted refill admission,
+upstream dispatch, or the runtime truncate contract.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 76 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
