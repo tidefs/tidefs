@@ -1784,6 +1784,9 @@ impl<'a> MountedContentReadAuthority<'a> {
 
     pub(crate) fn read_all(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
         let layout = self.read_layout(inode_id, record)?;
+        if record.size == 128 * 1024 {
+            crate::qa_scan_stages::mark(inode_id.get(), "inline_layout");
+        }
         self.read_all_from_layout(layout, record.size)
     }
 
