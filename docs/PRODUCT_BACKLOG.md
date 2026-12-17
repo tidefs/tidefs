@@ -48720,6 +48720,13 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
+**Taken — session three, advance a later funded volume release plan.**
+After the first plan cleanly refuses at a mounted singleton's current
+append frontier, allow a later plan to use the ordinary funded turn if
+it fits. Retain the refused cursor and exact protections, bound total
+work per turn, stop on any uncertain mutation, and verify both outcomes
+through mounted FUSE and ublk recovery on a disposable Linux member.
+
 **Funded raw volume release can resume after a large protection scan.**
 Writable reopen tries a larger bounded scan when a live file reservation
 prevents unpriced cleanup and the mounted scan exhausts its budget.
