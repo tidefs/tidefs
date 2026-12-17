@@ -20,6 +20,7 @@ pub(super) type Manifest = RBTree<[u8; 32], (u16, u64)>;
 pub(super) const RESIDENT_BUDGET: usize = 32 * 1024 * 1024;
 const MAX_LAYOUT_BYTES: usize = 1024 * 1024;
 const MAX_CHUNK: u64 = 1024 * 1024;
+const SELECTED_WINDOW_PAYLOAD_MAX: usize = 128 * 1024 + CHUNK_HEADER;
 const LAYOUT_HEADER: usize = 52;
 const CHUNK_ROW: usize = 40;
 pub(super) const CHUNK_HEADER: usize = 44;
@@ -271,8 +272,10 @@ pub(super) fn load(
         // receipt generation. Still bind the candidate to this layout row.
         let len = len as usize;
         let backing = if stream_chunks {
-            let (bytes, selected) = record.select(objects.member, CHUNK_HEADER + len)?.into_parts();
-            check_chunk(&bytes, inode, index, data, len, checksum)?;
+            let selected = record.select_for_vfs(
+                objects.member, CHUNK_HEADER + len, SELECTED_WINDOW_PAYLOAD_MAX,
+                |body| check_chunk(body, inode, index, data, len, checksum),
+            )?;
             Backing::Selected(selected)
         } else {
             let reused = resident.peek().and_then(|extent| match &extent.data {

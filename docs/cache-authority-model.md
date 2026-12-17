@@ -604,6 +604,15 @@ The [file admission profile][native file admission profile] put most of
 the envelope cost in selected-file member reads, not in rebuilding inode
 and directory structure. Keep the admission checks and test fewer
 transfers for the same selected frame before moving any verification.
+For clean native VFS content up to one 128 KiB grain, try one positioned
+read of the checked frame. Use its body in place and release the frame
+before retaining the selected descriptor. Do not retain comparison bytes
+or change the block and writable paths. Use split reads if the scratch
+allocation or full transfer fails; reject a completed invalid frame
+without retry. Both paths check the same receipt, framing, digests, and
+chunk identity. Measure the combined mount and first and warm reads on
+the same exported member; fewer member calls alone do not prove a faster
+mount.
 
 Keep the [FUSE authority check][fixed authority check] and the
 [native admission and damage checks][ordinary native validation]. The

@@ -19,6 +19,7 @@ use super::{
 use kernel::{alloc::KBox, error::code, prelude::*};
 
 const MAX_RECEIPT_BYTES: usize = 64 * 1024;
+const SMALL_FRAME_PAYLOAD: usize = 1024;
 
 pub(crate) fn corrupt(at: u64, reason: &str) -> Error {
     pr_err!("ordinary member: {} at {}\n", reason, at);
@@ -939,7 +940,7 @@ pub(crate) fn read_checked_envelope(
     // Coalesce only a bounded frame at the already checked exact offsets.
     // A transfer error supplies no bytes; try the split reads instead. An
     // integrity error is not retried and cannot select a different object.
-    if len <= 1024 {
+    if len <= SMALL_FRAME_PAYLOAD {
         if let Some(frame) = read_small_frame(member, record, range, len)? {
             return Ok(frame);
         }
@@ -989,19 +990,52 @@ fn read_small_frame(
     range: CheckedRecordRange,
     len: usize,
 ) -> Result<Option<(KVVec<u8>, RecordEnvelope)>> {
-    let PlainFrame { at, end, trailer, total } = PlainFrame::new(range, len)?;
-    let Ok(mut frame) = KVVec::from_elem(0u8, total, GFP_KERNEL) else { return Ok(None) };
-    if member.read_exact(at, &mut frame).is_err() {
+    let layout = PlainFrame::new(range, len)?;
+    let Some((mut frame, envelope)) = layout.read_window(member, record, range)? else {
         return Ok(None);
-    }
-    let mut envelope = RecordEnvelope::EMPTY;
-    envelope.header.copy_from_slice(&frame[..RECORD_HEADER_LEN]);
-    envelope.footer.copy_from_slice(&frame[end..trailer]);
-    envelope.trailer.copy_from_slice(&frame[trailer..]);
-    envelope.verify(record, range, &frame[RECORD_HEADER_LEN..end])?;
-    frame.copy_within(RECORD_HEADER_LEN..end, 0);
+    };
+    frame.copy_within(RECORD_HEADER_LEN..layout.end, 0);
     frame.truncate(len);
     Ok(Some((frame, envelope)))
+}
+
+impl PlainFrame {
+    pub(crate) fn body(self, frame: &[u8]) -> &[u8] {
+        &frame[RECORD_HEADER_LEN..self.end]
+    }
+
+    // The caller bounds the layout before this optional transfer. A failed
+    // transfer contributes no bytes. Verification failure is final.
+    #[inline(never)]
+    fn read_window(
+        self, member: &Member, record: Header, range: CheckedRecordRange,
+    ) -> Result<Option<(KVVec<u8>, RecordEnvelope)>> {
+        let Self { at, end, trailer, total } = self;
+        let Ok(mut frame) = KVVec::from_elem(0u8, total, GFP_KERNEL) else { return Ok(None) };
+        if member.read_exact(at, &mut frame).is_err() {
+            return Ok(None);
+        }
+        let mut envelope = RecordEnvelope::EMPTY;
+        envelope.header.copy_from_slice(&frame[..RECORD_HEADER_LEN]);
+        envelope.footer.copy_from_slice(&frame[end..trailer]);
+        envelope.trailer.copy_from_slice(&frame[trailer..]);
+        envelope.verify(record, range, self.body(&frame))?;
+        Ok(Some((frame, envelope)))
+    }
+}
+
+#[inline(never)]
+pub(crate) fn read_selected_window(
+    member: &Member, record: Header, range: CheckedRecordRange, max: usize,
+) -> Result<Option<(KVVec<u8>, RecordEnvelope, PlainFrame)>> {
+    let len = plain_payload_len(record, range, max)?;
+    // Small records already coalesce on the ordinary path.
+    if len <= SMALL_FRAME_PAYLOAD {
+        return Ok(None);
+    }
+    let layout = PlainFrame::new(range, len)?;
+    Ok(layout.read_window(member, record, range)?
+        .map(|(frame, envelope)| (frame, envelope, layout)))
 }
 
 #[inline(never)]

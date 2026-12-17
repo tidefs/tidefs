@@ -4,7 +4,7 @@ use super::{
     blake3, dirty, placement, pool_keys_wire,
     raw_inventory_wire::Row,
     raw_receipt_wire::IntentBound,
-    receipt::{corrupt, read_checked_envelope, read_plain, PlainFrame, RecordEnvelope},
+    receipt::{corrupt, read_checked_envelope, read_plain, read_selected_window, PlainFrame, RecordEnvelope},
     record_wire::{self, CheckedRecordRange, Header, RecordKind, RECORD_HEADER_LEN},
     unsupported, Member,
 };
@@ -251,11 +251,6 @@ pub(crate) struct AdmittedObject {
 }
 
 impl AdmittedObject {
-    #[allow(dead_code)] // Only the VFS inspects the admitted body layout here.
-    pub(crate) fn into_parts(self) -> (KVVec<u8>, KBox<SelectedObject>) {
-        (self.body, self.checked)
-    }
-
     #[allow(dead_code)] // Only clean block admission retains comparison bytes.
     pub(crate) fn keep_reference(mut self, remaining: &mut Option<usize>) -> KBox<SelectedObject> {
         if let Some(left) = remaining {
@@ -347,14 +342,42 @@ impl Object {
     ) -> Result<AdmittedObject> {
         let (body, envelope) = read_checked_envelope(member, self.record, self.range, max)?;
         self.verify_body(&body)?;
-        let checked = KBox::new(SelectedObject {
+        let checked = self.checked_selection(envelope, PlainFrame::new(self.range, body.len())?)?;
+        Ok(AdmittedObject { body, checked })
+    }
+
+    /// VFS admits the chunk but retains only its selected descriptor.
+    #[inline(never)]
+    pub(crate) fn select_for_vfs(
+        &self, member: &Member, max: usize, window_max: usize,
+        check: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<KBox<SelectedObject>> {
+        if self.payload_len() <= window_max.min(max) as u64 {
+            if let Some((frame, envelope, layout)) =
+                read_selected_window(member, self.record, self.range, max)?
+            {
+                let body = layout.body(&frame);
+                self.verify_body(body)?;
+                let checked = self.checked_selection(envelope, layout)?;
+                check(body)?;
+                return Ok(checked);
+            }
+        }
+        let admitted = self.select(member, max)?;
+        check(&admitted.body)?;
+        Ok(admitted.checked)
+    }
+
+    fn checked_selection(
+        &self, envelope: RecordEnvelope, frame: PlainFrame,
+    ) -> Result<KBox<SelectedObject>> {
+        Ok(KBox::new(SelectedObject {
             at: self.range.payload_offset,
-            frame: PlainFrame::new(self.range, body.len())?,
+            frame,
             digest: self.digest,
             envelope,
             reference: None,
-        }, GFP_KERNEL)?;
-        Ok(AdmittedObject { body, checked })
+        }, GFP_KERNEL)?)
     }
 
     fn verify_body(&self, body: &[u8]) -> Result<()> {
