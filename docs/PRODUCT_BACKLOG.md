@@ -34387,6 +34387,13 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
+**Taken — session 1550, reuse the native read digest during clean mount.**
+Compare ordinary native read-only selected-file admission using the
+existing optional BLAKE3 leaf batches for its immutable-object digest.
+Keep all extent, receipt, frame, and file-layout checks. Leave block,
+writable VFS and selected-view lifetime alone. Reject the change if it
+cannot improve actual mount latency or preserve damage refusal.
+
 **Keep the existing OPEN ACL projection after the mounted trial.**
 Passing decoded ACL entries to FUSE removed the internal encode and
 second decode. The [mounted comparison](../validation/owner-cache-scan/README.md#compare-decoded-acl-projection-on-warm-opens)
