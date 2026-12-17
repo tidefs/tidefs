@@ -42549,6 +42549,12 @@ and cold writeback log SHA-256, respectively:
 `c4c81ed9245e0df3e93cee868e771371adfd94f26b65130edd81ff49924add77`,
 `abb4ef23c8f5f649c454939024bccd6924e8f2a31f2b88e2ade5f7bbbf3bf746`.
 
+**Taken — snajpagent a013, distinguish temporary files from detached named files in local VFS link.**
+Check the local VFS inode-based hard-link boundary used by FUSE. Preserve
+publication of a fresh unnamed temporary file, but refuse to give an
+ordinary file a new name after its final unlink. Leave orphan recovery,
+rename, mapped placement and native K7 unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
