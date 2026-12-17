@@ -22431,12 +22431,12 @@ connecting custody to mounted writes.
 **Measured — no-move inventory selection can preserve placement evidence.**
 The [paired inventory trial](design/foreground-storage-redesign.md#carry-placement-evidence-only-through-a-verified-no-move-inventory)
 reduced filesystem body requests from 65 to 33 after the same native
-checkpoint. Replay work remained. Relocation, interrupted selection,
-and mounted allocation remain open.
+checkpoint. Replay work remained.
 
-**Taken — snajpagent 62fe, check custody at inventory selection cuts.**
-Use the signed range fixture and disposable media. Prove what happens to
-placement evidence across record movement and incomplete selection.
+**Measured — moved records require renewal; a split selector fences publication.**
+The [inventory cut trial](design/foreground-storage-redesign.md#refuse-old-placement-evidence-after-a-move-or-a-split-selector)
+verified exact cold recovery after a two-frame move and a separate stop
+after the first selector sync. Mounted allocation and replay remain open.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

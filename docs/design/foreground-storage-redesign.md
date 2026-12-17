@@ -6907,9 +6907,8 @@ This avoids a second graph read, not the native inventory work. The
 request count excludes compaction, Pool staging readback, and metadata
 reads. No mounted speedup follows. Neither the same logical allocation
 birth nor the same receipt generation authorizes carrying evidence across
-relocation. The candidate still needs a causal check with actual moved
-live records and an interrupted inventory selection, followed by mounted
-allocation and replay checks before writable use.
+relocation. The next trial checks both boundaries; mounted allocation
+and replay still need validation before writable use.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -6917,6 +6916,35 @@ allocation and replay checks before writable use.
 | Linux test executable | `7a50f25b26c46842420c016fed8e3366643f9b1b15277110ac63292d9cfdc7e8` |
 | Native inventory and signed successor tests | `eb9db1cf801d424426edf246778b75b8ab5d79c9f5e01cdc7e1d3e95d34a6939` |
 | Rocq indexed-evidence model | `f990327820c7e0de2c2185fa0c21ec662d961c689506a2b21b1afe9a2f285d04` |
+
+#### Refuse old placement evidence after a move or a split selector
+
+In the signed overwrite fixture, moving a live off-path payload and its
+receipt changed two indexed offsets without changing either record's
+sequence, the receipt, or the payload. The test chose deterministic free
+space for the move. The native inventory installer copied and verified
+both frames before selecting the new inventory. This exercises the real
+installation path, not the production repack planner's choice of records.
+
+The old registration could not stage the next overwrite. Strict renewal
+reread 32 unchanged-page bodies, then the overwrite took 32 changed-page
+reads and one new-body read. Read-only reopen recovered the new live file
+and original snapshot at their exact contents, including the moved pair.
+
+A separate test stopped after the first inventory selector had synced and
+verified. Only one inventory selector changed; the filesystem root and
+its receipt selectors did not. The live owner required reopen and refused
+the next overwrite without advancing the append frontier. Read-only reopen
+read the last acknowledged file and original snapshot without repairing
+the split pair. This was an injected return after one sync, not a power
+cut; it does not qualify every ordering, topology, or mounted write path.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private trial | `933450891a7cd5be3597268c9972551b64cb6657`, `253dbd31cf64e10f1d03c5fe71c5f50b84d642a3` |
+| Linux test executable | `8b2bb67d897af7895d7ae536f26616988f2eeaf3fb978f18c9b9495d42b8336f` |
+| Five native custody and recovery tests | `1727fbc96d233d750e0b16b4df2273dd7a9da85768bd08dcb6a8353aa6a7a0ee` |
+| Rocq model, including the two-selector live requirement | `003974cb4fe114d51c7d2eed462e080514b2036c2028e95effd020fa8e9fb5fb` |
 
 #### A granted file that still cannot finish
 
