@@ -48984,13 +48984,25 @@ Evidence: `cb07e63a4f57a9c452119fdd55723714d45eb8c51fab634015ceb2929cf6cb31`.
 
 **Taken — session three, admit a named overwrite at the stock fuller fill.**
 
-Session three is checking the grant-free mounted `pwrite` route: stock
-stops after the ordinary maintenance attempt, unlike the already shipped
-exact-demand discard and held-file-grant paths. Test whether letting the
-same Pool planner quote the refused data edit after ordinary maintenance
-fails restores a real first write with the whole initial file cohort
-and the recovery reserve intact. No changes to FUSE file admission,
-named FLUSH, allocation encoding, or recovery ordering.
+**Not shipped — an exact-demand retry does not restore named admission.**
+On VM 104, the same private CLI tried the existing Pool planner after
+ordinary mounted reclaim made no progress. The test switched off only
+the new exact-demand turn for the control. Strict and Writeback both
+filled 253,231,104 bytes with 60 complete files, and both candidates
+matched every one of the 72 file lengths. Both candidates reached
+the real planner with a 9,190-byte claim and zero Data append credit.
+It selected neither a window nor any additional credit. All four arms
+refused the first `pwrite`, did not reach FLUSH, and recovered the exact
+file tree, guard and 8 MiB volume after owner loss. Keep the existing
+retry policy; this did not qualify an alternative placement or a change
+in durability. Continue at the bounded body/control turnover boundary,
+not by adding another terminal retry.
+
+Same-binary SHA-256: `f85761891ff064cc559c74f529f1e07cbfd4738200eb260f73166d17db17565e`.
+Control and candidate logs (Strict): `fe50f79bb3969b487e0a930af8de50517c3eba17c3631add565946433adb8c9f` /
+`b1801652762d408fcbd77c9fdf95902b5d9e3f243c0aaa0c895dbcc2a6af8e86`;
+Writeback: `194df713a465df2402c15b3f9904a62f1a4a1ae9c3f38e48a9a653526ca9fec2` /
+`9437ef3224099ace1dcc1fdf50942436465ee968b75e08f194ac444b9fcbc851`.
 
 Keep the 256 MiB singleton's existing FUSE fill, held grants, and recovery
 reserve. Reuse an existing authenticated Pool transition if it can fund
