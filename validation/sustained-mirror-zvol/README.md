@@ -2631,3 +2631,32 @@ install.
 | After first member synced its selector | `00862f6ee12ec6d651c7906bec98bba89c2b6e8bf62833372e5539450397cd62` |
 | Rocq and `rocqchk` | `f9c0777ad1575bf80f7106be4a7231b18428be0424ca9ce5897acc5100f81529` |
 | Corrected mirror damage test | `c23fdfea9d248ebbed68e01e580a3d4a9a6ddd4729126da797e3cb751ad68e4f` |
+
+### Repeat the installed mirror gate on `f2dbb3d08`
+
+On December 17, 2026 UTC, the [offline install](../offline-transfer/README.md#offline-verified-f2dbb3d08)
+provided the exact CLI, SHA-256
+`75de00da30d9520ac5f8b2bd56dd59fce070bf78f106ec9b4a74a5b638382257`.
+The same stock `7.0.0-44-generic` kernel and OpenZFS module as in the
+`db0f1a7c` control ran both arms, on two preallocated 256 MiB partitions
+per arm with QEMU `cache=none` and private tmpfs backing. Each of three
+alternating pairs wrote 12,288 direct 4 KiB pages at queue depth one,
+with an `fdatasync` per write. All six sustained arms recovered all
+16,384 expected pages after abrupt VM death. Both 64-write smoke arms
+also passed exact recovery. These were VM cuts, not physical cuts.
+
+| Arm | Median writes/s | Median p95 (ms) | Max deviation in writes/s | Max deviation in p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS ublk | 477.160 | 2.600010 | 0.891% | 0.793% |
+| OpenZFS zvol | 2,188.403 | 0.507176 | 15.418% | 4.497% |
+
+`stable: false`, `matched_durable_write_target: false`. The first zvol
+trial deviated from the OpenZFS throughput median by more than 5%;
+no trial was dropped. TideFS's median throughput was 21.804% of zvol's,
+and the median of TideFS's p95s was 5.126 times the corresponding zvol
+figure. The run is not eligible as a stable comparison and does not
+replace the prior stable failure. It neither isolates the cause of the
+zvol variation nor shows a performance regression across revisions.
+`checks.sha256`, covering both the smoke and sustained results in the
+QA archive, has SHA-256
+`08a828dd485d4fedff855867a36205397dbdd7e320cba79bc44916ea0e4ed122`.

@@ -2023,6 +2023,42 @@ power loss has been observed.
 | `installed-matched-handoff/selected/checks.sha256` | `5c048e3e108b4598cabb72af37379cf640358129c1531dbc5e7c4e93d21108c0` |
 | `physical-boot-inputs/checks.sha256` | `0f20e8104732f6f809af6f9a28c850f0b0533ef718b0748d0243497bb1c46374` |
 
+#### Same-host quorum cuts on `f2dbb3d08`
+
+The first clustered attempt stopped before starting any VM: the launcher
+saw 4,942,444 KiB available against its 5,000,000 KiB guard. The retry
+ran the installed package with the same guard, after retiring an unused
+reproducible source checkout and without removing its signed bundle.
+
+- Host FUSE passed the warm reply cut and minority checks. The guest
+  virtiofs and vhost-user-blk checks covered reply loss and receipt retry
+  or leadership change; the guest block minority case also passed.
+- Native block passed mounted handoff, direct minority read and write,
+  holder death, recall and lost-reply recovery. Native VFS passed staged
+  edits, directory cursor continuity, owner loss, minority refusal, and
+  recall with drain, retained state or an injected fault.
+- With virtiofs and three voter VMs, the same guest recovered a held inode
+  after minority `EIO` and handed the exact overwrite, resize and rename
+  back to FUSE. Retried guest `fsync` neither committed nor published the
+  edit again. The `nodev` alias negative case ran separately.
+- Standalone clustered ublk recovered all 1,024 blocks after restarting all
+  three voter VMs. The minority writer got `EIO` on direct read and write,
+  retired, and the restarted majority kept the old grant.
+
+All VMs ran under one QA host. This exercises the deployed carriers and
+quorum or owner loss, not three independent power and storage domains.
+The [standalone mirror control](../sustained-mirror-zvol/README.md#repeat-the-installed-mirror-gate-on-f2dbb3d08)
+recovered exact data but did not pass the performance gate.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Cluster preflight refusal | `6eb12c2335df3948b9023b4ab1e908483c5b2ef22786b5ee9f6394eb2178ce2d` |
+| Ordered follow-up plan | `c337f65b4c6e78da4ec6f851152eeddb3ce1461f234d2c7867fb52c1d103d859` |
+| Userspace cluster `results.sha256` | `b5b55b98228055e16f4cf09ed8f062e9fe87746e37368a17bd684c147127eefb` |
+| Native cluster `results.sha256` | `f7dec80f3d74f11ae65a2540b4f7ac444055fab6195e679691ab237385becc94` |
+| Nested virtiofs voter VMs `checks.sha256` | `240987ec8e2e742f203f95c9768ff7a91c633e6bc5a9c049993e5ae94cb1f8cf` |
+| Standalone clustered ublk `checks.sha256` | `73f4f54c3c73f8f34f90fb053a0e30ec9b333c382d7327981aeaf90c8e9768a1` |
+
 <a id="offline-verified-c18ab8f1f"></a>
 
 ### Offline-verified `c18ab8f1f`
