@@ -49709,6 +49709,17 @@ measured packing difference as usable mixed capacity.
 | First / second selector cuts | `f9a88193be2b8e676a3a07027691a99cf7a0e5503d73d1bc7e2660c741dba630` / `4a8d16a9fc0f2a4a7d3c34d2bd59499e2f34343569ae53636dacc8294ab4285a` |
 | Initial group-check failure | `a0e938d20995e10e274af8bbb6bb99a7f2f2bf8d9f02ca101fa1573ecf343739` |
 
+**Taken — session three, admit selected file bodies and control from shared singleton space.**
+Continue the exact variable-span trial without an exclusive body arena. The
+Store must exclude the recoverable ordinary append window, live and retained
+body ranges, staged writes, and read/transfer holds from conflicting quotes.
+Bind the physical holds back to the selected file closure on reopen; do not
+make prepared bytes a second source of allocation authority. Keep the existing
+recovery floor and actual signed publication charges. This does not take
+mixed-span vacancy, mounted entrypoint scheduling, or manifest encoding.
+Test ordinary-mounted truncate, refill, and reopen before any format change
+can leave the private trial.
+
 **Not shipped — put only singleton file receipts in the selected leaves.**
 Private `205eb2237c` used the common allocator from `aad7539e2a` and
 removed the separate receipt extent for ordinary mounted file batches.
