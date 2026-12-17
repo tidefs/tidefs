@@ -81,6 +81,73 @@ the full revision and the signer's public key through a trusted channel
 independent of the bundle. This is pilot preparation, not official release
 signing or acceptance.
 
+## Compare an independent rebuild with the installed closure
+
+The detached signature authenticates the transferred bundle. An independent
+rebuild tests a different claim: that the selected source and locked inputs
+produce the same package and dependencies. For the rebuild, use a separate
+operator-controlled builder with a clean checkout of the independently
+selected full revision. Stage the locked dependencies and toolchain, but do
+not import the candidate transfer or any of its four product outputs. Check
+that those outputs are absent before compilation. Build them locally from
+source with substitutes and remote builders disabled, and keep the build log
+and exact inputs. A cache hit for a product output does not count.
+
+From that checkout, set `rebuilt` to a new absolute directory outside the
+checkout and `expected_revision` to the independently selected revision.
+Write the four resulting local Nix store paths to `output-paths.txt` in the
+order shown below. Obtain these paths from the rebuild, never from the
+publisher's list.
+
+```bash
+(
+    set -euo pipefail
+    test "$(git rev-parse HEAD)" = "$expected_revision"
+    test -z "$(git status --porcelain --untracked-files=all)"
+    mkdir -- "$rebuilt"
+    for output in default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable; do
+        path=$(nix --extra-experimental-features 'nix-command flakes' \
+            eval --offline --no-update-lock-file --raw ".#$output.outPath")
+        printf '%s %s\n' "$output" "$path"
+    done > "$rebuilt/output-paths.txt"
+    mapfile -t roots < <(cut -d ' ' -f 2 "$rebuilt/output-paths.txt")
+    [ "${#roots[@]}" = 4 ]
+    nix --extra-experimental-features 'nix-command flakes' --option substituters '' \
+        store verify --offline --recursive --no-trust "${roots[@]}"
+    bash validation/offline-transfer/closure.sh "${roots[@]}" > "$rebuilt/closure.json"
+    printf '%s\n' "$expected_revision" > "$rebuilt/revision"
+)
+```
+
+Keep the verification log with the rebuild record. On the other side,
+use the records written by the disconnected installer in its successful
+`install_dir`, not copies taken from the incoming bundle. Compare the
+canonical metadata, not the compressed transfer bytes:
+
+```bash
+(
+    set -euo pipefail
+    printf '%s\n' "$expected_revision" | cmp - "$rebuilt/revision"
+    printf '%s\n' "$expected_revision" | cmp - "$install_dir/revision"
+    cmp -- "$rebuilt/output-paths.txt" "$install_dir/output-paths.txt"
+    cmp -- "$rebuilt/closure.json" "$install_dir/closure.json"
+)
+```
+
+A mismatch stops the review. The closure comparison includes each path's
+NAR hash, size, and exact references. Matching receipts do not prove that
+the rebuild was independent: the operator must also retain the build
+record. Nor do receipts replace release signing, carrier tests, or any
+physical gate.
+
+In the `67ddb6080` QA rehearsal, a separate local store verified the
+same archive that the disconnected receiver installed. The four roots and
+all 42 closure entries agreed. Changing only the revision, a root path, a
+NAR hash, a NAR size, or a reference each failed the comparison. No new
+compilation or independent operator took part in this rehearsal.
+Check list SHA-256: `884027688a81d84c00c6dad8832f3b0a2b8aac383df8903f0057dfeb058dddf1`.
+QA-disk copy manifest SHA-256: `f99b10a79f494da642c8578d95da5dbcc0c4042e357530692c30480fb0a9b231`.
+
 ## Run the empty-store recovery gate
 
 This gate transfers the default package, both native modules, and their

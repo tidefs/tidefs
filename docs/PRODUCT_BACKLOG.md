@@ -38631,12 +38631,13 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, check the independent rebuild receipt procedure.**
-Use the existing verifier to compare a clean builder's selected root
-paths and locally verified closure with those of a disconnected receiver.
-Rehearse comparison and mismatch refusal with signed `67ddb6080` QA
-inputs. Keep evidence separate from any independent-operator approval or
-release signature; no changes to signing, transfer format or installer.
+**Independent rebuild comparison procedure rehearsed.** The signed
+`67ddb6080` QA archive produced identical four-root and closure records
+in two isolated stores. A change to the revision, a root path, a NAR
+hash or size, or a reference failed the comparison. The [operator
+procedure](../validation/offline-transfer/README.md#compare-an-independent-rebuild-with-the-installed-closure)
+requires a separate clean build; the rehearsal imported the same archive
+on both sides and does not satisfy that requirement.
 
 **Local named virtiofs on the installed x86-64 kernel.** The signed
 `67ddb6080` QA bundle ran the ordinary named-filesystem handback and
