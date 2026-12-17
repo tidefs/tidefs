@@ -10,6 +10,12 @@ pub(super) struct BufferedClaim {
     pub(super) claim: tidefs_pool_runtime::PayloadClaim,
 }
 
+pub(super) struct BufferedWritePrice {
+    bytes: u64,
+    grain: u32,
+    conversion_credit: u64,
+}
+
 impl PoolDatasetOwner {
     fn buffered_chunk_cost(&self, len: u64) -> Result<u64> {
         // Both costs are in logical Pool append units. A new sparse entry
@@ -164,8 +170,8 @@ impl PoolDatasetOwner {
 
     /// Only walk chunks affected by this request. A second write into the
     /// same pending chunk replaces data rather than allocating another chunk.
-    pub(super) fn reserve_buffered_write(
-        &mut self,
+    pub(super) fn quote_buffered_write(
+        &self,
         id: InodeId,
         offset: u64,
         end: u64,
@@ -173,7 +179,7 @@ impl PoolDatasetOwner {
         base: &InodeRecord,
         converted: u64,
         selected_layout: Option<&ContentLayout>,
-    ) -> Result<()> {
+    ) -> Result<BufferedWritePrice> {
         let held = self.filesystem.buffered_space.get(&id);
         let mut layout = selected_layout;
         let initial_layout;
@@ -265,7 +271,25 @@ impl PoolDatasetOwner {
         } else {
             converted
         };
-        self.change_buffered_claim(id, next, chunk_size, credit)
+        Ok(BufferedWritePrice { bytes: next, grain: chunk_size, conversion_credit: credit })
+    }
+
+    pub(super) fn reserve_buffered_write(&mut self, id: InodeId, price: BufferedWritePrice) -> Result<()> {
+        self.change_buffered_claim(id, price.bytes, price.grain, price.conversion_credit)
+    }
+
+    pub(super) fn conversion_batch_needs_selection(&self, id: InodeId, price: &BufferedWritePrice) -> Result<bool> {
+        let dataset = self.object_keyspace().dataset_id();
+        let Some(buffered) = self.filesystem.buffered_space.get(&id) else { return Ok(false); };
+        let live = self.filesystem.state.space_accounting.projected_counters_after_pending().reserved_bytes;
+        if self.filesystem.in_transaction || live >= self.store.filesystem_reserved_bytes(dataset)
+            || price.bytes <= buffered.claim.reserved_bytes()
+        {
+            return Ok(false);
+        }
+        Ok(!self.store.admit_filesystem_conversion_extension(
+            dataset, Self::dirty_parked_file_reservations(&self.parked_filesystems), &buffered.claim, price.bytes,
+        )?)
     }
 
     pub(super) fn restore_buffered_claim(&mut self, id: InodeId, previous: Option<(u64, u32)>) {

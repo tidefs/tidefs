@@ -15262,7 +15262,7 @@ impl PoolDatasetOwner {
             replacement_credit_bytes,
             write_space_delta,
             dirty_ops,
-            selected_layout,
+            price,
         ) = loop {
             let record = self.inode(inode_id)?.clone();
             let new_size = record.size.max(end);
@@ -15345,6 +15345,16 @@ impl PoolDatasetOwner {
             )? {
                 continue;
             }
+            let price = self.quote_buffered_write(
+                inode_id, offset, end, new_size, &committed_record, write_space_delta.reserved_delta.unsigned_abs(),
+                selected_layout,
+            )?;
+            if self.conversion_batch_needs_selection(inode_id, &price)? {
+                // Complete only previously admitted writes; the incoming
+                // bytes have not changed the dirty buffer, extents or permit.
+                self.commit_with_cleanup()?;
+                continue;
+            }
             break (
                 record,
                 new_size,
@@ -15354,7 +15364,7 @@ impl PoolDatasetOwner {
                 replacement_credit_bytes,
                 write_space_delta,
                 dirty_ops,
-                selected_layout,
+                price,
             );
         };
         // The finite snapshot limit is a union of authenticated allocation
@@ -15452,10 +15462,7 @@ impl PoolDatasetOwner {
             .buffered_space
             .get(&inode_id)
             .map(|c| (c.claim.reserved_bytes(), c.grain));
-        let admitted = self.reserve_buffered_write(
-            inode_id, offset, end, new_size, &committed_record, write_space_delta.reserved_delta.unsigned_abs(),
-            selected_layout,
-        );
+        let admitted = self.reserve_buffered_write(inode_id, price);
         // Acquire a write-admission permit before dirty bytes enter
         // any tracked buffer.  The permit conserves dirty-byte and
         // dirty-op budget until the commit group SYNC releases it.

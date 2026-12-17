@@ -1389,6 +1389,35 @@ impl PoolRuntime {
             .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: bytes, available_bytes: 0 })
     }
 
+    /// Before extending an already dirty conversion, see whether both the
+    /// selected grant and another turn of this size can survive its staging.
+    /// A false result asks the caller to close only already admitted work.
+    #[doc(hidden)]
+    pub fn admit_filesystem_conversion_extension(
+        &self,
+        dataset: DatasetId,
+        siblings: impl Iterator<Item = (DatasetId, u64)>,
+        claim: &PayloadClaim,
+        bytes: u64,
+    ) -> Result<bool> {
+        if !self.can_protect_ordinary_root() || !self.may_drain_mounted_volume()
+            || dataset != ROOT_DATASET_ID
+        {
+            return Ok(true);
+        }
+        claim.check_owner(self, dataset)?;
+        let grants = self.other_file_reservations(dataset, siblings)
+            .and_then(|peers| peers.checked_add(self.filesystem_reserved_bytes(dataset)))
+            .ok_or(StoreError::NoSpace)?;
+        let existing = self.held_payload_with_grants(grants)?;
+        let batch = bytes.checked_add(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)
+            .ok_or(StoreError::NoSpace)?;
+        let protected = existing.checked_sub(claim.reserved_bytes()).ok_or(StoreError::NoSpace)?;
+        let demand = protected.checked_add(batch).and_then(|n| n.checked_add(batch))
+            .ok_or(StoreError::NoSpace)?;
+        Ok(self.pool.raw_checkpoint_payload_limit(1)?.is_none_or(|room| room >= demand))
+    }
+
     // A volume cannot convert a file grant. Preserve the same floor
     // during admission, receipt refill and either publication path.
     fn volume_write_file_floor(&self) -> Result<u64> {
