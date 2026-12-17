@@ -264,12 +264,18 @@ impl Drop for StandaloneAdminRequest<'_> {
     }
 }
 
+#[cfg(feature = "block-volume")]
+struct StandaloneExport {
+    requests: std::sync::mpsc::Sender<StandaloneExportRequest>,
+    waker: Option<QueueWaker>,
+}
+
 struct PoolExportCompletionState {
     result: Mutex<Option<Result<(), String>>>,
     ready: Condvar,
     local_shutdown_wake: Option<(Mutex<()>, Condvar)>,
     #[cfg(feature = "block-volume")]
-    standalone_stop: Option<Mutex<std::sync::mpsc::Sender<StandaloneExportRequest>>>,
+    standalone_stop: Option<Mutex<StandaloneExport>>,
     #[cfg(feature = "block-volume")]
     standalone_admin: StandaloneAdminActivity,
     #[cfg(all(feature = "block-volume", target_os = "linux"))]
@@ -371,8 +377,11 @@ impl PoolExportCompletion {
                 return Ok(());
             }
             let (response, received) = std::sync::mpsc::channel();
-            stop.send(response)
+            stop.requests.send(response)
                 .map_err(|_| "ublk queue is not serving")?;
+            if let Some(waker) = &stop.waker {
+                waker.notify();
+            }
             return received
                 .recv()
                 .map_err(|_| "ublk queue stopped before deciding export")?
@@ -1627,12 +1636,13 @@ pub fn start_block_owner(
     active_volume: String,
     shutdown: Arc<AtomicBool>,
     stop: std::sync::mpsc::Sender<StandaloneExportRequest>,
+    close_waker: Option<QueueWaker>,
     #[cfg(target_os = "linux")]
     named_packs: Option<tidefs_block_volume_adapter_daemon::storage_backend::NamedPackControl>,
 ) -> Result<LiveOwnerHandle, String> {
     let mut completion = PoolExportCompletion::new();
     let state = Arc::get_mut(&mut completion.state).expect("new export completion is private");
-    state.standalone_stop = Some(Mutex::new(stop));
+    state.standalone_stop = Some(Mutex::new(StandaloneExport { requests: stop, waker: close_waker }));
     #[cfg(target_os = "linux")]
     { state.standalone_named_packs = named_packs; }
     start_owner(
@@ -6488,6 +6498,7 @@ mod tests {
             "vol".to_string(),
             Arc::clone(&shutdown),
             std::sync::mpsc::channel().0,
+            None,
             #[cfg(target_os = "linux")]
             None,
         )

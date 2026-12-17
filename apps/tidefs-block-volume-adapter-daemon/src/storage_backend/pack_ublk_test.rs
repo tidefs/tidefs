@@ -149,7 +149,7 @@ fn run(directory: &Path, member: &Path, control_limit: Option<u64>, cut: bool) -
                     publish: &mut |id| { incarnation = Some(id); Ok(()) },
                     unpublished_removed: &mut removed,
                 }),
-                &mut backend, shutdown, stop_inbox, Arc::new(AtomicBool::new(false)), 1, 8, 15,
+                &mut backend, shutdown, stop_inbox, Arc::new(AtomicBool::new(false)), None, 1, 8, 15,
                 &mut |id| { let _ = ready.send(id); },
             ).map(|_| ()).map_err(|error| match error {
                 NamedUblkError::StartupRefused(error) | NamedUblkError::Carrier(error) => error.to_string(),

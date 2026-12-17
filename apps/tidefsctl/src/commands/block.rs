@@ -989,7 +989,7 @@ fn handle_attach(
         BlockVolumeStorageBackend, PoolVolumeBackend, StandalonePoolRuntime,
     };
     use tidefs_block_volume_adapter_daemon::ublk_control_open::{
-        run_standalone_ublk_device, NamedUblkError, PoolUblkDisk, PublishUblkDisk,
+        run_standalone_ublk_device, NamedUblkError, PoolUblkDisk, PublishUblkDisk, QueueWaker,
     };
     use tidefs_posix_filesystem_adapter_daemon::live_owner::{start_block_owner, LiveOwnerConfig};
 
@@ -1124,6 +1124,7 @@ fn handle_attach(
         rebuild_only: false,
     };
     let (request_stop, export_requests) = std::sync::mpsc::channel();
+    let close_waker = QueueWaker::new().ok();
     let named_packs = backend.enable_named_pack_control().unwrap_or_else(|error| {
         tidefs_diagnostic_output::message(format_args!("tidefsctl block attach: named-pack control unavailable: {error}"));
         None
@@ -1134,6 +1135,7 @@ fn handle_attach(
         target.dataset.clone(),
         Arc::clone(&shutdown),
         request_stop,
+        close_waker.clone(),
         named_packs,
     ) {
         Ok(owner) => owner,
@@ -1197,6 +1199,7 @@ fn handle_attach(
             Arc::clone(&shutdown),
             export_requests,
             signal_requested,
+            close_waker.as_ref(),
             nr_hw_queues,
             queue_depth,
             drain_deadline_secs,
