@@ -49335,6 +49335,14 @@ the refusal. Keep stock scheduling; the later quote did not deliver
 reuse under this pressure. Driver SHA-256:
 `a07169d0747021c78216ca148035a3e2579cbd7d97f8313c21ede2dccbd4bfaf`.
 
+**Taken — session three, batch writable singleton reopen without a file grant.**
+After a large retained graph exhausts the foreground protection scan,
+compare the existing serial reopen handoff with the bounded funded
+publisher. Do not change mounted polling, the exact held graph, the
+meaning of pending work, or the on-disk format. Require the same
+retired candidates, exact read-only recovery, and a lower reopen cost
+on real members. This does not claim mirror or hot-FLUSH performance.
+
 **Funded raw volume release can resume after a large protection scan.**
 Writable reopen tries a larger bounded scan when a live file reservation
 prevents unpriced cleanup and the mounted scan exhausts its budget.
