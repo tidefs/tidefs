@@ -6541,6 +6541,8 @@ fn retired_fixed_superblock_marker_fails_closed_without_publishing_root() {
     pool.raw_primary_store_mut()
         .sync_all()
         .expect("sync retired marker");
+    let frontier = pool.raw_member_next_records();
+    assert!(!frontier.is_empty());
     drop(pool);
 
     let error = match LocalFileSystem::open_with_options(&root, options()) {
@@ -6555,6 +6557,22 @@ fn retired_fixed_superblock_marker_fails_closed_without_publishing_root() {
         ),
         "unexpected retired-marker error: {error:?}"
     );
+
+    let (runtime, root_id) =
+        open_cold_recovery_runtime(&root, &options()).expect("inspect the original Pool read-only");
+    assert!(runtime.is_unpublished());
+    assert_eq!(root_id, None);
+    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+    assert!(matches!(
+        check_canonical_root_bootstrap(&runtime, RootAuthenticationKey::demo_key()),
+        Err(FileSystemError::CorruptState { reason })
+            if reason == RETIRED_V0390_FIXED_SUPERBLOCK_REFUSAL_REASON
+    ));
+    assert!(matches!(
+        LocalFileSystem::probe_mounted_access_on_pool(runtime.into_pool(), "root", None),
+        Err(FileSystemError::CorruptState { reason })
+            if reason == RETIRED_V0390_FIXED_SUPERBLOCK_REFUSAL_REASON
+    ));
 
     let probe = LocalFileSystem::probe_recovery(&root, options()).expect("probe retired marker");
     assert_eq!(
@@ -6578,19 +6596,39 @@ fn retired_fixed_superblock_marker_fails_closed_without_publishing_root() {
         .iter()
         .any(|issue| { issue.reason == RETIRED_V0390_FIXED_SUPERBLOCK_REFUSAL_REASON }));
 
-    let pool = LocalFileSystem::default_development_pool(&root, &options(), None, None)
-        .expect("reopen development pool for root-slot inspection");
-    for slot in 0..FILESYSTEM_ROOT_SLOT_COUNT {
-        assert!(
-            pool.raw_primary_store()
-                .get(root_slot_object_key(slot))
-                .expect("inspect root slot")
-                .is_none(),
-            "failed retired-marker open published root slot {slot}"
-        );
-    }
-    drop(pool);
+    let (runtime, root_id) =
+        open_cold_recovery_runtime(&root, &options()).expect("reopen after inspection");
+    assert_eq!(root_id, None);
+    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+    assert!(!has_raw_filesystem_root_slots(runtime.pool()));
+    drop(runtime);
     cleanup(&root);
+}
+
+#[test]
+fn canonical_reopen_ignores_retired_marker_when_root_is_selected() {
+    let root = tempfile::tempdir().unwrap();
+    let key = retired_v0390_fixed_superblock_object_key();
+    let payload = b"selected canonical file";
+    let selected = {
+        let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+        fs.stop_background_scheduler();
+        fs.create_file("/file", 0o600).unwrap();
+        fs.write_file("/file", 0, payload).unwrap();
+        fs.sync_all().unwrap();
+        let selected = fs.selected_current_root_summary().unwrap();
+        fs.store
+            .pool_mut()
+            .raw_primary_store_mut()
+            .put(key, b"retired marker")
+            .unwrap();
+        fs.store.pool_mut().sync_all().unwrap();
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        selected
+    };
+    let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+    assert_eq!(fs.selected_current_root_summary().unwrap(), selected);
+    assert_eq!(fs.read_file("/file").unwrap(), payload);
 }
 
 #[test]
