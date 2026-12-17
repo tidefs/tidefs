@@ -43275,6 +43275,11 @@ Linux checks passed; the full library run had 26 failures, down from 27,
 with no new failing tests. Runtime create, intent, and cache policy are
 unchanged.
 
+**Taken — snajpagent a013, verify cache pruning through the full unlink burst.**
+Give the 4,096-create/unlink fixture a disposable member with explicit
+headroom. Verify each cached path is present before unlink and absent
+immediately afterward. Keep default member capacity and policy unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
