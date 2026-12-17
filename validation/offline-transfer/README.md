@@ -2486,3 +2486,26 @@ write.
 These are guest recovery results. They do not establish physical
 durability, nor do the four mirror histories replace the concurrent
 near-full refill test.
+
+#### Local guest carriers and proof delta on `ba575dbdb`
+
+The installed CLI exercised overlapping-media refusal and recovery on
+Linux loop devices. The three virtiofs rows and four vhost-user-blk
+rows passed, including reset, handback, and failed barrier and selector
+histories. The installed FUSE handoff separately checked that exact
+reads can complete during receipt, replay, and root work, but wait while
+selection is held. The re-armed control admitted one selector before
+the next release.
+
+Rocq 9.3.0 checked all seven changed local-root models against their
+exact Git blobs. All 67 reported assumptions were closed; the unchanged
+`PublicationBudget` dependency also closed all 22. `rocq check` accepted
+the compiled units. These checks cover the models, not refinement to
+the complete binaries, and the carrier rows are local guest tests.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Loop media lifecycle and overlap | `28ab39b5ca1c0e1b224c9ba0b086ec8e374f247753223b34fa7a58321eb9367f` |
+| Local virtiofs and vhost-user-blk | `b5adf665c260d6d4333ae32bb43658d924d857d7b059f2e8b6255394b5076e5c` |
+| Installed FUSE handoff | `409aaf67b867619fe16dbd37b2e7603c92cdca025e5fd86f3f344480591516ee` |
+| Changed local-root proof units | `14541092887291e6a08efefd7ee42f135cf51b498d86d411082278950751470b` |
