@@ -12740,7 +12740,6 @@ mod tests {
         volume.write_blocks(&owner, 0, &[0x11; 4096]).unwrap();
         volume.flush(&mut owner).unwrap();
         let saved_map = volume.root.map_root.unwrap();
-        let saved_level = volume.geometry().map_level();
         drop(volume);
         owner.create_volume_snapshot("vol@saved").unwrap();
 
@@ -12772,11 +12771,10 @@ mod tests {
         raw.write_all_at(&[original[0] ^ 1], offset).unwrap();
         raw.sync_all().unwrap();
 
-        let map_error = load_volume_map_node(&owner.pool, saved_map, saved_level)
-            .err()
-            .expect("damaged map node must fail authentication")
+        let integrity_error = owner
+            .check_volume_snapshot_rollback("vol@saved")
+            .expect_err("offline rollback preflight admitted the unreadable map")
             .to_string();
-        let inspected = owner.check_volume_snapshot_rollback("vol@saved");
         let attempted = owner.restore_volume_snapshot("vol@saved");
         let clone_inspected = owner
             .check_volume_clone_creation("copy", "vol@saved")
@@ -12788,18 +12786,18 @@ mod tests {
             clone_inspected
                 .expect_err("offline clone preflight admitted the unreadable map")
                 .to_string(),
-            map_error,
+            integrity_error,
         );
         assert_eq!(
             clone_attempted
                 .expect_err("clone selected the unreadable map")
                 .to_string(),
-            map_error,
+            integrity_error,
         );
-        // A strict all-target read may diagnose the same damage differently
-        // from the ordinary map reader still used for clone admission.
-        assert!(inspected.is_err(), "offline preflight admitted the unreadable map");
-        assert!(attempted.is_err(), "live rollback selected the unreadable map");
+        assert_eq!(
+            attempted.expect_err("live rollback selected the unreadable map").to_string(),
+            integrity_error,
+        );
         assert_eq!(owner.generation(), generation);
         assert_eq!(owner.dataset_root(id), Some(&current));
         assert_eq!(owner.pool.raw_member_next_records(), frontier);

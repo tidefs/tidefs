@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Refuse volume rollback to a damaged payload retained only by a snapshot."""
+"""Refuse rollback or cloning of a damaged retained volume payload."""
 import argparse
 from contextlib import contextmanager, ExitStack
 import errno
@@ -72,11 +72,12 @@ def live_owner(cli, pool, member, work, mode, label):
             yield
 
 
-def run(cli, work, control, mode):
+def run(cli, work, control, mode, operation):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     pool = 'trollback' + hashlib.sha256(os.fsencode(work)).hexdigest()[:10]
     target = f'{pool}/vol'
     snap = target + '@saved'
+    destination = target if operation == 'rollback' else f'{pool}/copy'
     rng = random.Random(104)
     saved, live, guard = [rng.randbytes(PAGE) for _ in range(3)]
     backing = work / 'member.img'
@@ -86,15 +87,17 @@ def run(cli, work, control, mode):
         command(cli, 'volume', 'create', target, '--size', str(VOLUME), *flags)
         if mode == 'standalone':
             command(cli, 'volume', 'create', f'{pool}/keep', '--size', str(VOLUME), *flags)
-        rollback_flags = flags if mode == 'offline' else ()
+        mutation_flags = flags if mode == 'offline' else ()
+        mutation = ('rollback', snap) if operation == 'rollback' else (
+            'clone', 'create', destination, snap)
 
-        def rollback():
-            return sp.run([cli, 'snapshot', 'rollback', snap, *rollback_flags],
+        def mutate():
+            return sp.run([cli, 'snapshot', *mutation, *mutation_flags],
                           capture_output=True, text=True, timeout=30)
 
-        def attached(label, action):
+        def attached(label, action, name=target):
             log = work / f'{label}.log'
-            with carrier(cli, target, member, log) as (owner, dev):
+            with carrier(cli, name, member, log) as (owner, dev):
                 action(dev)
                 export(cli, pool)
                 assert owner.wait(timeout=10) == 0, log.read_text()
@@ -129,10 +132,10 @@ def run(cli, work, control, mode):
                 before = member_io(member)
                 with backing.open('rb') as f:
                     damaged_digest = hashlib.file_digest(f, 'sha256').hexdigest()
-                reply = rollback()
+                reply = mutate()
                 after = member_io(member)
                 print('DAMAGED-SCRUB', damage, flush=True)
-                print('DAMAGED-ROLLBACK', reply.returncode, reply.stdout.strip(), reply.stderr.strip(),
+                print('DAMAGED-' + operation.upper(), reply.returncode, reply.stdout.strip(), reply.stderr.strip(),
                       'WRITE-BYTES', after['write_bytes'] - before['write_bytes'], flush=True)
                 if not control:
                     assert reply.returncode != 0 and not reply.stdout, reply
@@ -150,12 +153,18 @@ def run(cli, work, control, mode):
                         except OSError as error:
                             assert error.errno == errno.EIO, error
                         else:
-                            raise AssertionError('read of damaged rollback unexpectedly succeeded')
+                            raise AssertionError('read of damaged retained payload unexpectedly succeeded')
                         assert os.preadv(fd, [page], VOLUME - PAGE) == PAGE and page[:] == guard
 
-                attached('damaged-live', fails)
+                attached('damaged-live', fails, destination)
             else:
                 attached('predecessor', lambda disk: check_volume(disk, expected(live, guard)))
+                if operation == 'clone':
+                    command(cli, 'volume', 'get', target, 'space.capacity', *flags)
+                    absent = sp.run([cli, 'volume', 'get', destination, 'space.capacity', *flags],
+                                    capture_output=True, text=True, timeout=30)
+                    assert absent.returncode != 0 and not absent.stdout, absent
+                    assert 'not found' in absent.stderr.lower() or 'does not exist' in absent.stderr.lower(), absent
         finally:
             with open(member, 'r+b', buffering=0) as f:
                 assert os.pread(f.fileno(), 1, offset) == bad
@@ -164,10 +173,18 @@ def run(cli, work, control, mode):
         scrub(True)
         if not control:
             with live_owner(cli, pool, member, work, mode, 'restored-owner'):
-                reply = rollback()
-                assert reply.returncode == 0 and 'restored' in reply.stdout.lower(), reply
-        attached('restored', lambda disk: print('FRESH-RESTORED',
-                 check_volume(disk, expected(saved, guard)), flush=True))
+                reply = mutate()
+                assert reply.returncode == 0, reply
+                assert ('restored' if operation == 'rollback' else 'created') in reply.stdout.lower(), reply
+        def recovered(disk):
+            print('FRESH-RECOVERED', check_volume(disk, expected(saved, guard)), flush=True)
+            if operation == 'clone':
+                seed(disk, rng.randbytes(PAGE), guard)
+
+        attached('recovered', recovered, destination)
+        if operation == 'clone':
+            attached('source', lambda disk: check_volume(disk, expected(live, guard)))
+            scrub(True)
 
 
 if __name__ == '__main__':
@@ -177,9 +194,10 @@ if __name__ == '__main__':
     parser.add_argument('--control', action='store_true', help='expect the old incorrect success')
     parser.add_argument('--mode', choices=('offline', 'strict', 'writeback', 'standalone'),
                         default='offline')
+    parser.add_argument('--operation', choices=('rollback', 'clone'), default='rollback')
     args = parser.parse_args()
     if not __debug__:
         parser.error('run without -O: assertions perform and verify block I/O')
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
     assert not any(args.scratch.iterdir())
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.control, args.mode)
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.control, args.mode, args.operation)
