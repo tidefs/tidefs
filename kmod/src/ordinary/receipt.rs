@@ -424,6 +424,7 @@ struct ReceiptSelection {
     prepared: Option<Choice>,
     repair: Option<PreparedCopies>,
     intent_repair: Option<IntentRepair>,
+    discard_unselected_overwrite: Option<(u64, u64)>,
     settled: bool,
 }
 
@@ -439,7 +440,11 @@ fn classify_receipt(
         }
     }
     let (choice, prepared) = selected_choices(&copies, write)?;
-    receipt_selection(&copies, choice, prepared, None, None)
+    let mut selected = receipt_selection(&copies, choice, prepared, None, None)?;
+    if !write && prepared.is_none() {
+        selected.discard_unselected_overwrite = raw_receipt_wire::unselected_overwrite_ends(&copies);
+    }
+    Ok(selected)
 }
 
 // Read-only admission has no repair scratch. Keep each writable repair
@@ -468,6 +473,7 @@ fn receipt_selection(
         prepared: prepared.copied(),
         repair: repair.copied(),
         intent_repair: intent_repair.copied(),
+        discard_unselected_overwrite: None,
         settled,
     }))
 }
@@ -487,7 +493,7 @@ fn scan_replay(
     member: &Member, scan: &checkpoint::Scan, index: &mut Index,
     birth: ReceiptBirth, prepared_birth: Option<ReceiptBirth>,
     root_key: [u8; 32], key: [u8; 32], intent: Option<&raw_receipt_wire::IntentBound>,
-    scan_limit: u64,
+    scan_limit: u64, discard_stop: Option<u64>,
 ) -> Result<KBox<Replay>> {
     let intent_key = if let Some(bound) = intent {
         let span = scan.selection;
@@ -519,7 +525,7 @@ fn scan_replay(
         let mut at = run.start;
         let end = run.end;
         loop {
-            if sealed && at == end {
+            if (sealed && at == end) || (!sealed && discard_stop == Some(at)) {
                 break;
             }
             if at
@@ -679,8 +685,11 @@ fn replay_selected(
         return Err(unsupported());
     }
     let scan_limit = scan.end.min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
+    let discard_stop = selected.discard_unselected_overwrite
+        .filter(|&(_, next_stop)| next_stop <= scan_limit)
+        .map(|(stop, _)| stop);
     let replay = scan_replay(member, &scan, index, birth, prepared_birth,
-        root_key, key, choice.intent.as_ref(), scan_limit)?;
+        root_key, key, choice.intent.as_ref(), scan_limit, discard_stop)?;
     Ok((scan, replay))
 }
 

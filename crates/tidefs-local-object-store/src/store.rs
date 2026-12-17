@@ -1997,6 +1997,7 @@ impl LocalObjectStore {
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
         intent: Option<&raw_receipt_wire::IntentBound>,
+        discard_stop: Option<u64>,
         framing_read: RawPositionedIo,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions) = checkpoint
@@ -2008,6 +2009,7 @@ impl LocalObjectStore {
         let sealed_count = sealed.len();
         let span = active.selector();
         let active_end = active.end.min(device_end);
+        let scan_end = discard_stop.unwrap_or(active_end);
         let intent_key = if let Some(bound) = intent {
             if !pool_bound || !bound.fits_span(
                 span.generation, &span.tip.digest, active.start, active_end, next_sequence,
@@ -2029,7 +2031,7 @@ impl LocalObjectStore {
             .then(raw_framing_window::Window::new);
         for (i, range) in sealed
             .into_iter()
-            .chain([active.start..active_end])
+            .chain([active.start..scan_end])
             .enumerate()
         {
             cursor = range.start;
@@ -3659,6 +3661,12 @@ impl LocalObjectStore {
                 checkpoint,
                 expected_identity.is_some(),
                 receipt_selection.intent(),
+                if mode == StoreOpenMode::ReadOnlyExisting {
+                    receipt_selection.unselected_overwrite_stop(active.end.min(device_end)
+                        .min(active.start.saturating_add(2 * raw_span::TARGET)))
+                } else {
+                    None
+                },
                 RawPositionedIo::Recovery,
             )?;
         if guarded_read {
@@ -11928,6 +11936,7 @@ impl LocalObjectStore {
             previous,
             true,
             receipt_selection.intent(),
+            None,
             predecessor_read,
         ).inspect_err(|error| {
             // A sealed stream can report corruption instead of returning a
@@ -12618,6 +12627,14 @@ impl LocalObjectStore {
         mode: AppendMode,
     ) -> Result<ObjectLocation> {
         self.ensure_writable("append object record")?;
+        // Funding may skip generic repair, not the witnessed filesystem
+        // cut. No unrelated authority can publish behind an unresolved
+        // same-receipt witness, even through a funded append.
+        if self.pending_filesystem_intent_repair_dataset().is_some() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw intent selector repair requires filesystem admission",
+            });
+        }
         if self.funded_prefix_end.is_none() {
             self.repair_raw_selectors()?;
         }
@@ -18597,6 +18614,9 @@ mod block_device_open_tests {
         assert!(writer.select_filesystem_overwrite(dataset, base, b"data", &first_entry, 1, 8192).unwrap());
         let chosen = writer.raw_receipt_selection.unwrap();
         let bound = *chosen.intent().unwrap();
+        let chosen_bytes = raw_receipt_selection::Selection::read_slot(
+            &writer.current_file, raw_receipt_wire::WITNESS,
+        );
         assert_eq!(bound.end, writer.current_offset);
         assert_eq!(bound.head_sequence, birth + 2);
         assert_eq!(chosen.receipt(), selected.receipt());
@@ -18610,9 +18630,99 @@ mod block_device_open_tests {
         assert!(reopened.select_filesystem_overwrite(dataset, base, b"new data", &second_entry, 3, 8192).is_err());
         assert_eq!(reopened.raw_receipt_selection, Some(chosen));
         assert!(reopened.select_filesystem_overwrite(dataset, base, b"new data", &second_entry, 2, 8192).unwrap());
-        assert_eq!(reopened.get_filesystem_intent_object(dataset, data).unwrap().as_deref(), Some(b"data".as_slice()));
-        assert_eq!(reopened.get_filesystem_intent_object(dataset, ObjectKey::filesystem_intent_data(dataset, 1)).unwrap().as_deref(), Some(b"new data".as_slice()));
-        assert_eq!(open().get_filesystem_intent_object(dataset, head).unwrap().as_deref(), Some(2u64.to_le_bytes().as_slice()));
+        let second_data = ObjectKey::filesystem_intent_data(dataset, 1);
+        assert_eq!(
+            reopened
+                .get_filesystem_intent_object(dataset, data)
+                .unwrap()
+                .as_deref(),
+            Some(b"data".as_slice())
+        );
+        assert_eq!(
+            reopened
+                .get_filesystem_intent_object(dataset, second_data)
+                .unwrap()
+                .as_deref(),
+            Some(b"new data".as_slice())
+        );
+        drop(reopened);
+
+        // Both normal choices still select the first overwrite. The exact
+        // successor witness proves that the adjacent triple is only staged,
+        // so read-only recovery must not forward-discover it. Without that
+        // witness, the same complete frames remain ordinary replay input.
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&image)
+            .unwrap();
+        let successor_bytes = raw_receipt_selection::Selection::read_slot(&disk, raw_receipt_wire::WITNESS);
+        for offset in &raw_receipt_wire::OFFSETS[..raw_receipt_wire::WITNESS] {
+            disk.write_all_at(&chosen_bytes, *offset).unwrap();
+        }
+        disk.sync_all().unwrap();
+        let reader = LocalObjectStore::open_block_device_read_only_existing(
+            &image,
+            StoreOptions::test_fast(),
+            id.pool_guid,
+            id.device_guid,
+        )
+        .unwrap();
+        assert_eq!(reader.get(second_data).unwrap(), None);
+        assert_eq!(
+            reader.get(head).unwrap().as_deref(),
+            Some(1u64.to_le_bytes().as_slice())
+        );
+        assert_eq!(
+            reader
+                .get_filesystem_intent_object(dataset, head)
+                .unwrap()
+                .as_deref(),
+            Some(1u64.to_le_bytes().as_slice())
+        );
+        drop(reader);
+
+        disk.write_all_at(
+            &chosen_bytes,
+            raw_receipt_wire::OFFSETS[raw_receipt_wire::WITNESS],
+        )
+        .unwrap();
+        disk.sync_all().unwrap();
+        let reader = LocalObjectStore::open_block_device_read_only_existing(
+            &image,
+            StoreOptions::test_fast(),
+            id.pool_guid,
+            id.device_guid,
+        )
+        .unwrap();
+        assert_eq!(
+            reader.get(second_data).unwrap().as_deref(),
+            Some(b"new data".as_slice())
+        );
+        assert_eq!(
+            reader.get(head).unwrap().as_deref(),
+            Some(2u64.to_le_bytes().as_slice())
+        );
+        assert_eq!(
+            reader
+                .get_filesystem_intent_object(dataset, head)
+                .unwrap()
+                .as_deref(),
+            Some(1u64.to_le_bytes().as_slice())
+        );
+        drop(reader);
+
+        for offset in raw_receipt_wire::OFFSETS {
+            disk.write_all_at(&successor_bytes, offset).unwrap();
+        }
+        disk.sync_all().unwrap();
+        assert_eq!(
+            open()
+                .get_filesystem_intent_object(dataset, head)
+                .unwrap()
+                .as_deref(),
+            Some(2u64.to_le_bytes().as_slice())
+        );
     }
 
     #[test]

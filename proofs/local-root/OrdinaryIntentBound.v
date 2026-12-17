@@ -371,3 +371,61 @@ End PoolFrontier.
 Print Assumptions PoolFrontier.filesystem_stop_alone_cannot_choose_pool_view.
 Print Assumptions PoolFrontier.authenticated_horizon_excludes_required_suffix.
 Print Assumptions PoolFrontier.required_action_cannot_follow_closed_horizon.
+
+(* One already selected overwrite strand. The only event still staged by
+   its witness is an adjacent triple in the same bound/receipt lifetime.
+   Selector decode, locking, and exact guard coverage are refinement
+   obligations; this is not a proof about Linux I/O. *)
+Module WitnessedOverwriteCut.
+Import ListNotations.
+Import PoolFrontier.
+
+Inductive Phase := Settled | WitnessOnly | OneNormal.
+Inductive Step := StageNext | SelectNext | AbandonStage | FinishSelection | PublishPool.
+Definition step phase action : option Phase :=
+  match phase, action with
+  | Settled, StageNext => Some WitnessOnly
+  | WitnessOnly, SelectNext => Some OneNormal
+  | WitnessOnly, AbandonStage => Some Settled
+  | OneNormal, FinishSelection | Settled, PublishPool => Some Settled
+  | _, _ => None
+  end.
+
+Theorem no_pool_mutation_while_overwrite_witness_unresolved phase :
+  phase <> Settled -> step phase PublishPool = None.
+Proof. destruct phase; simpl; intuition. Qed.
+
+(* Reads of required frames still must succeed. In this model an unreadable
+   suffix is represented by eliminating it from the available scan. Exposing
+   the predecessor is sound here because staged overwrite bytes have no
+   Pool effect and because a Pool-changing step first resolves the witness. *)
+Theorem old_normals_ignore_only_the_staged_overwrite initial :
+  observe initial [] = observe initial [Stage; Stage; Stage].
+Proof. reflexivity. Qed.
+
+Definition may_clip phase selected_head witness_head receipt_head verified : bool :=
+  match phase with
+  | WitnessOnly => verified && (receipt_head <? selected_head) &&
+      (witness_head =? selected_head + 3)
+  | _ => false
+  end.
+
+Theorem clipping_requires_old_verified_head_and_older_receipt
+    phase head witness birth verified :
+  may_clip phase head witness birth verified = true ->
+  phase = WitnessOnly /\ verified = true /\ birth < head /\ witness = head + 3.
+Proof.
+  destruct phase; simpl; try discriminate.
+  intros H. apply andb_true_iff in H as [H Next]. apply andb_true_iff in H as [H Birth].
+  now apply Nat.ltb_lt in Birth; apply Nat.eqb_eq in Next.
+Qed.
+
+Theorem published_append_is_never_clipped head witness birth verified :
+  may_clip OneNormal head witness birth verified = false.
+Proof. reflexivity. Qed.
+End WitnessedOverwriteCut.
+
+Print Assumptions WitnessedOverwriteCut.no_pool_mutation_while_overwrite_witness_unresolved.
+Print Assumptions WitnessedOverwriteCut.old_normals_ignore_only_the_staged_overwrite.
+Print Assumptions WitnessedOverwriteCut.clipping_requires_old_verified_head_and_older_receipt.
+Print Assumptions WitnessedOverwriteCut.published_append_is_never_clipped.

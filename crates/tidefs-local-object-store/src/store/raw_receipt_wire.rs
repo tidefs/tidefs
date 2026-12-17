@@ -340,6 +340,31 @@ impl IntentRepair {
     }
 }
 
+/// A checked next overwrite witness with both normals still old. Only
+/// these two exact ends are usable; the caller checks the selected span
+/// (including space for the staged stop) and authenticates everything it
+/// needs through the old end before exposing any view. No frame after that
+/// end is part of the old view.
+#[inline(never)]
+pub(crate) fn unselected_overwrite_ends(copies: &[Option<Choice>; 3]) -> Option<(u64, u64)> {
+    let [a, b, witness] = copies.each_ref().map(Option::as_ref);
+    let (a, b, witness) = (a?, b?, witness?);
+    if a != b || a.receipt != witness.receipt || a.generation.checked_add(1) != Some(witness.generation) {
+        return None;
+    }
+    let old = a.intent.as_ref()?;
+    let next = witness.intent.as_ref()?;
+    let birth = a.receipt?;
+    let overhead = 3 * super::record_wire::RECORD_OVERHEAD_BYTES + 101 + 8;
+    let payload = next.end.checked_sub(old.end)?.checked_sub(overhead)?;
+    let stop = next.end.checked_add(super::record_wire::RECORD_HEADER_LEN_U64)?;
+    (old.dataset == next.dataset && old.base_root == next.base_root
+        && old.span_generation == next.span_generation && old.span_digest == next.span_digest
+        && birth.sequence < old.head_sequence
+        && old.head_sequence.checked_add(3) == Some(next.head_sequence)
+        && (1..=4096).contains(&payload)).then_some((old.end, stop))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +401,34 @@ mod tests {
         Choice::EMPTY
             .successor(Some(ReceiptBirth::from_record(2, 0, true, b"receipt")))
             .unwrap()
+    }
+
+    #[test]
+    fn only_a_witnessed_adjacent_unselected_overwrite_can_close_the_scan() {
+        let old = root().with_intent(BOUND).unwrap();
+        let new_bound = IntentBound {
+            end: BOUND.end + 3 * super::super::record_wire::RECORD_OVERHEAD_BYTES + 101 + 8 + 4096,
+            head_sequence: BOUND.head_sequence + 3,
+            prefix_digest: [8; 32],
+            ..BOUND
+        };
+        let stage = |bound| old.with_intent(bound).unwrap();
+        let next = stage(new_bound);
+        let at = |witness| unselected_overwrite_ends(&[Some(old), Some(old), witness]);
+        assert_eq!(at(Some(next)), Some((BOUND.end, new_bound.end + 96)));
+        for refused in [None, Some(old), Some(stage(IntentBound { head_sequence: 8, ..new_bound })),
+            Some(stage(IntentBound { end: new_bound.end + 1, ..new_bound })),
+            Some(Choice { intent: Some(IntentBound { dataset: [9; 16], ..new_bound }), ..next }),
+            Some(Choice { intent: None, ..next }), Some(Choice { receipt: root().receipt.map(|r| ReceiptBirth { sequence: 6, ..r }), ..next }),
+        ] {
+            assert_eq!(at(refused), None);
+        }
+        assert_eq!(unselected_overwrite_ends(&[Some(old), Some(next), Some(next)]), None);
+        assert_eq!(unselected_overwrite_ends(&[None, Some(old), Some(next)]), None);
+        let covered_birth = Some(ReceiptBirth { sequence: BOUND.head_sequence + 1, digest: [9; 32] });
+        let covered = Choice { receipt: covered_birth, ..old };
+        let later = Choice { receipt: covered_birth, ..next };
+        assert_eq!(unselected_overwrite_ends(&[Some(covered), Some(covered), Some(later)]), None);
     }
 
     #[test]
