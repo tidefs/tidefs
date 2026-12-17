@@ -5462,6 +5462,46 @@ new selected format.
 | Mounted fixture and runner | `3135eadb6ff40ff5c32e0f8ea91d459c48b32e5de92d8004e4c42484c16faecd`, `b9e32ecf44dff989f09f2e1084f83966b8cb5540900c13f0863859bf9a215afb` |
 | Three mounted write and recovery runs | `81fb4561fd5ba0f7d6b94558279b796af6001cba6c32a75caee6cb6fa5980d89` |
 
+#### Build committed allocation maps from ordered live rows
+
+The ordinary allocator already supplies ranges in logical order. In the
+legacy commit path, the constructor checks every pair for overlap, sorts
+the rows, and searches the free-range list for each allocation. The trial
+checks each row against the previous end and builds free gaps in order.
+It feeds normalized rows to the existing tree builder and keeps the
+legacy format, including its extent IDs and refcounts.
+
+The ordered builder produced byte-identical map bodies in 12 mounted
+syncs across four fixtures: dense 2 MiB and 32 MiB files, a sparse 32 MiB
+file, and the same sparse layout with a 128 KiB unwritten reservation.
+Each fixture ran with the trial off and on. Both arms preserved the live
+file, guard file, snapshot, and allocated-block count after owner loss
+and read-only import. The reservation reads as zeros and keeps its block
+charge; the test did not convert the reservation. The extent-map crate
+also passed 442 native tests, including wire and free-gap comparisons up
+to the trial cap of 4,096 rows. The model checks ordered non-overlap; it
+does not model wire encoding or recovery.
+
+The ordered build removes redundant work within a full-map rebuild.
+For the first dense 32 MiB overwrite, it replaces 561 pairwise overlap
+checks with one ordered validation pass over 34 rows. It still rebuilds
+all 34 rows, encodes the same 5,111-byte map object, and hydrates all 38
+final live rows on reopen. The mounted wire comparison ran both builders
+before selection, so it cannot establish a latency or throughput gain.
+Keep the trial private. The next comparison needs to reuse unchanged
+allocation ranges across publication, rather than make another full-map
+pass cheaper. Count replay separately and keep the legacy output as the
+control.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private prototype | `c622a73ecbee5baf517c162e36f94174e43a35ff`, `3074bbfe224c3645fe10a26915f6b2046a09698d` |
+| Linux mounted executable | `c61f74c7e8967c6874d7dcf4f8ca939c54483634fcd3a889da86fc3479e1c535` |
+| Dense and sparse mounted comparisons | `e11abab449834c2a187a6ae695302f7137e3f1ee4a17e15f27f4fad16982404b` |
+| Mounted unwritten reservation comparison | `7af974d5cac8436de85a45bb9f492251a721933b03834ff5d3593fc4a8a9c7c4` |
+| Native extent-map suite | `b4ed7af2fec4b7f40d92e8f1bb82a95f4e505b5b775d4a5c5d4f30a64da5efe7` |
+| Rocq ordered non-overlap model | `188ff29b8a0705f491438ebf47623e533fe60658944f3f1f58e1f9b5badb1bcf` |
+
 #### Reuse the ordinary allocation index for retirement candidates
 
 The ordinary receipt-producing rewrite already records the successor's
