@@ -116,6 +116,40 @@ Print Assumptions skip_prefix.
 Print Assumptions last_alone_is_not_enough.
 End Interruptible.
 
+Module UnchangedGrant.
+(* One raw member with unchanged selected file grants. A nonempty set of
+   pending volume publications needs one shared file conversion window,
+   not a copy per volume. Queue maintenance cannot convert the grant. *)
+Definition writer_floor dirty backing grant cap volumes :=
+  dirty + backing + (if volumes =? 0 then 0 else Nat.min grant cap).
+
+Theorem no_return_admission free spent dirty backing grant cap volumes :
+  spent + writer_floor dirty backing grant cap volumes <= free <->
+  runs [leaf spent spent 0] free (writer_floor dirty backing grant cap volumes).
+Proof. cbn. lia. Qed.
+
+Theorem keeps_pending_volume free spent dirty backing grant cap volumes :
+  0 < volumes ->
+  spent + writer_floor dirty backing grant cap volumes <= free ->
+  dirty + backing + Nat.min grant cap <= free - spent.
+Proof.
+  intros Live Fits. unfold writer_floor in Fits.
+  assert (volumes <> 0) as Nonzero by lia.
+  rewrite (proj2 (Nat.eqb_neq _ _) Nonzero) in Fits.
+  lia.
+Qed.
+
+Example frame_price_alone_strands_a_volume :
+  runs [leaf 2 2 0] 9 7 /\
+  ~ runs [leaf 2 2 0] 9 (writer_floor 3 4 2 8 1) /\
+  runs [leaf 2 2 0] 11 (writer_floor 3 4 2 8 2).
+Proof. cbn. lia. Qed.
+
+Print Assumptions no_return_admission.
+Print Assumptions keeps_pending_volume.
+Print Assumptions frame_price_alone_strands_a_volume.
+End UnchangedGrant.
+
 Module Checkpoint.
 (* One fixed preparation target. A round admits a bounded group, then
    services the target, including work invalidated by that group. A
