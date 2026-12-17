@@ -22102,6 +22102,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, drain released mixed-span objects offline.**
+Use the existing bounded queue and raw singleton checkpoint on disposable
+media. Distinguish durable retirement from append credit and preserve the
+exact surviving views. No change to the allocator or mounted writer.
+
 **Measured — last live use does not release a snapshot frame.**
 The [offline three-edit test](design/bounded-metadata-publication.md#keep-a-replaced-frame-until-its-snapshot-releases-it)
 kept the superseded frame through the retained snapshot. Deleting the
