@@ -8645,13 +8645,27 @@ rename as a control, not a workload substitute. The independent
 userspace singleton `sync` predecessor-read work is a different
 carrier and does not address these native phases by itself.
 
-Before picking a change, split the two large spans into exact member
-reads, checked-envelope decode/authentication, and construction or
-installation of the namespace. Count reads and bytes by predecessor
-and successor, and distinguish rotations with a separate span; a
-publication call is not a fixed number of transitions. Compare the
-current full check with a canonical physical representation that
-reduces independent frames without skipping required observations.
+The [nested measurement](../../validation/ordinary-native-vfs/README.md#separate-the-envelope-namespace-and-rotation-costs)
+places 54.224 s in namespace loading: 25.865 s before selection and
+28.359 s after. Within those loads, final graph consistency took 0.068 s
+in total. Manifest check was 2.655 s outside namespace loading, within
+the envelopes. Keep payload checksum, layout and placement work in
+scope: `namespace::load` reads selected inode and directory frames,
+checks pages and reloads file layouts and content with bounded resident
+reuse. The final consistency helper is not the expensive part. First
+separate those frame reads and file-content admission, count member
+reads and bytes on both sides, and compare the current full check with
+a canonical physical representation that reduces independent frames
+without skipping required observations.
+
+Eighteen rotations took 7.899 s of publication time, with a 0.784 s
+maximum. Treat rotation as a second cost, not a cheap constant per
+mutation. Its separately approved capacity work must still preserve
+selected history, reader pins, receipt coverage and the refill floor.
+Even removing the measured namespace load and those rotations entirely
+would leave 28.896 s of this diagnostic row. That subtraction only
+shows why neither change alone is a credible whole-row plan; it is
+not a predicted latency or a hardware limit.
 Retaining a checked logical view alone cannot substitute for rereading
 metadata that must still fail closed after an independent live fault.
 Moving full verification to mount or scrub alone would change that

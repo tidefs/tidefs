@@ -436,3 +436,35 @@ from the paired exact-package runs above.
 | Diagnostic build checks | `1fd88487d33df3f2296424d6e48b2bb4de31df0bf2349327a9230284af447c56` |
 | Diagnostic row checks | `484dc22757c5f670436e81e2993684b296ed3c324b71977c0a5a7201c7d3531c` |
 | Uncompressed paired probe trace | `4c99fef0b0748b273af08773c2ba9053ec8a9e124879ad555bab3c592e7bccd2` |
+
+#### Separate the envelope, namespace and rotation costs
+
+On the same diagnostic kernel and module, another fresh member ran the
+pinned row in 91.020 s, then unmounted. All 4,428 native mutations passed
+with the same counts as above. The nested probe trace had no drops,
+missing returns, or overlaps across mutations. Each call had exactly
+one predecessor and one successor envelope check.
+
+| Non-overlapping time at each level | Before selection (s) | After selection (s) |
+| --- | ---: | ---: |
+| Whole plan / installed verification | 42.092 | 31.638 |
+| Envelope verification (inside the first row) | 29.015 | 31.538 |
+| Namespace load (inside envelope) | 25.865 | 28.359 |
+| Manifest check (inside envelope, outside namespace load) | 1.315 | 1.339 |
+| Final graph check (inside namespace load) | 0.034 | 0.034 |
+
+Publication took 14.099 s. Eighteen rotations (nine grow, six create,
+three remove) spent 7.899 s inside publication and reached 0.784 s for
+one grow. The rotations accounted for 54 of 8,929 member sync calls
+and only 0.010 s of their 1.519 s of residence. Reusing the frontier took
+0.154 s across 4,409 operations, outside the two envelope walks. These
+figures price the running code in the diagnostic guest, not physical
+storage wait, and nested entries are not additive. The namespace span
+includes selected inode and directory frame reads, page reconstruction,
+and file-layout and content handling; it does not separate them.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Expanded probe plan | `e9fe4b842d410e4e96a3f1b8ca7dd0949350649e9fb7c16f82c293b629bb43d5` |
+| Expanded row checks | `a7cb3bdf04edb8c1825845a385ec6271aca86d6f4a7fd7eb7c88567b6046f093` |
+| Uncompressed paired probe trace | `df65052bedce7ccafaa4eeba9f96babe7b5677062a3c85e81261e7338664afbb` |
