@@ -25774,28 +25774,43 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn committed_burst_unlinks_drain_local_reclaim_in_one_tick() {
+        const FILES: u64 = 180;
         let root = tempfile::tempdir().unwrap();
-        let mut fs = LocalFileSystem::open(root.path()).unwrap();
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.set_max_uncommitted_mutations(1_000)
-            .expect("test setup mutation must be admitted");
+        let open = || {
+            let mut fs = LocalFileSystem::open(root.path()).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let ordinary_rows = |fs: &LocalFileSystem| {
+            fs.reclaim_queue
+                .lock()
+                .unwrap()
+                .entries()
+                .into_iter()
+                .filter(|(_, row)| row.family != ReclaimQueueFamily::FilesystemMetadata)
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut fs = open();
+        fs.set_auto_commit(false).unwrap();
+        fs.set_max_uncommitted_mutations(1_000).unwrap();
 
-        for i in 0..180_u64 {
+        fs.create_file("/keep", 0o644).unwrap();
+        fs.write_file("/keep", 0, b"surviving file").unwrap();
+        for i in 0..FILES {
             let path = format!("/drop_{i}");
-            fs.create_file(&path, 0o644).expect("create_file");
-            fs.write_file(&path, 0, &[i as u8; 1024])
-                .expect("write_file");
+            fs.create_file(&path, 0o644).unwrap();
+            fs.write_file(&path, 0, &[i as u8 + 1; 1024]).unwrap();
         }
-        fs.do_commit().expect("initial commit");
-        assert_eq!(
-            fs.reclaim_queue_depth(),
-            0,
-            "initial create/write commit must not leave reclaim work queued"
+        fs.sync_all().expect("select the predecessor");
+        let predecessor = fs.selected_current_root_summary().unwrap();
+        assert!(ordinary_rows(&fs).is_empty());
+        assert!(
+            fs.reclaim_queue_depth() > 0,
+            "baseline must include metadata debt"
         );
 
         let mut content_keys = Vec::new();
-        for i in 0..180_u64 {
+        for i in 0..FILES {
             let path = format!("/drop_{i}");
             let record = fs.stat(&path).unwrap();
             let key = fs
@@ -25808,31 +25823,53 @@ mod orphan_index_integration_tests {
                 .unwrap()
                 .is_some());
             content_keys.push(key);
-            fs.unlink(&path).expect("unlink");
+            fs.unlink(&path).unwrap();
+        }
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), predecessor);
+        let queued = ordinary_rows(&fs);
+        assert!(
+            queued.len() > 256 && queued.len() <= LOCAL_RECLAIM_BATCH,
+            "{} ordinary rows",
+            queued.len()
+        );
+        assert!(queued.values().all(|row| row.is_decrement()));
+        for key in &content_keys {
+            let key = ReclaimObjectKey(*key.as_bytes());
+            assert_eq!(
+                queued.get(&key),
+                Some(&ReclaimQueueEntry::new(key, -1, ReclaimQueueFamily::Extent))
+            );
         }
 
-        let queued_before_commit = fs.reclaim_queue_depth();
-        assert!(
-            queued_before_commit > 256,
-            "burst unlink should exceed the old per-tick drain cap, got {queued_before_commit}"
-        );
-        assert!(
-            queued_before_commit <= 1024,
-            "test setup must stay inside the normal background-service tick budget, got {queued_before_commit}"
-        );
-
         let before = fs.reclaim_stats();
-        fs.do_commit().expect("unlink commit");
+        fs.do_commit()
+            .expect("publish unlink and hand off one synchronous batch");
         let after = fs.reclaim_stats();
-        assert_eq!(after.reclaim_queue_entries, 0);
         assert_eq!(after.total_reclaim_drains - before.total_reclaim_drains, 1);
         assert_eq!(
             after.total_reclaim_entries_drained - before.total_reclaim_entries_drained,
-            queued_before_commit as u64
+            queued.len() as u64
         );
-        // A drained counter can include already-absent keys. The live content
-        // objects observed above must also have lost their current placements.
-        for key in content_keys {
+        assert!(ordinary_rows(&fs).is_empty());
+        assert!(
+            fs.reclaim_queue_depth() > 0,
+            "file handoff must not consume metadata debt"
+        );
+        let unlinked = fs.selected_current_root_summary().unwrap();
+        assert_ne!(unlinked, predecessor);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+
+        let mut fs = open();
+        assert_eq!(fs.selected_current_root_summary().unwrap(), unlinked);
+        assert_eq!(fs.read_file("/keep").unwrap(), b"surviving file");
+        assert!(ordinary_rows(&fs).is_empty());
+        for (i, key) in content_keys.into_iter().enumerate() {
+            let path = format!("/drop_{i}");
+            assert!(matches!(
+                fs.stat(&path),
+                Err(FileSystemError::NotFound { .. })
+            ));
             assert!(fs
                 .store
                 .pool()
