@@ -17042,6 +17042,73 @@ mod tests {
     }
 
     #[test]
+    fn mirror_retirement_preserves_a_pending_volume_at_the_short_member() {
+        const GRANT: u64 = 1 << 20;
+        let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+        let options = StoreOptions::default();
+        for (headroom, fits) in [(0, false), (96 << 10, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let members = [dir.path().join("short"), dir.path().join("long")];
+            for (member, capacity) in members.iter().zip([16 << 20, 24 << 20]) {
+                OpenOptions::new().create_new(true).write(true).open(member).unwrap()
+                    .set_len(capacity).unwrap();
+            }
+            let mut owner = PoolRuntime::open_block_devices(
+                dir.path(), &members, "tank", policy, &options,
+            ).unwrap();
+            owner.create_dataset_with_root(
+                "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+                DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+            ).unwrap();
+            owner.publish_metadata_with_roots(&[DatasetRootUpdate {
+                dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+                semantic_generation: 2, bytes: b"grant", unwritten_bytes: GRANT,
+            }]).unwrap();
+            create_volume(&mut owner, "volume", 12);
+            let keys: Vec<_> = (0_u64..32).map(|id| {
+                let key = ObjectKey::from_name(&[b"mirror retirement test ".as_slice(), &id.to_le_bytes()].concat());
+                owner.pool_mut().put(DeviceIoClass::Data, key, b"dead").unwrap();
+                key
+            }).collect();
+            let mut volume = owner.open_volume("volume").unwrap();
+            volume.write_blocks(&owner, 0, &[0x35; 4096]).unwrap();
+            let floor = owner.held_reclaim_payload_bytes(GRANT).unwrap();
+            let target = floor + headroom;
+            let filler = vec![0x5a; 512 << 10];
+            for n in 0..96_u64 {
+                let limit = owner.pool.raw_checkpoint_payload_limit(1).unwrap().unwrap();
+                if limit <= target + 2048 {
+                    break;
+                }
+                let len = (limit - target - 768).min(filler.len() as u64) as usize;
+                owner.pool_mut().put(DeviceIoClass::Data,
+                    ObjectKey::from_name(&n.to_le_bytes()), &filler[..len]).unwrap();
+            }
+            assert!((target - 2048..=target + 2048)
+                .contains(&owner.pool.raw_checkpoint_payload_limit(1).unwrap().unwrap()));
+            let before = owner.pool.raw_member_next_records();
+            let completed = owner.try_delete_unreachable_raw_batch(&keys, |_| true).unwrap();
+            if fits {
+                assert_eq!(completed, keys);
+                assert!(owner.pool.raw_member_next_records().iter()
+                    .all(|(member, next)| *next == before[member] + 5 * keys.len() as u64));
+            } else {
+                assert!(completed.is_empty());
+                assert_eq!(owner.pool.raw_member_next_records(), before);
+            }
+            assert!(!owner.publication_requires_reopen());
+            volume.flush(&mut owner).unwrap();
+            drop(volume);
+            let cold = reopen(owner);
+            assert_eq!(cold.filesystem_reserved_bytes(ROOT_DATASET_ID), GRANT);
+            assert_eq!(cold.open_volume("volume").unwrap().read_blocks(&cold, 0, 1).unwrap(), [0x35; 4096]);
+            for key in keys {
+                assert_eq!(cold.pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_none(), fits);
+            }
+        }
+    }
+
+    #[test]
     fn filesystem_checkpoint_fallback_refuses_before_staging_its_dependencies() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
