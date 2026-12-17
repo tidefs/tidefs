@@ -2,6 +2,7 @@
 """Exercise the FUSE wrapper's actual host reporting after a VM exits."""
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 
@@ -11,7 +12,8 @@ SOURCE = (ROOT / 'nix/vm/fuse-xfstests-validation.nix').read_text()
 REPORT = SOURCE.split('    # ── Parse validation rows from boot log', 1)[1].split("\n  '';", 1)[0]
 REPORT = '    # ── Parse validation rows from boot log' + REPORT
 REPORT = REPORT.replace('${pkgs.gawk}/bin/awk', 'awk').replace(
-    '${../../scripts/xfstests-guest-rows.awk}', str(ROOT / 'scripts/xfstests-guest-rows.awk'))
+    '${../../scripts/xfstests-guest-rows.awk}', str(ROOT / 'scripts/xfstests-guest-rows.awk')).replace(
+    '${pkgs.python3}/bin/python3', 'python3')
 
 ROW = 'xfstests_generic/009'
 PASS = f'TIDEFS-ROW PASS: {ROW}\n'
@@ -20,37 +22,47 @@ SKIP = f'TIDEFS-ROW SKIP: {ROW} -- unavailable prerequisite\n'
 ACTIVE = '=== Running generic/009 ===\n'
 
 
-def check(label, serial, vm_status, timed_out, want_rc, want_rows):
+def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False):
     with tempfile.TemporaryDirectory() as work:
         workspace = Path(work).resolve()
         original = 'kernel_version=fixture\n' + serial
         (workspace / 'serial.log').write_text(original)
-        (workspace / 'publish').mkdir()
+        out = workspace / ('publish "scratch" \u03bb \\ reports' if literal_paths else 'publish')
+        output = out / 'validation.json'
+        kernel = '/fixture/vmlinux "debug"\t\\name' if literal_paths else '/fixture/vmlinux'
+        image = '/fixture/bzImage "debug"\\name' if literal_paths else '/fixture/bzImage'
+        out.mkdir()
         harness = '''
 set -euo pipefail
 RUN_DIR=$PWD
 VAL_LOG=$PWD/serial.log
-JSON_OUT=$PWD/publish/validation.json
+JSON_OUT=$3
 QEMU_RC=$1
 QEMU_TIMED_OUT=$2
 TIMEOUT_SEC=30
 TEST_LIST=generic/009
 TEST_SCOPE=fixture
 HAS_KVM=0
-KERNEL_IMG=/fixture/bzImage
-KERNEL_VMLINUX=/fixture/vmlinux
+KERNEL_IMG=$4
+KERNEL_VMLINUX=$5
 PANIC_ON_WARN_MODE=0
 CRASHDUMP_MODE=0
 QEMU_MEMORY_MB=512
 STORE_IMAGE_MB=128
 '''
-        result = subprocess.run(['bash', '-s', '--', str(vm_status), str(int(timed_out))],
+        result = subprocess.run(['bash', '-s', '--', str(vm_status), str(int(timed_out)),
+                                 str(output), image, kernel],
                                 cwd=workspace, input=harness + REPORT, text=True,
                                 capture_output=True, timeout=10)
         assert result.returncode == want_rc, (label, result.returncode, result.stdout, result.stderr)
-        out = workspace / 'publish'
-        report = json.loads((out / 'validation.json').read_text())
+        report = json.loads(output.read_text())
         manifest = json.loads((out / 'validation-manifest.json').read_text())
+        assert report['kernel_vmlinux'] == kernel and report['kernel_image'] == Path(image).name
+        assert manifest['primary_artifact'] == str(output)
+        assert manifest['log'] == manifest['validation'][0]['log'] == str(out / 'qemu-boot.log')
+        command = shlex.split(manifest['validation'][0]['command'])
+        assert command == ['nix', 'run', '.#fuse-xfstests-validation', '--', '--tests',
+                           'generic/009', '--output', str(output)], command
         assert len(report['rows']) == len(want_rows), (label, report)
         actual = {row['test_name']: next(iter(row['outcome'])) for row in report['rows']}
         assert actual == want_rows, (label, actual, want_rows)
@@ -81,4 +93,5 @@ check('timeout before any row started', '', 143, True, 2,
 check('timeout during unfinished row', ACTIVE, 143, True, 1,
       {ROW: 'fail', 'harness_no_validation_rows': 'blocked', 'qemu_timeout': 'blocked'})
 check('row failure survives VM failure', ACTIVE + FAIL, 23, False, 1, {ROW: 'fail', 'qemu_exit': 'blocked'})
-print('FUSE host report: incomplete VM exits cannot publish a pass or erase verified row evidence')
+check('literal report paths', ACTIVE + PASS, 0, False, 0, {ROW: 'pass'}, literal_paths=True)
+print('FUSE host report: incomplete VM exits cannot publish a pass; literal paths survive JSON')
