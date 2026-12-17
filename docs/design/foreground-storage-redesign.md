@@ -6577,6 +6577,59 @@ same select, recovery, and integrity guarantees.
 | Four raw Pool fault controls | `1ef3d4c474e4d4ccb2cc01839cc8e7a6818e33e13abbe064eff90173be1fec32` |
 | Rocq decision model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+#### Copy the changed page and count the flat output separately
+
+Copying the touched page reduced the rows copied in the in-memory
+update. It did not reduce the work required by the existing on-disk
+format. A private trial ran on the ordinary buffered patch path. It
+kept one file view in the live owner and matched the exact prior
+manifest placement before reusing its pages. It copied one page and
+kept the other pages by reference. A miss rebuilt the view from the
+strictly loaded legacy manifest. The same Pool publisher still
+sealed the new body and encoded the existing flat manifest.
+
+| Dense file, one 128 KiB overwrite | Cold or reopened input rows expanded | Warm rows copied in touched page | Output rows flattened | Warm retained references checked | Cold or reopened retained bodies read |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 MiB | 16 | 16 | 16 | 15 | 15 |
+| 32 MiB | 256 | 32 | 256 | 255 | 255 |
+
+A warm hit rebuilt no input rows before copying the touched page.
+It still flattened the whole output and performed the same per-row
+publication checks as the baseline. Warm checks reused prior retained
+body evidence; they did not reread those bodies at that hook. Both
+variants recovered the live file, untouched guard, and seed snapshot
+exactly. Counts describe the named stages, not total work or device I/O.
+
+The full walk has more than one caller. Admission builds a prospective
+allocation map from the old rows. The legacy encoder writes each row.
+The rewrite derives allocation and retirement state from flat layouts.
+The signed transaction manifest enumerates the result's dependencies.
+Cold recovery verifies the selected graph. The trial changed none of
+these contracts and did not add persistent range pages.
+
+In the 32 MiB fixture, changing one byte in page seven while writing
+page zero still returned `EIO` on the first sync with no selector
+change. The warm sync selected in both variants. A fresh read returned
+`EIO`, and read-only import refused until the byte was restored. The
+exact restored result matched the selection in each case. The tests
+cut the affected owner to recover; they did not simulate power loss
+between member barriers.
+
+Keep this opt-in experiment off the product path. Test a selected
+range root that keeps unchanged references without flattening them
+for publication. The same trial must account for the exact allocation
+and lifetime delta, preserve snapshot ownership, and trace the cold
+recovery work rather than counting it as a warm win. There is no
+latency, throughput, or matched OpenZFS result for the in-memory trial.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private prototype | `ff25319070c380cea4c2af0cebb8400ce2a9ada1`, `648e574b06c48c497c2d251e923f6fe4ec1352d7` |
+| Mounted Linux executable | `674c8626ece8a853a273781b81e92784aee99a97a51f79cf720d8fa66a79d5c0` |
+| Candidate and baseline route comparisons | `fc578caebf7a67f2d701a790ae4bb035547ef36e250910d37623879e1e796a1f`, `83730bdd114437813bcb6f88cd1083e451f063b77ae85d0ba213c5709f734348` |
+| Candidate and baseline off-path damage checks | `3743087220e5686ea2470f184e61717b02bcee2ff69e06d76c7f0fc529206198`, `841b4487506af2fc5b4ec3b74cb72a914df45382ea53dbd3b6c76ef249ebf82f` |
+| Rocq page and flat-row model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

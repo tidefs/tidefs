@@ -22375,10 +22375,13 @@ owners and a failed publication in the Pool fault test. It still visits
 every retained row. Keep the prototype off the product path and measure
 the selected range consumer before claiming a performance improvement.
 
-**Taken — snajpagent 62fe, measure a copied file path at the legacy output boundary.**
-Try one bounded, owner-local range tree on an ordinary aligned overwrite.
-Keep the existing selected bytes, allocation, and retirement contracts.
-Count copied rows separately from flat output and retained body checks.
+**Measured — page copying leaves the legacy output walk intact.**
+The [mounted copied-page trial](design/foreground-storage-redesign.md#copy-the-changed-page-and-count-the-flat-output-separately)
+copied 32 rows for a warm 32 MiB overwrite, but still flattened all
+256 output rows and checked 255 retained references. Keep the trial off
+the product path. Test the selected range root and its allocation,
+retirement, and recovery consumers together before claiming a shorter
+write path.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
