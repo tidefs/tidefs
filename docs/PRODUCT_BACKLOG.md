@@ -42559,13 +42559,12 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
-**Taken — snajpagent a013, refresh the FUSE guest mount-helper controls.**
-Check the existing foreground import and readiness contract without
-changing the guest launcher or runtime.
-
-The guest-control suite still stops at the FUSE mount-helper test: it expects
-`pool mount`, but the helper now uses `pool import --foreground`. This failure
-also occurs before the inventory change. The four inventory controls pass.
+The FUSE guest mount-helper controls now check `pool import --foreground`
+with `--exit-on-unmount`, the exact target and member, and the requested
+mount options. They also distinguish owner refusal, exit before readiness,
+and timeout. The FUSE host controls passed on Linux and the complete guest
+control suite passed on macOS. The Linux QA host lacked `jq` for the
+separate K7 report control. No launcher or mounted behavior changed.
 
 The [working-directory model](../proofs/xfstests/README.md#working-directory-stability-generic028)
 adds `generic/028`. The pinned row and a separate 129-round companion
