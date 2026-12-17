@@ -1166,6 +1166,17 @@ fn stage_state_with_pool_at_transaction(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
+    stage_state_with_ordered_pair(pool, state, identity, root_authentication_key, prior, chunk_evidence,
+        retain_reclaim_evidence, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_state_with_ordered_pair(
+    pool: &Pool, state: &FileSystemState, identity: TransactionIdentity,
+    root_authentication_key: RootAuthenticationKey, prior: Option<&AuthenticatedPredecessor>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>, retain_reclaim_evidence: bool,
+    projection: Option<&OrderedTransactionDraft<'_>>,
+) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride, fold) = match identity {
         TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1, None),
@@ -1199,6 +1210,7 @@ fn stage_state_with_pool_at_transaction(
             ManifestContent::Receipts {
                 pool,
                 chunk_evidence: chunk_evidence.as_deref_mut(),
+                projection,
             },
             keyspace,
             prior_index,
@@ -1658,6 +1670,7 @@ pub(crate) fn persist_received_transaction_objects(
         ManifestContent::Receipts {
             pool,
             chunk_evidence: None,
+            projection: None,
         },
         FilesystemObjectKeyspace::new(state.dataset_id()),
         None,
@@ -1714,10 +1727,87 @@ fn raw_content_manifest_entries_for_state(
 
 // A Pool batch is private until it has checked every selected dependency.
 // Direct raw writers instead check content before borrowing the writer.
+/// A private projection of two dirty files. The ordinary signer still
+/// verifies retained dependencies. The Pool must verify these new bytes
+/// and their exact receipt order before selecting the signed root.
+struct OrderedContentDraft<'a> {
+    manifest: ContentManifestObject,
+    manifest_bytes: Vec<u8>,
+    body: &'a [u8],
+    index: u64,
+}
+
+impl<'a> OrderedContentDraft<'a> {
+    fn new(record: &InodeRecord, offset: u64, old: &ContentLayout, body: &'a [u8], generation: u64) -> Result<Self> {
+        let invalid = || FileSystemError::CorruptState { reason: "ordered overwrite does not match the retained layout" };
+        let ContentLayout::Chunked(mut manifest) = old.clone() else { return Err(invalid()); };
+        let grain = content_chunk_size();
+        let index = offset / u64::from(grain);
+        let position = manifest.chunks.binary_search_by_key(&index, |row| row.chunk_index).map_err(|_| invalid())?;
+        if offset % u64::from(grain) != 0 || manifest.chunk_size != grain || manifest.file_size != record.size
+            || manifest.inode_id != record.inode_id || manifest.data_version == record.data_version
+            || manifest.chunks[position].is_hole() || manifest.chunks[position].len != grain || generation == 0
+        {
+            return Err(invalid());
+        }
+        let frame = decode_content_chunk_frame(body)?;
+        if frame.inode_id != record.inode_id || frame.data_version != record.data_version || frame.chunk_index != index
+            || frame.algorithm == ContentCompressionAlgorithm::None || body.len() > grain as usize
+        {
+            return Err(invalid());
+        }
+        manifest.data_version = record.data_version;
+        manifest.chunks[position] = ContentChunkRef {
+            chunk_index: index, data_version: record.data_version, len: grain,
+            checksum: checksum64(body), placement_receipt_generation: generation,
+        };
+        validate_content_layout(record.inode_id, record, &ContentLayout::Chunked(manifest.clone()))?;
+        let manifest_bytes = encode_content_manifest_sparse(&manifest);
+        Ok(Self { manifest, manifest_bytes, body, index })
+    }
+
+    fn entries(&self, keyspace: FilesystemObjectKeyspace) -> [(ObjectKey, &[u8]); 2] {
+        let m = &self.manifest;
+        [(keyspace.content_chunk(m.inode_id, m.data_version, self.index), self.body),
+         (keyspace.content(m.inode_id, m.data_version), &self.manifest_bytes)]
+    }
+
+    fn checked_rows(&self, pool: &Pool, record: &InodeRecord, keyspace: FilesystemObjectKeyspace,
+        prior: &IndexedTransactionManifest) -> Result<Vec<TransactionManifestEntry>> {
+        let m = &self.manifest;
+        let invalid = || FileSystemError::CorruptState { reason: "ordered overwrite retained chunk lacks exact predecessor evidence" };
+        if m.inode_id != record.inode_id || m.data_version != record.data_version || m.file_size != record.size {
+            return Err(invalid());
+        }
+        let [_, (manifest_key, bytes)] = self.entries(keyspace);
+        let mut rows = vec![TransactionManifestEntry { role: TransactionManifestObjectRole::VersionedContent,
+            object_key: manifest_key, checksum: checksum64(bytes) }];
+        let authority = MountedContentReadAuthority::for_dataset(pool, keyspace.dataset_id());
+        for chunk in m.chunks.iter().filter(|row| !row.is_hole()) {
+            let row = TransactionManifestEntry { role: TransactionManifestObjectRole::VersionedContentChunk,
+                object_key: keyspace.content_chunk(m.inode_id, chunk.data_version, chunk.chunk_index),
+                checksum: chunk.checksum };
+            if chunk.chunk_index != self.index {
+                if prior.entry(row.object_key) != Some(&row) { return Err(invalid()); }
+                authority.read_chunk(m.inode_id, chunk)?;
+            }
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+}
+
+struct OrderedTransactionDraft<'a> {
+    files: &'a [OrderedContentDraft<'a>; 2],
+    extents: &'a BTreeMap<InodeId, tidefs_extent_map::ExtentMap>,
+    accounting: &'a crate::SpaceAccounting,
+}
+
 enum ManifestContent<'a> {
     Receipts {
         pool: &'a Pool,
         chunk_evidence: Option<&'a mut PublicationChunkEvidence>,
+        projection: Option<&'a OrderedTransactionDraft<'a>>,
     },
     #[cfg(test)]
     Prevalidated(&'a BTreeMap<InodeId, Vec<TransactionManifestEntry>>),
@@ -1744,6 +1834,11 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
 ) -> Result<EncodedTransaction> {
     use TransactionManifestObjectRole::TransactionInode;
 
+    let projection = match &content {
+        ManifestContent::Receipts { projection, .. } => *projection,
+        #[cfg(test)]
+        ManifestContent::Prevalidated(_) => None,
+    };
     // Direct snapshot/receive staging has no predecessor admission. Preserve
     // its full namespace write; the separate raw writer still checks exact
     // existing bytes when it carries a selected key.
@@ -1833,27 +1928,33 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                 ManifestContent::Receipts {
                     pool,
                     chunk_evidence,
+                    projection,
                 } if inode.size != 0 => {
-                    // The same exact old inode bytes authorize reuse of its
-                    // content span, unless its content needs receipt checks.
-                    match (prior_manifest, inherited_inode.as_ref()) {
-                        (Some(prior), Some(entry))
-                            if !state.dirty_content.contains(&inode.inode_id) =>
-                        {
-                            manifest_entries.extend_from_slice(prior.content_entries(
+                    if let Some(file) = projection.and_then(|p| p.files.iter().find(|f| f.manifest.inode_id == inode.inode_id)) {
+                        let prior = prior_manifest.ok_or(FileSystemError::CorruptState { reason: "ordered overwrite lacks an authenticated predecessor" })?;
+                        manifest_entries.extend(file.checked_rows(pool, inode, keyspace, prior)?);
+                    } else {
+                        // The same exact old inode bytes authorize reuse of its
+                        // content span, unless its content needs receipt checks.
+                        match (prior_manifest, inherited_inode.as_ref()) {
+                            (Some(prior), Some(entry))
+                                if !state.dirty_content.contains(&inode.inode_id) =>
+                            {
+                                manifest_entries.extend_from_slice(prior.content_entries(
+                                    inode,
+                                    entry.object_key,
+                                    keyspace,
+                                )?);
+                            }
+                            _ => manifest_entries.extend(checked_pool_content_manifest_entries(
+                                pool,
                                 inode,
-                                entry.object_key,
                                 keyspace,
-                            )?);
+                                prior_manifest,
+                                chunk_evidence.as_deref_mut(),
+                                None,
+                            )?),
                         }
-                        _ => manifest_entries.extend(checked_pool_content_manifest_entries(
-                            pool,
-                            inode,
-                            keyspace,
-                            prior_manifest,
-                            chunk_evidence.as_deref_mut(),
-                            None,
-                        )?),
                     }
                 }
                 ManifestContent::Receipts { .. } => {}
@@ -1945,7 +2046,10 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     // Cold publication binds each map to this transaction; a mounted
     // successor may retain the exact map from its authenticated predecessor.
     let extent_maps = state.extent_maps.lock().unwrap();
-    for (&inode_id, extent_map) in extent_maps.iter() {
+    for (&inode_id, extent_map) in extent_maps.iter()
+        .filter(|(id, _)| projection.is_none_or(|p| !p.extents.contains_key(id)))
+        .chain(projection.into_iter().flat_map(|p| p.extents.iter()))
+    {
         let Some(inode) = state.inodes.get(&inode_id) else {
             continue;
         };
@@ -2001,7 +2105,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         generation: state.generation,
         inode_count,
         inode_allocation_bitmap,
-        space_counters: *state.space_accounting.counters(),
+        space_counters: *projection.map_or(&state.space_accounting, |p| p.accounting).counters(),
         format_version_min: CURRENT_FORMAT_VERSION,
         format_version_max: CURRENT_FORMAT_VERSION,
     };
@@ -2550,6 +2654,7 @@ mod prior_manifest_tests {
             ManifestContent::Receipts {
                 pool: &pool,
                 chunk_evidence: None,
+                projection: None,
             },
             keyspace,
             None,
