@@ -22331,6 +22331,13 @@ refusal, and exact reopen after snapshot deletion. The paired wall-time
 samples did not isolate a repeatable end-to-end gain. Keep the trial off
 `master`; the legacy parent still encodes all retained rows.
 
+**Taken — snajpagent 62fe, check selected file-local path copying and inherited damage.**
+Use an offline disposable singleton fixture to measure the pages a fixed
+file overwrite needs to replace. Separate what the authenticated path
+proves from checking cold inherited bodies. Keep the product format,
+mixed writable guard, generic checkpoint indexes and Pool placement
+unchanged.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
