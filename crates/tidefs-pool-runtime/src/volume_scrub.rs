@@ -50,11 +50,32 @@ impl PoolRuntime {
         }
         let (_, reference, snapshot) = self.open_volume_snapshot(path)?;
         let (_, volume) = self.validate_volume_snapshot(path, reference, &snapshot)?;
+        self.begin_captured_volume_snapshot_scrub(reference, &snapshot, volume)
+            .map(Some)
+    }
+
+    pub(super) fn verify_complete_volume_snapshot(
+        &self,
+        reference: DatasetRootRef,
+        snapshot: &SnapshotRoot,
+        volume: VolumeRoot,
+    ) -> Result<()> {
+        let mut scrub = self.begin_captured_volume_snapshot_scrub(reference, snapshot, volume)?;
+        while scrub.step(self)?.is_none() {}
+        Ok(())
+    }
+
+    fn begin_captured_volume_snapshot_scrub(
+        &self,
+        reference: DatasetRootRef,
+        snapshot: &SnapshotRoot,
+        volume: VolumeRoot,
+    ) -> Result<VolumeScrub> {
         let placement = VolumeScrubPlacement::capture(&self.pool);
         placement.verify_root(&self.pool, reference)?;
         placement.verify_root(&self.pool, snapshot.source_reference)?;
         let pin = VolumeReadPin::new(&self.volume_read_pins, snapshot.source_reference)?;
-        Ok(Some(VolumeScrub::new(pin, placement, volume, Some(snapshot.snapshot_generation))))
+        Ok(VolumeScrub::new(pin, placement, volume, Some(snapshot.snapshot_generation)))
     }
 
     /// Capture one authenticated committed local volume root, independent of

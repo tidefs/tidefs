@@ -2900,14 +2900,15 @@ impl PoolRuntime {
         self.restore_volume_snapshot_inner(path, true)
     }
 
-    /// Validate the exact rollback target without opening the Pool writable.
+    /// Verify the entire retained volume without opening the Pool writable.
     pub fn check_volume_snapshot_rollback(&self, path: &str) -> Result<()> {
-        self.volume_snapshot_rollback_roots(path).map(drop)
+        self.volume_snapshot_rollback_roots(path, true).map(drop)
     }
 
     fn volume_snapshot_rollback_roots(
         &self,
         path: &str,
+        offline: bool,
     ) -> Result<(DatasetId, SnapshotRoot, String, VolumeRoot, PoolVolume)> {
         let (snapshot_id, snapshot_reference, snapshot_root) = self.open_volume_snapshot(path)?;
         let (source_path, captured_root) =
@@ -2916,7 +2917,6 @@ impl PoolRuntime {
         if volume_read_only_from_catalog(&self.root.catalog, &source_path)? {
             return Err(PoolRuntimeError::InvalidSnapshot("source volume is read-only"));
         }
-        verify_volume_map_root(&self.pool, &captured_root)?;
         self.ensure_volume_not_exported(current.dataset_id, "restoring a volume snapshot")?;
         if current.root.geometry == captured_root.geometry
             && current.root.map_root == captured_root.map_root
@@ -2926,6 +2926,17 @@ impl PoolRuntime {
             ));
         }
         self.require_local_volume_root_change(current.dataset_id)?;
+        if offline {
+            // Offline custody permits the complete scrub, not just the
+            // top-level check used by a serving owner under its live lock.
+            self.verify_complete_volume_snapshot(
+                snapshot_reference,
+                &snapshot_root,
+                captured_root.clone(),
+            )?;
+        } else {
+            verify_volume_map_root(&self.pool, &captured_root)?;
+        }
         Ok((snapshot_id, snapshot_root, source_path, captured_root, current))
     }
 
@@ -2941,7 +2952,7 @@ impl PoolRuntime {
             ));
         }
         let (snapshot_id, snapshot_root, source_path, captured_root, current) =
-            self.volume_snapshot_rollback_roots(path)?;
+            self.volume_snapshot_rollback_roots(path, offline)?;
 
         let generation = next_generation(current.root.generation.max(captured_root.generation))?;
         let resize_generation = next_generation(
@@ -12682,12 +12693,8 @@ mod tests {
                 .to_string(),
             map_error,
         );
-        assert_eq!(
-            inspected
-                .expect_err("offline preflight admitted the unreadable map")
-                .to_string(),
-            map_error,
-        );
+        // A strict all-target read may diagnose the same damage differently.
+        assert!(inspected.is_err(), "offline preflight admitted the unreadable map");
         assert_eq!(
             attempted
                 .expect_err("rollback selected the unreadable map")
