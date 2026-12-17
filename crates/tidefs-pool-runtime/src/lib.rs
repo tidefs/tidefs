@@ -16921,6 +16921,105 @@ mod tests {
     }
 
     #[test]
+    fn mirror_queue_publication_cannot_spend_a_pending_volume_conversion_window() {
+        const GRANT: u64 = 1 << 20;
+        let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+        let options = StoreOptions::default();
+        for (headroom, fits) in [(48 << 10, false), (256 << 10, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            // Different sizes make the low tail decide for the whole replica.
+            let images = [dir.path().join("short"), dir.path().join("long")];
+            for (image, capacity) in images.iter().zip([16 << 20, 24 << 20]) {
+                OpenOptions::new().create_new(true).write(true).open(image).unwrap()
+                    .set_len(capacity).unwrap();
+            }
+            let mut owner = PoolRuntime::open_block_devices(
+                dir.path(), &images, "tank", policy, &options,
+            ).unwrap();
+            assert!(owner.pool.has_complete_raw_protection_mirror());
+            owner.create_dataset_with_root(
+                "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+                DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+            ).unwrap();
+            let grant = DatasetRootUpdate {
+                dataset_id: ROOT_DATASET_ID,
+                kind: DatasetRootKind::Filesystem,
+                semantic_generation: 2,
+                bytes: b"grant",
+                unwritten_bytes: GRANT,
+            };
+            owner.publish_metadata_with_roots(&[grant]).unwrap();
+            for (name, id) in [("left", 12), ("right", 13)] {
+                create_volume(&mut owner, name, id);
+            }
+            let previous = FilesystemReclaimQueueUpdate {
+                dataset_id: ROOT_DATASET_ID, index: filesystem_reclaim_index::MAGIC, pages: &[],
+            };
+            owner.publish_filesystem_reclaim_queue(previous).unwrap();
+            let mut left = owner.open_volume("left").unwrap();
+            let mut right = owner.open_volume("right").unwrap();
+            let ordinary = owner.held_administrative_payload_bytes().unwrap();
+            assert_eq!(owner.held_reclaim_payload_bytes(GRANT).unwrap(), ordinary);
+            left.write_blocks(&owner, 0, &[0x23; 4096]).unwrap();
+            right.write_blocks(&owner, 0, &[0x24; 4096]).unwrap();
+            let ordinary = owner.held_administrative_payload_bytes().unwrap();
+            let full_floor = ordinary + GRANT;
+            assert_eq!(owner.held_reclaim_payload_bytes(GRANT).unwrap(), full_floor);
+
+            let target = full_floor + headroom;
+            let filler = vec![0x5a; 512 << 10];
+            for n in 0..96_u64 {
+                let credit = owner.pool.raw_data_append_credit().unwrap().unwrap();
+                if credit <= target + 2048 {
+                    break;
+                }
+                let len = (credit - target - 768).min(filler.len() as u64) as usize;
+                owner.pool.put(DeviceIoClass::Data, ObjectKey::from_name(&n.to_le_bytes()), &filler[..len]).unwrap();
+            }
+            let credit = owner.pool.raw_data_append_credit().unwrap().unwrap();
+            assert!((target - 2048..=target + 2048).contains(&credit), "credit {credit}, target {target}");
+
+            let mut index = filesystem_reclaim_index::MAGIC.to_vec();
+            let pages = [0x31, 0x32, 0x33].map(|value| {
+                let bytes = vec![value; 42 * 1024];
+                let digest = blake3::hash(&bytes);
+                index.extend_from_slice(&1024_u16.to_le_bytes());
+                index.extend_from_slice(digest.as_bytes());
+                (filesystem_reclaim_index::page_key(ROOT_DATASET_ID, digest.as_bytes()), bytes)
+            });
+            let before = owner.pool.raw_member_next_records();
+            let generation = owner.generation();
+            let result = owner.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+                index: &index, pages: &pages, ..previous
+            });
+            if fits {
+                result.unwrap();
+                assert_eq!(owner.generation(), generation + 1);
+            } else {
+                assert!(matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))), "{result:?}");
+                assert_eq!(owner.generation(), generation);
+                assert_eq!(owner.pool.raw_member_next_records(), before);
+                assert!(!owner.publication_requires_reopen());
+            }
+            assert_eq!(owner.held_reclaim_payload_bytes(GRANT).unwrap(), full_floor);
+            left.flush(&mut owner).unwrap();
+            assert_eq!(owner.held_reclaim_payload_bytes(GRANT).unwrap(),
+                owner.held_administrative_payload_bytes().unwrap() + GRANT);
+            right.flush(&mut owner).unwrap();
+            assert_eq!(owner.held_reclaim_payload_bytes(GRANT).unwrap(),
+                owner.held_administrative_payload_bytes().unwrap());
+            let owner = reopen(owner);
+            assert_eq!(owner.filesystem_reserved_bytes(ROOT_DATASET_ID), GRANT);
+            assert_eq!(owner.filesystem_reclaim_index(ROOT_DATASET_ID).unwrap().as_deref(),
+                Some(if fits { &index } else { previous.index }));
+            for (name, value) in [("left", 0x23), ("right", 0x24)] {
+                let volume = owner.open_volume(name).unwrap();
+                assert_eq!(volume.read_blocks(&owner, 0, 1).unwrap(), [value; 4096]);
+            }
+        }
+    }
+
+    #[test]
     fn filesystem_checkpoint_fallback_refuses_before_staging_its_dependencies() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
