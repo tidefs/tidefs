@@ -43892,10 +43892,12 @@ entry. All 61 focused tests passed. The full daemon run had 2,606 passes,
 one failure and eight ignored; only the four stale symlink expectations
 dropped from the prior failure list. Runtime symlink policy is unchanged.
 
-**Taken — snajpagent a013, check bytes after partial writeback cache invalidation.**
-Repair the dispatcher unit test that assumes the overlapping clean mirror
-stays resident. Check cache safety and exact bytes from the real read
-path; do not change cache policy or the offloaded-read work.
+**The partial-writeback fixture checks the bytes after invalidation.**
+The overlapping clean daemon page was discarded. A dispatcher read
+returned the exact patch and both untouched tails. All 20 focused Linux
+tests passed. Both full daemon runs, including the recheck with the raw
+replay change, had 2,607 passes, no failures, and eight ignored. Runtime
+cache policy is unchanged; this is not a mounted or performance test.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
