@@ -8567,6 +8567,55 @@ M3 result; if per-operation work still grows with untouched file count
 or equal-guarantee mounted performance still misses the required gate,
 reopen the design rather than extending it to richer mutation paths.
 
+#### Price the shared native mutation on the full row
+
+The [whole-row native probes](../../validation/ordinary-native-vfs/README.md#measure-native-mutation-phases-across-the-whole-row)
+show why a rename-local optimization or a flush-count change alone
+cannot address tree-copy and cleanup. The signed package took 90.36 s
+versus ext4's 3.46 s on the correctness fixture; this is not an
+equal-durability reference. The diagnostic measured 42.148 s in plan and
+31.753 s in installed readback. On this run, even removing those two
+phases entirely would leave 14.072 s in publication. Conversely, removing
+publication would leave 73.901 s in those phases. Neither number is a
+physical performance floor or a prediction of a redesigned path.
+
+Follow `plan_mutation` and `verify_published` separately. The former
+resolves the selected authenticated root, verifies its envelope and
+plans from that checked view. The latter resolves the selected
+successor from the read-back index, verifies its envelope, and installs
+its namespace and writer. The operations share these phases. They do
+not share the same logical change: a grow changes the selected size and
+layout; create adds an inode and name; remove may detach a live inode
+and must preserve reachability until its guard is released. Treat
+rename as a control, not a workload substitute. The independent
+userspace singleton `sync` predecessor-read work is a different
+carrier and does not address these native phases by itself.
+
+Before picking a change, split the two large spans into exact member
+reads, checked-envelope decode/authentication, and construction or
+installation of the namespace. Count reads and bytes by predecessor
+and successor, and distinguish rotations with a separate span; a
+publication call is not a fixed number of transitions. Compare the
+current full check with a canonical physical representation that
+reduces independent frames without skipping required observations.
+Retaining a checked logical view alone cannot substitute for rereading
+metadata that must still fail closed after an independent live fault.
+Moving full verification to mount or scrub alone would change that
+contract. Preserve immutable placement identity, reader pins and
+receipt coverage before proposing any way to share results between
+phases. No second metadata authority or unbounded replay tail.
+
+Reject the design if measured publication and verification still exceed
+the comparator budget, if space and outstanding retirement grow with
+repeated complete copy-and-cleanup cycles rather than the live set, or
+if native and FUSE cannot reopen the same selected graph. The first
+complete experiment should cover grow/create/remove on a mounted
+native Pool, with off-path damage, stale location reuse, open-unlinked
+files and cuts before witness, between witness and normal copies, and
+after reply. Keep the pinned full row and an equal-acknowledgment
+comparator, and report clean reopen and bytes/names alongside time and
+space. A phase count or a faster single rename is not acceptance.
+
 #### Bound the foreground work of a native name edit
 
 The exact-frame recheck left native throughput at 0.209 of OpenZFS. It

@@ -17575,12 +17575,17 @@ native publications the slow writes, creates and removals share before
 choosing a new unit of work. Do not remove a barrier, hide settlement
 work or trade successful calls for earlier no-space refusals.
 
-**Taken — session b851, attribute the shared native publication in the
-pinned copy-and-cleanup row.** Use the exact installed `aaf6e1b43` native
-module. Distinguish grow, create and remove calls at the filesystem
-boundary and price their shared admission, publication and readback.
-Reject missing, unpaired or dropped probes. This is diagnostic only;
-no product code or durability changes.
+**The native copy-and-cleanup row spends most of its time planning
+and verifying mutations.** The signed kernel did not expose tracefs.
+A diagnostic kernel with tracing enabled and a native module rebuilt
+from the same `aaf6e1b43` tree passed the whole row. There were 4,428
+paired mutations and no lost events. Planning and installed verification
+occupied 73.901 s; publication took 14.072 s, including 1.513 s in
+member sync. Grow, create and removal alone account for 95.9% of those
+mutations. See the [full-row probe evidence](../validation/ordinary-native-vfs/README.md#measure-native-mutation-phases-across-the-whole-row).
+Do not use the probe kernel as release or equal-durability evidence.
+Use the [shared-mutation design](design/foreground-storage-redesign.md#price-the-shared-native-mutation-on-the-full-row)
+to decide what redesign can preserve the required refusal and recovery.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,

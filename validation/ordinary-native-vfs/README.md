@@ -395,3 +395,44 @@ verification, publication and retirement work before choosing a change.
 
 Profile evidence SHA-256:
 `e37714a8c13c858cf52e4d072af60e1d993a82c255315a9b04e358d31dd50d0d`.
+
+#### Measure native mutation phases across the whole row
+
+The installed `aaf6e1b43` kernel did not register tracefs. A new guest
+kept the signed CLI and the pinned test but built Linux and the VFS
+module from the same Git tree and locked inputs, enabling `FTRACE`,
+`KPROBES` and `KPROBE_EVENTS` in the kernel config. No TideFS source was
+changed; the kernel and module **are not the signed package binaries**.
+The diagnostic build used no network or substitutes during compilation.
+
+One fresh virtio member ran `generic/001` to completion in 91.186 s.
+The upstream row passed and its runner unmounted the filesystem. Native
+entry and return probes classified operations on that mount, not other
+syscalls by the same programs. All 4,428 mutations returned success; each
+ran one plan, one publication and one installed readback verification.
+There were no missed probe hits or trace-ring overruns. A separate pass
+over the sealed raw trace found no overlap between mutation spans and
+none between the three phase spans within or across operations.
+
+| Native operation | Count | Plan (s) | Publish (s) | Verify installed state (s) | Member sync calls / seconds within publish |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Grow | 2,316 | 20.938 | 7.400 | 15.409 | 4,672 / 0.801 |
+| Create | 1,038 | 8.373 | 3.995 | 7.777 | 2,097 / 0.349 |
+| Unlink/rmdir | 894 | 10.608 | 2.473 | 7.010 | 1,800 / 0.301 |
+| Rename | 180 | 2.229 | 0.204 | 1.557 | 360 / 0.061 |
+| Total | 4,428 | 42.148 | 14.072 | 31.753 | 8,929 / 1.513 |
+
+The row used grow, not the native in-place write or file `fsync`
+entrypoint. Plan and verify occupied 73.901 s out of 88.168 s in
+`mutate`. Member sync is already included in publish; it is not another
+1.513 s. The probe does not isolate hashing, namespace decoding, block
+reads, or rotation within those phases. It cannot price a physical
+flush or an equal-durability ext4 transaction. Keep this finding separate
+from the paired exact-package runs above.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Exact package tracefs availability check (stopped before the row) | `9b9de3d1291d657f68f4f43afcc55073c57e1a00d330302df3b7e325349888ce` |
+| Diagnostic build checks | `1fd88487d33df3f2296424d6e48b2bb4de31df0bf2349327a9230284af447c56` |
+| Diagnostic row checks | `484dc22757c5f670436e81e2993684b296ed3c324b71977c0a5a7201c7d3531c` |
+| Uncompressed paired probe trace | `4c99fef0b0748b273af08773c2ba9053ec8a9e124879ad555bab3c592e7bccd2` |
