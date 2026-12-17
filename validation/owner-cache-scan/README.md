@@ -2617,3 +2617,48 @@ left both exported images unchanged. No OOM occurred.
 | First pressure run | `9f7aeed51feeb0007ca44c7c2915c2580b901232d3336af158b5ec09dae3c932` |
 | Repeat pressure run | `3c0889b002c0eeb1d10c759a2a379d3952b5a722149fe79838841f45ee584e53` |
 | Run with no `memory.high` limit | `0f1cfa0479d588ad3b228e9ebcf84601afef086e4615c701e4fd3627eaaf454f` |
+
+
+### Compare startup through the first verified pass
+
+Use the sealed 32-file mixed image, the same nested Linux kernel and
+CLI, and the same two native modules as in the read-ahead comparison.
+The FUSE arm loads no native module. Start a fresh guest for each arm
+and rotate FUSE, native without the hint, and native with read-ahead
+through two six-round runs. Reverse the starting sequence in the repeat.
+
+Startup starts at Pool import and ends at native mount return or when
+FUSE has mounted and answers live status. Measure from that same start
+through the first full byte and EOF check of all 32 files. Report the
+128-read warm pass separately. The endpoint includes the small harness
+interval between readiness and the reader. Print the captured FUSE
+readiness JSON after the first pass: writing it to the serial console
+before the pass added FUSE-only overhead in the discarded timing runs.
+
+| Carrier | Startup (ms), first / repeat | Through first verified pass (ms), first / repeat | Warm pass (ms), first / repeat |
+| --- | ---: | ---: | ---: |
+| FUSE | 459 / 494 | 828 / 884 | 386 / 335 |
+| Native without read-ahead | 1,497 / 1,512 | 1,812 / 1,802 | 293 / 286 |
+| Native with read-ahead | 710 / 716 | 981 / 984 | 298 / 283 |
+
+The table gives medians. Read-ahead cut the paired native endpoint by
+50% and 45%. Native with read-ahead took 19% and 10% longer than FUSE
+through the first pass at the paired medians; FUSE reached that endpoint
+first in 11 of 12 rounds. The native read-ahead arm finished the warm
+pass faster than FUSE in 9 of 12 rounds. Its warm performance against
+native without read-ahead varied. Aggregate outer CPU steal was below
+1.4% in each arm.
+
+All 5,760 timed reads matched, including sparse holes and partial tails.
+Both carriers matched inodes and preserved the exported image. Startup
+read 41,344 virtual member sectors in FUSE and 14,832 in either native
+arm. Neither timed read pass issued member reads. FUSE recorded 40
+owner payload misses and 24 fills in each first pass and no payload
+activity in the warm pass. The first pass starts with cold file pages,
+not cold media. The result uses one mixed image and does not establish a
+default carrier change or parity with OpenZFS or CephFS.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `2e7f71f520920c61777f9a2a7c98cb57409d689eeec5ecddd1748631b5207b78` |
+| Repeat run | `7fab74aeee7a01d7be2eccb52673fca22db2668060e7f36aa257d4b734924b14` |

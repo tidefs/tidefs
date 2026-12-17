@@ -634,7 +634,10 @@ image on RAM backing. [Selected-body read-ahead][native mount prefetch]
 now lets Linux combine the block reads for one body before TideFS checks
 it. The hint supplies no authorization or verified bytes. Mount still
 depends on the same selected records and the held member, and may fall
-back to demand reads if Linux does not honor the hint.
+back to demand reads if Linux does not honor the hint. The [first-pass
+comparison][native first pass endpoint] still favors FUSE through the
+first verified pass on the mixed singleton. The native mount gain does
+not justify changing the default carrier.
 
 Keep the [FUSE authority check][fixed authority check] and the
 [native admission and damage checks][ordinary native validation]. The
@@ -673,6 +676,7 @@ against the native references before claiming parity.
 [native mount digest profile]: ../validation/owner-cache-scan/README.md#measure-digest-cost-on-clean-native-mount
 [native mount block comparison]: ../validation/owner-cache-scan/README.md#measure-virtual-block-reads-during-clean-native-mount
 [native mount prefetch]: ../validation/owner-cache-scan/README.md#read-ahead-selected-bodies-during-clean-native-mount
+[native first pass endpoint]: ../validation/owner-cache-scan/README.md#compare-startup-through-the-first-verified-pass
 [ordinary native validation]: ../validation/ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission
 
 ### Reopen on an offline Linux snapshot export
