@@ -343,6 +343,15 @@ pub(super) fn read_edge(objects: &Objects<'_>, row: &[u8], max: usize) -> Result
     Ok(bytes)
 }
 
+pub(super) fn qa_sample(objects: &Objects<'_>) -> (i64, i64, i64) {
+    let (read_ns, calls) = objects.member.qa_member_reads();
+    (crate::ordinary::qa_now(), read_ns, calls)
+}
+
+pub(super) fn qa_phase(phase: &str, a: (i64, i64, i64), b: (i64, i64, i64)) {
+    pr_info!("tidefs-qa native-ro-envelope {} {} {} {}\n", phase, b.0-a.0, b.1-a.1, b.2-a.2);
+}
+
 #[inline(never)]
 pub(super) fn load(
     objects: &Objects<'_>,
@@ -354,6 +363,7 @@ pub(super) fn load(
     resident: Option<&Namespace>,
     stream_chunks: bool,
 ) -> Result<Namespace> {
+    let inode_start = stream_chunks.then(|| qa_sample(objects));
     if root.inode_count > MAX_INODES {
         return Err(unsupported());
     }
@@ -372,6 +382,7 @@ pub(super) fn load(
     if inodes.iter().count() as u64 != count {
         return Err(dirty());
     }
+    let graph_start = stream_chunks.then(|| qa_sample(objects));
     let mut edge_count = 0;
     let mut pages = Pages::new(objects, entries, id, root.transaction);
     for (i, row) in rows.enumerate() {
@@ -388,6 +399,8 @@ pub(super) fn load(
     }
     pages.finish()?;
     validate_graph(&mut inodes, count)?;
+    let files_start = stream_chunks.then(|| qa_sample(objects));
+    let files_cost_start = stream_chunks.then(crate::ordinary::qa_cost);
     let mut budget = content::RESIDENT_BUDGET;
     // Use the signed versioned keys, not a scan of arbitrary records.
     for (&inode_id, inode) in inodes.iter_mut() {
@@ -415,6 +428,18 @@ pub(super) fn load(
                 return Err(unsupported());
             }
             inode.link_target = Some(checked_link_target(objects, entries, id, inode_id, inode, &mut budget)?);
+        }
+    }
+    if let Some(((inode, graph), files)) = inode_start.zip(graph_start).zip(files_start) {
+        let end = qa_sample(objects);
+        qa_phase("inodes", inode, graph);
+        qa_phase("directory-graph", graph, files);
+        qa_phase("file-admission", files, end);
+        if let Some(start) = files_cost_start {
+            let stop = crate::ordinary::qa_cost();
+            pr_info!("tidefs-qa native-ro-digest {} {} {} {}\n",
+                     stop[0] - start[0], stop[1] - start[1],
+                     stop[2] - start[2], stop[3] - start[3]);
         }
     }
     Ok(Namespace(inodes, budget))

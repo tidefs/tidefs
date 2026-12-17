@@ -201,6 +201,7 @@ pub(super) fn verify(
     resident: Option<&super::namespace::Namespace>,
     stream_chunks: bool,
 ) -> Result<Verified> {
+    let metadata_start = stream_chunks.then(|| super::namespace::qa_sample(objects));
     let logical_len = usize::try_from(root.manifest_entries)
         .ok()
         .and_then(|n| n.checked_mul(wire::MANIFEST_ROW_BYTES))
@@ -215,8 +216,12 @@ pub(super) fn verify(
     let inline = !stored.starts_with(wire::MANIFEST_PAGE_MAGIC);
     let logical = reassemble(objects, id, root, stored, logical_len)?;
     let entries = verify_manifest(logical.as_slice(), root, auth, superblock_key)?;
+    let metadata_end = stream_chunks.then(|| super::namespace::qa_sample(objects));
     let namespace =
         super::namespace::load(objects, id, root, &superblock, &logical, &entries, resident, stream_chunks)?;
+    if let Some((start, end)) = metadata_start.zip(metadata_end) {
+        super::namespace::qa_phase("super-manifest", start, end);
+    }
     Ok(Verified {
         namespace,
         superblock,

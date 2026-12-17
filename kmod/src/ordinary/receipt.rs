@@ -912,7 +912,12 @@ impl RecordEnvelope {
     fn verify(&self, record: Header, range: CheckedRecordRange, payload: &[u8]) -> Result<()> {
         record_wire::decode_footer(&self.footer, record)
             .map_err(|_| corrupt(range.footer_offset, "invalid record footer"))?;
-        verify_trailer(record, &self.header, range, &self.footer, payload, &self.trailer)
+        let started = super::qa_now();
+        let result = verify_trailer(record, &self.header, range, &self.footer, payload, &self.trailer);
+        use core::sync::atomic::Ordering::Relaxed;
+        super::QA_TRAILER_CHECK_NS.fetch_add(super::qa_now() - started, Relaxed);
+        super::QA_TRAILER_CHECK_CALLS.fetch_add(1, Relaxed);
+        result
     }
 
     fn read_frame(&mut self, member: &Member, range: CheckedRecordRange) -> Result<()> {

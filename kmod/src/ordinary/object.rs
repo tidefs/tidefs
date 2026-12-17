@@ -346,7 +346,11 @@ impl Object {
         &self, member: &Member, max: usize,
     ) -> Result<AdmittedObject> {
         let (body, envelope) = read_checked_envelope(member, self.record, self.range, max)?;
+        let started = super::qa_now();
         self.verify_body(&body)?;
+        use core::sync::atomic::Ordering::Relaxed;
+        super::QA_IMMUTABLE_DIGEST_NS.fetch_add(super::qa_now() - started, Relaxed);
+        super::QA_IMMUTABLE_DIGEST_CALLS.fetch_add(1, Relaxed);
         let checked = KBox::new(SelectedObject {
             at: self.range.payload_offset,
             frame: PlainFrame::new(self.range, body.len())?,
