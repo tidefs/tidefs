@@ -818,6 +818,42 @@ no run on the packaged Linux `7.3.8` kernel is implied here.
 
 Six-trial console SHA-256: `b238a8d3da027b314647b20b61ce398f779b3748fee0c4983ab673d3fcde11d4`.
 
+### Exact installed `96076eebf` on stock Linux 7.0
+
+The December 17, 2026 run used the QA-signed, disconnected install of
+`96076eebf7779fa20b151a646e19c9b90061412c`. Both arms used stock Linux
+`7.0.0-44-generic` and the same preallocated 256 MiB mirror geometry,
+QEMU KVM and `cache=none` on private tmpfs. The archive reference used
+OpenZFS userspace `2.2.2-0ubuntu9.5` and ZFS/SPL modules
+`2.4.1-1ubuntu5.1`; only library placement was adapted to the initrd.
+This is not a packaged Linux `7.3.8` or a physical power-cut comparison.
+
+Both smoke arms and all six sustained trials recovered 16,384 exact
+pages after QEMU SIGKILL. Each sustained trial acknowledged 12,288
+separately synced 4 KiB writes before the cut; the TideFS members held
+matching advanced raw selector generation 15 in all three trials.
+
+| Median | TideFS ublk | OpenZFS zvol |
+| --- | ---: | ---: |
+| Synced writes/s | 486.455 | 1,966.636 |
+| p95 latency | 2.599 ms | 0.510 ms |
+| Maximum deviation, rate / p95 | 2.08% / 0.42% | 11.51% / 1.52% |
+
+**The performance gate remains open.** The harness returned 1 for the
+sustained comparison; OpenZFS throughput exceeded the 5% noise limit.
+The observed throughput and p95 gaps point in the same direction as
+the earlier stable failure. Do not treat these ratios as calibrated
+parity margins or infer a regression from runs on different backing
+media. Keep the untraced acceptance series separate from diagnostic
+member-I/O or phase timing. Rounded evidence above is for ublk only;
+it does not measure degraded FUSE handoff or the mixed file/volume path.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline-installed TideFS CLI | `6a63379058d6af6fa8cae3695fd3f54fe19d262ed563643491d2fa1e351d24e7` |
+| Stock kernel image | `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9` |
+| Install, smoke and sustained evidence manifest | `ddb0de0a3fd02d6feb818aec636a2ba65a7d2a4c71ac1081ac29bb05a93e8cf8` |
+
 ## Diagnose write and sync time
 
 Pass `--phase-breakdown` to time the application's `pwrite` and
