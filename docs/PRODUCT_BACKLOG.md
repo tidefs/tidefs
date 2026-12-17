@@ -16837,6 +16837,17 @@ Mounted checkset SHA-256:
 Covered-root checkset SHA-256:
 `19bd38a53cf9f70b40145541aad1066d63d8155bad88055feaa81dde77142716`.
 
+**Taken — session b851, repair the native witnessed overwrite stop before
+retiring its witness.** On the same installed QA foundation, writable native
+and FUSE both resumed with an intact witness and staged triple. With the
+staged data header, data footer or entry header damaged, native refused
+before changing any byte; FUSE authenticated and folded the old view in all
+three cases. This claim covers the native repair of this exact successor
+witness, its stop and subsequent append. It does not cover lost-witness
+recovery, other Pool publication, inventory rotation or the EOF writer.
+Writable control SHA-256:
+`f29edfa21018ba8550b99b9d37d6106445752d70c1043203dc6546888592340a`.
+
 The no-witness cut and writable torn-suffix recovery remain open. Do not
 relax the native scan to stop at the first invalid frame, and do not build
 the EOF writer on the existing userspace fallback. A cursor that
