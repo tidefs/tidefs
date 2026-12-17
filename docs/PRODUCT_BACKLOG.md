@@ -33745,6 +33745,11 @@ load. Pool re-admission took about 1% or less. Keep Pool re-admission and
 separate member waits from verification and reconstruction before choosing
 a cold-start change.
 
+**Taken — session 1550, profile the clean read-only filesystem envelope.**
+Separate selected-file admission, namespace reconstruction, and member
+read time on the clean native reopen fixture. Do not change verification
+or overlap the native mutation profiles.
+
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)
 confirmed no TideFS owner payload probes and one FUSE open and release
