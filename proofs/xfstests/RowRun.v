@@ -92,3 +92,29 @@ Proof.
       * intros [_ Only]. f_equal. apply Only; auto.
   - rewrite IH. split; intros [Seen Only]; split; firstorder congruence.
 Qed.
+
+(* The wrapper preserves row evidence and records incomplete VM completion
+   under a separate host key, before reducing the report. *)
+Definition completed_vm (timed_out : bool) (rc : nat) :=
+  negb timed_out && (rc =? 0).
+
+Definition record_vm_completion (host : nat) timed_out rc rows :=
+  if completed_vm timed_out rc then rows else (host, Blocked) :: rows.
+
+Theorem interrupted_vm_is_blocked host timed_out rc rows :
+  completed_vm timed_out rc = false ->
+  ~ In host (map fst rows) ->
+  reported host (record_vm_completion host timed_out rc rows) = Some Blocked.
+Proof.
+  intros H Fresh. unfold record_vm_completion. rewrite H. cbn.
+  rewrite Nat.eqb_refl, (proj2 (absent_exact host rows) Fresh). reflexivity.
+Qed.
+
+Theorem vm_completion_preserves_guest host row timed_out rc rows :
+  row <> host ->
+  reported row (record_vm_completion host timed_out rc rows) = reported row rows.
+Proof.
+  intros H. unfold record_vm_completion. destruct (completed_vm timed_out rc).
+  - reflexivity.
+  - cbn [reported fst]. now rewrite (proj2 (Nat.eqb_neq host row) (not_eq_sym H)).
+Qed.

@@ -116,7 +116,7 @@ Environment:
 Exit codes:
   0   All attempted tests passed or were classified non-fail
   1   One or more tests failed with product bugs
-  2   Argument or environment error
+  2   Argument or environment error, or validation blocked
 EOF
     }
 
@@ -2083,6 +2083,8 @@ CRASHCMDS
     ALL_OPS=$(cut -f1 "$ROWS")
 
     if [ "$QEMU_TIMED_OUT" -eq 1 ]; then
+      # An earlier row result does not establish that the VM completed.
+      printf '\nTIDEFS-ROW BLOCKED: qemu_timeout -- QEMU did not complete within %ss\n' "$TIMEOUT_SEC" >> "$VAL_LOG"
       ACTIVE_XFSTEST=$(
         grep -aEo '=== Running [^[:space:]]+ ===' "$VAL_LOG" 2>/dev/null \
           | tail -1 \
@@ -2095,9 +2097,9 @@ CRASHCMDS
           printf '\nTIDEFS-ROW FAIL: %s -- QEMU timeout after %ss while row was active\n' "$active_op" "$TIMEOUT_SEC" >> "$VAL_LOG"
           ALL_OPS=$(printf '%s\n%s' "$ALL_OPS" "$active_op")
         fi
-      else
-        printf '\nTIDEFS-ROW BLOCKED: qemu_timeout -- QEMU timeout after %ss before an active xfstests row was identified\n' "$TIMEOUT_SEC" >> "$VAL_LOG"
       fi
+    elif [ "$QEMU_RC" -ne 0 ]; then
+      printf '\nTIDEFS-ROW BLOCKED: qemu_exit -- QEMU exited with status %s\n' "$QEMU_RC" >> "$VAL_LOG"
     fi
 
     for requested in $TEST_LIST; do
