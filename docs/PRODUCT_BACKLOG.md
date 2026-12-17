@@ -16859,15 +16859,32 @@ selected row was refused without writes. Fixture checkset SHA-256:
 `e9111547ba80b18623e7dd82f134992cac89279b32e37963f5b3a54be877e057`.
 These were VM fault injections, not physical power-cut acceptance.
 
-**Taken — session b851, check native writable admission after a torn
-witness rewrite and a durable stop.** Use the existing witnessed overwrite
-repair fixture. Require the complete normal Pool replay, both agreeing
-normals, the exact selected filesystem head and zero stop, and named
-filesystem admission under exclusive ownership before attempting a
-witness-only repair. Refuse selected damage or an ambiguous append; a
-refusal must not change the member. Check retry after a failed witness
-write. This does not claim clipping a torn suffix with no successor
-witness, generic Pool repair, append turnover or hosted FUSE publication.
+**Landed — retry native writable admission after a torn witness rewrite.**
+After normal Pool replay finds the physical zero stop at the exact selected
+filesystem end, both normals agree, and the named mount verifies the
+keyed root and selected rows under exclusive custody, rewrite only the
+missing witness and verify it after the barrier. A failed operation fences
+admission. Neither a later stop nor a torn suffix before a valid witness
+qualifies. Pool custody alone never restores the witness.
+
+The Linux 7.3.8 modules built from `561700542159` and the fixture at
+`d8c7ffdb2cc1` passed 58 VM boots using the signed `b58efe838` workspace;
+the tested source files match the landed native and fixture changes
+(`13d49bdf6a`, `e80300542c`). A whole-member comparison confirmed that the immediate mount
+repair changed only the witness, without a new file write. A real error
+at the witness sector left the member unchanged and a subsequent retry
+acknowledged a distinct replacement that native VFS and FUSE both read.
+The stock module refused writable Pool import on the new arm (boot 40).
+The candidate refused both the damaged and fully framed post-prefix
+suffixes without modifying them. Rocq checked 32 closed assumption
+reports for the model. These are VM faults, not physical cuts.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Native build check list | `c9dde878148300092067398af1a5e5977936e15771313487b8a1f07192899a83` |
+| Candidate mounted checks | `2e38c75d5a416ba97698abdfa13b90bd847f4a96c8240ba67a9059b59562a506` |
+| Stock refusal control | `7bc5e7b638cac921e462f50cb69e407bf2f91e0333a2b96662a21c032483240c` |
+| Verified outcomes, with CRLF console handling | `440ef5fd84a8a4b5b5bad463209c2ec92cbe5cedb3a1706aa52217407dd65373` |
 
 **Taken — session b851, check the ordinary overwrite cut before a valid
 witness reaches the member.** Compare cold native VFS and FUSE on the same

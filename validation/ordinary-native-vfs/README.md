@@ -313,9 +313,14 @@ Fail the stop write and then, on a fresh copy, fail the witness write.
 The first failure must leave the entire member unchanged. The second
 must leave exactly the 96-byte zero stop and the original witness.
 Both must permit a retry with a surviving witness. A synthetic torn
-witness after the durable stop must still permit both read-only views;
-it does not qualify writable admission with a lost witness. Damage to
-an acknowledged frame must still cause native refusal without any write.
+witness after the durable stop must preserve both read-only views. Native
+Pool custody alone must not write. An authenticated writable mount must
+restore only the witness, verified by a full-member comparison after
+cutting the VM before a new file write. Failure of that write leaves the
+image unchanged; retry can acknowledge a replacement. With no zero at
+the exact selected end, native writable admission still refuses, even
+if a later stop is intact. Damage to an acknowledged frame must still
+cause native refusal without any write.
 These are VM fault injections, not physical power-cut evidence.
 
 ## Same-member read-only prefix
