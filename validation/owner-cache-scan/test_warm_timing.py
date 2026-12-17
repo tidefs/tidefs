@@ -69,5 +69,36 @@ class DeliveryTest(unittest.TestCase):
             attribute(trace, calls, 10, {3}, False, subset={(0, 1)})
 
 
+    def test_partition_foreground_wait_around_cold_dispatch(self):
+        trace = (
+            '# entries-in-buffer/entries-written: 14/14\n'
+            'kernel-0 [002] .... 1.000010: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=daemon next_pid=11 next_prio=120\n'
+            'scanner-12 [003] .... 1.000012: fuse_request_send: connection 25 req 1 opcode 15 (FUSE_READ) len 80\n'
+            'daemon-11 [002] .... 1.000020: sys_exit_read: 0x50\n'
+            'reader-10 [001] .... 1.000030: fuse_request_send: connection 25 req 2 opcode 15 (FUSE_READ) len 80\n'
+            'daemon-11 [002] .... 1.000040: sched_switch: prev_comm=daemon prev_pid=11 prev_prio=120 prev_state=D ==> next_comm=idle next_pid=0 next_prio=120\n'
+            'kernel-0 [002] .... 1.000050: sched_wakeup: comm=daemon pid=11 prio=120 target_cpu=002\n'
+            'kernel-0 [002] .... 1.000060: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=daemon next_pid=11 next_prio=120\n'
+            'daemon-11 [002] .... 1.000070: sys_enter_writev: fd: 0x3\n'
+            'daemon-11 [002] .... 1.000080: fuse_request_end: connection 25 req 1 len 131088 error 0\n'
+            'daemon-11 [002] .... 1.000090: sys_exit_read: 0x50\n'
+            'daemon-11 [002] .... 1.000100: sys_enter_writev: fd: 0x3\n'
+            'daemon-11 [002] .... 1.000110: fuse_request_end: connection 25 req 2 len 131088 error 0\n'
+            'daemon-11 [002] .... 1.000120: sched_switch: prev_comm=daemon prev_pid=11 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+            'kernel-0 [002] .... 1.000130: sched_wakeup: comm=daemon pid=11 prio=120 target_cpu=002\n'
+        )
+        warm = [(1_000_025_000, 1_000_115_000)]
+        cold = [(1_000_011_000, 1_000_085_000)]
+        joined = attribute(trace, warm, 10, {3}, False, subset=set(warm), competitor=(12, cold))
+        self.assertEqual(joined['overlap_stages']['send_to_daemon']['sum_ns'], 60_000)
+        self.assertEqual(joined['receive_wait'], dict(samples=1, cold_dispatch_overlap=1, states={
+            'cold_dispatch': dict(running=30_000, runnable=10_000, blocked=10_000, unknown=0),
+            'outside_cold_dispatch': dict(running=10_000, runnable=0, blocked=0, unknown=0),
+        }))
+        with self.assertRaises(AssertionError):
+            attribute(trace.replace('reader-10', 'reader-13'), warm, 10, {3}, False,
+                      subset=set(warm), competitor=(12, cold))
+
+
 if __name__ == '__main__':
     unittest.main()

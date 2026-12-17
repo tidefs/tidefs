@@ -15,7 +15,8 @@ import re
 import tempfile
 
 from concurrent_warm import cpu_steal, seed, tide_mount
-from warm_timing import capture, read_pass, sample, scan, summary, tracer, WIDTH
+from warm_timing import (STATES, Timeline, capture, read_pass, sample, scan, schedule_events,
+                         summary, tracer, WIDTH)
 
 spec = importlib.util.spec_from_file_location('warm_xattr_stages', Path(__file__).resolve().parents[1]
                                                / 'local-read-progress' / 'warm-xattr-stages.py')
@@ -24,11 +25,13 @@ spec.loader.exec_module(stage)
 FILES = 32
 
 
-def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
+def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None, competitor=None):
     sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
-    sends, ends = [], {}
+    sends, ends = defaultdict(list), {}
+    schedules = []
+    callers = {caller} if competitor is None else {caller, competitor[0]}
     reads, writes, completions = defaultdict(list), defaultdict(list), defaultdict(list)
     for tid, sec, frac, name, extra in events:
         stamp = int(sec) * 10**9 + int(frac.ljust(9, '0'))
@@ -38,8 +41,8 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
             key = request[1], request[2]
             if name == 'fuse_request_send':
                 sent = re.fullmatch(r'opcode 15 \(FUSE_READ\) len (\d+)', request[3])
-                assert int(tid) == caller and sent, extra
-                sends.append((stamp, key, int(sent[1])))
+                assert int(tid) in callers and sent, extra
+                sends[int(tid)].append((stamp, key, int(sent[1])))
             else:
                 assert key not in ends, key
                 ends[key] = stamp, tid, request[3]
@@ -52,34 +55,49 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
             fd = stage.FD.search(extra)
             assert fd and int(fd[1], 0) in channel_fds, extra
             writes[tid].append(stamp)
+        elif competitor is not None and name in ('sched_switch', 'sched_wakeup'):
+            schedules.append((int(tid), stamp, name, extra))
         else:
             raise AssertionError(name)
     if kernel_warm:
-        assert not sends, sends[:4]
+        assert not sends, sends
         return dict(requests=0)
-    keys = {key for _, key, _ in sends}
-    assert len(sends) == len(keys) == len(calls)
-    assert len({key[0] for key in keys}) == 1
+
+    def join(calls, sender):
+        requests = sends[sender]
+        keys = {key for _, key, _ in requests}
+        assert len(requests) == len(keys) == len(calls)
+        assert len({key[0] for key in keys}) <= 1
+        for (sent, key, length), (start, stop) in zip(requests, calls, strict=True):
+            end, tid, result = ends[key]
+            assert result == f'len {WIDTH + 16} error 0', result
+            # A cold request can be dispatched after the warm send. Anchor
+            # the inline warm reply to its exact completion, then match the
+            # receive since the previous FUSE write on that same dispatcher.
+            limit = bisect_right(writes[tid], end)
+            assert limit, (key, tid, 'missing reply write')
+            reply = writes[tid][limit - 1]
+            assert stage.in_window(completions[tid], reply, end) == [end], (key, tid, 'ambiguous reply write')
+            prior_reply = writes[tid][limit - 2] if limit > 1 else 0
+            first = bisect_right(reads[tid], (max(prior_reply, sent - 1), 2**64))
+            last = bisect_right(reads[tid], (end, 2**64))
+            # A reply on a different worker or a deferred reply must not be
+            # attributed as if it were the receiver's current request.
+            assert last == first + 1 and reads[tid][first][1] == length, (key, tid, reads[tid][first:last])
+            received = reads[tid][first][0]
+            assert start - 999 <= sent <= received <= reply <= end <= stop + 999, (key, start, sent, received, reply, end, stop)
+            yield int(tid), start, stop, sent, received, reply, end
+
+    foreground = list(join(calls, caller))
+    if competitor is not None:
+        assert subset is not None
+        scanner, cold_calls = competitor
+        cold = list(join(cold_calls, scanner))
+        assert len({key[0] for group in sends.values() for _, key, _ in group}) == 1
+        wait = dispatch_wait(foreground, cold, schedules, subset)
     samples = defaultdict(list)
     selected = defaultdict(list)
-    for (sent, key, length), (start, stop) in zip(sends, calls, strict=True):
-        end, tid, result = ends[key]
-        assert result == f'len {WIDTH + 16} error 0', result
-        # A cold request can be dispatched after the warm send. Anchor
-        # the inline warm reply to its exact completion, then match the
-        # receive since the previous FUSE write on that same dispatcher.
-        limit = bisect_right(writes[tid], end)
-        assert limit, (key, tid, 'missing reply write')
-        reply = writes[tid][limit - 1]
-        assert stage.in_window(completions[tid], reply, end) == [end], (key, tid, 'ambiguous reply write')
-        prior_reply = writes[tid][limit - 2] if limit > 1 else 0
-        first = bisect_right(reads[tid], (max(prior_reply, sent - 1), 2**64))
-        last = bisect_right(reads[tid], (end, 2**64))
-        # A reply on a different worker or a deferred reply must not be
-        # attributed as if it were the receiver's current request.
-        assert last == first + 1 and reads[tid][first][1] == length, (key, tid, reads[tid][first:last])
-        received = reads[tid][first][0]
-        assert start - 999 <= sent <= received <= reply <= end <= stop + 999, (key, start, sent, received, reply, end, stop)
+    for _, start, stop, sent, received, reply, end in foreground:
         intervals = dict(before_send=max(0, sent - start), send_to_daemon=received - sent,
                          daemon_receive_to_reply=reply - received, reply_to_completion=end - reply,
                          completion_to_return=max(0, stop - end))
@@ -87,11 +105,47 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
             samples[name].append(elapsed)
             if subset is not None and (start, stop) in subset:
                 selected[name].append(elapsed)
-    result = dict(requests=len(sends), stages={name: summary(values) for name, values in samples.items()})
+    result = dict(requests=len(foreground), stages={name: summary(values) for name, values in samples.items()})
     if subset is not None:
         assert all(len(values) == len(subset) for values in selected.values()) and (selected or not subset)
         result['overlap_stages'] = {name: summary(values) for name, values in selected.items()}
+    if competitor is not None:
+        result['receive_wait'] = wait
     return result
+
+
+def dispatch_wait(foreground, cold, events, subset):
+    """Partition wait on the eventual receiver, not every owner thread."""
+    tids = {row[0] for row in foreground + cold}
+    assert len(tids) == 1, tids
+    tid, = tids
+    timeline = Timeline(schedule_events(events, tids)[tid], 'unknown')
+    assert timeline.times, 'no scheduler observations on the receiver'
+    begins = [row[4] for row in cold]
+    ends = [row[6] for row in cold]
+    assert all(end <= begin for end, begin in zip(ends, begins[1:]))
+    totals = {label: dict.fromkeys(STATES, 0) for label in ('cold_dispatch', 'outside_cold_dispatch')}
+    waits = 0
+    intersected = 0
+    for _, start, stop, sent, received, _, _ in foreground:
+        if (start, stop) not in subset:
+            continue
+        waits += 1
+        whole = timeline.split(sent, received)
+        inside = dict.fromkeys(STATES, 0)
+        i = bisect_right(ends, sent)
+        touched = i < len(begins) and begins[i] < received
+        while i < len(begins) and begins[i] < received:
+            for state, ns in timeline.split(max(sent, begins[i]), min(received, ends[i])).items():
+                inside[state] += ns
+            i += 1
+        intersected += touched
+        for state in STATES:
+            assert inside[state] <= whole[state]
+            totals['cold_dispatch'][state] += inside[state]
+            totals['outside_cold_dispatch'][state] += whole[state] - inside[state]
+    assert waits == len(subset)
+    return dict(samples=waits, cold_dispatch_overlap=intersected, states=totals)
 
 
 def measure(pool, bodies, round_index):
