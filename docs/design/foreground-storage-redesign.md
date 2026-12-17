@@ -6879,6 +6879,45 @@ page even when a write changes only one page.
 | Native maintenance and signed successor tests | `96d1b103e689ab6e79ff05a8f23b6e0e7f008ee9e6bb7d79078dd845ece67d4c` |
 | Rocq reachability and reverse-membership model | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
 
+#### Carry placement evidence only through a verified no-move inventory
+
+Paired offline Linux tests compacted the same 8 MiB signed file fixture
+between two overwrites. Both published 15,863 bytes of raw inventory
+metadata and compared 264 replay-index entries. The canonical receipt
+selection, signed filesystem root, and the sampled payload and receipt
+locations stayed the same. The native checkpoint verified its predecessor
+and installed the inventory under the same mutable Pool owner.
+
+| Filesystem graph requests after compaction | Strict renewal | No-move carry |
+| --- | ---: | ---: |
+| Unchanged-page bodies reread to establish custody | 32 | 0 |
+| Changed-page predecessor bodies | 32 | 32 |
+| New body | 1 | 1 |
+| Total | 65 | 33 |
+
+The carry advances existing registrations only at the successful native
+selection seam, with no copies, completed retirements, or omitted live
+keys. Out-of-band damage to an unchanged body did not change its placement
+evidence; a strict read refused the damaged body. After restoring the
+body, both variants selected the overwrite and recovered the exact file
+and original snapshot on read-only reopen. Reopen discarded custody in
+both cases. Writable filesystem recovery remained closed.
+
+This avoids a second graph read, not the native inventory work. The
+request count excludes compaction, Pool staging readback, and metadata
+reads. No mounted speedup follows. Neither the same logical allocation
+birth nor the same receipt generation authorizes carrying evidence across
+relocation. The candidate still needs a causal check with actual moved
+live records and an interrupted inventory selection, followed by mounted
+allocation and replay checks before writable use.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private trial | `bc404e02016f9ff6ae48d41823d3d3fda69276c0`, `77241661167903c60eb67b1633cc3a0cea2df80d` |
+| Linux test executable | `7a50f25b26c46842420c016fed8e3366643f9b1b15277110ac63292d9cfdc7e8` |
+| Native inventory and signed successor tests | `eb9db1cf801d424426edf246778b75b8ab5d79c9f5e01cdc7e1d3e95d34a6939` |
+| Rocq indexed-evidence model | `f990327820c7e0de2c2185fa0c21ec662d961c689506a2b21b1afe9a2f285d04` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
