@@ -22383,6 +22383,11 @@ the product path. Test the selected range root and its allocation,
 retirement, and recovery consumers together before claiming a shorter
 write path.
 
+**Taken — snajpagent 62fe, check selected range-root and snapshot custody.**
+Use a disposable typed Pool selection to check the exact allocation
+delta and the last use of a replaced frame. Keep the experimental
+filesystem layout and reclaim decision out of product code.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
