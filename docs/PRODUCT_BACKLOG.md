@@ -59112,6 +59112,19 @@ capacity, and leave the last volume, converted file, and snapshot verifiable.
 This covers recurring named retirement and append placement after a prior
 inventory turn, not concurrent filesystem write admission or overwrite latency.
 
+The [three-round gate](../validation/named-ublk-geometry/README.md#repeat-near-full-discard-after-recovery)
+reproduces the second-round failure on VM 104. Both coherency profiles
+refilled to 244,056,064 bytes, then hit `ENOSPC` on the next release after
+syncing 1,835,008 bytes. The entire last synced live volume and converted
+file remained exact, the retained snapshot scrub passed, and read-only
+import did not change the member. At the final Strict refusal the scan
+found 747 eligible omissions. The planner found a successor window of
+17,055,744 bytes, short of the required 17,525,455 with the file grant,
+next publication, recovery reserve and stop intact. An earlier turn
+allowed to debit an inventory against actual retired records did not
+restore progress. Keep that candidate off `master`; the placement must
+preserve room for the following inventory without reducing the first fill.
+
 **Not shipped — stage the whole discard at the failing append frontier.**
 Both profiles reached the Store placement check on the second FLUSH with
 settled selection and no read pins. The largest aligned range available

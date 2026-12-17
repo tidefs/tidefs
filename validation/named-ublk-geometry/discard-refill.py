@@ -6,6 +6,7 @@ mounted = sys.argv[3] == 'mounted'
 restart = '--restart-after-discard' in sys.argv[4:]
 file_grant = '--with-file-grant' in sys.argv[4:]
 retained = '--with-retained-snapshot' in sys.argv[4:]
+rounds = 3 if '--three-rounds' in sys.argv[4:] else 1
 grant_bytes = (4 << 20) if file_grant else 0
 coherency = [arg.split('=', 1)[1] for arg in sys.argv[4:] if arg.startswith('--coherency=')]
 coherency_flags = ['--coherency', *coherency] if coherency else []
@@ -129,41 +130,53 @@ try:
                 seq = diskseq(dev)
                 fd = os.open(dev,os.O_RDWR|os.O_DIRECT)
             first=fill(fd,buf,'first',ceiling); print('first',first, flush=True)
-            cleared = unit
-            for off in range(unit,first,unit):
-                try:
-                    fcntl.ioctl(fd,blkdiscard,struct.pack('=QQ',off,unit))
-                except OSError as error:
-                    print('discard refused',off,unit,error.errno,flush=True)
-                    if error.errno != errno.ENOSPC: raise
+            previous_end, previous_tag = first, 'first'
+            outcomes = []
+            for round_number in range(1, rounds + 1):
+                if rounds > 1:
+                    print('discard round', round_number, previous_end, flush=True)
+                cleared = unit
+                for off in range(unit, previous_end, unit):
+                    try:
+                        fcntl.ioctl(fd, blkdiscard, struct.pack('=QQ', off, unit))
+                    except OSError as error:
+                        print('discard refused', off, unit, error.errno, flush=True)
+                        if error.errno != errno.ENOSPC: raise
+                        break
+                    try:
+                        os.fsync(fd)
+                    except OSError as error:
+                        print('discard flush refused', off, unit, error.errno, flush=True)
+                        if error.errno != errno.ENOSPC: raise
+                        break
+                    cleared = off + unit
+                print('discarded', cleared - unit, flush=True)
+                assert diskseq(dev) == seq
+                if restart and cleared == previous_end:
+                    os.close(fd)
+                    fd = -1
+                    stop(crash=True)
+                    recovered = start(f'restart-{round_number}')
+                    assert_recovered(dev, seq, recovered, f'restart-{round_number}')
+                    dev, seq = recovered, diskseq(recovered)
+                    fd = os.open(dev, os.O_RDWR | os.O_DIRECT)
+                    if file_grant:
+                        assert grant.stat().st_blocks == grant_blocks
+                        assert grant.read_bytes() == bytes(grant_bytes)
+                    print('restarted before idle', flush=True)
+                time.sleep(10)  # Existing idle services must do the reclamation.
+                assert os.preadv(fd, [buf], 0) == unit and buf[:] == payload('guard', 0, unit)
+                for off in range(unit, cleared, unit):
+                    assert os.preadv(fd, [buf], off) == unit and buf[:] == bytes(unit), off
+                refill_tag = 'second' if round_number == 1 else f'refill-{round_number}'
+                second = fill(fd, buf, refill_tag, ceiling) if cleared == previous_end else unit
+                print('second', second, flush=True)
+                outcomes.append((cleared, previous_end, second))
+                # Preserve the last expected image for cold checking after
+                # a short round instead of making the next round easier.
+                if cleared != previous_end or second < first or round_number == rounds:
                     break
-                try:
-                    os.fsync(fd)
-                except OSError as error:
-                    print('discard flush refused',off,unit,error.errno,flush=True)
-                    if error.errno != errno.ENOSPC: raise
-                    break
-                cleared = off + unit
-            print('discarded',cleared-unit,flush=True)
-            assert diskseq(dev) == seq
-            if restart and cleared == first:
-                os.close(fd)
-                fd = -1
-                stop(crash=True)
-                recovered = start('restart')
-                assert_recovered(dev, seq, recovered, 'restart')
-                dev, seq = recovered, diskseq(recovered)
-                fd = os.open(dev, os.O_RDWR | os.O_DIRECT)
-                if file_grant:
-                    assert grant.stat().st_blocks == grant_blocks
-                    assert grant.read_bytes() == bytes(grant_bytes)
-                print('restarted before idle', flush=True)
-            time.sleep(10)  # Existing idle services must do the reclamation.
-            assert os.preadv(fd, [buf], 0) == unit and buf[:] == payload('guard', 0, unit)
-            for off in range(unit, cleared, unit):
-                assert os.preadv(fd, [buf], off) == unit and buf[:] == bytes(unit), off
-            second=fill(fd,buf,'second',ceiling) if cleared==first else unit
-            print('second',second,flush=True)
+                previous_end, previous_tag = second, refill_tag
             if file_grant:
                 with grant.open('r+b') as f:
                     assert f.write(payload('grant',0,grant_bytes)) == grant_bytes
@@ -181,7 +194,7 @@ try:
         try:
             for off in range(0,cap,unit):
                 assert os.preadv(fd,[buf],off)==unit,off
-                want=payload('guard',0,unit) if off==0 else payload('second',off,unit) if off<second else payload('first',off,unit) if cleared<=off<first else b'\0'*unit
+                want=payload('guard',0,unit) if off==0 else payload(refill_tag,off,unit) if off<second else payload(previous_tag,off,unit) if cleared<=off<previous_end else b'\0'*unit
                 assert buf[:]==want,off
         finally: os.close(fd)
         if file_grant:
@@ -199,7 +212,8 @@ try:
     # The current grant withholds its framed payload backing and one
     # conversion workspace, not just its four logical MiB.
     assert first >= (232 if file_grant else 240) << 20, first
-    assert cleared == first and second >= first, (cleared, first, second)
+    assert len(outcomes) == rounds and all(cleared == before and after >= first
+        for cleared, before, after in outcomes), (first, outcomes)
     print('NAMED-UBLK-DISCARD-REFILL-PASS')
 finally:
     stop(crash=True)

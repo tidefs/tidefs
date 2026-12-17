@@ -80,5 +80,33 @@ second cut the runner scrubs the snapshot through the read-only live owner,
 then verifies that this import did not write the member. The snapshot does
 not change the first-fill, full-discard, or refill assertions.
 
-This is process-recovery evidence, not a physical power-cut or performance
-qualification. It does not cover mirrors or mapped zeroout.
+### Repeat near-full discard after recovery
+
+Run this acceptance test for both mounted profiles. It needs one 256 MiB
+disposable loop member at a time:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private bash \
+    validation/named-ublk-geometry/discard-refill.sh "$CLI" "$SCRATCH" mounted \
+    --restart-after-discard --with-file-grant --with-retained-snapshot \
+    --three-rounds "--coherency=$profile"
+done
+```
+
+Keep the same snapshot, guard, and file reservation on the same member
+through three rounds. Each round discards every mapped range except the
+guard, syncs those discards, kills the owner before idle, and refills to
+at least the original first-fill offset through a new disk incarnation.
+The final owner cut checks the full live volume and converted file exactly,
+then verifies the retained snapshot and an unchanged read-only member.
+A short round stops the workload without skipping the cold check.
+
+This test currently reproduces a failure. On source `1dffc6b710`, both
+profiles filled to 243,531,776 bytes and refilled to 244,056,064 bytes in
+round one. In round two both synced only 1,835,008 bytes of discard before
+the next ioctl returned `ENOSPC`. The cold check passed, but the case
+exited nonzero. See the [product backlog](../../docs/PRODUCT_BACKLOG.md#local-block-volume-and-shared-transaction-owner).
+
+These are process-recovery tests, not physical power-cut or performance
+qualification. They do not cover mirrors or mapped zeroout.
