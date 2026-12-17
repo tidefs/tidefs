@@ -317,6 +317,8 @@ mod intent_log;
 mod namespace;
 mod object_keys;
 pub mod open_dispatch;
+#[doc(hidden)]
+pub mod qa_scan_stages;
 pub mod operator_properties;
 
 mod orphan_cleanup;
@@ -13562,7 +13564,10 @@ impl PoolDatasetOwner {
                 kind: record.kind(),
             });
         }
+        let stage = offset == 0 && length == 128 * 1024;
+        if stage { qa_scan_stages::mark(inode_id.get(), "inline_inode"); }
         let bytes = self.read_content_range(inode_id, &record, offset, length)?;
+        if stage { qa_scan_stages::mark(inode_id.get(), "inline_data"); }
         Ok((bytes, record.size))
     }
 
