@@ -2125,6 +2125,12 @@ fn prepare_mount(
             #[cfg(target_os = "linux")]
             if mount && managed_root && !snapshot_export && !config.rebuild_only
                 && !config.mount_authority.is_cluster_authorized()
+            {
+                engine = engine.with_distinct_inode_refill();
+            }
+            #[cfg(target_os = "linux")]
+            if mount && managed_root && !snapshot_export && !config.rebuild_only
+                && !config.mount_authority.is_cluster_authorized()
                 && config.block_devices.as_ref().is_some_and(|members| members.len() == 1)
             {
                 engine = engine.with_retained_buffered_manifest();

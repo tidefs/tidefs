@@ -489,22 +489,47 @@ impl std::fmt::Display for InodeArcActivity {
     }
 }
 
-// A single refusal loses the evidence from alternating descriptor reads.
-// Keep only inode numbers, newest first. Hints authorize a search, not a fill.
+/// Which miss can supply evidence for a refusal-driven exchange.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InodeRefillProbe {
+    General,
+    Lookup,
+    Stat,
+    Xattr,
+}
+
+impl InodeRefillProbe {
+    const fn mask(self) -> u8 {
+        match self {
+            Self::Lookup => 0,
+            Self::Stat => 1,
+            Self::Xattr => 2,
+            Self::General => 3,
+        }
+    }
+}
+
+// Four inode keys, newest first. A refusal witnesses its own operation;
+// eviction history witnesses reuse for either operation. Neither pays for a fill.
 #[derive(Debug, Default)]
-struct ReuseHints([Option<InodeId>; 4]);
+struct ReuseHints([Option<(InodeId, u8)>; 4]);
 
 impl ReuseHints {
-    fn remember(&mut self, inode: InodeId) -> bool {
-        let prior = self.0.iter().position(|&id| id == Some(inode));
+    fn remember(&mut self, inode: InodeId, probe: InodeRefillProbe) -> bool {
+        let mask = probe.mask();
+        if mask == 0 {
+            return false;
+        }
+        let prior = self.0.iter().position(|entry| entry.is_some_and(|(id, _)| id == inode));
         let index = prior.unwrap_or(self.0.len() - 1);
+        let seen = prior.and_then(|i| self.0[i]).map_or(0, |(_, seen)| seen);
         self.0.copy_within(..index, 1);
-        self.0[0] = Some(inode);
-        prior.is_some()
+        self.0[0] = Some((inode, seen | mask));
+        seen & mask != 0
     }
 
     fn forget(&mut self, inode: InodeId) {
-        if let Some(index) = self.0.iter().position(|&id| id == Some(inode)) {
+        if let Some(index) = self.0.iter().position(|entry| entry.is_some_and(|(id, _)| id == inode)) {
             self.0[index..].rotate_left(1);
             self.0[self.0.len() - 1] = None;
         }
@@ -852,6 +877,10 @@ impl InodeCache {
     // ── Public API ──────────────────────────────────────────────────────
     /// Promote a cache hit and let the caller copy only the fields it needs.
     pub(crate) fn get(&mut self, inode_id: InodeId) -> Option<&CachedInode> {
+        self.get_for(inode_id, InodeRefillProbe::General)
+    }
+
+    pub(crate) fn get_for(&mut self, inode_id: InodeId, probe: InodeRefillProbe) -> Option<&CachedInode> {
         if let Some(slot) = self.resident.find(inode_id) {
             let recency = self.resident.entry(slot).recency;
             match recency.lane {
@@ -864,10 +893,15 @@ impl InodeCache {
             return Some(&self.resident.entry(slot).cached);
         }
 
+        self.misses = self.misses.saturating_add(1);
+        // Discovery cannot spend a ghost. Leave it for a data or stat request.
+        if probe == InodeRefillProbe::Lookup {
+            return None;
+        }
         // Learn in bytes, not probes. A ghost remembers the record weight,
         // even when the next admission cannot retain the record.
         if let Some(weight) = self.b1.take_hit(inode_id) {
-            self.reuse_hints.remember(inode_id);
+            self.reuse_hints.remember(inode_id, InodeRefillProbe::General);
             self.b1_hits = self.b1_hits.saturating_add(1);
             self.adaptive_p = self
                 .adaptive_p
@@ -876,18 +910,21 @@ impl InodeCache {
             self.enforce_ghost_cap();
         }
         if let Some(weight) = self.b2.take_hit(inode_id) {
-            self.reuse_hints.remember(inode_id);
+            self.reuse_hints.remember(inode_id, InodeRefillProbe::General);
             self.b2_hits = self.b2_hits.saturating_add(1);
             self.adaptive_p = self.adaptive_p.saturating_sub(weight);
             self.enforce_ghost_cap();
         }
 
         self.release_empty_history();
-        self.misses = self.misses.saturating_add(1);
         None
     }
 
     pub(crate) fn insert(&mut self, inode_id: InodeId, cached: CachedInode) {
+        self.insert_for(inode_id, cached, InodeRefillProbe::General);
+    }
+
+    pub(crate) fn insert_for(&mut self, inode_id: InodeId, cached: CachedInode, probe: InodeRefillProbe) {
         let entry_size = approx_entry_size(&cached);
 
         if let Some(slot) = self.resident.find(inode_id) {
@@ -938,7 +975,7 @@ impl InodeCache {
         let mut after = self.resident_bytes - victim_bytes + entry_size + refill.bytes;
         let growth = after.saturating_sub(before);
         if growth != 0 && !self.admit_budget(growth) {
-            if victims != 0 || !self.reuse_hints.remember(inode_id) {
+            if victims != 0 || !self.reuse_hints.remember(inode_id, probe) {
                 return;
             }
             let Some(slot) = self.pressure_victim(entry_size) else {
@@ -963,6 +1000,11 @@ impl InodeCache {
                 Some((victim_bytes, victims)),
                 "funded ARC victims changed"
             );
+        }
+        // A discovery miss can preserve its ghost until a funded insert.
+        if probe == InodeRefillProbe::Lookup {
+            self.b1.forget(inode_id);
+            self.b2.forget(inode_id);
         }
         self.reuse_hints.clear();
         let expected = refill.bytes;
@@ -1361,6 +1403,32 @@ mod tests {
         sample.pressure_replacements = u64::MAX;
         sample.include(&cache);
         assert_eq!(sample.pressure_replacements, u64::MAX);
+    }
+
+    #[test]
+    fn fixed_inode_refill_needs_its_own_repeat() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let home = partition_key(1);
+        let cap = governor.partition_limit(home, category);
+        let mut cache = InodeCache::new(policy());
+        cache.set_governor(governor.clone(), home);
+        let hot = InodeId::new(1);
+        let cold = InodeId::new(2);
+        cache.insert(hot, cached(1));
+        assert!(cache.get(hot).is_some());
+        governor.admit_for_partition(home, category, cap - cache.resident_charge()).unwrap();
+        for probe in [InodeRefillProbe::Lookup, InodeRefillProbe::Stat, InodeRefillProbe::Xattr] {
+            assert!(cache.get_for(cold, probe).is_none());
+            cache.insert_for(cold, cached(2), probe);
+            assert!(cache.resident.find(hot).is_some());
+            assert!(cache.resident.find(cold).is_none());
+        }
+        assert_eq!(cache.pressure_replacements, 0);
+        cache.insert_for(cold, cached(2), InodeRefillProbe::Xattr);
+        assert!(cache.resident.find(cold).is_some());
+        assert_eq!(cache.pressure_replacements, 1);
+        assert_eq!(governor.partition_used(home, category), cap);
     }
 
     #[test]

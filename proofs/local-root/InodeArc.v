@@ -405,3 +405,28 @@ Section OpenProjection.
 End OpenProjection.
 Print Assumptions projected_open_matches_separate.
 Print Assumptions projected_open_denied.
+
+(* Refusal evidence belongs to a single inode. A lookup can use free
+   credit but cannot spend a witness. Ghosts witness older residency. *)
+Inductive refill_probe := Discover | Stat | Attribute.
+Definition fixed_refill_ok probe seen_stat seen_attribute ghost :=
+  match probe with
+  | Discover => false
+  | Stat => orb ghost seen_stat
+  | Attribute => orb ghost seen_attribute
+  end.
+
+Theorem first_path_cannot_authorize_exchange :
+  fixed_refill_ok Discover false false false = false /\
+  fixed_refill_ok Stat false false false = false /\
+  fixed_refill_ok Attribute true false false = false.
+Proof. repeat split. Qed.
+
+Theorem same_operation_or_ghost_authorizes_search :
+  fixed_refill_ok Stat true false false = true /\
+  fixed_refill_ok Attribute false true false = true /\
+  fixed_refill_ok Attribute false false true = true.
+Proof. repeat split. Qed.
+
+Print Assumptions first_path_cannot_authorize_exchange.
+Print Assumptions same_operation_or_ghost_authorizes_search.

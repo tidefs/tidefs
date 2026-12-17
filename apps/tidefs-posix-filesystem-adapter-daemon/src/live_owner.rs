@@ -794,6 +794,10 @@ impl SecondaryFilesystemMount {
             }
             if read_only {
                 engine = engine.with_read_only();
+                // A read-only root on a writable import is not fixed.
+                if root && manifest.read_only {
+                    engine = engine.with_distinct_inode_refill();
+                }
             }
             let mut adapter = FuseVfsAdapter::new(Box::new(engine))
                 .map_err(|e| format!("filesystem adapter: {e:?}"))?
