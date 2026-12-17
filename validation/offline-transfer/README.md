@@ -2468,7 +2468,7 @@ or a physical FPGA test.
 #### M3 guest host paths on `ba575dbdb`
 
 Killing the ordinary userspace owner with pending operations returned
-`ENOTCONN` through FUSE and `EIO` through ublk. Fresh attachments read back
+`ECONNABORTED` through FUSE and `EIO` through ublk. Fresh attachments read back
 the acknowledged state. Native block refused admission while the
 userspace writer still owned the volume. After export, a native FLUSH
 returned success, the host killed QEMU, and fresh ublk read back all
