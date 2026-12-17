@@ -46578,19 +46578,31 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, carry the exact successor through a mapped body turn.**
-Under the raw body and control turnover claim, bring the verified historic
-body-to-control rule to the private mapped singleton. Price the body,
-its replaced placement paths and the required continuation together.
-The continuation must fit in predecessor-free addresses that the body
-did not use. After selection, recompute the existing recovery floor
-from actual surviving bodies and pages before permitting the turn.
-Select and verify each later control publication against its own live
-predecessor. Keep file and named alternatives serialized; independent
-held writes remain protected. Compare exact file lengths and block
-FLUSHes on the six-copy mounted gate, including cold reopen. This is
-Pool/Store placement work, not new mounted ingress, native write or a
-change to the stable production layout.
+**Rejected — fitting the known control records did not restore refill.**
+The same private binary on VM 104 quoted the retained canonical pair,
+generation marker and exact replacement pages on predecessor-free sectors
+left after the body quote. It still required the successor recovery floor
+and repriced actual publications. This was not a quote for a signed
+filesystem or named-volume successor with all of its dependencies.
+
+All four Strict/Writeback runs started at 257,687,552 bytes and 61 complete
+files and verified the accepted files and whole named volume after owner
+loss. With the new quote enabled, Strict fit 311 control continuations
+and ended with 59 complete files (56 in the control), but refused the
+first named `pwrite` before accepting it. The Strict control completed
+247–248 named FLUSHes per refill. Writeback fit 310 continuations and
+refilled 58 complete files instead of 57; both Writeback arms
+completed at least 245 named FLUSHes per refill. All arms fell short on
+all five refills. In the enabled Strict trace, the first named proposal
+had 8,364,032 bytes of actual successor space, below the unchanged
+8,371,200-byte floor. A fit for the known control records cannot fund a
+later complete successor. Do not promote the patch or lower that floor.
+
+VM archives (Strict enabled/disabled, Writeback enabled/disabled):
+`99ca1481c8d82605675daf964b967045677da042f05383ce51d467d8b3659e87` /
+`844b6d8877997ff49ca8c5c3065bab6207a5d9b98fbc9854c94f3ca9ded140ec`,
+`17fef9a49de0967ee41bd96f290ef1bc667158368b796c04becfe17a11e03fa3` /
+`3e187661c0f6ff977e459d5f1cec675329b68aa970804b4ecfe966610a8aee0a`.
 
 **Rejected — a second control fit did not preserve file refill space.**
 On VM 104, all four arms of the same private build started with
