@@ -544,8 +544,10 @@ the file pages. The test did not reclaim the owner's memory or change
 admission. In the [shared-threshold test](../validation/mounted-ram-admission/README.md#compare-retention-under-a-shared-memory-threshold),
 retention pushed the reader and owner into reclaim while bypass let
 Linux keep the working set. Retention slowed the reads even though the
-owner served the refills from its cache. A proposed admission change
-must account for Linux residency and reclaim as well as owner hits.
+owner served the refills from its cache. The [clean payload shedding trial](../validation/mounted-ram-admission/README.md#shed-clean-owner-payload-after-priming)
+found that dropping owner copies stopped repeat reclaim on that fixture.
+It did not recover time already spent priming or refilling Linux pages.
+Account for both residency and transition cost before changing admission.
 
 Select this policy at import. Opening one file read-only, setting a
 dataset property or disabling writes later does not establish a fixed

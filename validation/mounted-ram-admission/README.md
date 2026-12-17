@@ -3185,6 +3185,57 @@ writers, other cache budgets, or parity with OpenZFS or CephFS.
 | First run | `7e3cdd11c1d04c85df331b26883dd441633c5e4f5d3737e2eab6643642e547cf` |
 | Repeat run | `e181554790cc449bc5e0d497207759a64659082e36a6f605936389d52f711147` |
 
+### Shed clean owner payload after priming
+
+On Linux `7.0.0-44-generic`, compare three arms of the same diagnostic
+build on the 128-file shared `memory.high` fixture at 22 MiB. Bypass
+uses no owner slot. Keep reserves a slot and retains payload. Shed
+primes with the same reservation as keep, drops only the derived
+payload cache, and pauses payload fills before the three repeat batches.
+No arm forces Linux to drop file pages during timing. Each run rotates
+arm order across four matched rounds; the repeat reverses that order.
+
+The QA-only control uses the existing live owner identity checks and
+refuses the wrong Pool UUID. It releases payload and table charge,
+revokes outstanding fill tickets, and keeps the reservation, the import
+ID, and the separately charged buffered manifest. The test only uses a
+fixed read-only root. It does not exercise dirty data or concurrent
+fill completion. A separate resume check drops one file's Linux pages,
+then observes an exact cold refill and an exact owner-cache hit.
+
+The table shows medians as first run / repeat. The final column adds
+priming, all three repeat batches, and the pause request where used.
+The pause timer includes the status lookup and socket round trip. The
+batch timers include byte checks but not the separate EOF checks.
+
+| Arm | First repeat (ms) | All repeat batches (ms per batch) | Repeat `pread` p95 (ms) | Measured work including pause (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Bypass | 34.58 / 30.95 | 31.63 / 29.50 | 0.168 / 0.156 | 196.33 / 193.40 |
+| Keep | 49.84 / 47.40 | 50.47 / 46.36 | 0.368 / 0.346 | 262.28 / 257.62 |
+| Shed | 82.78 / 78.23 | 37.35 / 35.28 | 0.207 / 0.188 | 355.05 / 372.31 |
+
+Shed released 8,400,144 bytes of owner charge each time. The cgroup's
+anonymous charge fell by 7,820–8,076 KiB across the sampled transition.
+The request took 97–103 ms. The first repeat still faulted pages,
+but all 2,048 Linux file pages were resident before the second and
+third repeat in every shed arm. Linux recorded no `memory.high` events
+during the shed or bypass repeats, versus 682 across the keep repeats.
+The reserved slot remained held after shedding. Guest CPU steal across
+timed batches was 0% and 0.12%.
+
+All 12,288 priming and repeat reads returned exact bytes, and the eight
+resume checks verified a refill and a hit. Fresh imports checked 256
+files and the exported images stayed unchanged. Shedding relieved
+pressure but did not pay for this short workload. Keep current
+admission. The trial does not qualify an automatic trigger, early
+shedding, a longer workload, writers, or parity with OpenZFS or CephFS.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| QA CLI (diagnostic revision `08c47789`, not merged) | `718a8f435497bd1f0be2daad43d7cc269962b37bee3d8306799fd67602176f98` |
+| First run | `2cb1a7a33bb7ec21ebbcbfa2412a938b817ba32041729389be7bdbb10e56c690` |
+| Repeat run | `d36938684a45891ce4c087363d07fc253d316aca99502019fabb9909a058fe5e` |
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

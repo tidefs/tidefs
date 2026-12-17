@@ -33807,11 +33807,13 @@ pairs. The bypassed owner and reader stayed below the threshold and
 kept their Linux file pages. Do not count owner hits alone as a gain
 or change admission on the strength of the reader-only reclaim test.
 
-**Taken — session 1550, test shedding clean owner payload under pressure.**
-On a disposable fixed FUSE mount, drop only derived payload and pause
-new fills. Compare fixed retention, bypass, and paused retention after
-the same warmup. Keep dirty state, the reservation, and remount rules.
-Use a QA-only control; no new public command or default.
+**Price explicit clean payload shedding under shared pressure.**
+The [mounted trial](../validation/mounted-ram-admission/README.md#shed-clean-owner-payload-after-priming)
+released about 8 MiB while keeping the Pool reservation. Linux stopped
+reclaiming pages during the repeat batches, but the control request and
+the first refill made the short run slower overall than fixed retention.
+Keep the existing policy and leave the diagnostic control out of the
+product.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
