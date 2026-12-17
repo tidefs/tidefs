@@ -42847,17 +42847,14 @@ appending to the member. In matched Linux library runs the two former
 fallback expectations were the only failures removed (44 to 42). Recovery
 policy and raw history inspection are unchanged.
 
-**Taken — snajpagent a013, verify idle reclaim refusal on the selected indexed queue.**
-Use an ordinary mounted singleton checkpoint, not a synthetic raw fallback
-slot. Prove a refused idle queue completion leaves the exact queue for
-replay. Preserve mirror coverage and leave the publisher, pressure policy,
-and held-writer budget unchanged.
-`mounted_idle_inline_cleanup_refusal_retains_the_exact_replay_queue` fails
-before exercising refusal: the fixture expects an unindexed queue, but the
-Pool already has a reclaim index. The same assertion fails on stock
-`7bb694f4f4` and with the reopen fixtures; it was absent in the earlier run
-before the singleton retirement changes. Verify that a refused idle cleanup
-still retains the exact queue for replay under the funded publisher.
+Idle reclaim refusal is now tested on the selected indexed queue for both
+singleton and mirror. Both tests reach the idle handoff: the optional turn
+reports no completion, the required drain returns `NoSpace`, and neither
+changes the selected queue or appends to a member. Reopen recovers the exact
+queue and the live file. The obsolete inline fixture failed before the
+handoff because the ordinary checkpoint had already indexed the queue.
+The matched Linux library suite went from 42 failures to 41 with no new
+failing tests. No publisher, pressure policy, or held-writer budget changed.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
