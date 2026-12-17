@@ -2188,3 +2188,30 @@ and writes refused, and the successor kept the authorized grant.
 These were separate guest kernels on one QA host, not independent
 compute, power and data domains. The earlier software-RDMA and
 sustained OpenZFS runs apply only to their own installed revisions.
+
+#### Simulated PCIe provisioning on `c18ab8f1f`
+
+The disconnected install's binaries and Linux 7.3.8 kernel ran the
+[Linux provisioning check](../../gateware/frame/linux/check.sh) using
+QEMU's PCI proxy and the simulated card. Both virtio functions passed
+PCI configuration preflight. Linux wrote both snapshot sources and the
+card served exact reads after the original owner was lost. The check
+also passed shared DDR arbitration and reuse after function reset,
+independent MAC drain, clean handbacks and unresolved retirement after
+a lost reply.
+
+The first invocation stopped before boot because the private
+`/run/tidefs` parent was not traversable by the unprivileged runner.
+The retry changed only the private staging directory permissions and
+checked access under the runner identity. It used the same installed
+binaries, source and dependencies.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| First preflight refusal | `7fd215fcb7a49a69d79aac3bf724f4d2f69eb70fd6deb1f7abfda33034c49f6b` |
+| Retry plan | `cf8ead107406900963b5388199fa047c014c66c6157b16f1006f561aea795630` |
+| Provisioning checks | `a16db595b8126a2ed480f3e0f3e54bb7cdc85ee86f06c0cf8d36969033f75aa1` |
+
+This is not M6 acceptance. It does not exercise a physical PCIe
+endpoint, on-board timing or resources, electrical links, physical
+DDR, or DMA and reset isolation on a real FPGA.
