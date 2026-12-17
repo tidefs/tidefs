@@ -220,6 +220,53 @@ Print Assumptions failed_preflight_preserves_current.
 Print Assumptions failed_recovered_check_preserves_current.
 Print Assumptions offline_restore_requires_two_complete_exact_walks.
 
+(* A serving owner can yield between reads. Completion is not publication
+   authority if either reference, the owner, or the placement changed. *)
+Definition live_volume_rollback (current selected_snapshot captured_snapshot start_live : nat)
+    (same_owner same_placement admitted : bool) (walk : Report) : nat :=
+  match walk with
+  | Verified observed =>
+      if same_owner && same_placement && admitted &&
+         (current =? start_live) && (selected_snapshot =? captured_snapshot) &&
+         (observed =? captured_snapshot)
+      then observed else current
+  | Failed => current
+  end.
+
+Theorem failed_live_walk_keeps_current current selected captured start owner placement admit :
+  live_volume_rollback current selected captured start owner placement admit Failed = current.
+Proof. reflexivity. Qed.
+
+Theorem stale_live_predecessor_cannot_select current selected captured start owner placement admit walk :
+  current <> start ->
+  live_volume_rollback current selected captured start owner placement admit walk = current.
+Proof.
+  intro Different. apply Nat.eqb_neq in Different. destruct walk;
+    unfold live_volume_rollback; now rewrite ?Different, ?andb_false_r.
+Qed.
+
+Theorem live_restore_needs_complete_exact_current_capture reachable verify
+    current selected captured start owner placement admit :
+  live_volume_rollback current selected captured start owner placement admit
+    (complete_volume_scrub reachable verify captured) <> current ->
+  owner = true /\ placement = true /\ admit = true /\ current = start /\
+  selected = captured /\ forall obj, In obj (reachable captured) -> verify captured obj = true.
+Proof.
+  intro Changed. destruct (complete_volume_scrub reachable verify captured) as [|observed] eqn:Walk;
+    unfold live_volume_rollback in Changed; try contradiction.
+  destruct (owner && placement && admit && (current =? start) && (selected =? captured) &&
+    (observed =? captured)) eqn:Exact; try contradiction.
+  repeat rewrite andb_true_iff in Exact.
+  destruct Exact as [[[[[Owner Placement] Admit] Current] Selected] Observed].
+  apply Nat.eqb_eq in Current, Selected.
+  apply verified_volume_snapshot_requires_all_captured_objects in Walk.
+  intuition.
+Qed.
+
+Print Assumptions failed_live_walk_keeps_current.
+Print Assumptions stale_live_predecessor_cannot_select.
+Print Assumptions live_restore_needs_complete_exact_current_capture.
+
 (* Erasure reconstruction is an ordinary-read outcome. Scrub additionally
    requires every receipt-named shard to verify before accepting the payload. *)
 Definition strict_erasure_scrub all_targets exact_receipt payload_digest :=
