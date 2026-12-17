@@ -43091,6 +43091,11 @@ receipt for the object. The neighboring file survives both reopens. Three
 focused Linux checks passed; the full library run had 32 failures, down
 from 33, with no new failing tests. Runtime reclaim policy is unchanged.
 
+**Taken — snajpagent a013, verify the ordinary burst-unlink reclaim batch.**
+Track exact eligible rows and selected receipts across one synchronous
+commit handoff and reopen, separately from filesystem metadata debt. Leave
+mounted idle scheduling, drain limits, and physical retirement unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
