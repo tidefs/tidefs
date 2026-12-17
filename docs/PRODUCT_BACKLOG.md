@@ -38631,6 +38631,14 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, refresh the exact master QA package.**
+Build the locked `a28e9a6d7` workspace and install its QA-signed package
+in an empty disconnected store. Reuse native outputs only if the exact
+revision evaluates to the same kernel and module derivations and the
+retained artifacts verify. Keep earlier proofs and carrier results tied
+to their original revision. This takes packaging, not changes to FUSE,
+Pool allocation, independent build approval, or release signing.
+
 **Independent rebuild comparison procedure rehearsed.** The signed
 `67ddb6080` QA archive produced identical four-root and closure records
 in two isolated stores. A change to the revision, a root path, a NAR
