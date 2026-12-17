@@ -2022,3 +2022,34 @@ power loss has been observed.
 | `m4-guests/checks.sha256` | `d0ed96f3467b9b0869cb3edad8b7b675431ca8fd137e96e86cb1cbed18aa694f` |
 | `installed-matched-handoff/selected/checks.sha256` | `5c048e3e108b4598cabb72af37379cf640358129c1531dbc5e7c4e93d21108c0` |
 | `physical-boot-inputs/checks.sha256` | `0f20e8104732f6f809af6f9a28c850f0b0533ef718b0748d0243497bb1c46374` |
+
+<a id="offline-verified-c18ab8f1f"></a>
+
+### Offline-verified `c18ab8f1f`
+
+On December 17, 2026 UTC, the producer built revision
+`c18ab8f1f496c9b8681c828c374ef47c6e44bebd`, tree
+`16457d2b9f4de357132efe6f64e6f36548010ed2`, without source overlays.
+The disconnected receiver verified the QA signature against that exact
+revision and imported 42 paths into a fresh Nix store. It checked the
+installed Linux 7.3.8 modules and reconstructed the workspace export
+byte for byte. Unsigned and wrong-revision bundles were refused before
+import. The signed bundle independently carries the workspace closure;
+the redundant producer workspace export was retired after the comparison.
+The installed CLI SHA-256 was
+`0bbe7b59a309c482fd3d6a2852db35732dade014aee425701ba47e3a00a6cc78`.
+
+This revision includes newer Pool publication checks. Do not assign the
+previous revision's carrier or recovery evidence to this package. The
+ordered recovery, correspondence and local carrier reruns are staged;
+this record covers production and installation only. QA signing is not
+release signing, and the receiver is not a second operator's rebuild.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `producer-plan.sha256` | `95954aafed688c7c686c0dc044136524de7d7d8e4d74b91bbaf897169ee4bf63` |
+| `bundle.sha256` | `05fb09f6a76249478dada1126bd15315d25bf1a08df2da503bf96122806ec909` |
+| `checks.sha256` (offline install) | `9fec322801835b1ca0681a5039498b81cc12f9c886877a7d4d646c3940092629` |
+| Workspace export reconstructed by receiver | `beb14ed7d020cb2047e6cf1746f603af20013632c1870e9facd06d7962ea485a` |
+| `local-stage-plan.sha256` | `f524b2ed4854f92e17646104e999a17ee02fd897fa31dea9be3af09431db5e9e` |
+| `carrier-stage-plan.sha256` | `1118fd343632f0c99202a2fe9591a53a6d87fe39d17aa56df62933f090497729` |
