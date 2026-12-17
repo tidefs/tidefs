@@ -2522,3 +2522,55 @@ matched OpenZFS performance.
 | Four withdrawal trials | `32c3ca2d5ad2e9423239260ba31d4b1c4eb6883e083b32ad30a731c1b9077d4f` |
 | Predecessor route failure | `29e8caf6dc36e4b34a87c0fe3046b70b8d5079f8045f2b9d61de612fefdbcb92` |
 | Checked model of the crossing reply | `5e853e361e373d204ec57eb576d182f8bf436c25107a9200ccf43d7bfc416f26` |
+
+### Compare unheld mixed operations with OpenZFS
+
+The hosted carrier missed the performance gate. It completed fewer edits
+per second than the same TideFS binary with hosting disabled in all four
+serial rounds. In the four-client run it returned `EBUSY` to a concurrent
+`fsync()`; both TideFS controls and OpenZFS completed. Keep the hosted
+runtime off `master`.
+
+Each arm used a fresh 768 MiB disposable regular-file member on the same
+Linux VM. Clients overwrote 128 KiB in each of twelve precreated files,
+synced that file, and read a disjoint guard. The direct read was 4 KiB,
+128 KiB aligned to a record, or 128 KiB crossing a record boundary. Each
+finished arm verified all files and the retained snapshot after export
+and reopen. The timed arms ran without holds and with no tracing. They
+did not overlap reads with the group's syncs; the hold tests above cover
+that behavior separately. Guest CPU steal ranged from 30.79% to 38.20%
+in the serial runs. The timings do not isolate transport or barrier cost.
+
+| Arm | Serial edits/s | Serial fsync median / p95 (ms) | Four-client edits/s |
+| --- | ---: | ---: | ---: |
+| Stock TideFS | 4.00 | 162.84 / 396.07 | 6.54 |
+| Trial binary, hosting disabled | 6.55 | 103.79 / 273.60 | 8.60 |
+| Trial binary, hosted READ and WRITE | 5.81 | 105.74 / 369.06 | `EBUSY` |
+| OpenZFS | 33.26 | 13.33 / 124.22 | 52.52 |
+
+Serial columns report the median across four rotated rounds, including
+for each run's p95. The four-client column is a single screening run, not
+a scaling estimate. Separate route checks observed shared TideFS WRITE
+transfer and 28 READ-worker preads for six requests. OpenZFS used 128 KiB
+records, `primarycache=metadata`, compression off, and `sync=standard`.
+Its kernel per-Pool direct-read counters advanced on all three ranges
+even though the older userspace program did not know the `direct`
+property. The 4 KiB request also advanced the ARC-read counter. This
+compares the same mounted operations on file backing, not identical
+internal cache paths or native block-device performance. The stock CLI
+refused the preliminary loop-backed setup before any timed operation.
+
+The next [writeback milestone](../../../docs/design/transaction-writeback.md#seal-the-ready-prefix-without-waiting-for-a-peer)
+must hold an admitted sync behind the active publisher without changing
+its durability contract or returning `EBUSY`. Test acknowledgements and
+recovery before retrying performance; do not make the benchmark retry a
+rejected request or count work that has not synced.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock TideFS | `aa03baef3b0a64b410aae5b08292f17775c958ce` |
+| Trial with hosting on and off | `2608cc504c136605c6c3786a254c7946224f4bc8` |
+| Route checks | `f5b67fe17a5206641ebb48973f0c77051273b56d68ea26b7cd224ba8c3b5f638` |
+| Sixteen serial rows | `c8d88d805807b14a6244562c4a6cccd9fc23182335088f825effc816669052ba` |
+| Four-client screening | `8f51397596d1f3e784017fde9d8973240d7da6cf5c98ed3c4cf2e470c1587586` |
+| Guest software | Linux `7.0.0-44-generic`; OpenZFS userland `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |

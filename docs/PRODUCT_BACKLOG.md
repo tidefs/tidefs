@@ -25110,7 +25110,10 @@ returned exact direct reads while the same mount held the original
 `fsync()` reply and kept its previous selectors. Two Pool owners shared
 one READ service: a second worker let the peer finish before release,
 even after its retained view was withdrawn. Keep the runtime experimental.
-General foreground admission and matched OpenZFS performance remain open.
+The [unheld mixed-operation comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#compare-unheld-mixed-operations-with-openzfs)
+missed the performance gate. The hosted carrier slowed the serial workload
+against its same-binary control and returned `EBUSY` to a concurrent sync.
+Qualify ordered successor admission before re-running the performance gate.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
