@@ -10,10 +10,16 @@ def check_option_forwarding(helper):
     # Run the argument parser and the real launch command. Bypass storage and
     # mount setup; a shell function records the argv instead of starting TideFS.
     parser = helper[:helper.index('\n[ -z "$mnt" ]')]
-    launch = helper[helper.index('\nsetsid /bin/tidefsctl '):helper.index('\nmount_pid=$!')]
+    launch = helper[helper.index('\nTIDEFS_FUSE_SLOW_REQUEST_DIAGNOSTICS='):helper.index('\nmount_pid=$!')]
     script = parser + '''
-pool_name=fake; device=fake; mount_log=/dev/null
-setsid() { printf '%s\\n' "$@" > "$argv"; }
+pool_name=fixture-pool; device="$PWD/fixture member"; mount_log=/dev/null
+AUTH=fixture-auth
+setsid() {
+    printf '%s\\n' "$@" > "$argv"
+    printf '%s\\n' "$TIDEFS_ROOT_AUTHENTICATION_KEY_HEX" \
+        "$TIDEFS_FUSE_SLOW_REQUEST_DIAGNOSTICS" "$TIDEFS_FUSE_SLOW_REQUEST_MS" \
+        "$TIDEFS_FUSE_SLOW_REQUEST_REPORT_MS" > "$launch_env"
+}
 ''' + launch + '\nwait "$!"\n'
     groups = [('atime', 'strictatime', 'relatime', 'noatime'), ('diratime', 'nodiratime'),
               ('async', 'sync'), ('nodev', 'dev'), ('noallow_other', 'allow_other')]
@@ -33,20 +39,34 @@ setsid() { printf '%s\\n' "$@" > "$argv"; }
         (['-o', 'n*,s*'], ('relatime', None, None, 'dev', 'allow_other'), False),
     ]
     with tempfile.TemporaryDirectory() as work:
-        root = Path(work); argv = root/'argv'
+        root = Path(work).resolve(); argv = root/'argv'; launch_env = root/'launch-env'
+        env = dict(os.environ, argv=str(argv), launch_env=str(launch_env),
+                   TIDEFS_FUSE_SLOW_REQUEST_DIAGNOSTICS='0',
+                   TIDEFS_FUSE_SLOW_REQUEST_MS='4321', TIDEFS_FUSE_SLOW_REQUEST_REPORT_MS='8765')
         for token in ('nodev', 'strictatime'):
             (root/token).touch()  # Unsupported tokens must not expand as globs.
         for args, policies, ro in cases:
             for prefix in (['scratch', '/mnt/scratch'], ['/mnt/scratch']):
                 argv.unlink(missing_ok=True)
+                launch_env.unlink(missing_ok=True)
                 subprocess.run(['sh', '-s', '--', *prefix, *args], input=script, cwd=work,
-                               env=dict(os.environ, argv=str(argv)), text=True, check=True)
-                cmd = argv.read_text().splitlines(); assert cmd[:3] == ['/bin/tidefsctl', 'pool', 'mount'], cmd
+                               env=env, text=True, check=True)
+                cmd = argv.read_text().splitlines()
+                assert cmd[:4] == ['/bin/tidefsctl', 'pool', 'import', 'fixture-pool'], cmd
+                for flag in ('--foreground', '--exit-on-unmount', '--writeback-cache'):
+                    assert cmd.count(flag) == 1, cmd
+                assert '--no-mount' not in cmd, cmd
+                source = 'scratch' if len(prefix) == 2 else 'tidefs-xfstests-root'
+                for flag, value in (('--mountpoint', '/mnt/scratch'), ('--devices', str(root/'fixture member')),
+                                    ('--fs-name', source), ('--coherency', 'writeback'),
+                                    ('--content-capacity-bytes', '2147483648')):
+                    assert cmd.count(flag) == 1 and cmd[cmd.index(flag) + 1] == value, cmd
+                assert launch_env.read_text().splitlines() == ['fixture-auth', '0', '4321', '8765']
                 assert cmd.count('--options') == 1, cmd
                 options = cmd[cmd.index('--options') + 1].split(',')
                 actual = tuple(next((o for o in reversed(options) if o in group), None) for group in groups)
                 assert (actual, cmd.count('--read-only')) == (policies, int(ro)), (args, cmd)
-    print('FUSE scratch mount helper: both invocation forms preserve independent option families')
+    print('FUSE scratch mount helper: foreground import binds both invocation forms, lifecycle flags and mount options')
 
 
 def check_mount_wrapper(wrapper, helper):
@@ -90,8 +110,15 @@ def main():
 printf 'started\\n' > "$started"
 cp "$after" "$table" || exit 1
 mount_pid=$$; mount_log=$work/owner.log; helper_log=$work/helper.log
-printf 'Mounted TideFS\\n' > "$mount_log"
-kill() { [ "$1" = -0 ] && [ "$alive" = yes ]; }
+printf '%s\\n' "$owner_message" > "$mount_log"
+kill() {
+    if [ "$1" = -0 ]; then
+        [ "$alive" = yes ]
+    else
+        printf '%s\\n' "$@" > "$stop_requested"
+    fi
+}
+sleep() { :; }
 ''' + helper[end:]
     helper = helper.replace('/proc/self/mountinfo', '"$table"')
     with tempfile.TemporaryDirectory() as tmp:
@@ -101,12 +128,21 @@ kill() { [ "$1" = -0 ] && [ "$alive" = yes ]; }
         correct = f'42 1 0:7 / {mnt} rw,relatime shared:1 - fuse scratch rw\n'
         other = correct.replace('fuse scratch', 'fuse test')
         stacked = correct + other.replace('42 1', '43 42')
-        def check(label, before, mounted, alive, launch, success, opts):
+        stop_requested = w / 'stop-requested'
+
+        def check(label, before, mounted, alive, launch, success, opts,
+                  message='Mounted TideFS', reason=None, stop=False):
             started.unlink(missing_ok=True); table.write_text(before); after.write_text(mounted)
-            env = dict(os.environ, work=str(w), after=str(after), table=str(table), started=str(started), alive=alive)
+            stop_requested.unlink(missing_ok=True)
+            env = dict(os.environ, work=str(w), after=str(after), table=str(table),
+                       started=str(started), alive=alive, owner_message=message,
+                       stop_requested=str(stop_requested))
             out = subprocess.run(['sh', '-s', '--', 'scratch', str(mnt), '-o', opts],
-                                 input=helper, env=env, capture_output=True, text=True)
+                                 input=helper, env=env, capture_output=True, text=True, timeout=5)
             assert (out.returncode == 0, started.exists()) == (success, launch), (label, out.stderr)
+            if reason:
+                assert f'tidefs-preview: {reason}' in out.stderr, (label, out.stderr)
+            assert stop_requested.exists() == stop, (label, out.stderr)
 
         for label, before, mounted, alive, launch, success in (
             ('fresh', parent, parent + correct, 'yes', True, True),
@@ -121,6 +157,13 @@ kill() { [ "$1" = -0 ] && [ "$alive" = yes ]; }
             ('owner gone', parent, parent + correct, 'no', True, False),
         ):
             check(label, before, mounted, alive, launch, success, 'relatime')
+
+        check('owner refusal', parent, parent, 'yes', True, False, 'relatime',
+              message='FUSE VFS mount failed', reason='mount owner refused mount')
+        check('exit before readiness', parent, parent, 'no', True, False, 'relatime',
+              message='', reason='mount owner exited before mount')
+        check('timeout before readiness', parent, parent + correct, 'yes', True, False, 'relatime',
+              message='', reason='mount timed out', stop=True)
 
         for opts, per_mount, superblock, success in (
             ('ro,strictatime', 'rw', 'rw', False),
