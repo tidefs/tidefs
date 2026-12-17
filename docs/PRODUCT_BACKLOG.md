@@ -48934,19 +48934,25 @@ omission and acknowledgment rules, not Rust or hardware writes. This is
 not a sustained refill, power-loss, or OpenZFS performance qualification.
 Evidence bundle: `d059db6a2448e195a0e1032e975df2ec4014c44f38ef400760275fa22a2d7be3`.
 
-**Taken — session three, sync an accepted reserved write after named overwrite pressure.**
-A matched Linux loop trial stopped after a successful ublk flush, before
-any ublk request refused. On a 16 MiB member after 921 acknowledged 4 KiB
-block syncs, both mounted profiles accepted a write to a selected 4 KiB
-file grant but its `fsync` returned `ENOSPC`. The 32 MiB member likewise
-refused sync of an accepted conversion of a 12 MiB grant after 122
-acknowledged block syncs. Cold recovery verified the unchanged file
-grants, guard and xattr, and the complete block images; read-only FUSE
-did not write the member. The private file-admission retry was not
-entered and did not help. Keep it off master. Fix the accepted write's
-selecting path under its existing claim without shifting cost to a peer
-or spending the recovery reserve. Matched driver SHA-256:
-`9c4324b5ac6fccaf367ddf91efe12343d9b450550a69ee66dead8bad2720d3ef`.
+**Landed — sync a small reserved write after named overwrite pressure.**
+After 921 successful ublk syncs on a 16 MiB loop member, both mounted
+profiles used to accept a 4 KiB reserved write but refuse its `fsync`.
+The selecting path now makes one funded inventory carry when its
+append window cannot pay for the checkpoint. The ordinary publisher
+still prices and selects the exact file and reclaim queue. Both
+profiles recovered the synchronized bytes after owner `SIGKILL`; at
+an earlier cut after the carry but before file selection, both recovered
+the zero-filled reservation. The guard, xattr, and all 16 MiB of block
+contents matched at both cuts. Read-only FUSE did not change the member.
+See `validation/fuse-full-copy-reuse/reserved-sync.py`.
+
+**Taken — session three, fund the large reserved write through selection.**
+A 12 MiB conversion on a 32 MiB loop member still fails `fsync` in both
+profiles after 122 successful named ublk syncs. After staging file data,
+the existing inventory move cannot pay for a second conversion under the
+old root. The current selector cannot spend that grant early. Preserve
+exact crash recovery and the reserve; fix how the accepted conversion is
+funded rather than adding another reclamation attempt.
 
 **Landed — repeat named-volume refill with a mounted file reservation.**
 After a clean block admission refusal, a quiet raw singleton can select a

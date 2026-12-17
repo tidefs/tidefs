@@ -331,3 +331,39 @@ bytes after a synced discard and owner loss, with exact cold reads.
 
 Later upstream changes were documentation only. Rocq checks the model's
 space, selection and staging properties, not the Rust worker or member I/O.
+
+### Sync a file reservation under named block pressure
+
+Use a disposable Linux QA guest with loop devices, FUSE, ublk, and private
+scratch space. Pass the SHA-256 of the installed `tidefsctl`. Use a new
+scratch directory for each profile; do not run this alongside another ublk
+workload.
+
+```sh
+for profile in strict writeback; do
+  TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+    python3 -I -B -u validation/fuse-full-copy-reuse/reserved-sync.py \
+    "$CLI" "$CLI_SHA256" "$SCRATCH/reserved-$profile" "$profile" || exit
+done
+```
+
+The fixture syncs a 4 KiB reservation, then syncs 921 named direct block
+writes without a refused request. It requires the FUSE write and subsequent
+`fsync` to succeed. Without closing the file, it kills the owner; cold
+read-only FUSE must recover the exact converted bytes, guard and xattr
+without writing the member. Direct ublk reads must return the entire
+acknowledged volume. This checks process-loss recovery, not device power
+loss or the larger 12 MiB conversion.
+
+On VM 104, the uninstrumented `307bc97bf9` CLI
+(`5c6ab951f1d9666de1f1ec121067a11cc84566ec168694dc39c6586f3dc306f8`)
+passed both profiles, the neighboring 920-sync case, and the 512 KiB
+conversion with headroom. The 12 MiB case still refused sync without
+changing the selected file. Integrated log SHA-256:
+`431c3565f34769394fdf991c82e536f68af51c96caa5b712111e25eb1c6759c8`.
+In a separate build, an observer stopped the carrier after the successful
+carry and before the selecting append. Both profiles recovered zeros and
+the complete named image after `SIGKILL`. Cut log SHA-256:
+`d2991d010944e9fcdc655acb1d1a7fdeeb96389cc23efc62914a01e2413375aa`.
+The regression runner also passed both profiles with the observer unarmed
+(log SHA-256 `74d43d30014bf62f450a2ab736d06aeb2020fb66342b39fb5008c98f71769b83`).

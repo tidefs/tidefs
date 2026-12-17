@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Sync an admitted 4 KiB file reservation at the named-volume capacity boundary."""
+import argparse
+import errno
+import hashlib
+import mmap
+import os
+from pathlib import Path
+import random
+import secrets
+import subprocess as sp
+import sys
+
+# Under -I, explicitly import the trusted sibling fixtures from this checkout.
+here = Path(__file__).resolve().parent
+sys.path[:0] = [str(here), str(here.parent / 'standalone-zvol-read')]
+from run import NamedVolume
+from release import shared, status
+
+BLOCK = 4096
+SIZE = 16 << 20
+ACKNOWLEDGED = 921
+
+
+def run(cli, case, profile):
+    case.mkdir(mode=0o700)
+    mount = case / 'mnt'
+    mount.mkdir()
+    image = case / 'member.img'
+    env = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='37' * 32)
+    pool = 'grant' + secrets.token_hex(4)
+
+    def ctl(*args):
+        return sp.check_output([cli, *args], env=env, text=True, timeout=60)
+
+    def mounted():
+        return sp.run(['findmnt', '-rn', '-M', mount], stdout=sp.DEVNULL, timeout=5).returncode == 0
+
+    def finish(owner, *, kill):
+        if owner.poll() is None:
+            if kill:
+                owner.kill()
+            else:
+                ctl('pool', 'export', pool)
+        assert owner.wait(timeout=45) == (-9 if kill else 0)
+        if mounted():
+            sp.run(['umount', '-l', mount], check=True, timeout=5)
+
+    def start(tag, member, *, readonly=False):
+        log = case / f'{tag}.log'
+        flags = ['--read-only'] if readonly else []
+        with log.open('xb') as out:
+            owner = sp.Popen([cli, 'pool', 'import', pool, *flags, '--foreground', '--mountpoint',
+                              mount, '--coherency', profile, '--devices', member], env=env,
+                             stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
+        try:
+            def ready():
+                assert owner.poll() is None, log.read_text()
+                return mounted() and status(cli, pool)
+            shared.block.wait_for(ready, log.read_text)
+        except BaseException:
+            finish(owner, kill=True)
+            raise
+        return owner, log
+
+    def image_digest():
+        with image.open('rb') as raw:
+            return hashlib.file_digest(raw, 'sha256').digest()
+
+    rng = random.Random(104)
+    file_bytes = rng.randbytes(BLOCK)
+    guard_bytes = rng.randbytes(8192)
+    expected = bytearray(SIZE)
+    named = NamedVolume(cli, ctl, case, env, pool)
+    # The existing fixtures own device attachment, disk identity and cleanup.
+    sys.modules[NamedVolume.__module__].VOLUME_BYTES = SIZE
+    shared.fixture.MEMBER = SIZE
+    with shared.fixture.loop_device(image) as member:
+        ctl('pool', 'create', pool, '--no-mount', '--zero', '--devices', member)
+        ctl('volume', 'create', named.name, '--size', str(SIZE), '--devices', member)
+        owner, log = start('live', member)
+        failure = None
+        try:
+            with (mount / 'guard').open('xb') as guard:
+                guard.write(guard_bytes)
+                guard.flush()
+                os.setxattr(guard.fileno(), 'user.grant_guard', b'preserve')
+                os.fsync(guard.fileno())
+            with (mount / 'grant').open('xb') as grant:
+                os.posix_fallocate(grant.fileno(), 0, BLOCK)
+                os.fsync(grant.fileno())
+            fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            assert (mount / 'grant').stat().st_blocks * 512 >= BLOCK
+            named.attach('keep-live', owner_log=log)
+            with shared.block.direct(named.device, os.O_RDWR) as fd, mmap.mmap(-1, BLOCK) as page:
+                for i in range(ACKNOWLEDGED):
+                    off = (i % 16 if i < 48 else i - 48 + 16) * BLOCK
+                    page[:] = rng.randbytes(BLOCK)
+                    assert os.pwritev(fd, [page], off) == BLOCK
+                    os.fsync(fd)
+                    expected[off:off + BLOCK] = page[:]
+            assert (mount / 'grant').read_bytes() == bytes(BLOCK)
+            fd = os.open(mount / 'grant', os.O_RDWR | os.O_CLOEXEC)
+            try:
+                assert os.pwrite(fd, file_bytes, 0) == BLOCK
+                try:
+                    os.fsync(fd)
+                except OSError as error:
+                    failure = error
+                # The actual crash boundary is after fsync, not after close
+                # or export has had another chance to flush accepted bytes.
+                owner.kill()
+                owner.wait(timeout=45)
+            finally:
+                try:
+                    os.close(fd)
+                except OSError as error:
+                    if owner.returncode != -9 or error.errno != errno.ENOTCONN:
+                        raise
+        finally:
+            finish(owner, kill=True)
+            named.close(killed=True)
+        before = image_digest()
+        owner, _ = start('cold-ro', member, readonly=True)
+        try:
+            assert (mount / 'grant').read_bytes() == (file_bytes if failure is None else bytes(BLOCK))
+            assert (mount / 'guard').read_bytes() == guard_bytes
+            assert os.getxattr(mount / 'guard', 'user.grant_guard') == b'preserve'
+        finally:
+            finish(owner, kill=False)
+        assert image_digest() == before, 'read-only FUSE import wrote the member'
+        named.attach('cold-block', member=member)
+        try:
+            with shared.block.direct(named.device, os.O_RDONLY) as fd, mmap.mmap(-1, SIZE) as actual:
+                assert os.preadv(fd, [actual], 0) == SIZE and actual[:] == expected
+        finally:
+            named.close()
+        image.unlink()
+    if failure is not None:
+        raise failure
+    print('RESERVED-FILE-SYNC-PASS', profile, ACKNOWLEDGED,
+          hashlib.sha256(expected).hexdigest(), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('sha256')
+    parser.add_argument('scratch', type=Path, help='new case directory in a private scratch filesystem')
+    parser.add_argument('profile', choices=('strict', 'writeback'))
+    args = parser.parse_args()
+    cli = args.cli.resolve(strict=True)
+    assert __debug__ and os.geteuid() == 0 and os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1'
+    assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+    existing = shared.block.ublk_devices()
+    assert shared.command('sha256sum', cli).split()[0] == args.sha256
+    run(cli, args.scratch.resolve(), args.profile)
+    assert shared.block.ublk_devices() == existing

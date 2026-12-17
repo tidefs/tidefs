@@ -105,25 +105,30 @@ new footprint and repeat the foreground capacity problem.
 
 ### Sync the accepted conversion of a file reservation
 
-The failure starts after FUSE has accepted the write. It reproduces when
-the last ublk flush succeeded, so it is not a consequence of another
-writer's uncertain operation. An admission retry cannot fix it.
+After FUSE accepts an overwrite of an unwritten reservation, the owner
+stages the file data before the selecting checkpoint. Independent volume
+writes cannot spend the selected file grant, but the file's next checkpoint
+still has to pay for the dependencies of the new root and reclaim queue.
+The small fixture ran out of that selecting space even though the last
+ublk flush succeeded.
 
-The mounted owner must keep the same accepted bytes until their exact
-content and selecting root are funded. First isolate the materialization
-and selecting charges. A safe existing-inventory carry keeps the old
-selected file allocation and all live claims, and must leave room for the
-whole checked checkpoint after the switch. Treat the quoted space as a
-search demand, not authority to write. Do not retry after an uncertain
-mutation or retire objects merely because a future filesystem root would
-release them. If a separate carry cannot pay both cuts, fund the whole
-conversion in the selecting operation rather than lowering the reserve.
+On an eligible singleton, a small selecting checkpoint that reduces the
+unwritten grant may try an inventory carry when its bounded quote exceeds
+the current window. Price the selecting work and preserve the predecessor's
+conversion workspace, keeping the greater of those charges in addition to
+all held claims and the old framed grant. Use verified named retirement or
+retain the inventory; neither can select a speculative file root. Reprice
+placement and root growth on the actual resulting frontier before staging
+the selecting batch. An uncertain carry stops publication. The argument
+about the two capacity bounds is in `CoupledFilesystemFallback.v`; real
+Linux process-loss tests, not the proof, check the selection and FUSE data.
 
-Use the 4 KiB case with a fully successful ublk prefix to isolate the
-failed sync, then the 12 MiB case. Compare both FUSE profiles on the same
-loop geometry. Check `pwrite` and `fsync` separately, plus recovery of the
-full file, full volume, guard and xattr after owner loss. Keep the larger
-mixed refill and equal-durability OpenZFS gates separate.
+This path cannot create a large second workspace where live data already
+occupy the member. For the 12 MiB case, either stage the conversion in
+recoverable space the selected grant can already fund or join that staging
+with selection. An earlier cut must recover the full old promise, not
+just its zero bytes. Keep the sustained mixed refill and equal-durability
+OpenZFS gates separate.
 
 ## The mounted singleton refill is not bound by ancestry count
 

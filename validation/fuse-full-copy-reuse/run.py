@@ -603,49 +603,50 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         print('FUSE-FULL-COPY-REUSE-RECOVERY-PASS', profile, passes, carrier, flush=True)
 
 
-if not __debug__:
-    sys.exit('run with asserts enabled (without -O)')
-parser = argparse.ArgumentParser(description='Check full mounted copy and cold recovery')
-parser.add_argument('cli', type=Path)
-parser.add_argument('scratch', type=Path)
-parser.add_argument('profile', choices=('strict', 'writeback'))
-mode = parser.add_mutually_exclusive_group()
-mode.add_argument('--passes', type=int, default=2)
-mode.add_argument('--named-after-fill', action='store_true',
-                  help='check 192 durable named overwrites after one full, synced FUSE copy')
-mode.add_argument('--no-release', action='store_true',
-                  help='refuse repeated direct growth after fill with no file truncated or removed')
-mode.add_argument('--first-write', action='store_true',
-                  help='check the first write after a single truncate instead of a second copy')
-parser.add_argument('--loop-member', action='store_true')
-parser.add_argument('--first-fill-reference', type=Path,
-                    help='require at least each file length from an earlier first-fill.json')
-parser.add_argument('--mixed', action='store_true',
-                    help='run six uncapped copies with concurrent named ublk writes')
-parser.add_argument('--truncate-donor', action='store_true',
-                    help='truncate a second full file before the first-write check')
-args = parser.parse_args()
-if args.truncate_donor and not args.first_write:
-    parser.error('--truncate-donor requires --first-write')
-if args.no_release and (not args.loop_member or args.mixed):
-    parser.error('--no-release requires --loop-member without --mixed')
-if args.named_after_fill and (not args.loop_member or args.mixed):
-    parser.error('--named-after-fill requires --loop-member without --mixed')
-if args.mixed and (not args.loop_member or args.first_write or args.passes != 6):
-    parser.error('--mixed requires --loop-member --passes 6')
-if args.passes < 2:
-    parser.error('--passes must be at least 2')
-cli = args.cli.resolve(strict=True)
-scratch = args.scratch.resolve(strict=True)
-if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
-    parser.error('expected an executable tidefsctl and an existing private scratch directory')
-reference = None
-if args.first_fill_reference is not None:
-    try:
-        reference = json.loads(args.first_fill_reference.read_text(encoding='utf-8'))
-    except (OSError, ValueError) as error:
-        parser.error(f'cannot read first-fill reference: {error}')
-    if not isinstance(reference, dict):
-        parser.error('expected a first-fill reference object')
-test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write,
-     args.truncate_donor, args.mixed, reference, args.named_after_fill, args.no_release)
+if __name__ == '__main__':
+    if not __debug__:
+        sys.exit('run with asserts enabled (without -O)')
+    parser = argparse.ArgumentParser(description='Check full mounted copy and cold recovery')
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('scratch', type=Path)
+    parser.add_argument('profile', choices=('strict', 'writeback'))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--passes', type=int, default=2)
+    mode.add_argument('--named-after-fill', action='store_true',
+                      help='check 192 durable named overwrites after one full, synced FUSE copy')
+    mode.add_argument('--no-release', action='store_true',
+                      help='refuse repeated direct growth after fill with no file truncated or removed')
+    mode.add_argument('--first-write', action='store_true',
+                      help='check the first write after a single truncate instead of a second copy')
+    parser.add_argument('--loop-member', action='store_true')
+    parser.add_argument('--first-fill-reference', type=Path,
+                        help='require at least each file length from an earlier first-fill.json')
+    parser.add_argument('--mixed', action='store_true',
+                        help='run six uncapped copies with concurrent named ublk writes')
+    parser.add_argument('--truncate-donor', action='store_true',
+                        help='truncate a second full file before the first-write check')
+    args = parser.parse_args()
+    if args.truncate_donor and not args.first_write:
+        parser.error('--truncate-donor requires --first-write')
+    if args.no_release and (not args.loop_member or args.mixed):
+        parser.error('--no-release requires --loop-member without --mixed')
+    if args.named_after_fill and (not args.loop_member or args.mixed):
+        parser.error('--named-after-fill requires --loop-member without --mixed')
+    if args.mixed and (not args.loop_member or args.first_write or args.passes != 6):
+        parser.error('--mixed requires --loop-member --passes 6')
+    if args.passes < 2:
+        parser.error('--passes must be at least 2')
+    cli = args.cli.resolve(strict=True)
+    scratch = args.scratch.resolve(strict=True)
+    if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
+        parser.error('expected an executable tidefsctl and an existing private scratch directory')
+    reference = None
+    if args.first_fill_reference is not None:
+        try:
+            reference = json.loads(args.first_fill_reference.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            parser.error(f'cannot read first-fill reference: {error}')
+        if not isinstance(reference, dict):
+            parser.error('expected a first-fill reference object')
+    test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write,
+         args.truncate_donor, args.mixed, reference, args.named_after_fill, args.no_release)
