@@ -288,6 +288,38 @@ repeat the paired append census under the same guarantee as OpenZFS.
 | Mixed-span tests | `c05bb3d8183f2bcbae5b5934977877ad811d99a80722717cc45f1274cf6b8a67` |
 | Whole-frame checkpoint control | `cfe5b37b13f4635da48c4b92285cc28097870d03ab02100f0b3e6aeee570dfc5` |
 
+#### Keep a replaced frame until its snapshot releases it
+
+The offline singleton fixture selected three 4 KiB edits of one dense
+128 KiB span, at units 5, 1, and 5. It rebuilt each map from its selected
+predecessor and listed direct frame references in first-use order. The
+map lengths were 380, 508, and 508 bytes. The third edit replaced a row
+rather than extending a chain. All three new data records contained only
+4 KiB of file data. The retained frame locations did not change during
+the selections.
+
+The fixture used the existing snapshot operation after the first edit.
+After the third edit, the authenticated reclaim walk found the first
+short frame and its map only through that snapshot. The current file and
+both snapshots read back exactly on a cold reopen. In a separate arm,
+the existing snapshot deletion removed the first snapshot. Cold reopen
+then found the old map and short frame in the durable reclaim queue.
+The original dense frame and the current short frames were still
+protected. The obsolete short frame was still present on the member.
+
+This test establishes when an object can enter the reclaim queue. It
+does not show physical retirement, reusable space, or sustained progress.
+The next test must drain these exact entries through the existing reclaim
+path, verify both surviving roots, and show that a later append can
+spend the recovered space. The writer also needs a shared admission
+budget for the retained-frame reads before a mounted comparison.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Test-only fixture | `1c16d1aa87c1651717bcd92381e25e4a596dcb7f` |
+| Linux test executable | `cf480895aa73ab3ddaf03be1db7271ea3989d777665a21bc2840f91cc8e3ab43` |
+| Three focused Linux tests | `cfd6cb5d4db0dd92b4eeb90897bb346a06975cc64b36ca53d98c46ec3d53e0c3` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`

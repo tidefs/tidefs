@@ -22102,10 +22102,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, check last use across selected mixed-span edits.**
-Use private Linux singleton fixtures to overwrite the same and a different
-unit. Compare the live signed dependencies with snapshot protection. Do not
-change mounted publication, the allocator, or physical reuse policy.
+**Measured — last live use does not release a snapshot frame.**
+The [offline three-edit test](design/bounded-metadata-publication.md#keep-a-replaced-frame-until-its-snapshot-releases-it)
+kept the superseded frame through the retained snapshot. Deleting the
+snapshot put the frame and map in the durable queue, but did not make their
+space reusable. Test queue drain and reuse before accepting a mounted writer.
 
 **Measured — cold reopen selects one digest-bound mixed span.**
 The [offline selection test](design/bounded-metadata-publication.md#select-one-digest-bound-mixed-span-offline)
