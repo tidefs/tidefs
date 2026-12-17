@@ -43224,10 +43224,13 @@ column. All 32 helper tests passed on Linux, and Rocq checked the padding
 properties. The full library run had 29 failures, down from 30, with no
 new failing tests. The deployed Pool erasure codec and layout are unchanged.
 
-**Taken — snajpagent a013, verify the measured waste threshold for explicit compaction.**
-Use an actual tombstone on a disposable member. Check an unchanged member
-at the threshold and a preserving inventory checkpoint below it. Leave
-threshold policy, reclaim scheduling, and physical release unchanged.
+The explicit compaction test now measures waste after a real tombstone on
+an unreferenced object. At equality the member stays byte-for-byte unchanged.
+A lower threshold triggers an inventory checkpoint that preserves the
+selected root and live file across reopen, without reviving the deleted
+object. Three focused checks passed before and after the concurrent
+reserved-write changes. The full Linux library run had 28 failures, down
+from 29, with no new failing tests. Runtime compaction policy is unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
