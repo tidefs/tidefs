@@ -6225,6 +6225,80 @@ sets that boundary without opening mixed-layout roots for writes.
 | Retained-leaf refusal | `bdbf4b23d33c2b595268f51f98085709032556bf340c43acada5c37f3f32ec0a` |
 | Five focused Linux tests | `90a13332e34e3844f63693e74f45214fdfc1a92b54d8987b55e73615d174d32c` |
 
+#### Borrow retained rows for a detached overwrite
+
+For an ordinary, non-growing, one-row detached patch to the root
+filesystem, the trial locates the replaced index in the authenticated
+legacy manifest and borrows the rows on either side. The existing Pool
+placement callback inserts the new row between those spans, using the
+checksum and receipt generation for the exact submitted leaf. A zero
+over a hole can omit the replacement row. The original touched row stays
+excluded, even when it was an explicit hole. The same encoder produces the
+flat manifest. Other patch shapes keep the tree path.
+
+| Retained file | Temporary tree rows, control / trial | Retained-row selection, traced median |
+| --- | ---: | ---: |
+| 2 MiB | 15 / 0 | 5.36 / 2.08 µs |
+| 32 MiB | 255 / 0 | 18.97 / 1.83 µs |
+
+Each traced cell covers eight fixed 128 KiB overwrites. This timer ends
+before Pool placement and flat manifest assembly. The split removes the
+intermediate tree; the final manifest still copies and encodes the
+retained rows. A focused test compares exact bytes with the tree path
+across every subset of six rows, explicit holes, a short final row, and
+new or omitted replacements. A Rocq model checks the ordered replacement
+rule, not the Rust implementation or receipt validation.
+
+| Retained file | First series: control / trial / OpenZFS | Repeat: control / trial / OpenZFS |
+| --- | ---: | ---: |
+| 2 MiB | 926 / 725 / 185 ms | 665 / 450 / 153 ms |
+| 32 MiB | 1,584 / 810 / 182 ms | 1,141 / 1,069 / 478 ms |
+
+Each cell reports the median span of three rotated runs of 12 aligned
+128 KiB overwrites, each followed by `fsync`. Both TideFS arms ran the
+same executable. Each fresh 512 MiB file member held a retained snapshot.
+TideFS used ordinary FUSE writeback. OpenZFS used a 128 KiB record size,
+`ashift=12`, and `sync=standard`. Both filesystems disabled compression
+and atime updates. All 36 timed runs verified the live file, guard, and
+retained file version after export and read-only reopen or exported
+snapshot extraction.
+
+The trial median was lower in both series, but the differences varied
+much more than the isolated microsecond-scale saving. One control run at
+32 MiB took 586 ms where the paired trial took 1,339 ms. These samples do
+not establish a repeatable end-to-end gain attributable to the split.
+Keep the runtime trial off `master`.
+
+Both TideFS arms returned `EIO` for an untouched damaged retained leaf,
+before the merge, without changing the selectors. Restoring the damaged
+byte after the owner kill recovered the predecessor and guard exactly.
+In a separate mounted pair, both paths edited the 32 MiB file after
+cold reopen, verified the retained version, then deleted its snapshot.
+The next read-only import recovered the exact edited file and guard.
+That pair checks logical snapshot deletion and continued protection of
+shared leaves; it does not claim physical append credit or power-cut
+coverage.
+
+The range writer now has a tested seam for borrowing legacy rows. To
+make commit cost depend on the dirty range, change what the selected
+root names: a flat parent must still serialize inherited rows, and its
+allocation and retirement consumers still build whole-file views.
+Preserve exact frame identities and damage checks when replacing either
+view. Keep mixed writable admission guarded until the same contract
+works through replay and retention.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and runtime trial | `c010dcb4b4a6c5e63ccfcfdbea70d300b0473dc3`, `ac67c3695041aed90670bd48aa677d7bdc58aa56` |
+| Tests, model, and fixtures | `a24888ee25226675060d66f249164229b9da66ea` |
+| Linux executable | `7081127a317c07e1fd57564ade1d965b7bd4948175d1ec3bf75d7f2ddd5025d9` |
+| QA guest | Linux `7.0.0-44-generic`; OpenZFS module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5` |
+| Mounted retained-row trace | `da510a3cbbe56acbe898df3594cf4c8fe52e1c253dd2ab6bc4557e293e1c16da` |
+| Untraced matched samples, first and repeat | `f3fe0e8bc1a19e4e687efcf9ac7070cef95277d2bfa4eb9b5ec8696055bab17d`, `95ea9df163ccb5a8c9f9c730037545570a817496d23f2a3c48371a23f84f1045` |
+| Retained-leaf refusal | `be849386f48af76fc1e63ebf5169a5363a6a9893629254a10b0c2b931496ca52` |
+| Cold edit and snapshot deletion | `5a230363ff5413dccaa25b0b46367394220985b18b27cfd001f38d5823b637b4` |
+| Five focused Linux tests and Rocq model | `0305ac7c70e0bf54e2da26cbc492ba3ae4b189973cd40ecbf1d2bd079ea5f79c`, `188ff29b8a0705f491438ebf47623e533fe60658944f3f1f58e1f9b5badb1bcf` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

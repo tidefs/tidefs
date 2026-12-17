@@ -22315,12 +22315,12 @@ Mounted damage refusal and exact reopen held, but the matched workload
 did not improve. Keep the trial off `master` and address the retained
 rows the writer still reads, copies, and accounts for.
 
-**Taken — snajpagent 62fe, merge retained rows in an ordinary detached overwrite.**
-Use the existing checked predecessor and detached replacement proof to
-assemble legacy sparse manifest rows in order. Compare exact parent bytes
-and mounted recovery with the existing temporary-tree path. Keep Pool
-placement, generic checkpoint indexes, retirement, and mixed-layout
-writable admission unchanged.
+**Not shipped — borrow retained rows in an ordinary detached overwrite.**
+The [ordered split trial](design/foreground-storage-redesign.md#borrow-retained-rows-for-a-detached-overwrite)
+removed the temporary tree and kept exact manifest bytes, damaged-leaf
+refusal, and exact reopen after snapshot deletion. The paired wall-time
+samples did not isolate a repeatable end-to-end gain. Keep the trial off
+`master`; the legacy parent still encodes all retained rows.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
