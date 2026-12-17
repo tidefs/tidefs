@@ -25014,6 +25014,13 @@ Pool finished on the opposite service. Both Pools reopened byte-exact.
 In those trials `pwrite()` did not enter the WRITE service. Leave that
 runtime experimental.
 
+**Measured — hosted direct READ rechecks a withdrawn view.**
+The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
+returned exact live bytes after a concurrent synced overwrite or truncate.
+Changing the shared READ width from one to two let another Pool finish
+before release. The fallback can still do live I/O on the dispatcher;
+keep the runtime private and complete the ordinary routing gate.
+
 **Measured — hosted READ retirement after status loss.** The
 [disposable Linux trials](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#retire-a-hosted-read-after-losing-its-status-connection)
 kept the slot charged after early socket close and reused it only after

@@ -204,6 +204,49 @@ an exact packet without taking storage work off the receiver.
 | Rocq compile and kernel check | `bb3ae8c8679ba73da55a3164d1bb86f68349cc2069076ac21363fd1eeb56806e` |
 | Linux | `7.0.0-44-generic` |
 
+## Rejoin a hosted read after its open view changes
+
+The shared READ worker held an admitted 128 KiB direct FUSE read before
+payload I/O. An overwrite or truncate synced on the same mount before
+that worker resumed. The earlier prototype returned `EAGAIN` after the
+write withdrew its open view. The new completion path waits for verified
+worker bytes, checks the live handle, releases the raw lease, and rechecks
+the binding under the Pool owner. If the view changed, the owner reads the
+same range from the live inode. It does not retry failed worker I/O.
+
+| Disposable Linux case | Application result |
+| --- | --- |
+| Overlap with a synced overwrite | The original read returned the exact replacement bytes. |
+| Overlap with a synced truncate | The original read returned the exact 64 KiB prefix. |
+| Interrupt | The interrupted read returned `EINTR`; a new read on the same handle returned exact bytes. |
+| READ worker loss | The held read returned `EIO` and the Pool owner stayed live. |
+| Reply deadline | The held read returned `EIO`; after worker release the same owner admitted another hosted read. |
+
+All five cases recovered exact live file contents after killing the
+Pool owner and reopening read-only. In a separate pair with two Pool
+owners, Pool B's read waited for Pool A at READ width one and completed
+before A's release at width two. With WRITE width held at two, the
+second owner synced while the first owner's hosted append was held.
+Pool A's hosted guard read also finished before that write was released.
+Both Pools reopened with the expected payload and guard bytes.
+
+The tested read route uses a clean aligned direct handle. The WRITE
+hold covers a physical append during `fsync()`, not general `pwrite()`
+routing. The experiment still prepares reads and verifies the returned
+bytes on the owner side. A withdrawn view can also make the dispatcher
+perform a live read. Keep the candidate off `master` until the current
+storage authority can support this completion without a blocking live
+read on the dispatcher. Test reuse under pressure and qualify equal-cost
+ordinary traffic on the same runtime before expanding the route.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private base, implementation and fixture | `5e0b3aa4cff6bf9ea456915093e8913e8f118396`, `8d0cb9be9c66080affeeb49c2282ee2f0437ec28`, `70643c890727333aed74620d3478461c65b65aab` |
+| CLI, READ and WRITE probes | `dcae0685f4887e9cb7b1dea0113daa230caed9b98260e18dcb88092576cd427d`, `dc6577a0a90fad7747c5ad687fbb56a441f0cb9364792f5d77182e077abdd36f`, `e3cdda88fa6019e5e2b6d5df448167a3725610709ee21d429187f623f05a4a51` |
+| Five mounted read and recovery cases | `0344e5021a1f95ad400d8a6820e210163ecf872af639041fe41a5c42f274f941` |
+| One and two shared READ workers | `7fefd44d6ec4ae5b5d649c37dbbc7533b229116ba40104880e0527bc9520a977`, `494ddf79e0f308680546a7714ae42cf857ab5b0ae4ae1de37cdde6125f90da88` |
+| Rocq reply selection model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 ## Follow-up gate
 
 Make admission reliable for qualified reads, and test busy-owner and
