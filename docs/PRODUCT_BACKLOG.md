@@ -48986,13 +48986,30 @@ the zero-filled reservation. The guard, xattr, and all 16 MiB of block
 contents matched at both cuts. Read-only FUSE did not change the member.
 See `validation/fuse-full-copy-reuse/reserved-sync.py`.
 
-**Taken — session three, fund the large reserved write through selection.**
-A 12 MiB conversion on a 32 MiB loop member still fails `fsync` in both
-profiles after 122 successful named ublk syncs. After staging file data,
-the existing inventory move cannot pay for a second conversion under the
-old root. The current selector cannot spend that grant early. Preserve
-exact crash recovery and the reserve; fix how the accepted conversion is
-funded rather than adding another reclamation attempt.
+**Landed — sync a pressured 12 MiB reserved file on a raw singleton.**
+On a 32 MiB Linux loop member, both FUSE profiles used to accept a 12 MiB
+`pwrite` and return `ENOSPC` on `fsync` after 122 successful 64 KiB named
+ublk writes and flushes. Explicitly syncing each 6 MiB batch passed; 8 MiB
+batches still failed. The application write arrives as multiple FUSE
+requests. Under pressure, the filesystem now selects an already accepted
+batch before accepting a request that would extend it past the budget.
+It replans from the newly selected root. The selecting publisher still
+prices the actual dependency closure and protects the predecessor grant.
+No adapter limit, recovery reserve, or on-media format changed.
+
+The same single `pwrite` and `fsync` now succeed in both profiles. At
+owner `SIGKILL` before the first selection, recovery found the original
+zero-filled 12 MiB grant. Before the second selection, it found exactly
+3 MiB selected and 9 MiB still unwritten. In both cases a fresh writable
+owner converted and synced all remaining bytes. After successful `fsync`,
+recovery found all 12 MiB exact. The guard, xattr, and all 32 MiB of named
+block contents matched; read-only FUSE imports left the member unchanged.
+Run `validation/fuse-full-copy-reuse/reserved-sync.py` with `--case large`.
+[FileGrantBatch.v](../proofs/local-root/FileGrantBatch.v) checks the byte
+bounds of a funded batch, not the Rust-to-model correspondence, placement
+progress on arbitrary media, or the physical durability of a barrier.
+A single oversized engine request, mirrored conversion, device power loss,
+and the equal-durability performance baseline are not qualified here.
 
 **Landed — repeat named-volume refill with a mounted file reservation.**
 After a clean block admission refusal, a quiet raw singleton can select a

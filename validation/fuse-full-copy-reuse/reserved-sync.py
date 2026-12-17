@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Sync an admitted 4 KiB file reservation at the named-volume capacity boundary."""
+"""Sync an admitted file reservation at the named-volume capacity boundary."""
 import argparse
 import errno
 import hashlib
@@ -18,11 +18,16 @@ from run import NamedVolume
 from release import shared, status
 
 BLOCK = 4096
-SIZE = 16 << 20
-ACKNOWLEDGED = 921
+
+# Member size, file size, block write size, repeat count, successful FLUSHes.
+CASES = {
+    'small': (16 << 20, BLOCK, BLOCK, 48, 921),
+    'large': (32 << 20, 12 << 20, 64 << 10, 32, 122),
+}
 
 
-def run(cli, case, profile):
+def run(cli, case, profile, geometry):
+    size, grant_size, grain, repeat, acknowledged = CASES[geometry]
     case.mkdir(mode=0o700)
     mount = case / 'mnt'
     mount.mkdir()
@@ -68,16 +73,16 @@ def run(cli, case, profile):
             return hashlib.file_digest(raw, 'sha256').digest()
 
     rng = random.Random(104)
-    file_bytes = rng.randbytes(BLOCK)
+    file_bytes = rng.randbytes(grant_size)
     guard_bytes = rng.randbytes(8192)
-    expected = bytearray(SIZE)
+    expected = bytearray(size)
     named = NamedVolume(cli, ctl, case, env, pool)
     # The existing fixtures own device attachment, disk identity and cleanup.
-    sys.modules[NamedVolume.__module__].VOLUME_BYTES = SIZE
-    shared.fixture.MEMBER = SIZE
+    sys.modules[NamedVolume.__module__].VOLUME_BYTES = size
+    shared.fixture.MEMBER = size
     with shared.fixture.loop_device(image) as member:
         ctl('pool', 'create', pool, '--no-mount', '--zero', '--devices', member)
-        ctl('volume', 'create', named.name, '--size', str(SIZE), '--devices', member)
+        ctl('volume', 'create', named.name, '--size', str(size), '--devices', member)
         owner, log = start('live', member)
         failure = None
         try:
@@ -87,26 +92,26 @@ def run(cli, case, profile):
                 os.setxattr(guard.fileno(), 'user.grant_guard', b'preserve')
                 os.fsync(guard.fileno())
             with (mount / 'grant').open('xb') as grant:
-                os.posix_fallocate(grant.fileno(), 0, BLOCK)
+                os.posix_fallocate(grant.fileno(), 0, grant_size)
                 os.fsync(grant.fileno())
             fd = os.open(mount, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            assert (mount / 'grant').stat().st_blocks * 512 >= BLOCK
+            assert (mount / 'grant').stat().st_blocks * 512 >= grant_size
             named.attach('keep-live', owner_log=log)
-            with shared.block.direct(named.device, os.O_RDWR) as fd, mmap.mmap(-1, BLOCK) as page:
-                for i in range(ACKNOWLEDGED):
-                    off = (i % 16 if i < 48 else i - 48 + 16) * BLOCK
-                    page[:] = rng.randbytes(BLOCK)
-                    assert os.pwritev(fd, [page], off) == BLOCK
+            with shared.block.direct(named.device, os.O_RDWR) as fd, mmap.mmap(-1, grain) as page:
+                for i in range(acknowledged):
+                    off = (i % 16 if i < repeat else i - repeat + 16) * grain
+                    page[:] = rng.randbytes(grain)
+                    assert os.pwritev(fd, [page], off) == grain
                     os.fsync(fd)
-                    expected[off:off + BLOCK] = page[:]
-            assert (mount / 'grant').read_bytes() == bytes(BLOCK)
+                    expected[off:off + grain] = page[:]
+            assert (mount / 'grant').read_bytes() == bytes(grant_size)
             fd = os.open(mount / 'grant', os.O_RDWR | os.O_CLOEXEC)
             try:
-                assert os.pwrite(fd, file_bytes, 0) == BLOCK
+                assert os.pwrite(fd, file_bytes, 0) == grant_size
                 try:
                     os.fsync(fd)
                 except OSError as error:
@@ -127,7 +132,8 @@ def run(cli, case, profile):
         before = image_digest()
         owner, _ = start('cold-ro', member, readonly=True)
         try:
-            assert (mount / 'grant').read_bytes() == (file_bytes if failure is None else bytes(BLOCK))
+            if failure is None:
+                assert (mount / 'grant').read_bytes() == file_bytes
             assert (mount / 'guard').read_bytes() == guard_bytes
             assert os.getxattr(mount / 'guard', 'user.grant_guard') == b'preserve'
         finally:
@@ -135,14 +141,14 @@ def run(cli, case, profile):
         assert image_digest() == before, 'read-only FUSE import wrote the member'
         named.attach('cold-block', member=member)
         try:
-            with shared.block.direct(named.device, os.O_RDONLY) as fd, mmap.mmap(-1, SIZE) as actual:
-                assert os.preadv(fd, [actual], 0) == SIZE and actual[:] == expected
+            with shared.block.direct(named.device, os.O_RDONLY) as fd, mmap.mmap(-1, size) as actual:
+                assert os.preadv(fd, [actual], 0) == size and actual[:] == expected
         finally:
             named.close()
         image.unlink()
     if failure is not None:
         raise failure
-    print('RESERVED-FILE-SYNC-PASS', profile, ACKNOWLEDGED,
+    print('RESERVED-FILE-SYNC-PASS', profile, geometry, acknowledged,
           hashlib.sha256(expected).hexdigest(), flush=True)
 
 
@@ -152,11 +158,12 @@ if __name__ == '__main__':
     parser.add_argument('sha256')
     parser.add_argument('scratch', type=Path, help='new case directory in a private scratch filesystem')
     parser.add_argument('profile', choices=('strict', 'writeback'))
+    parser.add_argument('--case', choices=CASES, default='small')
     args = parser.parse_args()
     cli = args.cli.resolve(strict=True)
     assert __debug__ and os.geteuid() == 0 and os.environ.get('TIDEFS_TEST_ISOLATED_UBLK') == '1'
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     existing = shared.block.ublk_devices()
     assert shared.command('sha256sum', cli).split()[0] == args.sha256
-    run(cli, args.scratch.resolve(), args.profile)
+    run(cli, args.scratch.resolve(), args.profile, args.case)
     assert shared.block.ublk_devices() == existing
