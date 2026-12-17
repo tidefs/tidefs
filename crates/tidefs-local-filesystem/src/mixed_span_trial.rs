@@ -30,7 +30,7 @@ struct Unit {
 
 // A checked table has one row per immutable frame, ordered by first use.
 // This carrier covers dense data only. Hole and grant semantics stay out of it.
-struct Span {
+pub(super) struct Span {
     frames: Vec<ContentChunkRef>,
     units: [Unit; UNITS],
 }
@@ -68,7 +68,7 @@ impl Span {
         Ok(Self { frames, units })
     }
 
-    fn dependencies(&self, keys: FilesystemObjectKeyspace, inode: InodeId) -> impl Iterator<Item = ObjectKey> + '_ {
+    pub(super) fn dependencies(&self, keys: FilesystemObjectKeyspace, inode: InodeId) -> impl Iterator<Item = ObjectKey> + '_ {
         self.frames.iter().map(move |row| keys.content_chunk(inode, row.data_version, row.chunk_index))
     }
 
@@ -80,6 +80,21 @@ impl Span {
         for unit in units {
             needed[usize::from(unit.frame)] = true;
         }
+        let mut output = vec![0; units.len() * UNIT];
+        self.checked_frames(pool, keys, inode, &needed, credit, |i, payload| {
+            for (dst, unit) in output.chunks_exact_mut(UNIT).zip(units) {
+                if usize::from(unit.frame) == i {
+                    let start = usize::from(unit.source) * UNIT;
+                    dst.copy_from_slice(&payload[start..start + UNIT]);
+                }
+            }
+        })?;
+        Ok(output)
+    }
+
+    fn checked_frames(&self, pool: &Pool, keys: FilesystemObjectKeyspace, inode: InodeId,
+        needed: &[bool; UNITS], credit: &mut ReplacementReadCredit, mut use_frame: impl FnMut(usize, &[u8]),
+    ) -> Result<()> {
         let mut quotes = Vec::new();
         let (mut reads, mut bytes) = (0_u64, 0_u64);
         for (i, key) in self.dependencies(keys, inode).enumerate() {
@@ -102,7 +117,6 @@ impl Span {
         if credit.reads < reads || credit.bytes < bytes {
             return Err(invalid("mixed read exceeds admitted credit"));
         }
-        let mut output = vec![0; units.len() * UNIT];
         for (i, quote) in quotes {
             let row = &self.frames[i];
             let (wire, receipt) = pool.read_quoted_raw_dependency(&quote, credit)?
@@ -120,15 +134,9 @@ impl Span {
             {
                 return Err(invalid("mixed content frame disagrees with map"));
             }
-            for (dst, unit) in output.chunks_exact_mut(UNIT).zip(units) {
-                if usize::from(unit.frame) == i {
-                    let start = usize::from(unit.source) * UNIT;
-                    dst.copy_from_slice(&checked.payload[start..start + UNIT]);
-                }
-            }
+            use_frame(i, checked.payload);
         }
-        // Never expose the output before all requested frames verify.
-        Ok(output)
+        Ok(())
     }
 }
 
@@ -137,7 +145,13 @@ const SPAN_MAGIC: &[u8; 8] = b"VFSMSPN1";
 pub(super) const POINTER_LEN: usize = POINTER_MAGIC.len() + 32;
 const UNIT_BYTES: usize = 2 * UNITS;
 const MAP_PREFIX: usize = SPAN_MAGIC.len() + UNIT_BYTES;
-const MAP_LEN: usize = MAP_PREFIX + crate::encoding::SMALL_MAP_WIRE_BYTES as usize;
+const MIN_MAP_LEN: usize = MAP_PREFIX + crate::encoding::SMALL_MAP_WIRE_BYTES as usize;
+const ROW_BYTES: usize = 128;
+const MAX_MAP_LEN: usize = MIN_MAP_LEN + (UNITS - 2) * ROW_BYTES;
+
+fn map_len_allowed(len: usize) -> bool {
+    (MIN_MAP_LEN..=MAX_MAP_LEN).contains(&len) && (len - MIN_MAP_LEN) % ROW_BYTES == 0
+}
 
 // The ordinary content key remains the way to find the pointer. The signed
 // transaction names the additional digest-derived key, not just a checksum.
@@ -148,25 +162,60 @@ fn map_key(keys: FilesystemObjectKeyspace, map: &[u8]) -> ObjectKey {
 pub(super) fn encode_candidate(keys: FilesystemObjectKeyspace, inode: &InodeRecord,
     retained: &ContentChunkRef, new: tidefs_local_object_store::pool::RawDependencyBirth,
 ) -> (Vec<u8>, Vec<u8>) {
-    let mut map = Vec::with_capacity(MAP_LEN);
-    map.extend_from_slice(SPAN_MAGIC);
-    for i in 0..UNITS {
-        if i == 1 { map.extend_from_slice(&[1, 0]); }
-        else { map.extend_from_slice(&[0, i as u8]); }
+    Span::dense(retained.clone()).encode_edit(keys, inode, 1, new)
+}
+
+impl Span {
+    pub(super) fn dense(row: ContentChunkRef) -> Self {
+        let units = std::array::from_fn(|i| Unit { frame: 0, source: i as u8 });
+        Self::new(vec![row], units, 0).expect("validated dense predecessor")
     }
-    map.extend(encode_content_manifest_sparse(&ContentManifestObject {
-        inode_id: inode.inode_id, file_size: inode.size, data_version: inode.data_version,
-        chunk_size: SPAN as u32, chunks: vec![retained.clone(), ContentChunkRef {
+
+    pub(super) fn encode_edit(&self, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
+        pos: usize, new: tidefs_local_object_store::pool::RawDependencyBirth,
+    ) -> (Vec<u8>, Vec<u8>) {
+        assert!(pos < UNITS);
+        let fresh = ContentChunkRef {
             chunk_index: 0, data_version: inode.data_version, len: UNIT as u32,
             checksum: new.payload_checksum, placement_receipt_generation: new.receipt_generation,
-            small_map_birth: Some(SmallMapBirth { pool: retained.small_map_birth.unwrap().pool,
+            small_map_birth: Some(SmallMapBirth { pool: self.frames[0].small_map_birth.unwrap().pool,
                 member: new.member, topology: new.topology, payload_sequence: new.payload_sequence,
                 receipt_sequence: new.receipt_sequence, digest: new.payload_digest }),
-        }],
-    }));
-    let mut pointer = POINTER_MAGIC.to_vec();
-    pointer.extend_from_slice(map_key(keys, &map).as_bytes());
-    (pointer, map)
+        };
+        let mut frames = Vec::with_capacity(self.frames.len() + 1);
+        let mut index = [None; UNITS];
+        let units = std::array::from_fn(|i| {
+            if i == pos {
+                let slot = frames.len();
+                frames.push(fresh.clone());
+                Unit { frame: slot as u8, source: 0 }
+            } else {
+                let old = self.units[i];
+                let slot = index[usize::from(old.frame)].get_or_insert_with(|| {
+                    let slot = frames.len();
+                    frames.push(self.frames[usize::from(old.frame)].clone());
+                    slot
+                });
+                Unit { frame: *slot as u8, source: old.source }
+            }
+        });
+        Self { frames, units }.encode(keys, inode)
+    }
+
+    fn encode(&self, keys: FilesystemObjectKeyspace, inode: &InodeRecord) -> (Vec<u8>, Vec<u8>) {
+        let mut map = Vec::new();
+        map.extend_from_slice(SPAN_MAGIC);
+        for Unit { frame, source } in self.units {
+            map.extend_from_slice(&[frame, source]);
+        }
+        map.extend(encode_content_manifest_sparse(&ContentManifestObject {
+            inode_id: inode.inode_id, file_size: inode.size, data_version: inode.data_version,
+            chunk_size: SPAN as u32, chunks: self.frames.clone(),
+        }));
+        let mut pointer = POINTER_MAGIC.to_vec();
+        pointer.extend_from_slice(map_key(keys, &map).as_bytes());
+        (pointer, map)
+    }
 }
 
 fn decode_candidate(keys: FilesystemObjectKeyspace, inode: &InodeRecord,
@@ -174,7 +223,7 @@ fn decode_candidate(keys: FilesystemObjectKeyspace, inode: &InodeRecord,
 ) -> Result<(ObjectKey, Span)> {
     if inode.kind() != tidefs_types_vfs_core::NodeKind::File || inode.size != SPAN as u64
         || pointer.len() != POINTER_LEN || !pointer.starts_with(POINTER_MAGIC)
-        || map.len() != MAP_LEN || !map.starts_with(SPAN_MAGIC)
+        || !map_len_allowed(map.len()) || !map.starts_with(SPAN_MAGIC)
     {
         return Err(invalid("unsupported mixed map envelope"));
     }
@@ -185,23 +234,35 @@ fn decode_candidate(keys: FilesystemObjectKeyspace, inode: &InodeRecord,
     let manifest = decode_content_manifest(&map[MAP_PREFIX..])?;
     if (manifest.inode_id, manifest.file_size, manifest.data_version, manifest.chunk_size)
         != (inode.inode_id, inode.size, inode.data_version, SPAN as u32)
-        || manifest.chunks.len() != 2 || manifest.chunks[0].len != SPAN as u32
-        || manifest.chunks[0].data_version >= inode.data_version
-        || manifest.chunks[1].len != UNIT as u32 || manifest.chunks[1].data_version != inode.data_version
+        || manifest.chunks.len() < 2
+        || manifest.chunks.iter().any(|row| row.data_version > inode.data_version)
     {
         return Err(invalid("mixed map does not match inode"));
     }
     let units = std::array::from_fn(|i| Unit {
         frame: map[SPAN_MAGIC.len() + 2 * i], source: map[SPAN_MAGIC.len() + 2 * i + 1],
     });
-    // The test wire deliberately permits only one dense span with its
-    // second page replaced. A later format must express other states.
-    if units.iter().enumerate().any(|(i, u)| if i == 1 { (u.frame, u.source) != (1, 0) }
-        else { (u.frame, u.source) != (0, i as u8) })
-    {
-        return Err(invalid("unsupported mixed span projection"));
+    let span = Span::new(manifest.chunks, units, 0)?;
+    let mut newest = false;
+    let mut dense = None;
+    let mut short_used = [false; UNITS];
+    for (pos, unit) in span.units.iter().enumerate() {
+        let i = usize::from(unit.frame);
+        let row = &span.frames[i];
+        match row.len as usize {
+            SPAN if row.data_version < inode.data_version && usize::from(unit.source) == pos
+                && dense.is_none_or(|old| old == i) => { dense = Some(i); },
+            UNIT if unit.source == 0 && !short_used[i] => {
+                short_used[i] = true;
+                newest |= row.data_version == inode.data_version;
+            }
+            _ => return Err(invalid("unsupported mixed span projection")),
+        }
     }
-    Ok((key, Span::new(manifest.chunks, units, 0)?))
+    if !newest {
+        return Err(invalid("mixed span lacks current data frame"));
+    }
+    Ok((key, span))
 }
 
 fn signed_rows(keys: FilesystemObjectKeyspace, inode: &InodeRecord, span: &Span,
@@ -221,8 +282,9 @@ pub(super) fn planned_rows(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &
     pointer: &[u8], map: &[u8], leaf: &[u8], new: tidefs_local_object_store::pool::RawDependencyBirth,
 ) -> Result<(ObjectKey, Vec<TransactionManifestEntry>)> {
     let (key, span) = decode_candidate(keys, inode, pointer, map)?;
-    let expected_key = span.dependencies(keys, inode.inode_id).nth(1).unwrap();
-    let row = &span.frames[1];
+    let (fresh, row) = span.frames.iter().enumerate().find(|(_, row)| row.data_version == inode.data_version)
+        .ok_or_else(|| invalid("mixed span lacks staged frame"))?;
+    let expected_key = keys.content_chunk(inode.inode_id, row.data_version, row.chunk_index);
     let expected_birth = SmallMapBirth { pool: pool.pool_guid(), member: new.member,
         topology: new.topology, payload_sequence: new.payload_sequence,
         receipt_sequence: new.receipt_sequence, digest: new.payload_digest };
@@ -235,19 +297,23 @@ pub(super) fn planned_rows(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &
     {
         return Err(invalid("planned mixed leaf disagrees with map"));
     }
-    span.read_units(pool, keys, inode.inode_id, 0..1, &mut credit())?;
+    // Validate every surviving exact frame once, excluding the not-yet-sealed frame.
+    let mut retained = [false; UNITS];
+    retained[..span.frames.len()].fill(true);
+    retained[fresh] = false;
+    span.checked_frames(pool, keys, inode.inode_id, &retained, &mut credit(), |_, _| {})?;
     Ok((key, signed_rows(keys, inode, &span, pointer, key, map)))
 }
 
 fn load(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord, pointer: &[u8],
 ) -> Result<Option<(ObjectKey, Span, Vec<u8>)>> {
     if !pointer.starts_with(POINTER_MAGIC) { return Ok(None); }
-    if !pool.is_read_only() || keys.dataset_id() != ROOT_DATASET_ID {
-        return Err(invalid("mixed span trial requires read-only root dataset"));
+    if keys.dataset_id() != ROOT_DATASET_ID {
+        return Err(invalid("mixed span trial requires root dataset"));
     }
     let key = ObjectKey::from_bytes32(pointer.get(POINTER_MAGIC.len()..)
         .and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| invalid("invalid mixed pointer length"))?);
-    let quote = pool.quote_raw_dependency_read(key, MAP_LEN as u64).filter(|q| q.payload_len() == MAP_LEN as u64)
+    let quote = pool.quote_raw_dependency_read(key, MAX_MAP_LEN as u64).filter(|q| map_len_allowed(q.payload_len() as usize))
         .ok_or_else(|| invalid("mixed span map pair unavailable"))?;
     let (map, _) = pool.read_quoted_raw_dependency(&quote, &mut credit())?
         .ok_or_else(|| invalid("cannot verify mixed span map frame"))?;
@@ -255,9 +321,28 @@ fn load(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord, pointe
     Ok(Some((key, span, map)))
 }
 
+// A test writer may edit only the exact span already authorized by the
+// signed predecessor rows. Writable import and ordinary reads stay closed.
+pub(super) fn selected_for_trial(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
+    signed: &[TransactionManifestEntry],
+) -> Result<Span> {
+    let pointer_key = keys.content(inode.inode_id, inode.data_version);
+    let (pointer, _) = pool.get_with_current_receipt(DeviceIoClass::Data, pointer_key)?
+        .ok_or_else(|| invalid("missing selected mixed pointer"))?;
+    let (key, span, map) = load(pool, keys, inode, &pointer)?
+        .ok_or_else(|| invalid("expected selected mixed pointer"))?;
+    if signed_rows(keys, inode, &span, &pointer, key, &map) != signed {
+        return Err(invalid("mixed span disagrees with signed predecessor rows"));
+    }
+    Ok(span)
+}
+
 pub(super) fn recovery_rows(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
     pointer: &[u8],
 ) -> Result<Option<Vec<TransactionManifestEntry>>> {
+    if !pool.is_read_only() && pointer.starts_with(POINTER_MAGIC) {
+        return Err(invalid("mixed span trial requires read-only root dataset"));
+    }
     let Some((key, span, map)) = load(pool, keys, inode, pointer)? else { return Ok(None); };
     span.read_units(pool, keys, inode.inode_id, 0..UNITS, &mut credit())?;
     Ok(Some(signed_rows(keys, inode, &span, pointer, key, &map)))
@@ -266,6 +351,9 @@ pub(super) fn recovery_rows(pool: &Pool, keys: FilesystemObjectKeyspace, inode: 
 pub(super) fn read_selected(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
     pointer: &[u8], offset: usize, len: usize,
 ) -> Result<Option<Vec<u8>>> {
+    if !pool.is_read_only() && pointer.starts_with(POINTER_MAGIC) {
+        return Err(invalid("mixed span trial requires read-only root dataset"));
+    }
     let Some((_, span, _)) = load(pool, keys, inode, pointer)? else { return Ok(None); };
     let end = offset.checked_add(len).filter(|end| *end <= SPAN)
         .ok_or_else(|| invalid("mixed read beyond EOF"))?;
@@ -276,7 +364,7 @@ pub(super) fn read_selected(pool: &Pool, keys: FilesystemObjectKeyspace, inode: 
     Ok(Some(units[start..start + len].to_vec()))
 }
 
-fn credit() -> ReplacementReadCredit { ReplacementReadCredit { reads: 32, bytes: 512 << 10 } }
+fn credit() -> ReplacementReadCredit { ReplacementReadCredit { reads: 256, bytes: 512 << 10 } }
 
 #[test]
 fn mixed_span_resolves_exact_raw_frame_slices() {

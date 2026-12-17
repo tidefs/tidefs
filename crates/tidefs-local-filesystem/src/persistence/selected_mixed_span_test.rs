@@ -154,3 +154,203 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         }
     }
 }
+
+#[test]
+fn mixed_span_last_use_keeps_the_snapshot_dependency() {
+    for release in [false, true] {
+        check_last_use(release);
+    }
+}
+
+fn check_last_use(release: bool) {
+    const UNIT: usize = 4096;
+    const SPAN: usize = 32 * UNIT;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let devices = [path];
+    File::create(&devices[0]).unwrap().set_len(64 << 20).unwrap();
+    let auth = RootAuthenticationKey::demo_key();
+    let open = |policy| -> LocalFileSystem {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path(), &devices, "tidefs", Default::default(), StoreOptions::default(), auth, policy,
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs
+    };
+    let mut fs = open(RecoveryPolicy::default());
+    let mut expected = vec![0; SPAN];
+    for (i, page) in expected.chunks_exact_mut(UNIT).enumerate() {
+        page.fill(i as u8 + 1);
+    }
+    let original = expected.clone();
+    fs.create_file("/data", 0o640).unwrap();
+    fs.write_file("/data", 0, &original).unwrap();
+    fs.sync_all().unwrap();
+    fs.create_snapshot("before").unwrap();
+    let keys = fs.object_keyspace();
+    let inode = fs.stat("/data").unwrap().inode_id;
+    let before = fs.stat("/data").unwrap();
+    let reader = MountedContentReadAuthority::for_dataset(fs.store.pool(), ROOT_DATASET_ID);
+    let ContentLayout::Chunked(mapping) = reader.read_layout(inode, &before).unwrap() else { panic!("expected dense span"); };
+    assert_eq!(mapping.chunks.len(), 1);
+    let mut dense = mapping.chunks[0].clone();
+    dense.small_map_birth = Some(reader.small_map_birth(inode, &dense, true).unwrap());
+    let base = keys.content_chunk(inode, dense.data_version, 0);
+    let dense = mixed_span_trial::Span::dense(dense);
+    let credit = ReplacementCommitCredit {
+        read: ReplacementReadCredit { reads: 1024, bytes: 8 << 20 },
+        writes: 1, write_bytes: 256 << 10, data_barriers: 1,
+    };
+    let mut leaves = Vec::new();
+    let mut maps = Vec::new();
+    let mut locations = vec![(base, fs.store.pool().raw_primary_store().location_of(base).unwrap())];
+    let mut at_snapshot = Vec::new();
+    let mut map_sizes = Vec::new();
+    for (turn, unit) in [5, 1, 5].into_iter().enumerate() {
+        let runtime = &mut fs.store;
+        let captured = runtime.capture_filesystem_root_replacement(ROOT_DATASET_ID).unwrap();
+        let root = decode_root_commit(&runtime.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap()).unwrap();
+        let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
+        let mut candidate = fs.filesystem.state.clone();
+        let old = &candidate.inodes[&inode];
+        let selected;
+        let span = if turn == 0 { &dense } else {
+            let inode_key = candidate.committed_inode_keys[&inode];
+            let rows = prior.manifest.content_entries(old, inode_key, keys).unwrap();
+            selected = mixed_span_trial::selected_for_trial(runtime.pool(), keys, old, rows).unwrap();
+            &selected
+        };
+        let prior_data = span.dependencies(keys, inode).collect::<BTreeSet<_>>();
+        candidate.generation += 1;
+        let next = std::sync::Arc::make_mut(&mut candidate.inodes).get_mut(&inode).unwrap();
+        next.data_version += 1;
+        let next = next.clone();
+        candidate.dirty_inodes.insert(inode);
+        candidate.dirty_content.insert(inode);
+        let tx = next_mounted_commit_transaction_id(candidate.generation, &root.summary()).unwrap();
+        let leaf_key = keys.content_chunk(inode, next.data_version, 0);
+        let pointer_key = keys.content(inode, next.data_version);
+        let part = vec![0xb0 + turn as u8; UNIT];
+        let body = encode_content_chunk(&next, 0, &part, &ContentCompressionPolicy::off()).unwrap();
+        let edit = |birth| span.encode_edit(keys, &next, unit, birth);
+        let mut prepared = None;
+        let mut staged_map = None;
+        let staged = runtime.stage_filesystem_replacement_with_mapping(
+            &captured, (leaf_key, &body), (pointer_key, mixed_span_trial::POINTER_LEN), &mut { credit },
+            |birth| edit(birth).0,
+            |pool, birth, pointer| -> Result<_> {
+                let (_, map) = edit(birth);
+                let (map_key, rows) = mixed_span_trial::planned_rows(pool, keys, &next, pointer, &map, &body, birth)?;
+                let mut next_data = rows[2..].iter().map(|row| row.object_key).collect::<BTreeSet<_>>();
+                assert_eq!(next_data.len(), rows.len() - 2);
+                let gone = prior_data.difference(&next_data).copied().collect::<Vec<_>>();
+                assert_eq!(gone, if turn == 2 { vec![leaves[0]] } else { vec![] });
+                assert!(next_data.remove(&leaf_key));
+                assert!(next_data.contains(&base));
+                // The new page at unit 1 comes first, before the retained
+                // short page at unit 5. Membership and order are separate.
+                let expected_frames = match turn {
+                    0 => vec![base, leaf_key],
+                    1 => vec![base, leaf_key, leaves[0]],
+                    2 => vec![base, leaves[1], leaf_key],
+                    _ => unreachable!(),
+                };
+                assert_eq!(rows[2..].iter().map(|row| row.object_key).collect::<Vec<_>>(), expected_frames);
+                let (draft, mut entries) = stage_state_with_planned_content(pool, &candidate,
+                    TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false, &[(inode, &rows)])?;
+                let root = encode_root_commit(&draft.signed);
+                let generation = draft.signed.generation;
+                staged_map = Some((map_key, map.len()));
+                entries.push((map_key, map));
+                prepared = Some(draft);
+                Ok((generation, root, entries))
+            },
+        ).unwrap().expect("funded span edit");
+        let mut select_credit = ReplacementCommitCredit { writes: 8, write_bytes: 64 << 10, data_barriers: 2, ..credit };
+        assert_eq!(runtime.publish_filesystem_root_replacement_with_credit(
+            &captured, &staged, &mut { credit.read }, &mut select_credit,
+        ).unwrap(), FilesystemReplacementOutcome::Selected);
+        let (map, size) = staged_map.unwrap();
+        maps.push(map);
+        map_sizes.push(size);
+        let retained = runtime.pool().raw_primary_store();
+        for (key, location) in &locations {
+            assert_eq!(retained.location_of(*key).as_ref(), Some(location));
+        }
+        let leaf = retained.location_of(leaf_key).unwrap();
+        assert_eq!(leaf.payload_len, (UNIT + 44) as u64);
+        locations.push((leaf_key, leaf));
+        let draft = prepared.unwrap();
+        candidate.record_sealed_metadata_writes(keys, draft.signed.transaction_id, &draft.writes.inodes,
+            &draft.writes.directories, &draft.writes.extent_maps);
+        candidate.dirty_inodes.clear();
+        candidate.dirty_content.clear();
+        candidate.dirty_dirs.clear();
+        candidate.dirty_extent_maps.clear();
+        // Install only in this held test owner, after successful selection.
+        // A writable reopen of the experimental map remains forbidden.
+        fs.filesystem.state = candidate;
+        expected[unit * UNIT..(unit + 1) * UNIT].copy_from_slice(&part);
+        leaves.push(leaf_key);
+        if turn == 0 {
+            fs.create_snapshot("first").unwrap();
+            at_snapshot = expected.clone();
+        }
+    }
+    assert_eq!(map_sizes, [380, 508, 508]);
+    if release {
+        // Run the existing snapshot deletion in the same held test owner.
+        // It must not retire the dense source or either live short frame.
+        fs.delete_snapshot("first").unwrap();
+    }
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    let mut fs = open(RecoveryPolicy::ReadOnly);
+    assert_eq!(fs.read_file("/data").unwrap(), expected);
+    assert_eq!(fs.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original);
+    if release {
+        assert!(matches!(fs.extract_snapshot_file_from_open_pool("first", "/data"),
+            Err(FileSystemError::SnapshotNotFound { .. })));
+    } else {
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("first", "/data").unwrap(), at_snapshot);
+    }
+    let live = fs.selected_committed_root_summary().unwrap();
+    let snapshots = crate::recovery::snapshot_retained_roots(&fs.filesystem.state);
+    assert_eq!(snapshots.len(), if release { 1 } else { 2 });
+    let mut evidence = crate::recovery::ReclaimEntryEvidence::default();
+    let mut protect = |roots: &[CommittedRootSummary]| {
+        crate::recovery::collect_canonical_reclaim_keys(fs.store.pool(), keys, roots, auth, &mut evidence, 128)
+            .unwrap().expect("bounded checked graph")
+    };
+    let live_only = protect(std::slice::from_ref(&live));
+    assert!(live_only.contains(&base));
+    assert!(!live_only.contains(&leaves[0]));
+    assert!(live_only.contains(&leaves[1]));
+    assert!(live_only.contains(&leaves[2]));
+    assert!(!live_only.contains(&maps[0]));
+    assert!(!live_only.contains(&maps[1]));
+    assert!(live_only.contains(&maps[2]));
+    let mut all = snapshots;
+    all.push(live);
+    let with_snapshots = protect(&all);
+    assert!(with_snapshots.contains(&base));
+    assert_eq!(with_snapshots.contains(&leaves[0]), !release);
+    assert!(with_snapshots.contains(&leaves[1]));
+    assert!(with_snapshots.contains(&leaves[2]));
+    assert_eq!(with_snapshots.contains(&maps[0]), !release);
+    assert!(!with_snapshots.contains(&maps[1]));
+    assert!(with_snapshots.contains(&maps[2]));
+    let queue = fs.filesystem.reclaim_queue.lock().unwrap();
+    let nominated = |key: ObjectKey| {
+        queue.get(&crate::ReclaimObjectKey(*key.as_bytes())).is_some_and(|entry|
+            entry.family == crate::ReclaimQueueFamily::Extent && entry.delta < 0)
+    };
+    assert_eq!(nominated(leaves[0]), release);
+    assert_eq!(nominated(maps[0]), release);
+    for key in [base, leaves[1], leaves[2], maps[2]] {
+        assert!(!nominated(key));
+    }
+    let retired = fs.store.pool().raw_primary_store().location_of(leaves[0]).is_none();
+    assert!(!retired);
+    eprintln!("mixed last use: maps={map_sizes:?} snapshot_released={release} first_leaf_protected={} first_leaf_nominated={release} first_leaf_absent={retired}", !release);
+}
