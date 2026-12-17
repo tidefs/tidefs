@@ -2575,3 +2575,39 @@ checks in software and simulation, not physical board results.
 | Emulated NVMe recovery check list | `b8c7a1df247b2abe787c1913884a434c13aa1f9eadc9e9ee732ed3621315aa81` |
 | Rehearsed initramfs | `3b013d80aa05f6c84aa4a74c4e23617ec9c5cad27493834662dec1cc6f1d16df` |
 | Frame, receipt and publication check list | `7f0d03c6f6f56f564e2b3b71a88fa894d1362199f75d2ecf9afd9a98754a4538` |
+
+
+### Offline-verified `b58efe838`
+
+The QA bundle pins revision `b58efe838a889f2f5aaa95ec0a0bf3ad5504f4de`
+and tree `511ad5822fd3d0206776721c283ed495fef497a2`. The workspace,
+Linux 7.3.8 and both native modules were built from one clean source
+revision without overlays. The disconnected receiver started with an
+empty Nix store, refused unsigned and signed-but-unselected bundles,
+then installed exactly 42 paths (410,623,976 NAR bytes).
+
+A separate empty, disconnected QA store installed that same signed bundle
+and ran the checked-in [`--overwrite-faults-only` fixture](../ordinary-native-vfs/README.md#repair-a-witnessed-overwrite).
+Across 46 QEMU boots, native VFS and host FUSE returned the exact
+predecessor or replacement bytes required by the selected state. Native
+repair retried after injected stop and witness write failures; the
+fixture checked what could change on disk and refusal of selected damage.
+The row does not cover writable recovery after loss of the witness or a
+torn continuation before a successor witness becomes durable.
+
+The same package also passed the [emulated NVMe rehearsal](../power-cut/PHYSICAL.md):
+wrong scratch identities were refused, the whole VM was cut after the
+acknowledged FUSE rename and ublk flush and again after persisting the
+injected tears. Cold recovery verified the promised bytes; deliberate
+selected corruption produced explicit read errors and refusal. These are
+same-guest QA installs and VM faults, not real power interruption, an
+independent release rebuild, or an approved release signature.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `073a9a0b01347de5f1fb7067a61d4f3acc96bd479008c1c686f22296515a329b` |
+| Compressed transfer (146,127,262 bytes) | `48c696dfa7d1397f5f05b07d8fbf1821f3e6f37cb17f589447a578f308265b62` |
+| Bundle hash list | `f5cf1c8b86d616c26105084253df2e8cd603bd4cefd84f8bd8a8585b74fd1519` |
+| Disconnected receiver check list | `19d8931450341a0eef4203b34520c9fd93a026d79753d4e353daebb33d0a35b3` |
+| Mounted overwrite check list | `0c671f4a27bd574cd956f67adf7d914b6f4aa4aae4e0c285197e6a2817d8a4c5` |
+| Emulated NVMe recovery check list | `0cdd553c8ec30299e0ca388480641e5c42bb36f88d6536c149107b979778658f` |

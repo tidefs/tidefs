@@ -68122,15 +68122,13 @@ install nor the emulated NVMe recovery qualifies their refill gate.
 
 ### Exact QA install of the witnessed overwrite repair
 
-**Taken — session b851, install the exact master package containing the
-witnessed overwrite repair.** Use the locked workspace, kernel and both
-modules from one selected master revision. Reject unsigned or unselected
-inputs on an empty disconnected receiver before installing the QA-signed
-bundle. Boot that installed package into the existing mounted overwrite
-fixture and check exact cold bytes, failed repair writes and refusal of
-selected damage. This replaces the overlay evidence for this slice, not
-other sessions' capacity, xfstests, or cluster claims. Test signatures,
-VM cuts, and this one scoped regression are not release approval.
+**Landed — exact QA install.** The [signed `b58efe838` bundle](../validation/offline-transfer/README.md#offline-verified-b58efe838)
+contains the witnessed overwrite repair. An empty disconnected receiver
+installed the exact workspace, Linux 7.3.8 and both native modules from
+that revision. All 46 mounted overwrite boots and the emulated NVMe
+two-cut rehearsal passed using the installed profile, with no module or
+CLI overlay. This replaces the overlay evidence for this slice, not the
+capacity, xfstests, cluster or physical acceptance runs.
 
 ### Frame and receipt correspondence on the reserved-file QA package
 
