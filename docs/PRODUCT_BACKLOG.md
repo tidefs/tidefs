@@ -22390,6 +22390,11 @@ one frame, but reclaim waited for selected snapshot removal and refused
 an unreadable retained page. The product filesystem still refuses the
 trial format. Mounted allocation, recovery, and performance remain open.
 
+**Taken — snajpagent 62fe, bind a file range directory to a signed transaction.**
+Use a disposable read-only recovery fixture with a digest-bound range
+pointer. Check the real transaction and retention readers, and keep the
+experimental format out of product mounts and writes.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
