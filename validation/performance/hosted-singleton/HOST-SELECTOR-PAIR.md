@@ -3311,9 +3311,9 @@ corruption behavior. A Rocq model checks the arm/recheck order and the
 interrupt, deadline, and authority rules. It does not model Linux
 scheduling or test the runtime.
 
-Keep the runtime private. This trial uses the earlier, restricted
-queued-READ carrier. It does not qualify mixed queues across mounts or
-show matched performance against OpenZFS.
+This trial uses the earlier, restricted queued-READ carrier. See the
+[one-worker cross-Pool test and OpenZFS comparison](#share-one-read-worker-while-a-pool-owner-is-busy)
+for the follow-up.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -3324,3 +3324,41 @@ show matched performance against OpenZFS.
 | Queue and corruption regressions | `61b6c12155e45e1ee70f84e8ab8af5627d5b783c969bde49157cb8dd520a4908` |
 | Private Rocq model | `d709fbb750ef02db47fed8d0fbff8179ce8dca4e` |
 | Model compile and check | `cebd6b18c51c25ac4ef7117b7e2f705c7d0a79a2dc7d52e560a5a69836a85140` |
+
+### Share one READ worker while a Pool owner is busy
+
+Two mounted Pools used the same host READ service with one worker. In
+both runs, the test held Pool A's owner after withdrawing its open read
+view. A's read waited without posting member I/O. Pool B's read used
+four worker preads and returned exact bytes before the test unlocked A.
+A then returned exact bytes through the same worker. Neither read
+changed a selector or witness. Read-only reopens verified both live
+filesystems and their earlier snapshots.
+
+A separate same-mount test queued a file `fsync()` behind the waiting
+read. After owner unlock, the test held the READ worker during its
+payload transfer. The sync did not reply or advance selection until
+that read finished. In the interrupt control, the read returned
+`EINTR` without posting worker I/O. The sync waited for owner unlock,
+then completed. Both runs recovered exact live files and snapshots.
+
+All 16 untraced four-client runs verified exact live and snapshot data.
+The hosted candidate lost all four throughput comparisons to both the
+same binary without hosting and OpenZFS. The guest recorded 24–40%
+CPU steal. The OpenZFS utility did not recognize the `direct` property.
+Keep this runtime private. These tests cover two distinct Pool owners
+and one sync successor; they do not establish fairness under sustained
+load or cover every cleanup and queue-overflow case.
+
+| Round | Stock TideFS (edits/s) | Same binary without hosting | Hosted candidate | OpenZFS |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 8.436 | 23.633 | 21.088 | 59.600 |
+| 2 | 21.859 | 34.245 | 18.785 | 118.204 |
+| 3 | 21.779 | 36.742 | 20.859 | 194.743 |
+| 4 | 38.492 | 27.121 | 12.087 | 159.629 |
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Cross-Pool mounted repeats | `2a66c925c0f5e67d92edf78326208b6ccf562c09ee7708ee15a9fc2c61b215ca` |
+| Mounted read then sync, completion and interrupt | `e5912d0c1a12bfb62bc335bc95362ed306e4290255dd2fd87ff2d1df1409e767` |
+| Untraced four-client rotation | `908c29e50b581fe76888406e0eec4e4c10a55044ff2be45df7ec8abf42e1deff` |

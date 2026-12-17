@@ -25335,8 +25335,9 @@ owner. Test stale WRITE rejoin. A [queued READ trace](../validation/performance/
 reproduced `EIO` when a queued request could not refresh its read view
 during owner contention. A [mounted owner-wake trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#retain-a-queued-direct-read-across-a-busy-owner-turn)
 kept the original read across unlock without extending its deadline or
-adding an executor. Keep the trial private until mixed queues across
-mounts and matched performance are covered.
+adding an executor. A [one-worker cross-Pool test](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#share-one-read-worker-while-a-pool-owner-is-busy)
+confirmed peer READ progress and same-mount sync ordering. The trial
+lost all four throughput rounds to OpenZFS. Keep the runtime private.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
