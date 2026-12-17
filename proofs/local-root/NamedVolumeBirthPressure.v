@@ -98,3 +98,33 @@ Proof. cbn [mounted_singleton_turn]. apply due_within_scan_limit. Qed.
 
 Print Assumptions mounted_singleton_requires_named_settled_admission.
 Print Assumptions mounted_singleton_enters_the_existing_scan_window.
+
+(* The exclusive writable opener can examine an otherwise over-cap bounded
+   history. This does not relax the mounted bound or authorize a partial scan. *)
+Definition reopen_overflow writable exclusive local_named grant roots receipts mounted reopen :=
+  writable && exclusive && local_named && grant &&
+  (mounted <? Nat.max roots receipts) && (Nat.max roots receipts <=? reopen).
+
+Theorem reopen_overflow_covers_both_histories writable exclusive local_named grant roots receipts mounted reopen :
+  reopen_overflow writable exclusive local_named grant roots receipts mounted reopen = true ->
+  mounted < Nat.max roots receipts /\ roots <= reopen /\ receipts <= reopen.
+Proof.
+  unfold reopen_overflow. rewrite !andb_true_iff, Nat.ltb_lt, Nat.leb_le.
+  intros [[_ H] B]. split; [exact H|now apply Nat.max_lub_iff].
+Qed.
+
+Theorem no_readonly_reopen_overflow exclusive local_named grant roots receipts mounted reopen :
+  reopen_overflow false exclusive local_named grant roots receipts mounted reopen = false.
+Proof. reflexivity. Qed.
+
+(* A preexisting, funded append promise survives the ordinary online
+   checkpoint's nonshrinking window test and the unchanged Data reserve.
+   Stop framing is subtracted on both sides, not made writable. *)
+Theorem reopen_nongrowing_charge_preserves_floor old_width new_width stop reserve held :
+  old_width <= new_width -> held <= old_width - stop - reserve ->
+  held <= new_width - stop - reserve.
+Proof. lia. Qed.
+
+Print Assumptions reopen_overflow_covers_both_histories.
+Print Assumptions no_readonly_reopen_overflow.
+Print Assumptions reopen_nongrowing_charge_preserves_floor.
