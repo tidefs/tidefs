@@ -46731,6 +46731,14 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, publish private mapped resize dependencies through Pool.**
+Make mounted growth/fallocate establish an unwritten reservation on the
+private singleton placement carrier. Use the existing immutable Pool
+publication with the recovery floor and all held claims protected. Do not
+change native EOF, the semantic filesystem publisher, or the serial path.
+Compare the same binary on real mounted growth, durable FUSE allocation,
+conversion, and cold recovery; keep the private layout disabled.
+
 **Rejected — separating a complete named write from the selecting workspace did not restore the reserve.**
 Four matched runs on a 64 MiB Linux loop/FUSE and ublk carrier reached
 63,963,136 initial file bytes and 15 complete files in both profiles.
