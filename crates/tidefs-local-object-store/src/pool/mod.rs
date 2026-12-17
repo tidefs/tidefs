@@ -20306,6 +20306,29 @@ impl Pool {
         Ok(demand.checked_add(receipt).and_then(|n| n.checked_add(marker)))
     }
 
+    /// Bounded selecting work for a carried direct singleton checkpoint.
+    /// Charge every dependency and the selecting root before reuse checks.
+    /// The inventory move prices the generation marker separately; the
+    /// ordinary publisher must still reprice placement before any append.
+    pub fn raw_singleton_checkpoint_carry_cost(
+        &self, entries: &[(ObjectKey, &[u8])], root_len: usize,
+    ) -> Result<Option<u64>> {
+        if !self.has_single_raw_checkpoint_inventory() || entries.len() >= 128 {
+            return Ok(None);
+        }
+        let store = self.devices[0].store();
+        let work = store.root_publication_sync_cost()?
+            .checked_add(LocalObjectStore::checked_record_total_len_u64(0))
+            .ok_or(StoreError::NoSpace)?;
+        let mut bytes = work.checked_add(self.data_object_append_cost(root_len as u64)?)
+            .ok_or(StoreError::NoSpace)?;
+        for (_, body) in entries {
+            bytes = bytes.checked_add(self.data_object_append_cost(body.len() as u64)?)
+                .ok_or(StoreError::NoSpace)?;
+        }
+        Ok((bytes <= MAX_SHARED_PREPARE_BYTES).then_some(bytes))
+    }
+
     /// Reopen append space for a refused claim. This nominates no semantic
     /// retirements and grants no admission: the caller must retry the claim.
     pub fn make_raw_grant_append_room(&mut self, demand: u64) -> Result<bool> {

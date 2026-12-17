@@ -2227,11 +2227,44 @@ impl PoolRuntime {
                 }
             }
         }
+        if next.file_reservations.total < self.root.file_reservations.total
+            && self.may_drain_mounted_volume()
+        {
+            next.member_next_records = self.pool.raw_member_next_records();
+            let len = encode_pool_root(&next).len();
+            if let Some(work) = self.pool.raw_singleton_checkpoint_carry_cost(&entries, len)? {
+                let frozen = self.protect_root_growth(protected, len)?;
+                let selecting = frozen.checked_add(work).ok_or(StoreError::NoSpace)?;
+                if self.pool.raw_data_append_credit()?.is_some_and(|room| room < selecting) {
+                    let workspace = self.pool.file_conversion_workspace(floor);
+                    // The carry still selects the predecessor. It must keep
+                    // both its conversion workspace and the full selecting
+                    // charge (the two cuts are consecutive, not additive).
+                    let demand = frozen.checked_add(work.max(workspace)).ok_or(StoreError::NoSpace)?;
+                    self.carry_for_filesystem_conversion(demand)?;
+                }
+            }
+        }
         self.publish_root_with_required_dependencies(
             next, &entries, (protected != 0).then_some(protected),
         )?;
         self.pending_metadata = None;
         Ok(())
+    }
+
+    fn carry_for_filesystem_conversion(&mut self, demand: u64) -> Result<()> {
+        let result = (|| {
+            if !volume_retirement::checkpoint_for_volume_claim(self, demand)? {
+                self.pool.make_raw_grant_append_room(demand)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Err(PoolRuntimeError::Store(error)) if self.publication_requires_reopen() => {
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            result => result,
+        }
     }
 
     fn next_metadata_with_roots_and_reclaim<'a>(
