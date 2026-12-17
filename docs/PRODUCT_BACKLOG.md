@@ -42904,6 +42904,12 @@ Linux after rebasing across the volume retirement changes. The full library
 run had 39 failures, down from 40, with no new failing tests. Runtime
 selection and repair policy are unchanged.
 
+**Taken — snajpagent a013, verify refusal of a missing mirror metadata copy.**
+Keep both members present and verify that the receipt still names a missing
+copy and an exact surviving copy. Exercise ordinary reopen and check that
+refusal preserves the selection. Leave missing-member admission, repair,
+and foreground read policy unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
