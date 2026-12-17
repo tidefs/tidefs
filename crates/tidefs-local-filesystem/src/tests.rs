@@ -8278,50 +8278,78 @@ fn mounted_reclaim_without_snapshot_preserves_only_canonical_root_content() {
 }
 
 #[test]
-fn invalid_newer_same_slot_root_falls_back_to_previous_version_without_operator_repair() {
-    let root = temp_root("bad-same-slot-root-fallback");
-    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
-    fs.create_file("/stable.txt", 0o644)
-        .expect("create stable file");
-    fs.write_file("/stable.txt", 0, b"stable-before-crash")
-        .expect("write stable file");
-    fs.sync_all().expect("sync stable state");
-    let committed_generation = fs.stats().filesystem_generation;
-    let bad_transaction_id = committed_generation.saturating_add(FILESYSTEM_ROOT_SLOT_COUNT);
-    let same_slot = root_slot_for_transaction(bad_transaction_id);
-    assert_eq!(same_slot, root_slot_for_transaction(committed_generation));
-    fs.store
-        .pool_mut()
-        .raw_primary_store_mut()
-        .put(
-            root_slot_object_key(same_slot),
-            b"newer same-slot root candidate with invalid filesystem meaning",
-        )
-        .expect("write invalid same-slot root candidate");
-    fs.store
-        .pool_mut()
-        .raw_primary_store_mut()
-        .sync_all()
-        .expect("sync invalid same-slot root candidate");
-    drop(fs);
+fn malformed_raw_slot_diagnostics_do_not_change_canonical_mount_selection() {
+    const PAYLOAD: &[u8] = b"stable committed file";
+    const MALFORMED: &[u8] = b"malformed raw root record";
+    let id = tidefs_pool_runtime::ROOT_DATASET_ID;
+    let kind = tidefs_pool_runtime::DatasetRootKind::Filesystem;
+    for has_predecessor in [false, true] {
+        let root = tempfile::tempdir().expect("temporary Pool");
+        let mut fs = LocalFileSystem::open_with_options(root.path(), options()).expect("open fs");
+        fs.stop_background_scheduler();
+        fs.create_file("/stable.txt", 0o644).unwrap();
+        fs.write_file("/stable.txt", 0, PAYLOAD).unwrap();
+        fs.sync_all().unwrap();
+        let selected = fs.selected_current_root_summary().unwrap();
+        let reference = *fs.store.dataset_root(id).unwrap();
+        let valid = fs.store.load_dataset_root(id, kind).unwrap();
+        let slot_key = root_slot_object_key(selected.slot);
+        let raw = fs.store.pool_mut().raw_primary_store_mut();
+        assert!(raw.version_locations_of(slot_key).is_empty());
+        if has_predecessor {
+            raw.put(slot_key, &valid)
+                .expect("stage valid older raw record");
+        }
+        raw.put(slot_key, MALFORMED)
+            .expect("stage malformed raw record");
+        raw.sync_all().unwrap();
+        let history = raw.version_locations_of(slot_key);
+        let latest = *history.last().expect("malformed raw record location");
+        let frontier = fs.store.pool().raw_member_next_records();
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
 
-    let reopened = LocalFileSystem::open_with_options(&root, options()).expect("reopen fs");
-    assert_eq!(reopened.stats().filesystem_generation, committed_generation);
-    assert_eq!(
-        reopened.read_file("/stable.txt").expect("read stable"),
-        b"stable-before-crash".to_vec()
-    );
-    let verifier = verify_online(&root, options()).expect("verify fallback root");
-    assert_eq!(verifier.outcome, OnlineVerifierOutcome::Clean);
-    assert!(verifier.passed());
-    assert!(verifier.invalid_root_candidates >= 1);
-    assert!(verifier.issues.iter().any(|issue| {
-        issue.slot == Some(same_slot)
-            && issue.severity == OnlineVerifierIssueSeverity::Warning
-            && issue.reason.contains("stale same-slot root candidate")
-    }));
-    drop(reopened);
-    cleanup(&root);
+        let raw_report = verify_online(root.path(), options()).expect("inspect raw history");
+        assert_eq!(raw_report.root_slots_seen, 1);
+        assert_eq!(
+            raw_report.root_slot_records_seen,
+            if has_predecessor { 2 } else { 1 }
+        );
+        assert_eq!(raw_report.invalid_root_candidates, 1);
+        assert!(!raw_report.mutates_storage());
+        assert_eq!(raw_report.issues.len(), 1);
+        let issue = &raw_report.issues[0];
+        assert_eq!(issue.kind, OnlineVerifierIssueKind::RootCommitDecode);
+        assert_eq!(issue.slot, Some(selected.slot));
+        assert_eq!(issue.location, Some(latest));
+        if has_predecessor {
+            assert_eq!(raw_report.outcome, OnlineVerifierOutcome::Clean);
+            assert!(raw_report.passed());
+            assert_eq!(raw_report.selected_root.as_ref(), Some(&selected));
+            assert_eq!(issue.severity, OnlineVerifierIssueSeverity::Warning);
+        } else {
+            assert_eq!(raw_report.outcome, OnlineVerifierOutcome::IssuesFound);
+            assert!(!raw_report.passed());
+            assert_eq!(raw_report.selected_root, None);
+            assert_eq!(issue.severity, OnlineVerifierIssueSeverity::Error);
+        }
+
+        let mut reopened = LocalFileSystem::open_with_options(root.path(), options())
+            .expect("open the same Pool-selected root");
+        reopened.stop_background_scheduler();
+        assert_eq!(reopened.store.dataset_root(id), Some(&reference));
+        assert_eq!(reopened.read_file("/stable.txt").unwrap(), PAYLOAD);
+        let canonical = reopened.canonical_dataset_online_verifier_report().unwrap();
+        assert_eq!(canonical.outcome, OnlineVerifierOutcome::Clean);
+        assert!(canonical.issues.is_empty());
+        assert_eq!(canonical.selected_root, Some(selected));
+        let pool = reopened.store.pool();
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        let raw = pool.raw_primary_store();
+        assert_eq!(raw.version_locations_of(slot_key), history);
+        assert_eq!(raw.get_at_location(latest).unwrap(), MALFORMED);
+        reopened.recovery_policy = RecoveryPolicy::ReadOnly;
+    }
 }
 
 #[test]
