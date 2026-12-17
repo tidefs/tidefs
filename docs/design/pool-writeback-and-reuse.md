@@ -2527,7 +2527,7 @@ space. A declined object stays queued; neither a plain retirement nor a
 dedup refcount update can take the serial fallback while a writer holds
 mirror credit. If the remaining queue is still inline, publish it through
 the protected indexed checkpoint instead of rewriting mutable inline state.
-[RawMirrorRetirement.every_prefix](../../proofs/local-root/ReclaimRunway.v)
+[RawRetirement.every_prefix](../../proofs/local-root/ReclaimRunway.v)
 checks the space bound on both members throughout the append, given valid
 member prices. Partial I/O still requires normal recovery.
 

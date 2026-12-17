@@ -867,7 +867,7 @@ floor. Each arm started at root 8.
 The file stayed all zero with its full 1 MiB grant, and the clone kept its
 original page. An object retirement does not by itself select a queue
 update: the old queue remains replayable when the follow-up cannot fit.
-[RawMirrorRetirement.every_prefix](../../proofs/local-root/ReclaimRunway.v)
+[RawRetirement.every_prefix](../../proofs/local-root/ReclaimRunway.v)
 checks the no-return space bound on both members. It does not validate the
 physical price or I/O, or guarantee that sustained refill can recover space.
 
