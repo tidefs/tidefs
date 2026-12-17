@@ -25246,9 +25246,10 @@ completed all four hosted reruns but still serializes layout reads.
 A [disposable body preparation client shares WRITE capacity with mounted append](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#share-one-write-lane-between-body-preparation-and-append).
 A [mounted full-chunk overwrite](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#prepare-a-mounted-overwrite-on-the-shared-write-lane)
 now reaches that lane in the trial. Exact recovery passed, but the
-runtime lost each paired OpenZFS round. Recheck stale rejoin and
-worker custody, remove duplicate preparation work, and attribute the
-earlier READ error before accepting the runtime.
+runtime lost each paired OpenZFS round. A [mounted custody test](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#retire-write-custody-independently-of-the-caller-reply)
+verified frame consumption and slot retirement in a live receiver.
+Recheck stale rejoin, measure layout and decode costs, and attribute
+the earlier READ error before accepting the runtime.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)

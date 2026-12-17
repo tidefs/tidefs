@@ -2873,3 +2873,35 @@ production admission, cross-Pool fairness, or a performance improvement.
 | Checked rejoin model | `a1fb98cdca478aee777a0456eac4da1ec114b844a49b691c5f71ce1529936547` |
 | Mounted write, peer sync, interrupt, expiry, and sync regression | `181ba0c08d2bb601dbf965688c08f9c646d1b92574eb3ed7811ea6c5dcc176c0` |
 | Rotated compressed workload | `30e1826e6c3839d38a0e660e9ed7085858d771e543bb2593bb4bc4ecb20fdd64` |
+
+### Retire WRITE custody independently of the caller reply
+
+A mounted negative control refused local re-encoding of the exact test
+payload. With shared preparation disabled, `fsync()` returned `EIO`
+before the selectors or witness changed. With shared preparation
+enabled, sync passed under the same restriction. A cold reopen verified
+the edited file and the original snapshot. This establishes that this
+sync consumed the prepared frame. The owner still verifies compressed
+output and reads the layout.
+
+The trial separates the caller's reply socket from a pipe whose writer
+stays with the worker until it drops both images. On interrupt, timeout,
+or reply loss, the owner can answer the caller while retaining the
+transport slot and its byte charge. Socket EOF alone cannot release
+that charge.
+
+The mounted test held both workers. The worker trace showed that a
+third write used the existing local path while both slots were occupied.
+After retirement, the trace showed a new post. The test exercised
+interrupt, reply loss while the worker was still alive, and worker
+death followed by restart. Cold reopens verified the expected edits
+and original snapshots. This evidence covers a live receiver and one
+Pool. It does not cover owner restart, host-wide fairness, or a new
+performance result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial custody runtime | `44a44f4c9ff5ae36ade3cd6a9f89c56098c60f38` |
+| Disposable worker with post trace | `10c20195fe1450c27c17016ffa2603661cb75f58` |
+| Checked slot model | `b2e82e8125d8d43acb937204aab3dae704d222c75827b8dc6eb0b61be7e162c4` |
+| Mounted custody and encoding controls | `cd5040d7719b6f46f6f5c52364d220ef6831845ede9457d20c35d2b97ebe0353` |
