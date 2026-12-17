@@ -327,3 +327,33 @@ extents. Native VFS and FUSE must agree on length, bytes and nanosecond
 mtime/ctime. With a normal selector write failed, the writer must return
 `EIO` without advancing its offset, fence the mount, and leave the old
 read-only view available until writable repair selects the exact successor.
+
+### Installed native xfstests `generic/001` on `aaf6e1b43`
+
+The QA guest installed the signed `aaf6e1b43` package into an empty
+private store. It used the exact packaged CLI, Linux 7.3.8 and native VFS
+module to run `generic/001` from xfstests
+`63a29724a85f1999e49bf0a9bf0d22643b6116e5`. The test and expected output
+matched the pinned Git blobs. The existing diagnostic harness adapts
+xfstests to TideFS's `none` mount source; it does not supply a TideFS
+fsck. Each arm started with a fresh 2 GiB whole virtio member.
+
+The test reported a pass in all three pairs, but the outer wrapper
+incorrectly required the test mount to remain present before attempting
+its own unmount. It therefore exited 1 in both arms. The corrected
+one-pair run checked mountinfo after the row: xfstests had already
+unmounted both filesystems. In both arms the row and guest then exited 0.
+All five copy-and-check iterations and cleanup matched the expected
+output. The console retains the common runner's `umount: bad usage`
+message from the row log; it did not leave either test mount present.
+
+The corrected pair took **90.36 s on TideFS and 3.46 s on ext4**. The
+first three pairs had diagnostic medians of 90.69 s and 3.46 s. This is
+one native correctness row and a large performance miss, not a stable
+performance qualification or a test of cold recovery after the row.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Initial pair, wrapper failure | `534561bc771b62e3b70a44c6abda61cffe3ac5150a55e427df460439e323b7a2` |
+| Three pairs, wrapper failure | `737ad08222b27604608517a6cae841bfc54d855be49f256039ae5bfa809fc845` |
+| Corrected pair, with mountinfo check | `ae30c82677860bbe76e1cb9fa3105a5e2392551801d6f13fa1f10aae067313db` |

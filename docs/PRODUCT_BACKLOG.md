@@ -17556,13 +17556,16 @@ A path-only metadata fast path would drop an observed refusal. Do not
 change that boundary silently. A compact complete metadata representation
 can still reduce frame count without treating an unobserved row as sound.
 
-**Taken — session b851, run the pinned native `generic/001` row on the
-exact `aaf6e1b43` install.** The focused native suite is green, but does
-not cover the whole upstream copy and cleanup workload. Check the exact
-packaged CLI, kernel and native module against the unchanged test and
-expected output, with bounded ext4 and TideFS runs on fresh media. If it
-fails, preserve the first failing operation. This is native triage, not a
-new FUSE run or an OpenZFS performance qualification.
+**The installed native `generic/001` row passes; performance still fails.**
+The QA-signed `aaf6e1b43` CLI and native VFS module completed all five
+copy-and-check iterations and cleanup on packaged Linux 7.3.8. The
+corrected single pair took 90.36 s on TideFS and 3.46 s on ext4. An earlier
+three-pair run saw the same gap but its wrapper misreported the test
+runner's unmount as a failure. See the [native row record](../validation/ordinary-native-vfs/README.md#installed-native-xfstests-generic001-on-aaf6e1b43).
+Do not treat this as the full POSIX or performance gate. The full row
+still needs profile evidence on the installed path before choosing a
+performance change; fixing rename alone is not demonstrated to make
+this broader workload pass.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
