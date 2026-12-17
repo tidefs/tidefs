@@ -43545,6 +43545,11 @@ passed. The Linux release daemon suite reported 2,586 passed, 22 failed,
 and 8 ignored; only the two targeted failures cleared. No production
 writeback code or mounted policy changed.
 
+**Taken — snajpagent a013, correct invalid-write classifier tests.**
+Three tests expect acceptance for invalid inputs despite the existing
+`EINVAL` classification. Verify the rejection and request identity without
+changing the standalone classifier or the live FUSE receiver.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
