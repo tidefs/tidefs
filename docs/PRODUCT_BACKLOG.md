@@ -34378,6 +34378,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
+**Taken — session 1550, remove redundant ACL encoding from OPEN.**
+Pass decoded ACL entries from inode authorization metadata to the
+FUSE permission check. Retain the same metadata, caller decision,
+handle lifetime, and xattr bytes. Check named ACL access and timed
+warm reopens before deciding whether to keep the change.
+
 **Attribute warm fixed reopen stages.**
 The [mounted trace](../validation/owner-cache-scan/README.md#attribute-warm-fixed-reopen-stages)
 found one synchronous `OPEN` on each warm reopen, with occasional
