@@ -42633,6 +42633,12 @@ publication (`EIO`). The Linux baseline failed two stale assertions; all
 six focused errno tests passed after the repair. Runtime mapping did not
 change. Other local library failures remain open.
 
+**Taken — snajpagent a013, restore directory-sync fixture coverage.**
+The selected singleton commits creates directly, so tests that expect a
+queued create fail before reaching their sync assertions. Restore coverage
+of a clean retained handle and the dirty directory publication boundary.
+No runtime intent, rename, or root-seal policy changes.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
