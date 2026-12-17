@@ -66714,6 +66714,17 @@ Coq checked eight properties in `VolumeRanges` and `NativeGraphAdmission`.
 The focused run passed 127 catalog and 105 Pool runtime tests. Guest evidence
 manifest SHA-256: `b61ab3c7b14150c0827e4a4b082d1aa5e00fcdaa4a5b1a39df138bcb6c6cd278`.
 
+**Taken — session three, finish completed volume release on a full singleton.**
+The raw release worker can ask the existing inventory planner for space
+while handing off payload rows, but it does not try that path for the
+completed cursor's plan. Check whether this can strand the plan and the
+cursor when the final deletion prefix cannot fit. Only a selected,
+completed cursor can supply this omission. Preserve live views, grants,
+and the recovery reserve. Exercise the original Linux block attachment,
+a fresh owner between inventory and cursor removal, and an exact retained
+volume. This does not change mirror release, filesystem reclaim, or
+admission thresholds.
+
 **Delivered — standalone ublk drains a selected volume release.**
 The existing idle worker now gives an already selected release cursor one
 bounded Pool turn on a raw singleton. The same held-claim and reachability
