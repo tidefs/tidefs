@@ -462,7 +462,27 @@ def witnessed_overwrite_repair(arm, pending, first, stop, slots):
             assert digest(raw) == expected.hexdigest()
             torn = clone(raw, 'stop-torn-witness', slots[2] + RAW_CHOICE_BYTES - 1)
             check_readers(torn, 'torn-witness', 'subset', 'first-fresh')
+            torn_before = digest(torn)
+            boot(torn, 'inline', 'repaircustody', 'torn-witness-custody')
+            assert digest(torn) == torn_before
+            boot(torn, 'inline', 'overwriterepairfault', 'torn-witness-repair-write-failed',
+                 fault=f'blkdebug:{rules}:{torn}')
+            assert digest(torn) == torn_before
+            boot(torn, 'inline', 'resumeone', 'torn-witness-retry')
+            check_readers(torn, 'torn-witness-replacement', 'pendingreplacement', 'replacement')
             torn.unlink()
+
+            # Without the successor witness, a torn continuation cannot
+            # authorize manufacturing a stop or writing a normal copy.
+            no_stop = clone(arm, 'torn-witness-no-stop', stop)
+            with no_stop.open('r+b', buffering=0) as f:
+                value, = os.pread(f.fileno(), 1, slots[2] + RAW_CHOICE_BYTES - 1)
+                assert os.pwrite(f.fileno(), bytes([value ^ 0x80]), slots[2] + RAW_CHOICE_BYTES - 1) == 1
+                os.fdatasync(f.fileno())
+            before_no_stop = digest(no_stop)
+            boot(no_stop, 'inline', 'pendingbad', 'torn-witness-no-stop-refused')
+            assert digest(no_stop) == before_no_stop
+            no_stop.unlink()
         check_readers(raw, f'{label}-predecessor', 'subset', 'first-fresh')
         boot(raw, 'inline', 'resumeone', f'{label}-retry')
         check_readers(raw, f'{label}-replacement', 'pendingreplacement', 'replacement')

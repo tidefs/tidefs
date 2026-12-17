@@ -237,6 +237,12 @@ impl PreparedRoot {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum FilesystemIntentRepair {
+    Witnessed(IntentRepair),
+    MissingWitness,
+}
+
 // Authority and inventory come from the same held member and selected
 // birth. Keep them together; a dataset decoder must not reopen by path or
 // combine this root with the index of another selection.
@@ -257,7 +263,7 @@ pub(crate) struct VerifiedPoolRoot<'a> {
     pub(crate) empty_window_header: Option<[u8; RECORD_HEADER_LEN]>,
     pub(super) abandoned_overwrite_stop: Option<u64>,
     pub(crate) prepared: Option<PreparedRoot>,
-    pub(crate) intent_repair: Option<IntentRepair>,
+    pub(crate) intent_repair: Option<FilesystemIntentRepair>,
 }
 
 impl VerifiedPoolRoot<'_> {
@@ -275,8 +281,16 @@ impl VerifiedPoolRoot<'_> {
     /// The one surviving selecting normal is never overwritten by repair.
     #[inline(never)]
     pub(crate) fn repair_intent_choice(&mut self, started: &mut bool) -> Result<()> {
-        let Some(repair) = self.intent_repair else { return Ok(()); };
-        if self.prepared.is_some() || *selector_copies(self.member, self.id)? != repair.expected() {
+        let Some(repair) = self.intent_repair.as_ref() else { return Ok(()); };
+        if self.prepared.is_some() {
+            return Err(dirty());
+        }
+        let FilesystemIntentRepair::Witnessed(repair) = repair else {
+            self.restore_missing_witness(started)?;
+            self.intent_repair = None;
+            return Ok(());
+        };
+        if *selector_copies(self.member, self.id)? != repair.expected() {
             return Err(dirty());
         }
         if let Some(stop) = self.abandoned_overwrite_stop {
@@ -301,6 +315,31 @@ impl VerifiedPoolRoot<'_> {
         }
         self.intent_repair = None;
         self.abandoned_overwrite_stop = None;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn restore_missing_witness(&self, started: &mut bool) -> Result<()> {
+        let cursor = self.write.as_ref().ok_or(code::EROFS)?;
+        let bound = cursor.choice.intent.as_ref().ok_or_else(dirty)?;
+        if self.abandoned_overwrite_stop.is_some() || cursor.stop != bound.end
+            || *selector_copies(self.member, self.id)? != [Some(cursor.choice), Some(cursor.choice), None]
+        {
+            return Err(dirty());
+        }
+        // Unlike the witnessed suffix repair, do not manufacture a stop.
+        // Full replay already found it; reread it from the exclusive member.
+        self.member.evict_readback(cursor.stop, RECORD_HEADER_LEN)?;
+        super::publish::zero_tail(self.member, cursor.stop)?;
+        let at = raw_receipt_wire::OFFSETS[raw_receipt_wire::WITNESS];
+        let bytes = cursor.choice.encode(self.id);
+        *started = true;
+        self.member.write_exact(at, &bytes)?;
+        self.member.sync()?;
+        self.member.evict_readback(at, bytes.len())?;
+        if *selector_copies(self.member, self.id)? != [Some(cursor.choice); 3] {
+            return Err(dirty());
+        }
         Ok(())
     }
 
@@ -438,7 +477,7 @@ struct ReceiptSelection {
     choice: Choice,
     prepared: Option<Choice>,
     repair: Option<PreparedCopies>,
-    intent_repair: Option<IntentRepair>,
+    intent_repair: Option<FilesystemIntentRepair>,
     discard_unselected_overwrite: Option<(u64, u64)>,
     settled: bool,
 }
@@ -471,12 +510,21 @@ fn classify_repair(copies: &[Option<Choice>; 3]) -> Result<Option<KBox<ReceiptSe
             .map(Some);
     }
     if let Some(repair) = IntentRepair::decode(copies) {
-        let mut selected = receipt_selection(copies, &repair.selected, None, None, Some(&repair))?;
+        let mut selected = receipt_selection(copies, &repair.selected, None, None,
+            Some(FilesystemIntentRepair::Witnessed(repair)))?;
         // The same exact roster authorizes both the bounded replay and the
         // later repair. The mounted filesystem still authenticates the old
         // root before it may clear this witness or publish a replacement.
         selected.discard_unselected_overwrite = raw_receipt_wire::unselected_overwrite_ends(copies);
         return Ok(Some(selected));
+    }
+    if let [Some(a), Some(b), None] = copies {
+        if a == b && a.intent.as_ref().zip(a.receipt.as_ref())
+            .is_some_and(|(bound, birth)| birth.sequence < bound.head_sequence)
+        {
+            return receipt_selection(copies, a, None, None, Some(FilesystemIntentRepair::MissingWitness))
+                .map(Some);
+        }
     }
     Ok(None)
 }
@@ -484,7 +532,7 @@ fn classify_repair(copies: &[Option<Choice>; 3]) -> Result<Option<KBox<ReceiptSe
 #[inline(never)]
 fn receipt_selection(
     copies: &[Option<Choice>; 3], choice: &Choice, prepared: Option<&Choice>,
-    repair: Option<&PreparedCopies>, intent_repair: Option<&IntentRepair>,
+    repair: Option<&PreparedCopies>, intent_repair: Option<FilesystemIntentRepair>,
 ) -> Result<KBox<ReceiptSelection>> {
     let settled = copies.iter().all(|copy| copy.as_ref() == Some(choice));
     let result = KBox::new_uninit(GFP_KERNEL)?;
@@ -492,7 +540,7 @@ fn receipt_selection(
         choice: *choice,
         prepared: prepared.copied(),
         repair: repair.copied(),
-        intent_repair: intent_repair.copied(),
+        intent_repair,
         discard_unselected_overwrite: None,
         settled,
     }))
@@ -697,7 +745,7 @@ fn replay_selected(
         id,
         key,
         birth.sequence,
-        !write || selected.settled || selected.intent_repair.is_some(),
+        !write || selected.settled || matches!(selected.intent_repair, Some(FilesystemIntentRepair::Witnessed(_))),
         Some(&mut *index),
         None,
     )?;
@@ -879,6 +927,12 @@ fn verify_selected_root<'a>(
     } else {
         None
     };
+    if matches!(selected.intent_repair, Some(FilesystemIntentRepair::MissingWitness))
+        && (write.is_none() || replay.empty_window_header.is_some()
+            || !choice.intent.as_ref().is_some_and(|bound| bound.end == replay.stop))
+    {
+        return Err(unsupported());
+    }
     let abandoned_overwrite_stop = selected
         .discard_unselected_overwrite
         .map(|(stop, _)| stop)

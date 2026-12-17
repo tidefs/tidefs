@@ -444,6 +444,38 @@ Theorem a_completed_stop_can_be_repaired_again :
   repair WitnessWithStop PersistStop = Some WitnessWithStop /\
   repair WitnessWithStop RetireWitness = Some OldWithStop.
 Proof. now split. Qed.
+(* A failed witness rewrite may leave neither witness. Full ordinary Pool
+   replay and named filesystem admission have already checked the view;
+   a reread must still find the exact zero header after the selected head.
+   This action cannot turn an unproved suffix into a stop. Its only effect
+   is to copy the agreeing normal authority back to the witness slot. *)
+Definition restore_missing_witness
+    (a b : nat) (w : option nat) (zero prefix_verified owned : bool)
+    : option nat :=
+  match w with
+  | Some _ => None
+  | None => if (a =? b) && zero && prefix_verified && owned then Some a else None
+  end.
+
+Theorem restored_witness_names_both_existing_normals a b w zero verified owned n :
+  restore_missing_witness a b w zero verified owned = Some n ->
+  a = n /\ b = n /\ w = None /\ zero = true /\ verified = true /\ owned = true.
+Proof.
+  destruct w; simpl; try discriminate.
+  destruct (a =? b) eqn:Agree; destruct zero, verified, owned;
+    simpl; try discriminate.
+  intros H; inversion H; subst n. apply Nat.eqb_eq in Agree; intuition.
+Qed.
+
+Theorem lost_witness_without_a_stop_cannot_discard_records a b verified owned :
+  restore_missing_witness a b None false verified owned = None.
+Proof. unfold restore_missing_witness; now destruct (a =? b). Qed.
+
+(* If the next attempt also tears the witness, the old normals and stop
+   still authorize the same retry, not a new selected choice. *)
+Theorem torn_repair_retries_the_same_choice n :
+  restore_missing_witness n n None true true true = Some n.
+Proof. unfold restore_missing_witness; now rewrite Nat.eqb_refl. Qed.
 End WitnessedOverwriteCut.
 
 Print Assumptions WitnessedOverwriteCut.no_pool_mutation_while_overwrite_witness_unresolved.
@@ -452,3 +484,6 @@ Print Assumptions WitnessedOverwriteCut.clipping_requires_old_verified_head_and_
 Print Assumptions WitnessedOverwriteCut.published_append_is_never_clipped.
 Print Assumptions WitnessedOverwriteCut.retiring_the_witness_requires_a_durable_stop.
 Print Assumptions WitnessedOverwriteCut.a_completed_stop_can_be_repaired_again.
+Print Assumptions WitnessedOverwriteCut.restored_witness_names_both_existing_normals.
+Print Assumptions WitnessedOverwriteCut.lost_witness_without_a_stop_cannot_discard_records.
+Print Assumptions WitnessedOverwriteCut.torn_repair_retries_the_same_choice.

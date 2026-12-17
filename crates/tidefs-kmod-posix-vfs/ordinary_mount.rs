@@ -412,7 +412,17 @@ fn select_mount<'a>(
         if !owned {
             return Err(ordinary::dirty());
         }
-        check_mount_intent_repair(repair, reference.id, auth)?;
+        match repair {
+            ordinary::receipt::FilesystemIntentRepair::Witnessed(repair) => {
+                check_mount_intent_repair(repair, reference.id, auth)?;
+            }
+            ordinary::receipt::FilesystemIntentRepair::MissingWitness => {
+                let bound = held.intent.as_ref().ok_or_else(ordinary::dirty)?;
+                if bound.dataset != reference.id || bound.base_root != auth.code {
+                    return Err(ordinary::dirty());
+                }
+            }
+        }
         held.repair_intent_choice(started.as_deref_mut().ok_or_else(ordinary::unsupported)?)?;
     }
     if writable && held.empty_window_header.is_some() {
