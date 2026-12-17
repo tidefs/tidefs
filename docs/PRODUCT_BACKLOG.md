@@ -22356,11 +22356,12 @@ selected successfully with silent damage in an untouched frame. A first
 sync, a read of that frame, and damaged cold import refused in the tested
 cases. Keep those guarantees separate in the range format comparison.
 
-**Taken — snajpagent 62fe, test withdrawal of file-range placement evidence.**
-Try one owner-local stamp for already checked singleton dependencies.
-Test same-key rebirth, stable selection, and cold reopen on disposable
-media. Do not treat the stamp as a fresh payload check, or wire it into
-the ordinary writer, the generic checkpoint index, or the reclaim path.
+**Not shipped — use one whole-member stamp for retained placement.**
+The [singleton withdrawal trial](design/foreground-storage-redesign.md#withdraw-retained-placement-evidence-at-the-pool-boundary)
+invalidated old evidence on repair, relocation and reopen. It also
+invalidated evidence on unrelated serial changes while the retained
+frame stayed put. Keep the stamp out of the mounted writer and test a
+scope that tracks the exact dependency.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

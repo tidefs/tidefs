@@ -6422,6 +6422,59 @@ OpenZFS. This census changes no production code or integrity policy.
 | Mounted damage and read-only recovery, traced | `d9a13f96fa2bb0e423e126db558b92b900930cea86a766c790bff7e354eacfc8` |
 | Mounted damage and read-only recovery, trace off | `807f606ceb8fb120bc151f38cc75d631d06c6bb5699de79e7bf3a347ee613c05` |
 
+#### Withdraw retained placement evidence at the Pool boundary
+
+The file mapping needs to know whether a previously checked dependency
+still names the same placement. The raw append frontier cannot answer
+that question: an inventory checkpoint can relocate a frame without
+changing its record birth or consuming another sequence. The topology
+epoch cannot answer it either: a repair can install a new receipt for
+the same bytes and key within the same topology.
+
+The disposable singleton trial compared an owner-local placement stamp.
+It advanced a revision when the Store changed or removed an occupied
+index entry or installed a replacement inventory. The stamp bound the
+current owner, Pool, member and topology. The trial declined fenced,
+read-only, and unsettled owners. It excluded the canonical root pair
+from the revision increment; the caller would still need to authenticate
+the selected root and path independently. No production path uses it.
+
+| Linux fixture transition | Result |
+| --- | --- |
+| Vacant dependency and root selected through one shared preparation | Retained placement and stamp unchanged |
+| Same-key repair with identical payload digest | Different receipt generation; old stamp refused |
+| Real inventory-install copy | Same record sequence and append frontier, different location; old stamp refused |
+| Replacement under an unrelated key | Retained placement unchanged; old stamp refused |
+| Owner reopened or publication fenced | Old stamp refused |
+| Byte damaged in place outside the Pool owner | Stamp unchanged; a strict read refused the body |
+
+The serial route also invalidated the stamp twice while the retained
+frame and its receipt stayed put. A vacant append replaced the receipt
+high-water record after reopen. A later serial root selection changed
+another indexed record outside the excluded pair. The trace did not
+identify that record's role. Classifying both as harmless without tracing
+their authority would weaken the test. The two existing checkpoint tests
+also passed: a corrupt relocation source fenced writes, and readback
+refused a damaged staged copy.
+
+Keep the whole-member stamp out of the ordinary writer. It showed
+withdrawal at selected placement transitions, but can discard useful
+evidence on unrelated maintenance or normal serial operations. It cannot
+detect silent media damage. Prefer scoped evidence attached to an exact
+selected dependency, with withdrawal tied to changes that can replace
+or hide that dependency. Do not use any placement witness to admit a
+newly reachable body, settle ambiguous publication, or skip a strict
+cold read. Measure the scope's false withdrawals, lookup cost, and
+recovery work before comparing mounted results with OpenZFS. This trial
+has no mounted speed or format qualification.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private test-only trial | `7b34ad98ef5fe42209ba5512bf733d50647ba7fd`, `9da9a0cb19e7ee38b13bf64bff7a743da80e1bd6` |
+| Linux test executable | `8f8de59cf55fe8696f3b409d3e0149a3e6713e81b3b53bed33e9a151444265a2` |
+| Three focused Linux tests and withdrawal trace | `69dbdd2cda22c783ee02d5e3f90089d572f6a1bcdf1552ad44d2562331c32f97` |
+| Rocq stamp model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
