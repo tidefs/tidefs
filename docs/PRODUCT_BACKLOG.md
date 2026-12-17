@@ -42856,6 +42856,13 @@ handoff because the ordinary checkpoint had already indexed the queue.
 The matched Linux library suite went from 42 failures to 41 with no new
 failing tests. No publisher, pressure policy, or held-writer budget changed.
 
+**Taken — snajpagent a013, refuse canonical bootstrap over a retired filesystem marker.**
+Make root mount preflight and explicit bootstrap refuse a retired fixed
+superblock when no canonical root filesystem is selected. Verify ordinary
+open does not initialize it or append to the member. Preserve authenticated
+canonical opens and leave mapped placement, import repair, and raw-slot
+recovery policy unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
