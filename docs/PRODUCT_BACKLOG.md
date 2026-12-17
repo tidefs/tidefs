@@ -33752,6 +33752,11 @@ matched ten FUSE payload replies across 12 exact reads. The six direct
 reads did not count as cache hits or misses. Linux page hits sent no
 FUSE request. Keep the existing counters and document their scope.
 
+**Taken — session 1550, show GETATTR reply counters in the activity-only poll.**
+Sample the live filesystem owner without the data turn or read-cache
+table walks. Keep GETATTR coverage separate from payload coverage;
+keep full and cache-only status unchanged.
+
 **Sample mounted read-cache activity without residency.**
 `pool status POOL --cache-activity-only --json` skips table walks and the
 charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.md#compare-activity-only-and-cache-only-polls)
