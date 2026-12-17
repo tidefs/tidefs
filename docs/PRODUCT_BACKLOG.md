@@ -43521,6 +43521,11 @@ Linux release daemon suite reported 2,583 passed, 24 failed, and 8 ignored;
 only the old readdir and missing-xattr tests are absent from the previous
 failure list. No runtime or mounted cursor behavior changed.
 
+**Taken — snajpagent a013, preserve output mismatches in the local xfstests scoreboard.**
+The checker may print a prior duration before reporting a golden-output
+mismatch; the scoreboard can call it a pass. Verify the affected row and
+its `.out.bad` data without changing selection, guest, or mounted policy.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
