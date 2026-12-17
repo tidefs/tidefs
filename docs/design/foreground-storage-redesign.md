@@ -11107,3 +11107,35 @@ product, not by asking an older binary to import experimental media.
 
 [ceph-architecture]: https://docs.ceph.com/en/squid/architecture/
 [ceph-mds]: https://docs.ceph.com/en/squid/cephfs/multimds/
+
+### Measure the extent overlap check during mounted recovery
+
+The V2 extent tree checks every pair of incoming ranges before it sorts
+and merges them. Cold allocator hydration calls the same insertion path
+with the rows from each decoded extent map. The trial reuses the sort
+and checks only neighboring ranges. It retains the existing checked
+ends, merge, rebuild, and disk format. V1 and V3 are unchanged.
+
+The trial exercised the new check on mounted writes and compared both
+checks during read-only import of the same selected images after owner
+loss. All 24 imports verified exact live bytes, block counts, and prior
+snapshots. The old and new checks processed the same row counts. The
+median sort and overlap check for 102 rows fell from 35.8 to 3.7 µs.
+Full mount medians were 510 and 502 ms; the three runs per arm varied
+more than that difference. The comparison does not establish a mount
+speedup or measure power-loss recovery.
+
+The extent-map suite passed 441 tests. The Rocq model checks that a
+sorted chain of positive, non-overlapping neighboring ranges contains
+no overlap, and that a failed neighbor check identifies an overlap.
+It does not prove the Rust implementation or measure recovery cost.
+Keep the change private. The result points to larger work in decoding
+and replay, not further tuning of this check.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private V2 change and model | `94e507a672828e33e1d6bff00be15d1788ab267b` |
+| Private same-binary comparison | `ed393d1e6c05bacd1d4c9652de25570e2a8442ec` |
+| Mounted results | `2fcdd7a2c0ddf1cce119f5a7af0596a90f89d4644b93a93d25ca3177bca8013f` |
+| Extent-map test log | `18a638b9ccdd9783ea7345a43736530b6d6c190ae309cfd19c45e81398c10838` |
+| Model compile and check | `35c752bee262c7fd989b2bb94a7dc3512ee9168fb5bb32ca98c4d76c1c4ae053` |

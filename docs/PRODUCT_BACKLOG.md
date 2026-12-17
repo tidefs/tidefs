@@ -22710,7 +22710,9 @@ for an allocation range-delta handoff.
 The [ordered build trial](design/foreground-storage-redesign.md#build-committed-allocation-maps-from-ordered-live-rows)
 kept the legacy map bytes and exact cold recovery, including an unwritten
 reservation. The trial removes pairwise overlap checks but leaves the
-full-map rebuild and replay in place.
+full-map rebuild and replay in place. A [V2 recovery comparison](design/foreground-storage-redesign.md#measure-the-extent-overlap-check-during-mounted-recovery)
+saved tens of microseconds at the overlap check without demonstrating
+an end-to-end recovery speedup. Keep that patch private.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
