@@ -43616,6 +43616,12 @@ interrupted row unpassed with the checker exit code. The previous
 mismatch and stderr controls, all 21 scoreboard unit tests, and the proof
 suite passed. Guest verdicts, row selection, and mount policy are unchanged.
 
+**Taken — snajpagent a013, run the prepared checkout selected by the local scoreboard.**
+The launcher writes a prepared runner, but its `xfstests-check` alias routes
+elsewhere. Use the already-selected runner and validate its exact checker,
+working directory, foreground mount path, arguments and row result. Leave
+the Nix package, guest scheduler, row policy and mount setup unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
