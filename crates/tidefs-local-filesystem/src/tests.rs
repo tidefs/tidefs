@@ -15856,44 +15856,80 @@ fn catalog_publication_refuses_replacing_mounted_id_without_its_root() {
 }
 
 #[test]
-fn root_dataset_catalog_decode_failure_fails_closed() {
-    let root = temp_root("root-dataset-catalog-decode");
+fn selected_pool_root_catalog_decode_failure_fails_closed() {
+    let root = tempfile::tempdir().expect("temporary Pool");
+    let key = RootAuthenticationKey::demo_key();
+    let (malformed, frontier) = {
+        let mut fs =
+            LocalFileSystem::open_with_root_authentication_key(root.path(), options(), key)
+                .expect("open filesystem with a valid selected catalog");
+        fs.stop_background_scheduler();
+        assert!(fs.dataset_catalog().contains("root"));
+        let catalog = fs.dataset_catalog().encode();
+        assert!(!catalog.is_empty());
+        let (bytes, pending) = fs.store.pool().read_canonical_root_for_open().unwrap();
+        assert!(pending.is_none());
+        let mut bytes = bytes.expect("selected Pool root");
+        let checksum_offset = bytes.len() - 32;
+        let mut catalog_offsets = bytes[..checksum_offset]
+            .windows(catalog.len())
+            .enumerate()
+            .filter_map(|(offset, window)| (window == catalog).then_some(offset));
+        let catalog_offset = catalog_offsets
+            .next()
+            .expect("selected root carries this catalog");
+        assert!(
+            catalog_offsets.next().is_none(),
+            "catalog must occur exactly once"
+        );
+        bytes[catalog_offset] ^= 0x80;
+        assert!(matches!(
+            DatasetCatalog::decode(&bytes[catalog_offset..catalog_offset + catalog.len()]),
+            Err(tidefs_dataset_lifecycle::CatalogError::CorruptEncoding)
+        ));
+        // Leave the enclosing root checksum valid. The selected placement
+        // must be readable so reopen has to reach the catalog decoder.
+        let checksum = blake3::hash(&bytes[..checksum_offset]);
+        bytes[checksum_offset..].copy_from_slice(checksum.as_bytes());
+        let pool = fs.store.pool_mut();
+        pool.put_canonical_root_with_dependencies(&[], bytes.len(), None, &mut false, |_| {
+            bytes.clone()
+        })
+        .expect("select the root with an undecodable catalog");
+        pool.sync_all().expect("sync the damaged catalog selection");
+        let frontier = pool.raw_member_next_records();
+        assert!(!frontier.is_empty());
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        (bytes, frontier)
+    };
 
-    {
-        let mut fs = LocalFileSystem::open_with_root_authentication_key(
-            &root,
-            options(),
-            RootAuthenticationKey::demo_key(),
-        )
-        .expect("open fs");
-        fs.store
-            .pool_mut()
-            .put(
-                DeviceIoClass::Data,
-                dataset_catalog_object_key(),
-                b"retired-pre-release-catalog",
-            )
-            .expect("persist undecodable dataset catalog fixture");
-        fs.store
-            .pool_mut()
-            .sync_all()
-            .expect("sync undecodable catalog");
-    }
-
-    let result = LocalFileSystem::open_with_root_authentication_key(
-        &root,
-        options(),
-        RootAuthenticationKey::demo_key(),
+    let error = LocalFileSystem::open_with_root_authentication_key(root.path(), options(), key)
+        .expect_err("reopen must refuse rather than initialize or select an older catalog");
+    assert!(
+        matches!(
+            error,
+            FileSystemError::PoolRuntime(PoolRuntimeError::Catalog(
+                tidefs_dataset_lifecycle::CatalogError::CorruptEncoding
+            ))
+        ),
+        "unexpected reopen refusal: {error}"
     );
-    match result {
-        Err(FileSystemError::CorruptState { reason }) => {
-            assert!(reason.contains("dataset catalog decode failed"), "{reason}");
-        }
-        Ok(_) => panic!("undecodable root dataset catalog must fail closed"),
-        Err(other) => panic!("unexpected error: {other:?}"),
-    }
 
-    cleanup(&root);
+    let pool = LocalFileSystem::default_development_pool_with_min_image_bytes(
+        root.path(),
+        &options(),
+        None,
+        None,
+        DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES,
+        RecoveryPolicy::ReadOnly,
+    )
+    .expect("open the member without decoding the catalog");
+    let (bytes, pending) = pool
+        .read_canonical_root_for_open()
+        .expect("read current placement");
+    assert!(pending.is_none());
+    assert_eq!(bytes.as_deref(), Some(malformed.as_slice()));
+    assert_eq!(pool.raw_member_next_records(), frontier);
 }
 
 #[test]
