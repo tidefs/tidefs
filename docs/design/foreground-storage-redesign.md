@@ -6759,6 +6759,48 @@ changing the writable format or widening the carrier.
 | Signed successor and refusal test | `a7de6d4ac8cd0f11fb67c225851da4d0441d942672f7cb1391619d796be94056` |
 | Rocq reachability and append model | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 
+#### Recheck a changed receipt during ordinary mounted writes
+
+Two clients wrote disjoint 128 KiB ranges of the same mounted file.
+Both writes returned before either client called `fsync`. One checkpoint
+sealed both writes while reusing the verified placement observations for
+the unchanged frames. This tests the lifetime of those observations in a
+normal FUSE write path. It does not show simultaneous execution inside
+the Pool owner.
+
+The private fixture then used that same owner to append an identical
+placement receipt in a different record slot. The payload slot, receipt
+generation, and inventory epoch stayed the same. The next checkpoint
+strictly reread that one retained frame and reused the others. A later
+checkpoint reused the renewed observation. Both the existing verifier and
+the exact pair trial behaved the same. Read-only import after a process
+kill returned the exact live file, untouched guard, and original snapshot.
+
+| Verification requests | 2 MiB file | 32 MiB file |
+| --- | ---: | ---: |
+| Strict retained frame reads on first overwrite after import | 15 | 255 |
+| Retained observations reused when both writes sealed | 14 | 254 |
+| Strict retained frame reads when its receipt slot moved | 1 | 1 |
+| Retained observations reused after the strict reread | 15 | 255 |
+
+The ordinary path still visits each retained reference in the flat
+signed manifest. These counts do not measure throughput or remove that
+linear work. The receipt rewrite was a fault injection, not a supported
+repair operation. The trial does not qualify reclamation, relocation,
+or reuse across owners, and it does not put the signed range format on
+the writable mount. To reduce the retained-reference visits, the range
+consumer needs custody for a whole unchanged subtree with withdrawal
+before any conflicting mutation. Another per-frame cache would leave
+the measured scaling cost in place.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private mounted trial | `571cc80b1ef110ddc0040dcf65642edf5ef6723e`, `d91744244536f7b6e97b94ab3528717d1f7f7275` |
+| Linux CLI executable and fixture | `8e656336c90f71237a7a27b83a34177e50c21226283850e6c7f9a79ad0b57881`, `47f12f529499b402dff4a956ada7c49a375afb486b78ccf4601d697b1addeccd` |
+| 2 MiB exact pair and existing verifier | `c533723d9ab99d40e64ee31f9cf1c0d750f24d480cb8ec1404dac402bbde1009`, `ec232f1545710f4cab578f49404bc0f7e3c7441a4f9a2b64ec8180342c078d5a` |
+| 32 MiB exact pair and existing verifier | `0f1589270d1fceb26da1683facd14acb8e81d884f6d206d48120b11b088c74d0`, `4ba96bafe20a7aa01415b466c894be8998dc95736522125358c7e04d1b987c0f` |
+| Rocq placement decision model | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
