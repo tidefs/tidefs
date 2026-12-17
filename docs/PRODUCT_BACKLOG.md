@@ -17587,6 +17587,13 @@ Do not use the probe kernel as release or equal-durability evidence.
 Use the [shared-mutation design](design/foreground-storage-redesign.md#price-the-shared-native-mutation-on-the-full-row)
 to decide what redesign can preserve the required refusal and recovery.
 
+**Taken — session b851, separate native envelope and namespace costs
+across grow/create/remove.** Reuse the hashed diagnostic kernel and
+module for the full pinned row. Distinguish predecessor from installed
+successor envelope checks, and locate rotation and allocation work.
+No format, product, or acknowledgment changes. Read-only mount startup
+and ordinary userspace singleton sync remain separate investigations.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
