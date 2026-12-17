@@ -3168,7 +3168,7 @@ alone, enlarge the verification unit, or reserve a fixed bank at the
 expense of the matched first fill. No reader should need to select a new
 format to confirm a geometry quote.
 
-**Trial: close gaps where the selected placement tree already changes.**
+**Rejected: close gaps where the selected placement tree already changes.**
 The full-tree repack improved early refills but still fell short and had
 to allocate a second tree. Instead, in an edited leaf parent, compare
 adjacent checked leaves after applying the exact route edits. Merge only
@@ -3184,6 +3184,12 @@ whole-tree scans, but reject it if it cannot keep the matched first fill
 and all subsequent file lengths while named flushes continue. Compare
 owner-loss recovery and unchanged read-only member bytes on both profiles;
 qualify performance only at equal durability.
+
+The matched run recovered exact accepted bytes in both profiles, but the
+merges recovered at most two 128 KiB writes per refill. Every refill still
+left short files, and Strict lost all named progress during refill. The
+number of merged pages does not measure usable staging space for the next
+physical turn. Do not enable this on the allocator path.
 
 **Do not split detached bodies merely to pack their tails.** The mapped
 prototype trial separated the sector-aligned run from the 44-byte content

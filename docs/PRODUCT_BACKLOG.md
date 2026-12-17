@@ -47323,15 +47323,24 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, merge sparse placement leaves in the selecting turn.**
-On the private mapped singleton, bound leaf coalescing to children of
-an edited placement parent. Share the existing wire widths, route and
-parent checks. If adjacent leaves fit together, replace their physical
-pages in the existing selection, preserving every surviving route and
-birth. No body movement, extra selection, global tree scan, reserve
-change, or mounted admission change. Test the tight named overwrite and
-the unchanged six-pass mixed Strict and Writeback gates; a smaller first
-fill, nonexact recovery, or another short refill does not qualify it.
+**Rejected — merging adjacent placement leaves did not restore mixed refill.**
+On VM 104, the same private build with merging on and off filled
+257,687,552 bytes and 61 complete files in both profiles. All four
+post-fill runs completed 192 named overwrites and flushes and recovered
+exact bytes. With concurrent refill, merging selected 361 pairs in
+Strict and 308 in Writeback. It gained up to 256 KiB and 128 KiB per
+refill respectively, but both profiles still left shorter files in
+all five refills. The Strict merge arm refused the first named `pwrite`;
+its control had 248–249 successful overlapping flushes per refill.
+Both Writeback arms had 248–249. All mixed runs recovered the exact
+accepted image without read-only import writes. No change to the
+reserve, wire, or production allocator. Keep leaf merging private and
+do not trade named progress for this file-capacity gain.
+Mixed log SHA-256, Strict control / merge and Writeback control / merge:
+`1d8a2422b6ab9001aa049a2c4148291f351622f44a04c691c009993a5adb2371` /
+`0dbfb18ae084f3fea06572550417c9b58f5f27469f4fbb3b8842f2c0346d96de`,
+`bfa452d343467861f55f0bec1a405a2f4aadf2c5777a2d38251208a1aa1ee081` /
+`473a1a852e33ca25ec6ebe23a986ee1cf5011d3a002ffe47e8105a9259d62935`.
 
 **Not shipped — local placement routes for exact named replacements.**
 After three durable mounted rewrites created all four eligible mapped
