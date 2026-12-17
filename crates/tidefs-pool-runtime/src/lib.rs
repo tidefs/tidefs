@@ -10289,6 +10289,49 @@ mod tests {
     }
 
     #[test]
+    fn late_peer_preserves_staged_filesystem_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "peer", 29);
+        assert!(pool.can_protect_coupled_raw_root());
+        let root = pool.pending_payload.root_price();
+        let allowance = tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES;
+        let mut volume = pool.open_volume_export("peer").unwrap();
+        volume.write_blocks(&pool, 0, &[0x41; 4096]).unwrap();
+        let peer = volume.claim.reserved_bytes();
+        drop(volume);
+        let mut file = pool.payload_claim();
+        file.replace_filesystem(&pool, ROOT_DATASET_ID, 0, std::iter::empty(), root + 4096).unwrap();
+        let mut staged = file.into_staged_checkpoint();
+        assert_eq!(pool.pending_payload.total(), root);
+        let free = pool.pool().pool_stats().available_bytes;
+        let frontier = pool.pool().raw_member_next_records();
+        let mut volume = pool.open_volume_export("peer").unwrap();
+        pool.pool_mut().set_low_watermark_bytes(free - root - peer - allowance + 1);
+        assert!(matches!(volume.write_blocks(&pool, 0, &[0x41; 4096]),
+            Err(PoolRuntimeError::PhysicalNoSpace { .. })));
+        assert_eq!(pool.pool().raw_member_next_records(), frontier);
+        assert_eq!(pool.pending_payload.total(), root);
+        assert_eq!(volume.read_blocks(&pool, 0, 1).unwrap(), [0; 4096]);
+
+        pool.pool_mut().set_low_watermark_bytes(free - root - peer - allowance);
+        volume.write_blocks(&pool, 0, &[0x41; 4096]).unwrap();
+        assert_eq!(pool.pending_payload.protected_turn_floor(), Some(root + peer + allowance));
+        // The file's exclusive turn replaces its own staged allowance only.
+        {
+            let _replaced = staged.replacing();
+            assert_eq!(pool.pending_payload.protected_turn_floor(), Some(peer));
+        }
+        assert_eq!(pool.pending_payload.protected_turn_floor(), Some(root + peer + allowance));
+        volume.flush(&mut pool).unwrap();
+        assert_eq!(pool.pending_payload.protected_turn_floor(), Some(root));
+        drop(staged);
+        drop(volume);
+        let pool = reopen(pool);
+        assert_eq!(pool.open_volume("peer").unwrap().read_blocks(&pool, 0, 1).unwrap(), [0x41; 4096]);
+    }
+
+    #[test]
     fn sibling_claims_survive_refusal_and_release_only_their_own_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
