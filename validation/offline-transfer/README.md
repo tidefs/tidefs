@@ -2509,3 +2509,28 @@ the complete binaries, and the carrier rows are local guest tests.
 | Local virtiofs and vhost-user-blk | `b5adf665c260d6d4333ae32bb43658d924d857d7b059f2e8b6255394b5076e5c` |
 | Installed FUSE handoff | `409aaf67b867619fe16dbd37b2e7603c92cdca025e5fd86f3f344480591516ee` |
 | Changed local-root proof units | `14541092887291e6a08efefd7ee42f135cf51b498d86d411082278950751470b` |
+
+#### Clustered guest paths and receiver controls on `ba575dbdb`
+
+Using the same QA package, the clustered FUSE, native VFS, native block,
+virtiofs and guest-block histories passed on the guest lab. The distinct
+virtiofs voter guests recovered the synced edit after retry without an
+extra commit or publication. Standalone clustered ublk recovered all
+1,024 blocks after all three voter guests restarted. A direct minority
+write was refused, and the returning majority still held the original
+grant. The voters shared one physical host; this is not independently
+fenced, multi-host acceptance.
+
+The disconnected receiver refused unsigned, wrong-key, wrong-revision,
+changed transfer, changed output roots and changed closure before import.
+It refused a QA-signed closure mismatch and QA-signed swapped modules
+before exposing a profile. The clean control installed the same 42-path
+bundle in a separate empty store.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Clustered userspace paths | `161dab98d061a7a8f873f54cc79deecb37428e94f3f52ff3e32178989ebfc1c4` |
+| Clustered native paths | `8485c0baaa687ac35aa3403305598a8227964d4d809ef877bff30cc953a12c90` |
+| Virtiofs with separate voter guests | `6a2479dbb118647bbc4da208f83f03879316350fb3f9cf8d0d3b371cde487552` |
+| Standalone clustered ublk | `85d84a4121243808076c9c80bbb29c49d44f1905a9b699782da3140b4bf12ad6` |
+| Disconnected receiver controls | `176faffed0ce9b990553bde1682c8f5bd324ef8d9c59aca63012eb4e910237d1` |
