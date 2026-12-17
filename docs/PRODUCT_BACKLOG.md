@@ -33895,11 +33895,12 @@ cut median idle `--cache-activity-only` CLI time from 33–34 ms to
 4.2–4.5 ms. The listener still checks for shutdown after an idle tick.
 Export, detached drain, and reimport kept the same status contract.
 
-**Taken — session 1550, measure foreground cost of cache polling.**
-Compare no polling, activity-only polling and full cache polling at
-a matched rate after socket readiness. Sample the reading Pool and
-an equally warm idle Pool to separate foreground cost from local
-cache contention. Keep sampling and admission unchanged.
+**Measure foreground cost of cache polling after socket readiness.**
+The [no-poll and peer-Pool controls](../validation/owner-cache-scan/README.md#measure-foreground-cost-at-matched-poll-cadences)
+showed higher read-tail latency at a 20 ms CLI polling interval, even
+when polling the idle Pool. Activity-only replies were smaller, but
+the test did not isolate a same-Pool cache-lock cost. Leave sampling
+and admission unchanged.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes

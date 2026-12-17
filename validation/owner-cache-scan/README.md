@@ -1155,6 +1155,68 @@ FUSE, not other carriers or host-wide polling at scale.
 | First run | `7a27178d4b4916925dd46ce3dd4e52eb1d5ca8444d56c2efcab2c9848fc2881c` |
 | Repeat run | `9d4c9c7e1ed614371bb819478f0c629fb5c176f365df429c07b53fad5f2cd222` |
 
+### Measure foreground cost at matched poll cadences
+
+On Linux `7.0.0-44-generic`, use the readiness build and two fixed
+read-only FUSE Pools. Each Pool retains 1,024 files of 8 KiB. Read 32
+files from one Pool, discarding the corresponding Linux pages before
+each read. Check the returned bytes and the owner's hit and hit-byte
+counts. The other Pool keeps the same cache occupancy and serves no
+data reads during each batch.
+
+Compare no polling with `--cache-activity-only --json` and
+`--cache-only --json` against either Pool. The no-poll arm brackets
+the read batch with the same status checks as the other arms but makes
+no status calls during the batch. One CLI process runs per target tick;
+the poller skips missed ticks. Rotate the five arms across five rounds
+and reverse their order for the repeat. Alternate which Pool serves
+the foreground reads. Each batch contains 4,608 verified owner hits.
+A 100 ms target produced about 11–12 polls per measured second, including
+the poll at the start of each short batch. A 20 ms target produced
+about 50–52.
+
+The table gives median paired ratios to no polling, first run / repeat.
+Batch time includes discarding the Linux pages and checking bytes.
+Read p99 measures only `pread` time within each batch. Ratios above 1
+mean longer waits with polling.
+
+| Target interval | Cache query and Pool | Batch time ratio | Read p99 ratio |
+| --- | --- | ---: | ---: |
+| 100 ms | Activity-only, reading Pool | 1.02 / 1.03 | 1.07 / 1.09 |
+| 100 ms | Cache-only, reading Pool | 1.01 / 1.02 | 1.07 / 1.03 |
+| 100 ms | Activity-only, idle Pool | 1.02 / 1.02 | 1.03 / 1.03 |
+| 100 ms | Cache-only, idle Pool | 1.00 / 1.07 | 1.03 / 1.10 |
+| 20 ms | Activity-only, reading Pool | 1.05 / 1.06 | 1.31 / 1.37 |
+| 20 ms | Cache-only, reading Pool | 1.07 / 1.05 | 1.49 / 1.33 |
+| 20 ms | Activity-only, idle Pool | 1.05 / 1.03 | 1.23 / 1.28 |
+| 20 ms | Cache-only, idle Pool | 1.06 / 1.05 | 1.32 / 1.37 |
+
+At 20 ms, every paired read p99 rose, including when polling the idle
+Pool. At 100 ms, the paired median changes were smaller. Polling the
+reading Pool did not consistently cost more than polling the idle Pool.
+This comparison includes CLI startup and shared guest scheduling, so
+it does not isolate a cache-lock bottleneck. Use activity-only when you
+need counters but not residency or charge. Complete replies were about
+61% smaller (median 2,330 versus 5,935 bytes). This does not establish a
+foreground latency advantage for activity-only or a universal safe
+polling interval.
+
+All 460,800 timed reads matched, with no cache fills or evictions during
+the measured batches and no counter changes in the idle Pool. Of 1,118
+polls, eight withheld incomplete read-cache aggregates; all eight
+sampled the reading Pool. No poll returned an owner-busy refusal. Each
+of four runs checked 2,048 files after fresh imports. Both exported
+images stayed unchanged. Guest CPU steal was below 0.1% in each run.
+No sampling or cache-policy change follows from this test.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Readiness CLI | `fc0943ed05b0fee133987c8a4731ebff7c63f8a7cdefbb3be3969dee6bcb582c` |
+| 100 ms first run | `5bf4c98908fd1b4d384f16873aef3cb9addc0be779edd24ecf443e7cba7aea79` |
+| 100 ms repeat | `18564650adf58e6667bb92d961f054c0553dda18ef77c5f7309b9b45bb1511ad` |
+| 20 ms first run | `6c111b578afe2969647b21f03ba54b5d768db310de31dd0f99f8eafcba5400da` |
+| 20 ms repeat | `5a84c4270f81f1e22a5caee400841956429c45984e46f7a3d03129f335c6ee51` |
+
 ### Check the import identity of cache counters
 
 The same `cache_lifecycle.py` fixture checks `mounted_read_cache.import_id`
