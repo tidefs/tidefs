@@ -882,6 +882,26 @@ direct reply, fallback, and export/reopen. Use a matched OpenZFS volume
 or filesystem only where the direct/no-cache and hold boundaries match;
 report this stall witness as progress, not parity or throughput.
 
+### Try a second fixed direct reply slot
+
+The held inline read delays unrelated cache hits and metadata on the
+same FUSE mount. Try letting a second fixed read-only host direct read
+use the adapter's existing second completion slot. Keep the two reads
+independent and require a pinned view, a live handle, and an existing
+Pool and host worker permit for each. Do not mix buffered and direct
+jobs, extend the slot array, or change writable, guest, or strict
+admission. If the mount or either budget is full, keep the inline path.
+Do not populate the data cache for direct replies. RELEASE still joins
+only the handle's replies; teardown joins both slots.
+
+Verify independent completion for equal and disjoint ranges, progress
+for an owner-cache hit and an attribute lookup while two transfers are
+held, and inline fallback for a third read and a worker-credit refusal.
+Check cached and durable bytes, reads after close and reimport, and
+retained/pending counts. Compare unheld reads on the same Pool media at
+one and two concurrent callers. Reject changed writable/strict behavior
+or a repeatable material regression without a mixed-workload benefit.
+
 ### Keep fixed buffered misses off the FUSE dispatcher
 
 Probe the daemon cache first. An eligible large buffered miss on a

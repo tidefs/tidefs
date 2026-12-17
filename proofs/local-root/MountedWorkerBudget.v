@@ -29,23 +29,35 @@ Proof.
   apply Nat.ltb_lt in E. intros [= <-]. lia.
 Qed.
 
-(* The adapter tracks outstanding replies in addition to the worker
-   credits. Only fixed buffered reads share the two completion places. *)
-Definition accepts_fixed_reply buffered (pending : list bool) :=
-  (length pending <? 2) && forallb (fun job => buffered && job) pending.
+(* The adapter tracks outstanding replies in addition to worker credits.
+   Fixed direct and buffered requests can share with their own kind. *)
+Definition accepts_fixed_reply (fixed buffered : bool) (pending : list bool) :=
+  (length pending <? 2) &&
+  forallb (fun job => if buffered then job else fixed && negb job) pending.
 
-Theorem fixed_replies_remain_bounded buffered pending :
-  accepts_fixed_reply buffered pending = true -> length (buffered :: pending) <= 2.
+Theorem fixed_replies_remain_bounded fixed buffered pending :
+  accepts_fixed_reply fixed buffered pending = true -> length (buffered :: pending) <= 2.
 Proof.
   unfold accepts_fixed_reply. rewrite andb_true_iff.
   intros [Count _]. apply Nat.ltb_lt in Count. simpl. lia.
 Qed.
 
-Theorem fixed_direct_reply_is_exclusive pending :
-  accepts_fixed_reply false pending = true -> pending = nil.
+Theorem other_direct_reply_is_exclusive pending :
+  accepts_fixed_reply false false pending = true -> pending = nil.
 Proof. destruct pending as [|job pending]; [reflexivity|].
   unfold accepts_fixed_reply. rewrite andb_true_iff.
   cbn. intros [_ H]. discriminate.
+Qed.
+
+Theorem fixed_direct_can_share_second_reply : accepts_fixed_reply true false (false :: nil) = true.
+Proof. reflexivity. Qed.
+
+Theorem fixed_replies_do_not_mix fixed buffered pending job :
+  accepts_fixed_reply fixed buffered pending = true -> In job pending -> job = buffered.
+Proof.
+  unfold accepts_fixed_reply. rewrite andb_true_iff. intros [_ H] InJob.
+  rewrite forallb_forall in H. specialize (H job InJob).
+  destruct buffered, job, fixed; simpl in H; congruence.
 Qed.
 
 Definition joins_handle (handle : nat) (jobs : list nat) :=
@@ -59,7 +71,9 @@ Proof.
 Qed.
 
 Print Assumptions fixed_replies_remain_bounded.
-Print Assumptions fixed_direct_reply_is_exclusive.
+Print Assumptions other_direct_reply_is_exclusive.
+Print Assumptions fixed_direct_can_share_second_reply.
+Print Assumptions fixed_replies_do_not_mix.
 Print Assumptions closing_joins_only_own_fixed_replies.
 
 (* Keep the aligned 4 KiB request and validate at most one bounded frame.
@@ -83,15 +97,15 @@ Proof.
   intuition lia.
 Qed.
 
-Theorem small_fixed_reply_cannot_spend_third_slot pending :
-  length pending >= 2 -> accepts_fixed_reply true pending = false.
+Theorem fixed_reply_cannot_spend_third_slot fixed buffered pending :
+  length pending >= 2 -> accepts_fixed_reply fixed buffered pending = false.
 Proof.
   unfold accepts_fixed_reply. intro Full.
   apply Nat.ltb_ge in Full. now rewrite Full.
 Qed.
 
 Print Assumptions small_fixed_reply_is_bounded_by_pinned_eof.
-Print Assumptions small_fixed_reply_cannot_spend_third_slot.
+Print Assumptions fixed_reply_cannot_spend_third_slot.
 
 (* This signal is only a worker scheduling hint, not a byte or view proof.
    Times are monotonically sampled in milliseconds in this model. *)
@@ -125,7 +139,7 @@ Theorem transient_view_needs_fixed_credited_buffered_request fixed buffered work
 Proof. unfold transient_read_view. repeat rewrite andb_true_iff. tauto. Qed.
 
 Theorem two_slots_bound_transient_views (transient : list bool) pending :
-  length transient <= length pending -> accepts_fixed_reply true pending = true ->
+  length transient <= length pending -> accepts_fixed_reply true true pending = true ->
   S (length transient) <= 2.
 Proof.
   unfold accepts_fixed_reply. rewrite andb_true_iff. intros Bound [Available _].

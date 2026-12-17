@@ -3238,7 +3238,7 @@ enum LocalReadRetention {
     OfflineSnapshot,
 }
 
-// Only fixed buffered requests may share the two existing read workers.
+// Fixed host reads can share the two completion slots with their own kind.
 const FIXED_READ_SLOTS: usize = 2;
 
 // Keep the admitted engine handle alive through its final reply.
@@ -3948,7 +3948,10 @@ impl FuseVfsAdapter {
             }
         }
         let available = completion.iter().position(Option::is_none);
-        let compatible = completion.iter().flatten().all(|job| buffered && job.buffered);
+        let share_direct = !buffered && self.fixed_host_reader();
+        let compatible = completion.iter().flatten().all(|job| {
+            (buffered && job.buffered) || (share_direct && !job.buffered)
+        });
         let Some(slot) = available.filter(|_| compatible) else {
             if let Ok(mut cache) = self.page_cache.lock() {
                 cache.record_fixed_read_busy();
