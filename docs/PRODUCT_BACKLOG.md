@@ -43241,10 +43241,13 @@ object. Three focused checks passed before and after the concurrent
 reserved-write changes. The full Linux library run had 28 failures, down
 from 29, with no new failing tests. Runtime compaction policy is unchanged.
 
-**Taken — snajpagent a013, distinguish raw-slot diagnostics from canonical mount selection.**
-Check a malformed raw slot with and without a valid older record in that
-slot. Both preserve the canonical mount. Leave diagnostic severity and
-runtime recovery policy unchanged.
+The raw-slot verifier test now distinguishes a malformed record alone from
+one with a valid older record in the same slot. The former reports a decode
+error; the latter warns and verifies the older raw record. In both cases,
+canonical verification stays clean and mount preserves the selected root,
+file bytes, and exact raw history. Three focused Linux checks passed. The
+full library run had 27 failures, down from 28, with no new failing tests.
+Runtime mount and diagnostic policy are unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
