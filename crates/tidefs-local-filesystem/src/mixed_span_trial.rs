@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::ops::Range;
 use std::os::unix::fs::FileExt;
 
-use tidefs_local_object_store::pool::ReplacementReadCredit;
+use tidefs_local_object_store::pool::{ReplacementDependencyReader, ReplacementReadCredit};
 use tidefs_local_object_store::{checksum64, DeviceIoClass, ObjectKey, Pool, StoreOptions};
 use tidefs_pool_runtime::ROOT_DATASET_ID;
 use tidefs_types_vfs_core::InodeId;
@@ -81,7 +81,8 @@ impl Span {
             needed[usize::from(unit.frame)] = true;
         }
         let mut output = vec![0; units.len() * UNIT];
-        self.checked_frames(pool, keys, inode, &needed, credit, |i, payload| {
+        let mut reader = pool.replacement_dependency_reader(credit);
+        let admitted = self.checked_frames(pool, keys, inode, &needed, &mut reader, |i, payload| {
             for (dst, unit) in output.chunks_exact_mut(UNIT).zip(units) {
                 if usize::from(unit.frame) == i {
                     let start = usize::from(unit.source) * UNIT;
@@ -89,12 +90,13 @@ impl Span {
                 }
             }
         })?;
+        if !admitted { return Err(invalid("mixed read exceeds admitted credit")); }
         Ok(output)
     }
 
     fn checked_frames(&self, pool: &Pool, keys: FilesystemObjectKeyspace, inode: InodeId,
-        needed: &[bool; UNITS], credit: &mut ReplacementReadCredit, mut use_frame: impl FnMut(usize, &[u8]),
-    ) -> Result<()> {
+        needed: &[bool; UNITS], reader: &mut ReplacementDependencyReader<'_>, mut use_frame: impl FnMut(usize, &[u8]),
+    ) -> Result<bool> {
         let mut quotes = Vec::new();
         let (mut reads, mut bytes) = (0_u64, 0_u64);
         for (i, key) in self.dependencies(keys, inode).enumerate() {
@@ -114,12 +116,11 @@ impl Span {
             bytes = bytes.checked_add(quote.credit().bytes).ok_or_else(|| invalid("mixed read bytes overflow"))?;
             quotes.push((i, quote));
         }
-        if credit.reads < reads || credit.bytes < bytes {
-            return Err(invalid("mixed read exceeds admitted credit"));
-        }
+        let balance = reader.remaining();
+        if balance.reads < reads || balance.bytes < bytes { return Ok(false); }
         for (i, quote) in quotes {
             let row = &self.frames[i];
-            let (wire, receipt) = pool.read_quoted_raw_dependency(&quote, credit)?
+            let (wire, receipt) = reader.read(&quote)?
                 .ok_or_else(|| invalid("cannot verify mixed raw frame"))?;
             let birth = row.small_map_birth.expect("checked span");
             if receipt.generation != row.placement_receipt_generation || receipt.payload_digest != birth.digest
@@ -136,7 +137,7 @@ impl Span {
             }
             use_frame(i, checked.payload);
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -280,7 +281,8 @@ fn signed_rows(keys: FilesystemObjectKeyspace, inode: &InodeRecord, span: &Span,
 
 pub(super) fn planned_rows(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
     pointer: &[u8], map: &[u8], leaf: &[u8], new: tidefs_local_object_store::pool::RawDependencyBirth,
-) -> Result<(ObjectKey, Vec<TransactionManifestEntry>)> {
+    reads: &mut ReplacementDependencyReader<'_>,
+) -> Result<Option<(ObjectKey, Vec<TransactionManifestEntry>)>> {
     let (key, span) = decode_candidate(keys, inode, pointer, map)?;
     let (fresh, row) = span.frames.iter().enumerate().find(|(_, row)| row.data_version == inode.data_version)
         .ok_or_else(|| invalid("mixed span lacks staged frame"))?;
@@ -301,11 +303,11 @@ pub(super) fn planned_rows(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &
     let mut retained = [false; UNITS];
     retained[..span.frames.len()].fill(true);
     retained[fresh] = false;
-    span.checked_frames(pool, keys, inode.inode_id, &retained, &mut credit(), |_, _| {})?;
-    Ok((key, signed_rows(keys, inode, &span, pointer, key, map)))
+    if !span.checked_frames(pool, keys, inode.inode_id, &retained, reads, |_, _| {})? { return Ok(None); }
+    Ok(Some((key, signed_rows(keys, inode, &span, pointer, key, map))))
 }
 
-fn load(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord, pointer: &[u8],
+fn load(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord, pointer: &[u8], reads: &mut ReplacementDependencyReader<'_>,
 ) -> Result<Option<(ObjectKey, Span, Vec<u8>)>> {
     if !pointer.starts_with(POINTER_MAGIC) { return Ok(None); }
     if keys.dataset_id() != ROOT_DATASET_ID {
@@ -315,7 +317,7 @@ fn load(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord, pointe
         .and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| invalid("invalid mixed pointer length"))?);
     let quote = pool.quote_raw_dependency_read(key, MAX_MAP_LEN as u64).filter(|q| map_len_allowed(q.payload_len() as usize))
         .ok_or_else(|| invalid("mixed span map pair unavailable"))?;
-    let (map, _) = pool.read_quoted_raw_dependency(&quote, &mut credit())?
+    let (map, _) = reads.read(&quote)?
         .ok_or_else(|| invalid("cannot verify mixed span map frame"))?;
     let (key, span) = decode_candidate(keys, inode, pointer, &map)?;
     Ok(Some((key, span, map)))
@@ -324,12 +326,15 @@ fn load(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord, pointe
 // A test writer may edit only the exact span already authorized by the
 // signed predecessor rows. Writable import and ordinary reads stay closed.
 pub(super) fn selected_for_trial(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
-    signed: &[TransactionManifestEntry],
+    signed: &[TransactionManifestEntry], credit: &mut ReplacementReadCredit,
 ) -> Result<Span> {
     let pointer_key = keys.content(inode.inode_id, inode.data_version);
-    let (pointer, _) = pool.get_with_current_receipt(DeviceIoClass::Data, pointer_key)?
+    let quote = pool.quote_raw_dependency_read(pointer_key, POINTER_LEN as u64)
+        .filter(|q| q.payload_len() == POINTER_LEN as u64)
         .ok_or_else(|| invalid("missing selected mixed pointer"))?;
-    let (key, span, map) = load(pool, keys, inode, &pointer)?
+    let mut reads = pool.replacement_dependency_reader(credit);
+    let (pointer, _) = reads.read(&quote)?.ok_or_else(|| invalid("cannot verify selected mixed pointer"))?;
+    let (key, span, map) = load(pool, keys, inode, &pointer, &mut reads)?
         .ok_or_else(|| invalid("expected selected mixed pointer"))?;
     if signed_rows(keys, inode, &span, &pointer, key, &map) != signed {
         return Err(invalid("mixed span disagrees with signed predecessor rows"));
@@ -343,7 +348,7 @@ pub(super) fn recovery_rows(pool: &Pool, keys: FilesystemObjectKeyspace, inode: 
     if !pool.is_read_only() && pointer.starts_with(POINTER_MAGIC) {
         return Err(invalid("mixed span trial requires read-only root dataset"));
     }
-    let Some((key, span, map)) = load(pool, keys, inode, pointer)? else { return Ok(None); };
+    let Some((key, span, map)) = load(pool, keys, inode, pointer, &mut pool.replacement_dependency_reader(&mut credit()))? else { return Ok(None); };
     span.read_units(pool, keys, inode.inode_id, 0..UNITS, &mut credit())?;
     Ok(Some(signed_rows(keys, inode, &span, pointer, key, &map)))
 }
@@ -354,7 +359,7 @@ pub(super) fn read_selected(pool: &Pool, keys: FilesystemObjectKeyspace, inode: 
     if !pool.is_read_only() && pointer.starts_with(POINTER_MAGIC) {
         return Err(invalid("mixed span trial requires read-only root dataset"));
     }
-    let Some((_, span, _)) = load(pool, keys, inode, pointer)? else { return Ok(None); };
+    let Some((_, span, _)) = load(pool, keys, inode, pointer, &mut pool.replacement_dependency_reader(&mut credit()))? else { return Ok(None); };
     let end = offset.checked_add(len).filter(|end| *end <= SPAN)
         .ok_or_else(|| invalid("mixed read beyond EOF"))?;
     if len == 0 { return Ok(Some(Vec::new())); }

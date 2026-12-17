@@ -20,3 +20,35 @@ Qed.
 Theorem seal_does_not_select readback planned seen :
   open_successor (seal readback planned seen) false = false.
 Proof. unfold open_successor. apply andb_false_r. Qed.
+
+(* The owner lends a debit-only balance to the builder, then the seal
+   must pay from the remainder. The bound is in independent units:
+   apply it to request count and framed bytes. *)
+From Stdlib Require Import Lia.
+Definition debit (available cost : nat) : option nat :=
+  if cost <=? available then Some (available - cost) else None.
+Definition admit_prefix (available verify_cost seal_cost : nat) : option nat :=
+  match debit available verify_cost with
+  | None => None
+  | Some rest => debit rest seal_cost
+  end.
+
+Theorem one_balance_covers_checks_and_seal available checks issue rest :
+  admit_prefix available checks issue = Some rest ->
+  available = checks + issue + rest.
+Proof.
+  unfold admit_prefix, debit.
+  destruct (checks <=? available) eqn:C; try discriminate.
+  destruct (issue <=? available - checks) eqn:I; try discriminate.
+  apply Nat.leb_le in C, I. intros H. inversion H. lia.
+Qed.
+
+Corollary short_balance_has_no_seal available checks issue :
+  available < checks + issue -> admit_prefix available checks issue = None.
+Proof.
+  intros Small. destruct (admit_prefix available checks issue) eqn:A; auto.
+  apply one_balance_covers_checks_and_seal in A. lia.
+Qed.
+
+Print Assumptions one_balance_covers_checks_and_seal.
+Print Assumptions short_balance_has_no_seal.

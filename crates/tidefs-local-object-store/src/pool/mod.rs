@@ -1085,6 +1085,23 @@ impl RawDependencyReadQuote {
     }
 }
 
+/// Debit-only view of the serial publisher's read balance. A failed
+/// verification does not refund issued reads. This is not a member pin.
+pub struct ReplacementDependencyReader<'a> {
+    pool: &'a Pool,
+    credit: &'a mut ReplacementReadCredit,
+}
+
+impl ReplacementDependencyReader<'_> {
+    pub fn remaining(&self) -> ReplacementReadCredit {
+        *self.credit
+    }
+
+    pub fn read(&mut self, quote: &RawDependencyReadQuote) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+        self.pool.read_quoted_raw_dependency(quote, self.credit)
+    }
+}
+
 /// Member I/O credit. Staging and canonical commit take separate balances.
 /// Neither balance pays for recovery or the final staged-root reread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2375,7 +2392,9 @@ pub struct PrepublicationLeaf {
 
 type EncodeReceiptParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
 type EncodeRawBirthParent<'a> = dyn FnMut(RawDependencyBirth) -> Vec<u8> + 'a;
-type EncodeMappingCheckpoint<'a> = dyn FnMut(&Pool, RawDependencyBirth, &[u8]) -> Result<Vec<(ObjectKey, Vec<u8>)>> + 'a;
+type MappingCheckpointTail = Vec<(ObjectKey, Vec<u8>)>;
+type EncodeMappingCheckpoint<'a> = dyn FnMut(&Pool, RawDependencyBirth, &[u8], &mut ReplacementDependencyReader<'_>)
+    -> Result<Option<MappingCheckpointTail>> + 'a;
 
 enum EncodeBatchParent<'a> {
     Receipt(&'a mut EncodeReceiptParent<'a>),
@@ -11536,7 +11555,9 @@ impl Pool {
                     if all_leaves_exist || existing { return Ok(None); }
                     let birth = planned_birth.expect("raw birth was planned");
                     let mapping = &dependent_payloads.last().expect("encoded mapping").1;
-                    let tail = encode(self, birth, mapping)?;
+                    let credit = staging.as_deref_mut().expect("funded raw mapping checkpoint");
+                    let mut reader = self.replacement_dependency_reader(&mut credit.read);
+                    let Some(tail) = encode(self, birth, mapping, &mut reader)? else { return Ok(None); };
                     if tail.is_empty() || tail.len() > Self::MAX_REPLACEMENT_STAGING_OBJECTS - 2 {
                         return Err(StoreError::InvalidOptions { reason: "mapping checkpoint exceeds object bound" });
                     }
@@ -12560,7 +12581,8 @@ impl Pool {
         protected_data: u64,
         credit: &mut ReplacementCommitCredit,
         mut encode: impl FnMut(RawDependencyBirth) -> Vec<u8>,
-        mut checkpoint: impl FnMut(&Pool, RawDependencyBirth, &[u8]) -> Result<Vec<(ObjectKey, Vec<u8>)>>,
+        mut checkpoint: impl FnMut(&Pool, RawDependencyBirth, &[u8], &mut ReplacementDependencyReader<'_>)
+            -> Result<Option<MappingCheckpointTail>>,
     ) -> Result<Option<SealedReplacementDependencies>> {
         let canonical = Self::canonical_root_key();
         if leaf.0 == canonical || parent == canonical || parent == leaf.0
@@ -20719,6 +20741,10 @@ impl Pool {
     /// Compare indexed identities after detached work. This does not read media.
     pub fn raw_dependency_quote_is_current(&self, quote: &RawDependencyReadQuote) -> bool {
         self.raw_replacement_pair(quote.key) == Some(quote.birth)
+    }
+
+    pub fn replacement_dependency_reader<'a>(&'a self, credit: &'a mut ReplacementReadCredit) -> ReplacementDependencyReader<'a> {
+        ReplacementDependencyReader { pool: self, credit }
     }
 
     /// Read only the quoted pair. A changed birth is not a new read grant.
@@ -42812,19 +42838,19 @@ mod tests {
         let encode = |birth: RawDependencyBirth| birth.payload_sequence.to_le_bytes().to_vec();
         for forbidden in [root, leaf.0, map, receipt_generation_high_water_key()] {
             assert!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
-                &mut { full }, encode, |_, _, _| Ok(vec![(forbidden, vec![1])])).is_err());
+                &mut { full }, encode, |_, _, _, _| Ok(Some(vec![(forbidden, vec![1])]))).is_err());
         }
         assert_eq!(pool.raw_member_next_records(), before);
         assert_eq!(pool.next_placement_receipt_generation, first);
         crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
         let mut fault = full;
         assert!(matches!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
-            &mut fault, encode, |_, _, wire| Ok(vec![(typed, wire.to_vec())])),
+            &mut fault, encode, |_, _, wire, _| Ok(Some(vec![(typed, wire.to_vec())]))),
             Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure"));
         assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
         assert!(pool.mutation_requires_reopen());
         assert!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
-            &mut { full }, encode, |_, _, _| panic!("a fenced owner encoded a checkpoint")).unwrap().is_none());
+            &mut { full }, encode, |_, _, _, _| panic!("a fenced owner encoded a checkpoint")).unwrap().is_none());
         drop(pool);
         let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(reopened.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));

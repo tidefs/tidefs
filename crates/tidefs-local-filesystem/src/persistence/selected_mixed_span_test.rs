@@ -4,7 +4,7 @@ use crate::mixed_span_trial;
 use crate::{LocalFileSystem, RecoveryPolicy};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
-use tidefs_local_object_store::{pool::{RawDependencyBirth, ReplacementCommitCredit, ReplacementReadCredit}, StoreOptions};
+use tidefs_local_object_store::{pool::{RawDependencyBirth, ReplacementCommitCredit, ReplacementDependencyReader, ReplacementReadCredit}, StoreOptions};
 use tidefs_pool_runtime::{FilesystemReplacementOutcome, ROOT_DATASET_ID};
 
 #[test]
@@ -61,9 +61,14 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         let mut expected = original.clone();
         expected[UNIT..2 * UNIT].copy_from_slice(&replacement);
         let quoted = std::cell::Cell::new(0);
-        let checkpoint = |pool: &Pool, birth, wire: &[u8]| -> Result<_> {
+        let before_retained = std::cell::Cell::new(ReplacementReadCredit::default());
+        let after_retained = std::cell::Cell::new(ReplacementReadCredit::default());
+        let checkpoint = |pool: &Pool, birth, wire: &[u8], reads: &mut ReplacementDependencyReader<'_>| -> Result<_> {
             let (_, map) = mixed_span_trial::encode_candidate(keyspace, &next, &retained, birth);
-            let (key, rows) = mixed_span_trial::planned_rows(pool, keyspace, &next, wire, &map, &leaf, birth)?;
+            before_retained.set(reads.remaining());
+            let rows = mixed_span_trial::planned_rows(pool, keyspace, &next, wire, &map, &leaf, birth, reads);
+            after_retained.set(reads.remaining());
+            let Some((key, rows)) = rows? else { return Ok(None); };
             let (prepared, mut entries) = stage_state_with_planned_content(pool, &candidate,
                 TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
                 &[(inode_id, &rows)])?;
@@ -74,7 +79,7 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
                 price += pool.data_object_append_cost(len as u64)?;
             }
             quoted.set(price);
-            Ok((prepared.signed.generation, root, entries))
+            Ok(Some((prepared.signed.generation, root, entries)))
         };
         let pointer = |birth: RawDependencyBirth| mixed_span_trial::encode_candidate(keyspace, &next, &retained, birth).0;
         let full = ReplacementCommitCredit {
@@ -95,17 +100,72 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         ).unwrap().is_none());
         let price = quoted.get();
         assert!(price > leaf.len() as u64);
+        let subtract = |first: ReplacementReadCredit, last: ReplacementReadCredit| ReplacementReadCredit {
+            reads: first.reads - last.reads, bytes: first.bytes - last.bytes,
+        };
+        let predecessor = subtract(full.read, before_retained.get());
+        let retained_cost = subtract(before_retained.get(), after_retained.get());
+        assert_eq!(retained_cost, runtime.pool().quote_raw_dependency_read(retained_key,
+            crate::encoding::chunk_wire_len(SPAN as u64)).unwrap().credit());
+        let exact = ReplacementCommitCredit {
+            read: ReplacementReadCredit {
+                reads: predecessor.reads + retained_cost.reads + 1,
+                bytes: predecessor.bytes + retained_cost.bytes + price,
+            },
+            write_bytes: price,
+            ..full
+        };
+        let no_write = |credit: &ReplacementCommitCredit| {
+            assert_eq!((credit.writes, credit.write_bytes, credit.data_barriers), (1, price, 1));
+        };
+        for (reads, retained_read) in [
+            (ReplacementReadCredit { reads: exact.read.reads - 2, bytes: exact.read.bytes }, false),
+            (ReplacementReadCredit { reads: exact.read.reads, bytes: predecessor.bytes + retained_cost.bytes - 1 }, false),
+            (ReplacementReadCredit { reads: exact.read.reads - 1, bytes: exact.read.bytes }, true),
+            (ReplacementReadCredit { reads: exact.read.reads, bytes: exact.read.bytes - 1 }, true),
+        ] {
+            let mut short = ReplacementCommitCredit { read: reads, ..exact };
+            assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut short, pointer, checkpoint,
+            ).unwrap().is_none());
+            assert_eq!(subtract(before_retained.get(), after_retained.get()),
+                if retained_read { retained_cost } else { ReplacementReadCredit::default() });
+            no_write(&short);
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        }
+
+        let member = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let at = retained_offset + crate::encoding::chunk_wire_len(0) + (2 * UNIT) as u64;
+        let mut saved = [0];
+        member.read_exact_at(&mut saved, at).unwrap();
+        member.write_all_at(&[saved[0] ^ 1], at).unwrap();
+        member.sync_data().unwrap();
+        let mut damaged = exact;
+        let outcome = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+            &mut damaged, pointer, checkpoint);
+        member.write_all_at(&saved, at).unwrap();
+        member.sync_data().unwrap();
+        drop(member);
+        assert!(outcome.is_err(), "damaged retained frame did not fail verification");
+        assert_eq!(subtract(before_retained.get(), after_retained.get()), retained_cost);
+        no_write(&damaged);
+        assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+        for key in [leaf_key, pointer_key] {
+            assert!(runtime.pool().raw_primary_store().location_of(key).is_none());
+        }
+        eprintln!("mixed read admission: predecessor={predecessor:?} retained={retained_cost:?} exact={:?}", exact.read);
         let mut short = ReplacementCommitCredit { write_bytes: price - 1, ..full };
         assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
             &mut short, pointer, checkpoint,
         ).unwrap().is_none());
         assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, price - 1, 1));
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-        let mut funding = ReplacementCommitCredit { write_bytes: price, ..full };
+        let mut funding = exact;
         let staged = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
             &mut funding, pointer, checkpoint,
         ).unwrap().expect("funded signed mixed prefix");
-        assert_eq!((funding.writes, funding.write_bytes, funding.data_barriers), (0, 0, 0));
+        assert_eq!(funding, ReplacementCommitCredit::default());
         assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
         assert_eq!(runtime.pool().raw_primary_store().location_of(leaf_key).unwrap().payload_len, leaf.len() as u64);
         let pointer_bytes = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, pointer_key)
@@ -234,12 +294,13 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
         let root = decode_root_commit(&runtime.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap()).unwrap();
         let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
         let mut candidate = fs.filesystem.state.clone();
+        let mut funding = credit;
         let old = &candidate.inodes[&inode];
         let selected;
         let span = if turn == 0 { &dense } else {
             let inode_key = candidate.committed_inode_keys[&inode];
             let rows = prior.manifest.content_entries(old, inode_key, keys).unwrap();
-            selected = mixed_span_trial::selected_for_trial(runtime.pool(), keys, old, rows).unwrap();
+            selected = mixed_span_trial::selected_for_trial(runtime.pool(), keys, old, rows, &mut funding.read).unwrap();
             &selected
         };
         let prior_data = span.dependencies(keys, inode).collect::<BTreeSet<_>>();
@@ -258,11 +319,11 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
         let mut prepared = None;
         let mut staged_map = None;
         let staged = runtime.stage_filesystem_replacement_with_mapping(
-            &captured, (leaf_key, &body), (pointer_key, mixed_span_trial::POINTER_LEN), &mut { credit },
+            &captured, (leaf_key, &body), (pointer_key, mixed_span_trial::POINTER_LEN), &mut funding,
             |birth| edit(birth).0,
-            |pool, birth, pointer| -> Result<_> {
+            |pool, birth, pointer, reads| -> Result<_> {
                 let (_, map) = edit(birth);
-                let (map_key, rows) = mixed_span_trial::planned_rows(pool, keys, &next, pointer, &map, &body, birth)?;
+                let Some((map_key, rows)) = mixed_span_trial::planned_rows(pool, keys, &next, pointer, &map, &body, birth, reads)? else { return Ok(None); };
                 let mut next_data = rows[2..].iter().map(|row| row.object_key).collect::<BTreeSet<_>>();
                 assert_eq!(next_data.len(), rows.len() - 2);
                 let gone = prior_data.difference(&next_data).copied().collect::<Vec<_>>();
@@ -285,7 +346,7 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
                 staged_map = Some((map_key, map.len()));
                 entries.push((map_key, map));
                 prepared = Some(draft);
-                Ok((generation, root, entries))
+                Ok(Some((generation, root, entries)))
             },
         ).unwrap().expect("funded span edit");
         let mut select_credit = ReplacementCommitCredit { writes: 8, write_bytes: 64 << 10, data_barriers: 2, ..credit };

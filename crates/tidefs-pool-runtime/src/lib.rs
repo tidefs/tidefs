@@ -1769,8 +1769,9 @@ impl PoolRuntime {
         leaf: (ObjectKey, &[u8]), mapping: (ObjectKey, usize),
         staging_credit: &mut ReplacementCommitCredit,
         encode_map: impl FnMut(tidefs_local_object_store::pool::RawDependencyBirth) -> Vec<u8>,
-        mut checkpoint: impl FnMut(&Pool, tidefs_local_object_store::pool::RawDependencyBirth, &[u8])
-            -> std::result::Result<(u64, Vec<u8>, Vec<(ObjectKey, Vec<u8>)>), E>,
+        mut checkpoint: impl FnMut(&Pool, tidefs_local_object_store::pool::RawDependencyBirth, &[u8],
+            &mut tidefs_local_object_store::pool::ReplacementDependencyReader<'_>)
+            -> std::result::Result<Option<(u64, Vec<u8>, Vec<(ObjectKey, Vec<u8>)>)>, E>,
     ) -> std::result::Result<Option<StagedFilesystemReplacement>, E> {
         self.ensure_publishable()?;
         if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
@@ -1783,9 +1784,10 @@ impl PoolRuntime {
         let mut builder_error = None;
         let result = self.pool.stage_canonical_mapping_checkpoint(
             captured.selection, leaf, mapping.0, mapping.1, protected, staging_credit, encode_map,
-            |pool, birth, bytes| {
-                let (generation, root, mut metadata) = match checkpoint(pool, birth, bytes) {
-                    Ok(candidate) => candidate,
+            |pool, birth, bytes, reads| {
+                let (generation, root, mut metadata) = match checkpoint(pool, birth, bytes, reads) {
+                    Ok(Some(candidate)) => candidate,
+                    Ok(None) => return Ok(None),
                     Err(error) => {
                         builder_error = Some(error);
                         return Err(StoreError::InvalidOptions { reason: "mapping checkpoint builder declined" });
@@ -1797,7 +1799,7 @@ impl PoolRuntime {
                 let typed = make_dataset_root_ref(captured.source.dataset_id, DatasetRootKind::Filesystem, generation, &root);
                 metadata.push((typed.object_key, root));
                 reference = Some(typed);
-                Ok(metadata)
+                Ok(Some(metadata))
             },
         );
         if let Some(error) = builder_error { return Err(error); }

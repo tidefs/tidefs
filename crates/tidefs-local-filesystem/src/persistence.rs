@@ -3114,7 +3114,8 @@ mod prior_manifest_tests {
                 encode_content_manifest_sparse(&mapping)
             };
             let quoted = std::cell::Cell::new(0);
-            let checkpoint = |pool: &Pool, birth, wire: &[u8]| -> Result<_> {
+            let checkpoint = |pool: &Pool, birth, wire: &[u8],
+                _: &mut tidefs_local_object_store::pool::ReplacementDependencyReader<'_>| -> Result<_> {
                 let rows = planned_mapping_rows(pool, &next_inode, wire, &leaf, birth, keyspace)?;
                 let (prepared, entries) = stage_state_with_planned_content(pool, &candidate,
                     TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
@@ -3125,7 +3126,7 @@ mod prior_manifest_tests {
                     price += pool.data_object_append_cost(len as u64)?;
                 }
                 quoted.set(price);
-                Ok((prepared.signed.generation, root, entries))
+                Ok(Some((prepared.signed.generation, root, entries)))
             };
             let full = ReplacementCommitCredit {
                 read: ReplacementReadCredit { reads: 1024, bytes: 8 << 20 },
