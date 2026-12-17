@@ -43848,6 +43848,11 @@ passed. The full daemon run had 2,604 passes, five failures and eight
 ignored, with only this fixture dropping from the prior failure list.
 No runtime accounting or physical reclaim policy changed.
 
+**Taken — snajpagent a013, separate empty-symlink syscall and storage expectations.**
+Repair the direct FUSE dispatcher and engine tests to check the existing
+raw-target round trip. Leave Linux syscall behavior, the standalone
+namespace worker, and the shared storage API unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
