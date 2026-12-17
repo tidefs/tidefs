@@ -16859,9 +16859,16 @@ selected row was refused without writes. Fixture checkset SHA-256:
 `e9111547ba80b18623e7dd82f134992cac89279b32e37963f5b3a54be877e057`.
 These were VM fault injections, not physical power-cut acceptance.
 
-The no-witness cut and writable recovery with a damaged witness remain
-open. Other Pool publication, inventory rotation and the EOF writer are
-outside this repair. Do not relax the native scan to stop at the first invalid frame, and do not build
+**Taken — session b851, check the ordinary overwrite cut before a valid
+witness reaches the member.** Compare cold native VFS and FUSE on the same
+first acknowledged overwrite when the next witness write fails. Contrast
+a healthy staged suffix, a torn staged suffix, and damage to an already
+selected frame. Authenticate what was actually selected and record whether
+each carrier recovered, refused, or changed the member. This owns the
+existing singleton filesystem intent cut and its recovery design, not
+new append ranges, inventory turnover, other Pool publication, or the EOF
+writer. Do not relax the native scan to stop at the first invalid frame,
+and do not build
 the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
 selected head. Verify the newest selection independently of damage to its
