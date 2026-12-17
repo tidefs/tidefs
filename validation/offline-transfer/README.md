@@ -2107,3 +2107,31 @@ release signing, and the receiver is not a second operator's rebuild.
 | Workspace export reconstructed by receiver | `beb14ed7d020cb2047e6cf1746f603af20013632c1870e9facd06d7962ea485a` |
 | `local-stage-plan.sha256` | `f524b2ed4854f92e17646104e999a17ee02fd897fa31dea9be3af09431db5e9e` |
 | `carrier-stage-plan.sha256` | `1118fd343632f0c99202a2fe9591a53a6d87fe39d17aa56df62933f090497729` |
+
+#### M2 guest recovery on `c18ab8f1f`
+
+The exact offline install passed the raw loop capacity sweep, grant cuts
+on both sides of selection, canonical selector cut, and a second cut in
+each of the two repair slots. The external-boot fixture passed all four
+phases on emulated NVMe, including device and UUID refusals before writes
+and the corruption and recovery checks. The pinned proof and circuit run
+passed on this source and installed package. The native and mounted carrier
+runs have their own results; this section does not claim them.
+
+The emulated-NVMe initramfs is retained with the packaged kernel digest
+for the [approved physical procedure](../power-cut/PHYSICAL.md). Its
+extracted `tidefsctl` is byte-identical to the installed CLI, and its
+`init` and BusyBox match the recorded inputs. No physical cut was run.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Raw loop capacity | `ee65b582626105a51d305e796719025ce0e00cc7ad520a4ebde3d9f65f9eb49b` |
+| Grant cut after selector | `4d097d2ab025e41d7a0cfebfd93034858fe2035f54c19ce5481c07bb166066ec` |
+| Grant cut before selector | `fd61eb618c3687ff8dc9d8936e490c0c4f29c8ff36e211eb93839a96c228028d` |
+| Canonical selector cut | `97ce03916d71438299d0913f6f95e368c6c5c0184061718853d78e322734eda6` |
+| Second cut, repair of slot 1 | `4b8d77ab229dcc305299dd7944a361c35dbab8ec2ff86d1876e9a4ba8f7c0a8d` |
+| Second cut, repair of slot 0 | `c38105cb7a76b2de7991dc1f3cfa1dbb4518b996c47ba6488d6bb23b775a2780` |
+| Emulated NVMe run | `47754b40e9bc795c2abf2ecfedb6972c7fdd1403509d82791970dd269cb2335d` |
+| Proof and circuit correspondence | `0b36b0f1f19aa1f564a680a42b099dc5202a5f960e6f68ca115e12095e02267f` |
+| Physical procedure boot-input checks | `38cb95b26d1e1a4e9f30a7c0e7bf36170c022404647dfeaec4d839389214b844` |
+| Rehearsed `boot.cpio.gz` | `e2e09d37715a4c0487f399d282d42eff73a67faff5cbac37b07ddb8086a72cd3` |
