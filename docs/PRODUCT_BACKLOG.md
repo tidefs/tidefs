@@ -49735,16 +49735,33 @@ measured packing difference as usable mixed capacity.
 | First / second selector cuts | `f9a88193be2b8e676a3a07027691a99cf7a0e5503d73d1bc7e2660c741dba630` / `4a8d16a9fc0f2a4a7d3c34d2bd59499e2f34343569ae53636dacc8294ab4285a` |
 | Initial group-check failure | `a0e938d20995e10e274af8bbb6bb99a7f2f2bf8d9f02ca101fa1573ecf343739` |
 
-**Taken — session three, admit selected file bodies and control from shared singleton space.**
-Continue the exact variable-span trial without an exclusive body arena. The
-Store must exclude the recoverable ordinary append window, live and retained
-body ranges, staged writes, and read/transfer holds from conflicting quotes.
-Bind the physical holds back to the selected file closure on reopen; do not
-make prepared bytes a second source of allocation authority. Keep the existing
-recovery floor and actual signed publication charges. This does not take
-mixed-span vacancy, mounted entrypoint scheduling, or manifest encoding.
-Test ordinary-mounted truncate, refill, and reopen before any format change
-can leave the private trial.
+**Not shipped — shared singleton space for file bodies and ordinary control.**
+The private Store allocated exact detached file spans from the same gaps
+used to fund ordinary replay and control. The elected file closure and
+unfinished I/O kept their ranges held; the normal recovery reserve stayed
+in place. On VM 104, a process cut before the first selector copy kept
+the snapshot's extent unavailable. A cut before the second allowed a later
+birth to reuse that exact extent. Both cases reopened through mounted FUSE.
+
+This did not solve refill. On a disposable 128 MiB regular-file member,
+Strict and Writeback each synced 28 initial 4 MiB files, replaced one
+full file, and then refused the next 128 KiB write at 3,801,088 bytes of
+the second replacement. After the owner was killed, a fresh read-only
+mount read the guard and all 28 acknowledged file prefixes byte-exact and
+left the member unchanged. There was no overlapping block writer or
+performance comparison. In an earlier uncapped run of the prototype,
+`write` and the following `fsync` both refused during the first fill.
+
+Keep the prototype private. Sharing ranges did not remove the ordinary
+serial parent turn and later signed-root turn. Before accepting more file
+work, the Store must be able to quote the bodies, their dependencies and
+the selecting update together, then restore the required room for the
+next turn without spending predecessor bytes during staging. Do not treat
+more free range choices or a lower reserve as a substitute.
+
+Linux CLI SHA-256 `cfd069f99400669bbf02696ce85db6d9292b576e26a322b1ee678f19d879993a`.
+Strict and Writeback log SHA-256: `2545fb77e7547950c25e9f0c0ea7303d2253a351914e70bf22c2d3076307dec3`,
+`fb0698a07984a742d4cde62a28726be171f47fdff4af48b169152082702969ce`.
 
 **Not shipped — put only singleton file receipts in the selected leaves.**
 Private `205eb2237c` used the common allocator from `aad7539e2a` and
