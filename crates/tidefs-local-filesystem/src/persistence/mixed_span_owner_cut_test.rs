@@ -173,15 +173,72 @@ fn mixed_span_owner_loss_reopens_exact_choice() {
         let mut expected = original();
         if next_selected { expected[UNIT..2 * UNIT].fill(0xd6); }
         assert_eq!(fs.read_file("/data").unwrap(), expected);
+        if next_selected {
+            // Ordinary mutation first decodes the selected predecessor.
+            // Read-only mixed inspection is not that decoder.
+            let inode = fs.stat("/data").unwrap();
+            assert!(matches!(fs.mounted_content_reader().read_patch_predecessor(inode.inode_id, &inode),
+                Err(FileSystemError::Decode {
+                    object: "local filesystem content", reason: "magic bytes do not match",
+                })));
+            eprintln!("mixed writable reopen: ordinary patch decoder cannot consume selected mixed predecessor");
+        }
         assert_eq!(fs.read_file("/guard").unwrap(), b"unrelated");
         assert_eq!(fs.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original());
         assert_eq!(fs.extract_snapshot_file_from_open_pool("before", "/guard").unwrap(), b"unrelated");
         drop(fs);
         assert_eq!(image_digest(&member), before);
+        check_writable_reopen(path, next_selected, reference, &old);
         eprintln!("mixed owner cut: {point} old={old_generation} normals={}/{} witness={} selected={}",
             u64::from_le_bytes(slots[0][..8].try_into().unwrap()),
             u64::from_le_bytes(slots[1][..8].try_into().unwrap()),
             u64::from_le_bytes(slots[2][..8].try_into().unwrap()),
             if next_selected { "successor" } else { "predecessor" });
     }
+}
+
+fn check_writable_reopen(
+    dir: &Path, next_selected: bool, reference: tidefs_pool_runtime::DatasetRootRef, old: &[u8],
+) {
+    let member = dir.join("member.img");
+    let before = image_digest(&member);
+    let fs = open(dir, RecoveryPolicy::default());
+    if next_selected {
+        let error = match fs {
+            Ok(_) => panic!("selected mixed root opened writable"),
+            Err(error) => error,
+        };
+        let image_unchanged = image_digest(&member) == before;
+        eprintln!("mixed writable reopen: selected refused: {error}; same_image={image_unchanged}");
+        assert!(matches!(error, FileSystemError::CorruptState {
+            reason: "mixed span trial requires read-only root dataset",
+        }));
+        assert!(image_unchanged, "writable refusal mutated the member");
+        return;
+    }
+    let mut fs = fs.unwrap();
+    assert_eq!(fs.store.dataset_root(ROOT_DATASET_ID), Some(&reference));
+    let slots = replacement_cut_fixture::slots(&File::open(&member).unwrap()).unwrap();
+    assert!(slots[..2].iter().all(|slot| slot.as_slice() == old));
+    let witness_before_write = u64::from_le_bytes(slots[2][..8].try_into().unwrap());
+    assert_eq!(fs.read_file("/data").unwrap(), original());
+    let mut expected = original();
+    expected[2 * UNIT..3 * UNIT].fill(0xae);
+    // Use the ordinary overwrite path. An abandoned mixed object may already
+    // claim the natural next content version.
+    fs.write_file("/data", (2 * UNIT) as u64, &vec![0xae; UNIT]).unwrap();
+    fs.sync_all().unwrap();
+    let selected = *fs.store.dataset_root(ROOT_DATASET_ID).unwrap();
+    assert_ne!(selected, reference);
+    let slots = replacement_cut_fixture::slots(&File::open(&member).unwrap()).unwrap();
+    assert_eq!(slots[0], slots[1]);
+    assert_eq!(slots[0], slots[2]);
+    assert_ne!(slots[0].as_slice(), old);
+    drop(fs);
+    let mut fs = open(dir, RecoveryPolicy::ReadOnly).unwrap();
+    assert_eq!(fs.store.dataset_root(ROOT_DATASET_ID), Some(&selected));
+    assert_eq!(fs.read_file("/data").unwrap(), expected);
+    assert_eq!(fs.read_file("/guard").unwrap(), b"unrelated");
+    assert_eq!(fs.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original());
+    eprintln!("mixed writable reopen: predecessor and ordinary overwrite reopened exact; witness before write={witness_before_write}");
 }
