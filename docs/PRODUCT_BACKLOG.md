@@ -34408,11 +34408,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
-**Taken — session 1550, check native mount read-ahead on mixed file shapes.**
-Compare the shipped hint with the stock reader on the same sealed Pool
-with small, multi-chunk dense, and sparse files. Check all bytes and
-holes, virtual request sizes and sectors, and repeat mount timings.
-Do not change runtime or qualify memory pressure from this fixture.
+**Check native mount read-ahead on mixed file shapes.**
+The [mixed-file trial](../validation/owner-cache-scan/README.md#repeat-the-read-ahead-comparison-with-dense-and-sparse-files)
+cut paired median mount time by 65% and 67% with tracing off. Both
+builds read 11,976 virtual sectors; read-ahead cut requests from 1,497
+to 57. All reads matched, including sparse holes and partial tails.
+The trial did not measure memory pressure or sibling eviction.
 
 **Read ahead one selected file body during clean native mount.**
 One bounded `WILLNEED` hint on the held member lets Linux combine

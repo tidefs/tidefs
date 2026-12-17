@@ -2530,3 +2530,42 @@ unchanged; it does not prove Linux page-cache or I/O behavior.
 | First run | `b54e415f551e1e3e0d3581564e80a16359d069858422974af4792bb89a3bf72d` |
 | Repeat run | `e10214cc197638887ce02326f77668412299a6320a49efb439dc698e34c375b0` |
 | QEMU traced run | `02aa05ca4a2635a6c319b0a6db9ddd0c927b55b030520e6af18a1dfa14771864` |
+
+
+### Repeat the read-ahead comparison with dense and sparse files
+
+Repeat the comparison with the same two modules, kernel, CLI, and
+nested virtio-blk setup. Seed eight files of each shape on one singleton:
+3 KiB dense, 8 KiB dense, 512 KiB plus 2,117 bytes dense, and 1 MiB
+plus 3,333 bytes sparse. Each sparse file contains a 128 KiB head,
+a 4 KiB island at 512 KiB, and the final 3,333 bytes. Export the Pool
+before the first trial. Each arm uses the same exported image and a
+fresh guest. The verifier checks the entire logical file and EOF, not
+just the written ranges. It also checks sparse allocation, inode
+identity, permissions, and release of the exclusive member claim.
+
+| QEMU trace | Filesystem mount, stock / read-ahead (ms) | Median paired reduction |
+| --- | ---: | ---: |
+| Off, first eight pairs | 744 / 263 | 65% |
+| Off, eight pairs with opposite starting build | 777 / 253 | 67% |
+| On, four pairs | 770 / 241 | 69% |
+
+Read-ahead lowered filesystem mount time in all 20 pairs. Each build
+read 11,976 virtual sectors during mount. Read-ahead cut requests from
+1,497 to 57; the largest traced request grew from 8 to 248 sectors.
+The traced device still had at most one read outstanding. Aggregate
+outer CPU steal stayed below 1.9% in each arm. Both builds returned
+exact bytes in all 6,400 timed reads and left the image unchanged.
+Neither timed pass read the virtual member. First-pass and warm read
+latency varied between runs; the repeatable gain was in mount time.
+
+The fixture checks mixed file shapes, including holes and partial
+final chunks. It does not bound page-cache residency under memory
+pressure or measure effects on sibling Pools.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Exported mixed image | `4b09436c73e084aec114a7bdbeeaf81c36a7d0e5d61bee47bfa00695b50fd488` |
+| First run | `f85d30eac45fb1e4174c578728389d3b18143d61f590994bfe60ffa81483f86d` |
+| Repeat run | `2812a8d6b09d2cc11a245b529003d546fe0c0c6a2e4a447bd9d4779e423a6199` |
+| Completeness-checked block trace run | `e1da26b59af57cff2e116e2d3cb1cb4f3ba9aeb0938a19fb48889712e6b911a4` |
