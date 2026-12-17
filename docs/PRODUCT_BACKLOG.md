@@ -43969,6 +43969,13 @@ fallocate tests and all 2,607 enabled daemon tests passed on Linux;
 Rocq checked the reply-action model. This does not qualify the upstream
 row, guest policy, or power-loss recovery. Other fallocate modes are unchanged.
 
+**Taken — snajpagent a013, check direct I/O across a truncated EOF.**
+Use the `generic/130` EOF-zeroing geometry on local Strict and Writeback
+FUSE. After truncating a patterned file to one byte, write a disjoint range
+past EOF with `O_DIRECT`. Compare every byte in both read modes and after
+clean reopen. Leave mapped I/O, read performance and upstream qualification
+unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
