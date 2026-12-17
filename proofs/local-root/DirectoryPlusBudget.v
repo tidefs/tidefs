@@ -73,3 +73,17 @@ Print Assumptions refused_fit_cannot_publish.
 Print Assumptions failed_delivery_has_no_refs.
 Print Assumptions success_accounts_only_the_delivered_children.
 Print Assumptions suffix_cannot_change_full_reply.
+
+(* The experiment changes only adaptive negotiation, not page publication. *)
+Definition adaptive_plus fixed_host can_cache_listing := negb (andb fixed_host can_cache_listing).
+
+Theorem other_mounts_keep_adaptive fixed_host can_cache_listing :
+  fixed_host = false \/ can_cache_listing = false ->
+  adaptive_plus fixed_host can_cache_listing = true.
+Proof. intros [H | H]; unfold adaptive_plus; rewrite H; destruct fixed_host; reflexivity. Qed.
+
+Theorem fixed_buffered_listing_requests_full_plus : adaptive_plus true true = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions other_mounts_keep_adaptive.
+Print Assumptions fixed_buffered_listing_requests_full_plus.

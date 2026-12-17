@@ -10050,7 +10050,14 @@ impl Filesystem for FuseVfsAdapter {
         if self.writeback_cache_enabled {
             perf |= CAP_WRITEBACK_CACHE;
         }
-        perf |= CAP_SPLICE_WRITE | CAP_SPLICE_MOVE | CAP_SPLICE_READ | CAP_READDIRPLUS_AUTO;
+        perf |= CAP_SPLICE_WRITE | CAP_SPLICE_MOVE | CAP_SPLICE_READ;
+        #[cfg(target_os = "linux")]
+        let full_plus = config.supports_cache_dir() && self.fixed_host_reader();
+        #[cfg(not(target_os = "linux"))]
+        let full_plus = false;
+        if !full_plus {
+            perf |= CAP_READDIRPLUS_AUTO;
+        }
 
         if self.guest_transport {
             if self.lock_wait_shutdown.load(Ordering::Acquire) {

@@ -574,6 +574,24 @@ Pool-owned resident bytes or owner cache hits. Verify exact rows and seek
 cookies, a warm private listing refused to another user, and a writable
 rename followed by a fresh read-only import.
 
+### Test full plus pages on a fixed buffered import
+
+The first attribute listing alternates plus and plain pages. The plain
+pages leave the caller to request attributes separately. Try omitting
+`READDIRPLUS_AUTO` when the existing fixed host reader can retain a
+completed directory in Linux. Keep `DO_READDIRPLUS` and the existing
+reply-size, cookie, permission, and delivered-reference rules. A failed
+reply still publishes no lookup references, and export drains the owner.
+Strict, writable, and guest negotiation do not change.
+
+Compare adaptive versus full plus on the same fresh buffered mounts.
+Measure names and attributes separately, including warm repeats, request
+counts, and wire bytes. More plus rows cost attribute projection and
+kernel references even for a names-only caller. Reject a default change
+if first names-only p95 or total time regresses beyond 5% in both paired
+runs, even if the attribute listing wins. Keep adaptive as the fallback;
+we do not know the caller's future need for attributes at mount time.
+
 ### Close a clean reader without a synchronous flush
 
 At `tidefs/tidefs@f267c41c9`, an open, read and close can hit in Linux
