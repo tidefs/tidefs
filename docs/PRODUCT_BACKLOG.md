@@ -22111,6 +22111,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, bound the small mixed-span namespace draft.**
+Derive the private draft ceiling before serialization. Exercise the exact
+ceiling and refusal with no fallback or frontier movement on the offline
+singleton. Leave ordinary publication and the selected-body allocator alone.
+
 **Measured — inherit clean file rows without a fallback read.**
 The [offline two-file test](design/bounded-metadata-publication.md#keep-clean-file-rows-without-a-fallback-read)
 carried forward an unchanged file and refused unplanned content without
