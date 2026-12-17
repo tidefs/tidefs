@@ -46568,6 +46568,20 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, carry the exact successor through a mapped body turn.**
+Under the raw body and control turnover claim, bring the verified historic
+body-to-control rule to the private mapped singleton. Price the body,
+its replaced placement paths and the required continuation together.
+The continuation must fit in predecessor-free addresses that the body
+did not use. After selection, recompute the existing recovery floor
+from actual surviving bodies and pages before permitting the turn.
+Select and verify each later control publication against its own live
+predecessor. Keep file and named alternatives serialized; independent
+held writes remain protected. Compare exact file lengths and block
+FLUSHes on the six-copy mounted gate, including cold reopen. This is
+Pool/Store placement work, not new mounted ingress, native write or a
+change to the stable production layout.
+
 **Rejected — a second control fit did not preserve file refill space.**
 On VM 104, all four arms of the same private build started with
 257,687,552 bytes and 61 complete files. The enabled arm selected 1,798
