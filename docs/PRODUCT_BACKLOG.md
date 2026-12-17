@@ -42810,19 +42810,17 @@ bytes. Neither result appends to either member or selects a different root.
 The two fixtures and three neighboring verifier and raw-history tests passed
 on Linux. No diagnostic or recovery policy changed.
 
-**Taken — snajpagent a013, require current evidence for direct replacement.**
-Make public local `replace_file` refuse an unreadable predecessor regardless
-of allocation-cache warmth, including after a caller mutates Pool placement
-through the public runtime borrow. Retain the checked root and leave mounted
-write, copy, range edits, receipt relocation, and repair policy unchanged.
-A two-device fixture removed the selected file chunk's receipt through Pool,
-then staged identical bytes on the raw primary. Canonical verification,
-allocation reporting, and cold direct replacement refused. With the old
-allocation rows still cached, direct `replace_file` succeeded. Establish
-whether a supported live Pool operation can change the placement authority
-without invalidating these rows, and whether a whole-file replacement of
-unreadable content is an authorized repair. The verifier tests do not settle
-that contract or qualify warm replacement.
+Direct local `replace_file` now checks the predecessor through current Pool
+placement receipts even when its allocation rows are cached. In a two-device
+regression, removing a chunk's receipt through the public runtime borrow and
+staging identical bytes on the raw primary previously let warm replacement
+succeed. Warm and cold replacement now return the same refusal without
+changing the selected root, usage, or either member's append frontier.
+Six focused Linux tests passed after rebasing, including the direct write
+and mounted partial-mutation checks. The direct read-back integration test
+and the Rocq ledger checks passed. This is not a repair path. Mounted write,
+copy, range-edit and recovery policy did not change. The existing raw
+receiptless-root fallback test still fails separately.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
