@@ -93,11 +93,18 @@ case "$arm" in
         mount_fuse --read-only --options noatime,allow_other;;
     native)
         tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+        imported=$(/bin/probe now)
+        printf 'MEMBER mount imported '
+        $bb cat /sys/block/vda/stat
+        mounting=$(/bin/probe now)
         tidefsctl filesystem mount "$p/root" "$m" --owner kernel --read-only;;
     *) exit 2;;
 esac
 end=$(/bin/probe now)
 echo "MOUNT $arm $((end-start))"
+if [ "$arm" = native ]; then
+    echo "NATIVE-STARTUP $((imported-start)) $((end-mounting))"
+fi
 printf 'MEMBER mount after '
 $bb cat /sys/block/vda/stat
 $bb grep " $m " /proc/self/mountinfo

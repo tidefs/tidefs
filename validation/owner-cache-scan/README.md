@@ -2041,3 +2041,33 @@ file-page layer, not a cold-media result. Native spent more time before
 serving reads despite fewer sectors read. This result does not qualify
 ACL-bearing data, native mappings, a default carrier switch, or parity
 with OpenZFS or CephFS.
+
+
+### Separate native Pool import from filesystem mount
+
+The fixture reports the two native CLI calls separately. The combined
+interval includes the sampling between them. The FUSE interval still
+ends when the mounted owner first answers `pool status`. Neither
+interval includes VM boot or loading the native module.
+
+Two more eight-pair runs used the same `tidefs/tidefs@c5b6622d1e` build
+and Linux 7.3.8 kernel, with the same nested guest configuration. The
+host idle load was paused and restored afterward. Aggregate outer guest
+CPU steal was below 0.5% for each carrier in both runs. The table shows
+median elapsed times. The independent medians need not add up.
+
+| Run | FUSE startup (ms) | Native startup (ms) | Native Pool import (ms) | Native filesystem mount (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 179 | 661 | 136 | 503 |
+| 2 | 182 | 732 | 143 | 574 |
+
+Filesystem mount took 76% and 77% of native startup at the median.
+Import read 2,432 and 2,448 virtual member sectors. Mount read another
+7,936 and 7,944 sectors, respectively. Neither carrier read the member
+in either timed read pass. All 5,120 timed reads returned exact bytes;
+read-only imports left the member unchanged.
+
+Native mount checks the selected Pool root again before admitting the
+filesystem. These measurements separate the CLI calls. They do not
+separate Pool root verification, filesystem authentication, and work
+needed to publish the mount. They do not justify skipping any check.

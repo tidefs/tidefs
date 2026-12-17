@@ -33701,9 +33701,11 @@ four times the import and mount latency. Both preserved the member and
 returned exact bytes. Native refused the ACL-bearing image. Keep the
 default carrier and qualify cold start and wider authority separately.
 
-**Taken — session 1550, attribute native read-only reopen startup.**
-Separate read-only kernel Pool import from filesystem mount in the
-matched reopen fixture. Retain the FUSE baseline and readback checks.
+**Attribute native read-only reopen startup.**
+The [startup split](../validation/owner-cache-scan/README.md#separate-native-pool-import-from-filesystem-mount)
+put 76–77% of native startup in the filesystem mount call. Profile that
+call before changing read-only admission. The timings do not establish
+how much of the cost comes from the repeated Pool check.
 
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)

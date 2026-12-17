@@ -90,11 +90,11 @@ def counts(lines, phase):
     return {key: info['activity'][key] for key in ('hits', 'misses', 'fills', 'hit_bytes')}
 
 
-def member_reads(lines, phase):
-    before, after = (list(map(int, extract(lines, f"MEMBER {phase} {end} ").split()))
-                     for end in ('before', 'after'))
-    assert after[2] >= before[2]
-    return after[2] - before[2]
+def member_reads(lines, phase, start='before', end='after'):
+    before, after = (int(extract(lines, f'MEMBER {phase} {point} ').split()[2])
+                     for point in (start, end))
+    assert after >= before
+    return after - before
 
 
 def result(lines, arm):
@@ -105,6 +105,16 @@ def result(lines, arm):
     assert types.split()[0].split('.')[0] == ('tidefs' if arm == 'native' else 'fuse'), mount
     results = dict(mount_ns=int(extract(lines, f'MOUNT {arm} ')),
                    mount_read_sectors=member_reads(lines, 'mount'))
+    if arm == 'native':
+        import_ns, filesystem_mount_ns = map(int, extract(lines, 'NATIVE-STARTUP ').split())
+        assert min(import_ns, filesystem_mount_ns) > 0
+        assert import_ns + filesystem_mount_ns <= results['mount_ns']
+        import_sectors = member_reads(lines, 'mount', end='imported')
+        filesystem_mount_sectors = member_reads(lines, 'mount', start='imported')
+        assert import_sectors + filesystem_mount_sectors == results['mount_read_sectors']
+        results['native_startup'] = dict(import_ns=import_ns, filesystem_mount_ns=filesystem_mount_ns,
+                                         import_read_sectors=import_sectors,
+                                         filesystem_mount_read_sectors=filesystem_mount_sectors)
     for mode, expected in (('cold', 32), ('warm', 128)):
         total, *samples = map(int, extract(lines, f'PROBE {mode} ').split())
         assert len(samples) == expected and 0 < sum(samples) <= total

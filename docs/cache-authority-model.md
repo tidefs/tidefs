@@ -595,7 +595,11 @@ ordinary native VFS serves buffered reads without the FUSE open and
 release round trips. It led on both warm metrics in 15 of 16 pairs, but
 import and mount took about four times as long. Neither carrier read the
 virtual member during either timed read pass. This does not justify a
-default carrier change or a general cold-start improvement.
+default carrier change or a general cold-start improvement. The
+[startup split][native reopen startup] places most of the delay in the
+filesystem mount call. It does not isolate the cost of rechecking the
+selected Pool root. Preserve that check unless a replacement proves the
+same authority and failure behavior.
 
 Keep the [FUSE authority check][fixed authority check] and the
 [native admission and damage checks][ordinary native validation]. The
@@ -627,6 +631,7 @@ against the native references before claiming parity.
 [linux passthrough]: https://docs.kernel.org/6.18/filesystems/fuse/fuse-passthrough.html
 [fixed page discard]: ../validation/owner-cache-scan/README.md#check-fixed-reopens-after-clean-linux-page-discard
 [native reopen comparison]: ../validation/owner-cache-scan/README.md#compare-native-and-fuse-read-only-reopens
+[native reopen startup]: ../validation/owner-cache-scan/README.md#separate-native-pool-import-from-filesystem-mount
 [ordinary native validation]: ../validation/ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission
 
 ### Reopen on an offline Linux snapshot export
