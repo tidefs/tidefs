@@ -22411,10 +22411,12 @@ exactly one retained-frame reread in both verifiers. Both still visited
 every retained reference; qualify subtree custody before using it to
 remove that work.
 
-**Taken — snajpagent 62fe, check selected range-page custody.**
-Try one bounded page of verified dependencies under the exact raw
-singleton owner. Measure registration, reuse, and withdrawal without
-introducing a product format or changing mounted allocation and reclaim.
+**Measured — one verified range page survived two signed successors.**
+The [range-page trial](design/foreground-storage-redesign.md#reuse-one-verified-range-page-across-signed-successors)
+carried one registration across two offline singleton overwrites. Each
+skipped the unchanged page's 32 bodies. Changing one receipt withdrew
+the registration, and reopen discarded it. Multi-page admission,
+maintenance withdrawal, and the mounted writer remain open.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

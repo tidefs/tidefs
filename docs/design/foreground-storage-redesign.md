@@ -6801,6 +6801,43 @@ the measured scaling cost in place.
 | 32 MiB exact pair and existing verifier | `0f1589270d1fceb26da1683facd14acb8e81d884f6d206d48120b11b088c74d0`, `4ba96bafe20a7aa01415b466c894be8998dc95736522125358c7e04d1b987c0f` |
 | Rocq placement decision model | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
 
+#### Reuse one verified range page across signed successors
+
+A private Linux trial registered one off-path page from the selected
+signed graph. Registration strictly read its 32 data frames and recorded
+66 names: the page, its frames, and their placement receipts. Two
+successive overwrites under the same Pool owner reused that registration.
+Each still checked 32 predecessor frames on the changed page and one new
+frame. Neither read any of the 32 retained bodies on the unchanged page.
+These are graph verifier requests, not total member I/O.
+
+An unrelated append left the registration current. It made three
+membership probes, including the receipt ceiling update. A receipt-only
+rewrite made one probe and withdrew the registration even though the
+logical receipt and payload stayed the same. The old token refused the
+next attempt before append. Strict verification registered a new token;
+the old one stayed invalid. The second successful overwrite used the
+same renewed token as the first and made 22 mutation-side probes across
+its staging and selection. Reopen discarded the token. Strict cold
+recovery still returned the exact live file and original snapshot.
+
+The fixture supports one watched page under a writable raw singleton
+Pool owner; the filesystem decoder still refuses writable recovery.
+Individual location changes probe only the name they touch. Wholesale
+index replacement clears the watch. This is placement evidence, not
+proof that untouched bytes are still readable. The trial does not qualify
+production repair, reclaim, overlapping filesystem allocation changes,
+or the cost of indexing many watched pages. Measure that cost and test
+withdrawal through real maintenance before relying on subtree custody
+in the mounted writer. No OpenZFS or mounted performance result follows.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private range-page trial | `25850aff54b011d99ec2ce670057a19cea0ef281`, `b706d4a0049a91a6adcdca42256e500849acbca1` |
+| Linux test executable | `9c0ed62cfa82d417bcf296a440e49410b9968e974474f2d786ffa0fc79fd8a32` |
+| Signed successor and withdrawal test | `c275b09575b0402ed3c02fd905e237bfa9a09779b10fe7043f0a7089fbbd614a` |
+| Rocq reachability and withdrawal model | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
