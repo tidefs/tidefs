@@ -16807,6 +16807,18 @@ Native refused all three copies; FUSE mounted all three and returned only
 the first write. Neither read-only carrier changed any image. These were
 injected VM I/O failures and synthetic raw mutations, not power cuts.
 
+The disconnected signed QA package `fbded6dfa` reproduced the mismatch
+with its existing 101-byte overwrite entry, not the experimental EOF
+entry. After one acknowledged overwrite, `blkdebug` fenced the writer
+before it settled the second write's normal selectors. Both carriers
+read the exact first write with two old normals and either witness; both
+read both writes with one new normal and its new witness. Both refused
+all five selected faults. Native still refused the three torn unselected
+frames; FUSE returned only the acknowledged first write. All 22 cold
+observations preserved the SHA-256 of their member, including refusals.
+Evidence checkset SHA-256:
+`dea9511ccfcefa49c6754544037ee812c27218d45fd8009b61b876bc50953a4b`.
+
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
