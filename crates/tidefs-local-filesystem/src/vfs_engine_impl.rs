@@ -21719,10 +21719,18 @@ mod tests {
     }
 
     #[test]
-    fn map_errno_maps_unknown_error_to_eio() {
-        use crate::error::FileSystemError;
-
+    fn map_errno_maps_read_only_refusal_to_erofs() {
         let err = FileSystemError::Store(StoreError::ReadOnly { operation: "write" });
+        assert_eq!(map_errno(&err), Errno::EROFS);
+    }
+
+    #[test]
+    fn map_errno_maps_unclassified_store_io_to_eio() {
+        let err = FileSystemError::Store(StoreError::Io {
+            operation: "write",
+            path: "test-member".into(),
+            source: std::io::Error::other("unclassified store I/O failure"),
+        });
         assert_eq!(map_errno(&err), Errno::EIO);
     }
 
@@ -24333,18 +24341,9 @@ mod tests {
 
     #[test]
     fn map_errno_converts_store_nospace_to_enospc() {
-        // StoreError::NoSpace wrapped as FileSystemError::Store must map to
-        // ENOSPC, not EIO. This is the key fix for issue #4957.
-        let store_err = StoreError::NoSpace;
-        let fs_err = FileSystemError::Store(store_err);
+        let fs_err = FileSystemError::Store(StoreError::NoSpace);
         assert_eq!(map_errno(&fs_err), Errno::ENOSPC);
 
-        // Verify that other StoreError variants still map to EIO.
-        let io_err = StoreError::ReadOnly { operation: "write" };
-        let fs_io_err = FileSystemError::Store(io_err);
-        assert_eq!(map_errno(&fs_io_err), Errno::EIO);
-
-        // Verify that FileSystemError::NoSpace still maps correctly.
         let fs_nospace = FileSystemError::NoSpace {
             resource: crate::types::LocalStorageResource::ContentBytes,
             requested: 1024,
