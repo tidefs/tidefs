@@ -315,3 +315,59 @@ Print Assumptions selected_triple_window_unique.
 Print Assumptions selected_triple_slot_stays_in_window.
 Print Assumptions failed_reservation_is_not_admission.
 Print Assumptions separated_checks_do_not_change_admitted_authority.
+
+(* The filesystem stop alone does not close the Pool replay frontier. This
+   models the event order, not raw widths, checksums, or the Linux scanner.
+   Coverage goes through the independent Pool receipt, while a deletion
+   handoff may change the view without changing that receipt. *)
+Module PoolFrontier.
+Import ListNotations.
+Inductive Event := Stage | Require (value : nat).
+Fixpoint observe (initial : nat) (events : list Event) : nat :=
+  match events with
+  | [] => initial
+  | Stage :: rest => observe initial rest
+  | Require n :: rest => observe n rest
+  end.
+
+(* The old bound alone cannot tell an unused stage from a durable Pool
+   action after it, even with no change to the selected filesystem head. *)
+Theorem filesystem_stop_alone_cannot_choose_pool_view initial newer
+    (read_at_stop : nat) :
+  initial <> newer ->
+  ~ (read_at_stop = observe initial [Stage] /\
+     read_at_stop = observe initial [Stage; Require newer]).
+Proof. simpl; intros Different [Old New]; congruence. Qed.
+
+(* This restriction has to hold cursor every publishing path under the same
+   custody. A required action may publish only when the authenticated
+   frontier includes it. Volatile checks or successful decoding of the
+   preceding frame cannot establish this property. *)
+Inductive Admissible : nat -> nat -> list Event -> Prop :=
+| Empty : forall horizon cursor, Admissible horizon cursor []
+| Staged : forall horizon cursor rest, Admissible horizon (S cursor) rest ->
+    Admissible horizon cursor (Stage :: rest)
+| Required : forall horizon cursor value rest, cursor < horizon ->
+    Admissible horizon (S cursor) rest -> Admissible horizon cursor (Require value :: rest).
+
+Theorem authenticated_horizon_excludes_required_suffix horizon cursor events :
+  Admissible horizon cursor events -> forall initial,
+    observe initial (firstn (horizon - cursor) events) = observe initial events.
+Proof.
+  intros H; induction H as [h cursor | h cursor rest H IH | h cursor value rest Within H IH].
+  - now destruct (h - cursor).
+  - intros initial. destruct (Nat.lt_ge_cases cursor h) as [Within|Outside].
+    + replace (h - cursor) with (S (h - S cursor)) by lia. simpl. apply IH.
+    + replace (h - cursor) with 0 by lia.
+      specialize (IH initial). replace (h - S cursor) with 0 in IH by lia. exact IH.
+  - intros initial. replace (h - cursor) with (S (h - S cursor)) by lia. simpl. apply IH.
+Qed.
+
+Theorem required_action_cannot_follow_closed_horizon horizon cursor newer rest :
+  horizon <= cursor -> ~ Admissible horizon cursor (Require newer :: rest).
+Proof. intros Closed H; inversion H; lia. Qed.
+End PoolFrontier.
+
+Print Assumptions PoolFrontier.filesystem_stop_alone_cannot_choose_pool_view.
+Print Assumptions PoolFrontier.authenticated_horizon_excludes_required_suffix.
+Print Assumptions PoolFrontier.required_action_cannot_follow_closed_horizon.

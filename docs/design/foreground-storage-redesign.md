@@ -9779,6 +9779,28 @@ suffix is irrelevant only when the exact selected interval excludes it.
 Do not silently expand the data-only overwrite parser or mix the two
 entry kinds within the first prefix implementation.
 
+The exact filesystem end and the Pool replay end are not interchangeable.
+The Pool can require records after the selected filesystem head. A covering
+root can do so through a later receipt; a deletion handoff can change what
+is visible without choosing a new canonical root receipt. A native scan
+that stops at the filesystem end could miss either case. Refusing damage
+there is conservative, but also rejects a torn, unselected append today.
+
+[`OrdinaryIntentBound.v`](../../proofs/local-root/OrdinaryIntentBound.v)
+models two histories with the same filesystem end and different required
+Pool views. It proves that a suffix can be discarded if every path that
+publishes a required event has included it in the authenticated replay
+frontier. This is a publishing invariant, not a way to infer safety from a
+valid earlier frame or from a successful read-only mount. The current trial
+does not establish it for the shared Pool. Use the existing receipt and
+span selection to account for a later covering root. For other publishers,
+either prove they cannot make a post-prefix record necessary until the
+prefix is covered or bind the required frontier in existing Pool authority.
+Do not add a per-write barrier just to turn a trial green; include any new
+frontier work in the full append/fold cost. Re-test a later authoritative
+Pool update as well as an unselected torn append, and keep mutable repair
+separate from read-only authority.
+
 [`OrdinaryNativeAppend.v`](../../proofs/local-root/OrdinaryNativeAppend.v)
 checks the contiguous byte and size transition, a monotonic timestamp,
 the bound on staged payload and refusal of missing selected entries. It

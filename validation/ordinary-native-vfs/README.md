@@ -271,6 +271,20 @@ inode birth, a gap at the next start, wrong payload checksum, wrong root
 identity, wrong length or a timestamp older than the preceding entry.
 All raw member SHA-256 values matched before and after each boot.
 
+A separate 22-boot cut matrix used exact selector copies emitted after
+one and two staged appends, rather than recalculating the selectors. Both
+carriers returned the first write with the old normals, including with a
+new witness, and returned both writes with one new normal and its witness.
+Both refused all five defects in the selected second write (payload header,
+body, or footer, entry header, and head body). But with the same damage
+outside the selection, native import refused all three framing faults
+(payload header or footer, or entry header); FUSE returned only the first
+write. The successful reads and all ten checked damage refusals left the
+raw member unchanged. The native suffix refusals fail this matrix; the
+fixture does not attempt mutable repair. This is an injected raw-media
+countercheck, not a physical power cut. Cut evidence manifest SHA-256:
+`29e72aba88954d968bde81a769c41ad22ae7d73eedc7223482eca5aed5e668bc`.
+
 This is trial reader evidence, not a feature on `master`. It establishes
 neither a bounded writable fold nor recovery in a partly written selector
 or root transition. The next cut checks must distinguish a damaged
