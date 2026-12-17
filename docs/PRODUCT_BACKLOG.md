@@ -5705,6 +5705,16 @@ Both now refuse without changing the generation, selected volume root, or
 raw checkpoint frontier. Restoring the node allows rollback and exact reopen.
 This bounded check does not replace full snapshot scrub.
 
+**Taken — session three, refuse an offline volume rollback with damaged retained data.**
+Use an ordinary named ublk volume with a healthy current image and damage
+only a payload retained by its snapshot. Compare the offline scrub,
+rollback, and a fresh block attach. If rollback currently selects the
+damaged image, reuse the exact snapshot verifier before writable activation
+and check the target under recovered custody before selection. Require
+unchanged members on preflight refusal and exact restore after replacing
+only the damaged bytes. This covers explicit-device local rollback, not
+live/admin scheduling, cloning, rebuild or clustered recovery.
+
 **Volume cloning authenticates the captured top-level map.** Linux preflight
 previously admitted a damaged map. Both preflight and publication now refuse
 without creating the clone or advancing the raw member frontier. Restoring
