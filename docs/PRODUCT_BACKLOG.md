@@ -42822,6 +42822,12 @@ and the Rocq ledger checks passed. This is not a repair path. Mounted write,
 copy, range-edit and recovery policy did not change. The existing raw
 receiptless-root fallback test still fails separately.
 
+**Taken — snajpagent a013, verify canonical reopen refuses damaged content.**
+Cover receiptless selected content and substituted dedup payloads. Keep
+an older authenticated image readable, but require ordinary reopen to
+refuse rather than select it, without writing or changing the typed root.
+Leave recovery policy, replay, and raw history inspection unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
