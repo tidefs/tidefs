@@ -413,9 +413,10 @@ frontier unchanged. With exact funding, the seal used the remaining
 budget. The cold reopen checks still recovered the exact selected
 file and snapshot bytes.
 
-The fixture declines paged manifests. Initial dense-reference reads,
-transaction vacancy checks and metadata inheritance, and final selection
-are outside this staging charge. The mounted writer and media format did
+The fixture declines paged manifests. Transaction vacancy checks,
+metadata inheritance, and final selection are outside this staging charge.
+The [dense-source follow-up](#verify-the-dense-source-once) adds the
+initial layout and receipt reads. The mounted writer and media format did
 not change. The Rocq model checks conservation of the supplied budget;
 it does not establish that each filesystem read is charged.
 
@@ -427,6 +428,41 @@ it does not establish that each filesystem read is charged.
 | Whole-frame checkpoint control | `6b1e81fb2738109f9ee86405fcc63ff8c14454f8f2bcc4b923670d24555e3c5b` |
 | Existing manifest-page control | `ec370e9df703704c594461dd75dbfee8335554047db7f46377b6d1224c663c91` |
 | Rocq model check | `b6f2185f73bfe5c8d1b4cbfa0b94c4737b309cba667db657d823b5f56709fdb0` |
+
+#### Verify the dense source once
+
+The first mixed edit now reads the signed one-row layout and observes
+its exact indexed placement receipt without reading the data body. The
+receipt supplies the birth for planning, not authority to seal. Before
+sealing, the publisher reads and verifies the retained 128 KiB frame
+against the planned birth and signed checksum. This removes the prior
+full frame read from source planning.
+
+| Part of the tested edit | Quoted requests | Quoted bytes |
+| --- | ---: | ---: |
+| Signed layout and receipt-only source plan | 4 | 1,795 |
+| Full retained frame verification | 4 | 132,326 |
+| Inline envelope, source plan, and entire staging balance | 21 | 150,962 |
+
+A short source-planning budget or a mismatched signed row refused before
+append. With damage confined to the frame body, the source plan still
+returned the same birth, but the seal refused the damaged frame. The
+seal also refused a candidate that named the wrong receipt digest.
+Both refusals preserved the selected root and append frontier. Exact
+funding still reopened the selected file and snapshots byte-for-byte.
+
+These quotes exclude transaction vacancy and inherited metadata reads,
+paged manifests, and final selection. They do not measure throughput.
+The ordinary mounted writer and media format did not change.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline publisher and fixture | `0a5ee8c367f529b9e8c9773252c9d5437ce97d5e` |
+| Linux test executable | `8c53127deac7e4ec7786f852a85a324da9d485ea25354146be799742b7e3283d` |
+| Five mixed-span Linux tests | `421658fa2f5a1ad88e8b056e486a196769c8ba1e31660774d2d06a3944a610bc` |
+| Whole-frame checkpoint control | `6518660d76249ac99e878dbb7b982d1c049d4c0193a2427af17b54c28011a782` |
+| Store alias and failed-readback control | `7b4085a0846b938debab3df9f8b3e684c630587694d62da4613519aa97057ce1` |
+| Rocq model check | `cc44f516228733442080b90b0c74445efe6c466cdb53ddfaee8b95e373312a9d` |
 
 ## Native vacant rename on the current publication path
 

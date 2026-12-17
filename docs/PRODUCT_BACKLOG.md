@@ -22112,10 +22112,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, plan the dense mixed-span source without reading its body.**
-Use a funded read of the signed layout and a receipt observation before
-the existing full retained-frame check. Compare the read cost and keep
-short, damaged, and changed authority from reaching the append.
+**Measured — verify the dense mixed-span source once.**
+The [offline source test](design/bounded-metadata-publication.md#verify-the-dense-source-once)
+funded the signed layout and receipt before checking the retained frame.
+A receipt alone could not seal a damaged frame. Transaction vacancy and
+inherited metadata reads still sit outside this budget.
 
 **Measured — fund the selected inline filesystem envelope.**
 The [offline inline test](design/bounded-metadata-publication.md#fund-the-selected-inline-filesystem-envelope)
