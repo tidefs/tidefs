@@ -46686,15 +46686,29 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, carry a selecting workspace through two raw turns.**
-Use predecessor-free whole sectors for the exact staged control writes.
-After each selection, the next control turn must fit in a different
-workspace in the exact successor view. Price that view with the unchanged
-recovery floor, held file grants, and all retained serial and mapped births.
-Exercise two consecutive turns near full on a Linux block member, with an
-owner cut before activation and cold import between turns. Keep the existing
-private mapped format off `master`; do not change mounted admission or let
-ordinary append spend the selecting workspace.
+**Verified privately — two turns of a bounded raw selecting workspace.**
+A disposable 64 MiB Linux loop member on VM 104 had 259,072 bytes of
+Data append credit above the recovery floor before the first turn. Each
+update staged a 48 KiB canonical root, receipt, generation ceiling and
+two changed placement pages in a 64 KiB predecessor-free workspace. The
+first successor reused the previous control area for its next workspace.
+The second turn used that workspace and left 254,976 bytes of append
+credit, the same as after the first turn; neither advanced the serial
+frontier. Both turns included a 64 KiB protected charge. A 1 MiB charge
+was refused with a byte-identical member. These are explicit Pool test
+charges, not live mounted grants.
+
+A process exit after the verified prepare and before the first normal
+selector write reopened the old root and receipt. After each successful
+selection a separate read-only import verified the new root and receipt,
+all 21 retained data objects, and an unchanged whole-member digest.
+Rocq checked sector exclusion before and after the modeled selection;
+it does not check the allocator implementation, device writes or power
+loss. The probe did not publish new data dependencies in either tested
+turn. Keep the layout off `master`; the next test must carry the actual
+named-write dependencies and preserve independent mounted file funding.
+VM log SHA-256:
+`050182aeccb3b2a8a6a48d9a31d5486ef0c88e51db72ec9527d6af4b1fee9aa0`.
 
 **Verified privately — mapped recovery quotes retain the frozen serial birth.**
 The old Strict quote counted 12,574,720 successor bytes where the selected
