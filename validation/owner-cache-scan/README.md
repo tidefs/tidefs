@@ -1737,6 +1737,44 @@ codec round trip. It does not substitute for the mounted checks.
 | First run | `d2072c3f25447a179b57b88e18b2eded6820c9bcd812cffe85b5454f4a6185bb` |
 | Repeat run | `e202ca3f1267ffa5e0d386c7e893f1e9d543c3a9c489c50444807ce232faa563` |
 
+### Omit stat accounting from the open permission check
+
+The trial projected mode, UID, GID, and the same ACL from the selected
+inode for FUSE open and recursive defrag permission checks. It skipped
+visible-size and allocated-block accounting on those checks. It kept the
+same permission evaluation, credential lookup, handle registration, and
+stat path. `MountedOpenInode.same_open_permission_step` checks the
+permission gate given the same fields or metadata error.
+
+Compare isolated release builds from the same base on Linux
+`6.8.0-147-generic`. Warm 32 plain files and 32 named-user ACL files
+of 8 KiB per build, then time fresh opens, exact reads, and closes as the
+same unprivileged user. Alternate build and file-class order across six
+pairs, and reverse the starting order in a repeat. These are median
+paired trial/control ratios; lower is faster.
+
+| File class | Batch time, first / repeat | Open p95, first / repeat |
+| --- | ---: | ---: |
+| Plain | 1.096 / 0.976 | 1.071 / 0.955 |
+| Named ACL | 0.968 / 0.970 | 1.003 / 0.850 |
+
+Both builds returned exact bytes in all 36,864 timed reads and reported
+no owner payload activity during timing. Each verified its files again
+after reimport with the exported image unchanged. Mounted checks covered
+ACL grant and refusal, read-only writer refusal, first refill after
+remount, open handles across unlink and name reuse, and sparse size and
+allocated blocks through a hard link. Aggregate guest CPU steal stayed
+below 0.6% by build and file class in both runs.
+
+Plain-file timings changed direction, and the ACL result did not carry
+over to plain files. The trial does not qualify as a general reopen
+improvement. Keep the current runtime path.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `0004f3576f01736439e13eb5c74695971d1ebddfc26126d8a04bbcfad60fd58f` |
+| Repeat run | `bc60d2ef285d7e3ca92f0ecdee4eefc5f732225a330688fdb10c6104bf547f37` |
+
 ### Check fixed reopens after clean Linux page discard
 
 Run `python3 -B validation/owner-cache-scan/fixed_page_drop.py TIDEFSCTL SCRATCH`
