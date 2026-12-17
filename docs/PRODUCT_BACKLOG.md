@@ -17556,6 +17556,14 @@ A path-only metadata fast path would drop an observed refusal. Do not
 change that boundary silently. A compact complete metadata representation
 can still reduce frame count without treating an unobserved row as sound.
 
+**Taken — session b851, run the pinned native `generic/001` row on the
+exact `aaf6e1b43` install.** The focused native suite is green, but does
+not cover the whole upstream copy and cleanup workload. Check the exact
+packaged CLI, kernel and native module against the unchanged test and
+expected output, with bounded ext4 and TideFS runs on fresh media. If it
+fails, preserve the first failing operation. This is native triage, not a
+new FUSE run or an OpenZFS performance qualification.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
