@@ -5708,12 +5708,21 @@ Both now refuse without changing the generation, selected volume root, or
 raw checkpoint frontier. Restoring the node allows rollback and exact reopen.
 This bounded check does not replace full snapshot scrub.
 
-**Taken — session three, refuse live volume rollback to damaged retained data.**
-Use the pinned complete volume scrub in bounded owner turns before a local
-operator rollback can publish. Recheck the selected snapshot, source and
-placement identity under the existing mutation admission. Test on a mounted
-owner and named ublk, including refusal without writes and exact recovery.
-This does not change filesystem rollback, clustered rollback, or repair.
+**Delivered — live volume rollback refuses damaged retained data.**
+The Pool pins and checks the complete retained graph before selection. The
+operator route releases the Pool and export registry locks between scrub
+turns, then rechecks the exact snapshot, live predecessor, placement and
+mutation admission. A scan that fails or observes a changed predecessor
+cannot select the snapshot.
+
+On the [Linux ublk carrier](../validation/standalone-zvol-read/README.md#refuse-live-rollback-to-a-damaged-volume),
+the control selected a damaged retained page in Strict, Writeback and
+standalone mode; the fresh attachment returned `EIO`. The fix refused with
+zero member writes and left the full current 8 MiB readable. Restoring one
+byte allowed rollback and exact recovery of the complete snapshot. The
+explicit offline case also passed. No repair, selector, format, filesystem
+or clustered rollback policy changed. Scan turns bound the work under the
+owner lock, not device latency or total rollback time.
 
 **Delivered — offline volume rollback refuses damaged retained data.**
 The offline path uses the existing complete snapshot verifier before writable
@@ -5721,8 +5730,8 @@ activation and again under recovered custody for the same typed snapshot.
 On the [Linux ublk carrier](../validation/standalone-zvol-read/README.md#refuse-offline-rollback-to-a-damaged-volume),
 the control selected a damaged retained page; the fixed command refused
 without writing, kept the whole current volume exact, and restored the
-whole snapshot after replacing only the damaged byte. Live rollback keeps
-its bounded top-level check. No format, repair, or sync policy changed.
+whole snapshot after replacing only the damaged byte. No format, repair,
+or sync policy changed.
 
 **Volume cloning authenticates the captured top-level map.** Linux preflight
 previously admitted a damaged map. Both preflight and publication now refuse

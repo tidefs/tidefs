@@ -818,6 +818,25 @@ checks the exact identity and completeness required at both decisions. It
 does not model device I/O, digest implementation, or label ordering. The
 Linux result does not test physical power loss or the live rollback mode.
 
+## Refuse live rollback to a damaged volume
+
+The same fixture takes `--mode strict`, `--mode writeback`, or
+`--mode standalone`. The first two send the rollback by pool name to a
+mounted owner and check a live filesystem guard. The standalone case
+keeps the owner alive with an unrelated named ublk volume. In each case,
+the volume being rolled back is unexported. Verification runs in bounded
+owner turns and rechecks the exact target and live root before selection.
+
+On VM 104, the control reported success and wrote 28,672 member bytes in
+all three live modes. A new named ublk attachment returned `EIO` on the
+selected damaged page. The fixed command returned the same integrity
+error as snapshot scrub, wrote no member sectors, and left both the raw
+member and current 8 MiB volume byte-exact. Restoring only the overwritten
+byte enabled live rollback and a fresh named attachment matched the
+entire 8 MiB snapshot, including its guard and holes. The offline case
+also passed. These tests use a Linux loop member; they do not simulate
+power loss or establish performance for a large retained volume.
+
 ## Reuse released space on the same standalone attachment
 
 Run `release.py CLI NEW_SCRATCH_DIRECTORY` as root on a disposable Linux
