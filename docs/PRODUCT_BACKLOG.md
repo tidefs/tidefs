@@ -22315,6 +22315,13 @@ Mounted damage refusal and exact reopen held, but the matched workload
 did not improve. Keep the trial off `master` and address the retained
 rows the writer still reads, copies, and accounts for.
 
+**Taken — snajpagent 62fe, merge retained rows in an ordinary detached overwrite.**
+Use the existing checked predecessor and detached replacement proof to
+assemble legacy sparse manifest rows in order. Compare exact parent bytes
+and mounted recovery with the existing temporary-tree path. Keep Pool
+placement, generic checkpoint indexes, retirement, and mixed-layout
+writable admission unchanged.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
