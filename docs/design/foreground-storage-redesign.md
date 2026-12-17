@@ -5722,6 +5722,56 @@ progress or improves measured latency.
 | Diagnostic source diff from `e058220011` | `a16b404b4fbf95f9028567221512317c8525008285214f44d4d2a95a64f4aaa6` |
 | Paired samples | `431d68fa4b8de1a59d32eb3dc6ef9c0119007ac9d32632ef061351fff8e248e7` |
 
+#### Keep one-leaf digest preparation off the normal write path
+
+The trial moved two digest calculations out of the Pool owner turn for
+an existing detached patch image with one qualifying leaf. It carried
+the original encoded buffer and both digests in one immutable value.
+The Pool used them only for the same submitted slice on the qualified
+raw singleton. Receipt assignment, record framing, barriers, and
+independent readback stayed with the existing Pool path. This trial
+still runs the preparation on the callback thread. It neither routes
+ordinary work to a shared host worker nor changes who can publish a root.
+
+Three focused Linux tests passed. The new test checked that the buffer
+kept its original allocation, a different same-length input used fresh
+digests, and a failed strict readback fenced the writer without changing
+the selected root. The Rocq model checks exact-byte correspondence and
+rejects a changed readback; it does not prove the implementation or media
+ordering. The mounted test was a clean export and read-only reopen, not
+an owner cut or power-loss test.
+
+The matched Linux comparison repeated the cache-admitted buffered
+fixture on a disposable file-backed singleton. Each arm ran 16 writes
+per run, with one `fsync` after each write. All 27 runs verified exact
+live file, peer file, and retained snapshot bytes after reopen.
+
+| Overwrite + `fsync` | TideFS baseline median / sample p95 | TideFS candidate median / sample p95 | OpenZFS median / sample p95 |
+| --- | ---: | ---: | ---: |
+| Aligned 4 KiB | 139.42 / 255.97 ms | 76.67 / 283.49 ms | 4.94 / 74.74 ms |
+| 4 KiB across a 128 KiB boundary | 146.52 / 295.23 ms | 94.53 / 316.72 ms | 4.21 / 56.17 ms |
+| Contiguous 1 MiB | 154.52 / 449.19 ms | 194.52 / 443.22 ms | 43.76 / 206.08 ms |
+
+Both small-write sample tails worsened. The 1 MiB control, outside the
+new handoff, lost two of its three paired run medians. That control does
+not isolate the effect of the change, and the timing run did not count
+admitted handoffs or measure end-to-end allocations and copies. Keep the
+prototype off `master`. Moving two hashes leaves the larger Store trailer
+work and all three durability stages in place. Do not treat this trial as
+qualification for a shared primitive service or repeat the same one-leaf
+optimization as the next architectural step.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Baseline source | `d373a356e8a7ab198c115988c12dfabe1a226b02` |
+| Trial implementation and model | `f72ff095608b983999dc411e6af14a30e3fbb8b4` |
+| Focused Linux tests | `dd45d3973b1e55e9c8ad2d00469f4ef54e999429` |
+| Baseline CLI | `df8cc2e53f7f8cc4ca77c2b6b6087c9e05c7bfd4b2116e14bd26ec11d930a353` |
+| Trial CLI | `7067b8f603e436dcac522b129bd6ce7d83007f2cad7171611e1c3e58940bf586` |
+| Paired samples | `46e88456104703431e4ae1d1fbdc949e7e6cfe01277e83a8c97ccf40d21deed7` |
+| Focused Linux test log | `8cd50d468a8e7830d39d9ca461a377d1bb5b852534a6714a891548825918dda2` |
+| Rocq log | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

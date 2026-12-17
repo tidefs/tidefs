@@ -22194,13 +22194,11 @@ found distinct integrity domains. Store trailer framing was the largest
 measured digest cost for 1 MiB overwrites. Keep strict readback; test
 bounded preparation before and after the Store assigns record identity.
 
-**Taken — foreground redesign, prepare one ordinary buffered leaf's digests.**
-Try computing the compact checksum and placement digest before taking the
-Pool owner back for one existing detached patch image on a plain local
-singleton. Carry the original encoded leaf without a copy or a new heap
-allocation. Keep receipt assignment, strict readback, and publication in
-the existing Pool. This is separate from buffered-close batching, combined
-checkpoint preparation, and the host frame service.
+**Not shipped — prepare one ordinary buffered leaf's digests.**
+The [mounted trial](design/foreground-storage-redesign.md#keep-one-leaf-digest-preparation-off-the-normal-write-path)
+verified exact reopen and kept strict readback. Small-write medians fell,
+but their sample tails worsened, and the 1 MiB control did not hold steady.
+Keep the trial off `master`. This did not route work to the host frame service.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
