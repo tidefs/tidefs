@@ -22111,10 +22111,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, bound the small mixed-span namespace draft.**
-Derive the private draft ceiling before serialization. Exercise the exact
-ceiling and refusal with no fallback or frontier movement on the offline
-singleton. Leave ordinary publication and the selected-body allocator alone.
+**Measured — bound the inline mixed-span draft before encoding.**
+The [offline draft test](design/bounded-metadata-publication.md#bound-the-inline-draft-before-encoding)
+selected at the object and inode bitmap caps and refused larger drafts
+without appending. The mounted gate still needs a single admission that
+covers staging and selection, plus cold recovery and sustained refill.
 
 **Measured — inherit clean file rows without a fallback read.**
 The [offline two-file test](design/bounded-metadata-publication.md#keep-clean-file-rows-without-a-fallback-read)

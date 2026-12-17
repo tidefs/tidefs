@@ -529,6 +529,43 @@ matching inode authority and inherited rows.
 | Whole-frame checkpoint control | `04d6ebbbbbd9bb85b916e369b10d8f84f591b47793e441315099984bcea3a839` |
 | Rocq model check | `fd680f66c328956df7761b86f6839791c39ee7fbdbb4a324040af45a1be0cee6` |
 
+#### Bound the inline draft before encoding
+
+The offline fused builder checks the namespace before serializing it. It
+quotes at most 28 metadata objects, leaving four of the Pool's 32 staging
+slots for the mixed leaf, pointer, mapping, and typed root. That quote is a
+conservative object count, not the number of records written. It also caps
+the inode allocation bitmap at 512 bytes, requires inline directories and
+no extended attributes, and limits snapshot strings and manifest rows.
+The ordinary publisher imposes none of these experimental restrictions.
+
+The builder tries the extent-map lock without waiting and holds it through
+map encoding. It caps the extent IDs, deferred frees, and mapping entries
+before encoding. It declines multilevel maps and refuses an encoded map
+that would need multiple objects. The prefix seal still checks the exact
+object and byte charges before issue.
+
+On disposable Linux media, the builder selected an edit with a quote of
+28 metadata objects and next inode ID 4,096. Cold reopen returned the exact
+file and snapshot bytes. One over either cap, oversized snapshot strings,
+a map with 33 extents, and a busy map lock all declined without spending
+write or barrier credit or advancing the append frontier. The accepted
+case quoted 22 read requests and 153,490 bytes before final selection.
+
+This limits the inline draft's work. It does not qualify mounted admission,
+writable recovery, or sustained refill. The mounted test must account for
+both the staged dependencies and final selection without spending the
+predecessor's room. See the backlog's shared singleton space refill result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline builder and fixture | `d905cbcd4d2ffd0701cf1dd5e389741bda3d39b7` |
+| Linux test executable | `82b772ab930beb161d02ab27d39988f7c4cc836cd83b4606924ece5ce2e91226` |
+| Five mixed-span Linux tests | `52c5f10fc162766e2fe143ce0dfcb9828693973262d01690ccf8d918fe97ab97` |
+| Ordinary transaction retry control | `f5e9bb70a7da1cc6abf11ce30eb4c36495f0f9160b1d4e0acf92e659d65fe1a4` |
+| Whole-frame checkpoint control | `93ce1dd46206e5dcbf2d2f7faf70593f023efaf624ae2b393fbaced8e0d3aea9` |
+| Rocq object reserve check | `eee6c3ee8858e928eb84a873c28e4b0fcfeafa33b297ab64da220290e66e1b5e` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`
