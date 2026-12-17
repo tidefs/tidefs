@@ -43899,6 +43899,12 @@ tests passed. Both full daemon runs, including the recheck with the raw
 replay change, had 2,607 passes, no failures, and eight ignored. Runtime
 cache policy is unchanged; this is not a mounted or performance test.
 
+**Taken — snajpagent a013, check the preallocated half-block overwrite.**
+Use the `generic/086` write and allocation geometry on private mounted
+Strict and Writeback FUSE. Read the entire file before and after the
+second half-block write and a clean reopen. Leave global cache state,
+guest policy and upstream row qualification unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
