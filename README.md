@@ -869,6 +869,14 @@ exported, pass `--devices MEMBER...` to inspect it without activating it.
 For a filesystem snapshot, provide the same root authentication key used to
 mount the filesystem.
 
+On an exported local Pool, `tidefsctl snapshot rollback POOL/VOLUME@SNAPSHOT
+--devices MEMBER...` restores the volume's captured geometry and data. It
+verifies the entire retained volume before opening a writer, and checks the
+same snapshot again before publishing. Unreadable or damaged retained data
+causes refusal, not repair. Verification reads the stored allocations, so
+large snapshots take longer to restore. Reattach the named volume to use the
+restored image.
+
 On Linux, mount a retained filesystem snapshot from an exported Pool with
 `tidefsctl snapshot export tank/projects/app@backup /mnt/backup --devices MEMBER...`.
 Use `tank@backup` for a snapshot of the root filesystem. Supply the complete

@@ -792,6 +792,32 @@ namespace serving other ublk test devices.
 | Wake CLI | `0d3b1085c8ea5b8ac664947c65f85b0bf7f6abcf1114a501520eea7a77d9adf9` |
 | Paired log | `1b90b6c485b229097eefa927309ef77364b2bc60f69bdd9faf03833eda7906b5` |
 
+## Refuse offline rollback to a damaged volume
+
+Run `python3 -B rollback-damage.py CLI SCRATCH` as root on the test VM in
+a private mount namespace with a private `/run/tidefs`. Use an empty
+scratch directory. The fixture creates a disposable 256 MiB Linux loop
+member. Use `--control` only with the pre-fix CLI.
+
+The fixture syncs a saved page and a guard through named ublk, takes an
+offline snapshot, then syncs a replacement for the first page. It flips
+one byte only in the retained payload. On VM 104 (Linux 7.0.0-44), the
+control's snapshot scrub failed, but rollback reported success and wrote
+36,864 member bytes. On a fresh attachment, the first page returned `EIO`
+and the guard remained readable. The fixed CLI reported the same integrity
+failure as scrub, returned nonzero with no success confirmation, and
+wrote no member sectors. Both the entire damaged member and the fresh
+8 MiB live volume matched their expected bytes. After the fault was
+restored, rollback selected the intact snapshot and a new attachment
+matched all 8 MiB, including the guard and holes.
+
+The focused Runtime test introduces damage after successful preflight;
+the writer refuses without advancing the selected root or member frontier.
+[RetainedSnapshotScrub](../../proofs/local-root/RetainedSnapshotScrub.v)
+checks the exact identity and completeness required at both decisions. It
+does not model device I/O, digest implementation, or label ordering. The
+Linux result does not test physical power loss or the live rollback mode.
+
 ## Reuse released space on the same standalone attachment
 
 Run `release.py CLI NEW_SCRATCH_DIRECTORY` as root on a disposable Linux
