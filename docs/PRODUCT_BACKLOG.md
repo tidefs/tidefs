@@ -1669,6 +1669,13 @@ evidence that it used combined file preparation.
      shortage before staging. Measure usable space, admission time and sync
      tails in both orders. The checked bound does not fund turnover by itself.
      **[Protect a pending sync across reclaim](design/pool-writeback-and-reuse.md#keep-the-next-sync-payable-between-reclaim-steps).**
+     **Taken — session three, unchanged-grant filesystem queue maintenance.**
+     Keep a previously admitted local volume FLUSH payable across ordinary
+     raw queue publication, including its shared file conversion workspace.
+     Compare an unfunded optional queue update and a nearby funded update
+     under real mounted mirror and named ublk I/O; check clean export and
+     cold bytes. This does not claim changing grants, the Runtime ledger
+     redesign, recurring mirror-page recovery, or allocator turnover.
      Runtime: reproduce the [one-entry removal at root 2,266](../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt).
      Require the queue plan to leave the pending volume's full publication
      and file conversion budget on both members. Test one short member
