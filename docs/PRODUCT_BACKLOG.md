@@ -22102,11 +22102,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, verify the bounded mixed-span reader against raw Pool births.**
-Test direct file-frame slices and exact dependency enumeration on a
-private regular-file singleton. Cover changed births and retained-byte
-damage before attempting a selected mixed map. Do not change mounted
-publication, the selected allocator, or the on-media format.
+**Measured — verify mixed-span reads against raw Pool births.**
+The [offline singleton test](design/bounded-metadata-publication.md#read-mixed-slices-from-exact-singleton-frames)
+read two retained slices from one verified base frame and a third slice
+from a short replacement. A changed birth or damaged retained frame
+failed the dependent read. A selected mixed map, mounted publication,
+space reuse, and matched performance still need proof.
 
 **Measured — full chunks dominate paired singleton append bytes.**
 The [mounted append census](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#attribute-paired-overwrite-bytes-to-raw-member-records)

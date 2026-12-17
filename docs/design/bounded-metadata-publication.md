@@ -194,6 +194,53 @@ without changing membership. Comparing only the removed and inserted
 slices would have dropped a still-needed dependency in 121,116 edits.
 These are model cases, not mounted failures.
 
+#### Read mixed slices from exact singleton frames
+
+A Linux test used a real raw Pool on a disposable regular-file member.
+The selected dense file supplied a 128 KiB frame. The test appended a
+receipted 4 KiB frame without changing the selected file. An in-memory
+table used the old frame on both sides of the replacement and listed that
+frame once. The resolver used the existing quoted raw dependency reader.
+It checked the Pool, member, births and placement generation, then checked
+the authenticated frame before using any slice.
+
+| Requested data | Distinct frames | Quoted positioned reads | Quoted bytes |
+| --- | ---: | ---: | ---: |
+| Whole mixed span | 2 | 8 | 137,676 |
+| Replacement alone | 1 | 4 | 5,350 |
+| One retained 4 KiB unit | 1 | 4 | 132,326 |
+
+These are debited bounds, not a syscall trace or latency measurement.
+The resolver refused one byte less than the quote without spending
+credit. It also rejected out-of-order frames, an invalid source offset,
+and conflicting births. Damaging the retained right slice failed the
+whole-span and left-slice reads. Reading the replacement alone still
+returned exact bytes because that request did not depend on the old frame.
+This distinguishes a missing dependency from a request that does not use it.
+After restoring the byte, cold reopen recovered the same selected root,
+file and snapshot. The test did not select a mixed map or exercise reclaim.
+
+This path saves a full-chunk rewrite only if the writer can select the
+mixed map. It still needs whole-frame authentication on a read that uses
+any retained slice. Charge that cost. Do not retain both a flat manifest
+and a mixed tree as independent authorities. The next selection trial
+must bind the map and its distinct frame dependencies in the signed root,
+retain the old frame until its last live and snapshot use, and reject
+unsupported views before mutation. Keep the existing format unchanged.
+
+On the experiment branch, run the Linux library test
+`mixed_span_trial::mixed_span_resolves_exact_raw_frame_slices`.
+The existing `FileRangeReplacement.v` model passed compilation and kernel
+checking. It does not prove that the reader or a future encoder refines
+its rules.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Test-only fixture | `9d1e8988af9d015ca6b98a21c1d25a19f2d4c67a` |
+| Linux test executable | `0346ee1de620a0ab07ebd792588e8f2b09f1f618066af684c645a1e02510e101` |
+| Focused Linux test log | `38e7e87f327d6b02f22b3b4c0c901db31c94b87ae9e5a13c5c4640c3de87c192` |
+| Rocq 9.3 compile and kernel check | `34a7a665604341dac9b2d5f157cc2faddd9d43e7a05bf4e29c0325b8615487c9` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`
