@@ -1940,3 +1940,49 @@ The [matched sustained OpenZFS comparison](../sustained-mirror-zvol/README.md#ex
 passed all six cold readbacks, but failed both performance metrics.
 This records QA evidence on a historical `master` revision, not
 independent release signing or M1–M7 acceptance.
+
+<a id="offline-verified-f2dbb3d08"></a>
+
+### Offline-verified `f2dbb3d08`
+
+On December 17, 2026 UTC, a disconnected receiver installed revision
+`f2dbb3d087f543ca0af2a87469bb53719b3b0fff`, tree
+`52aa4f1c1c014a7c4e8372928a9acd13d6d66237`, in an empty Nix store. It
+verified the QA signature, all 42 closure paths, and both modules for
+Linux 7.3.8. Unsigned and wrong-revision inputs were refused before import.
+The receiver reconstructed the workspace export byte for byte. The
+installed CLI SHA-256 was
+`75de00da30d9520ac5f8b2bd56dd59fce070bf78f106ec9b4a74a5b638382257`.
+
+The 20-row raw-loop capacity sweep passed. Both raw inventory selector
+recovery tests reused the retained seed survivor, then ran the cut, retry
+and exact readback on this installation. The canonical selector fixture
+cut before and after the first selector, and both missing-member slots
+passed separate second cuts during repair. Cold retries preserved the
+replacement GUID and verified live and retained contents. The first
+canonical harness attempt stopped before starting QEMU because the
+runner was not staged. Its log is retained separately; it is not a cut
+or a product failure.
+
+The emulated-NVMe rehearsal verified wrong scratch targets leave media
+unchanged, recovered the acknowledged replacement and volume after both
+VM cuts, and refused corrupted data through FUSE and ublk. The pinned
+software/circuit correspondence suite passed, including 186 frame cases,
+3,424 sampled beats, 24 complete RTL hashes, 29 LiteDRAM transactions and
+file-backed receipt replay against extracted Kôika. These results do not
+qualify physical NVMe power loss, DMA, or a real FPGA. The QA signature is
+not release signing or a second operator's reproduction.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `bundle.sha256` | `1f3283257dad480c0064db29413956a909f1c3f5178c8adccdf564f8845a4bfe` |
+| `checks.sha256` (offline install) | `c7dceac62d2a06fb7ab58d7f432ad51d1915faea5f83d3a2ea117d11be77f4cf` |
+| `loop-capacity-sweep/checks.sha256` | `d0ed7d45ca08a7e266b4b4d19450ace0e827ab10ce7ad0cfea5e0085432cc786` |
+| `grant-selector-cut/checks.sha256` | `67f6b7e9547908ca76d1f5b66fe0e05c91cceaa7ea579d36fd3bb0f7fa52044c` |
+| `grant-before-selector-retry/checks.sha256` | `28ebdc0153345a5c257cd7448b56aae6bb9d6b32945effb690c50e037276fcd4` |
+| `canonical-selector-vm-retry/checks.sha256` | `187600a863bec1e37b581e3789376cb5591d7445215f200d69aab669c46fb780` |
+| `canonical-repair-vm/checks.sha256` | `ca289ae027defbe329bdcf8049efd8528503e0d7ecf7b3506385342106920ef0` |
+| `canonical-repair-vm-first-slot/checks.sha256` | `0b5e93dc2cb3e2764b4a2314e077a5b66e3d87fc00daf0ed3b45020bac0ca3a1` |
+| `harness-missing-fixture/checks.sha256` | `7c8ce290e8d315250f0f7d3fddce2145c2bd904ddfbcf27caf518c1d4a011f66` |
+| `recovery/checks.sha256` | `db11aaed651c7e38f4ff832dd108e854171b0b5dcd10867d3ba9e763f8744b9c` |
+| `correspondence/checks.sha256` | `6347889dad1f86ac399e6ca47f7f5c4d06b06dc71117734b66b799362b38d2b4` |
