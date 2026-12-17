@@ -68092,6 +68092,18 @@ receiver. Sessions three and five retain near-full mounted refill and
 its validation. This package is available to those owners; neither the
 install nor the emulated NVMe recovery qualifies their refill gate.
 
+### Exact QA install of the witnessed overwrite repair
+
+**Taken — session b851, install the exact master package containing the
+witnessed overwrite repair.** Use the locked workspace, kernel and both
+modules from one selected master revision. Reject unsigned or unselected
+inputs on an empty disconnected receiver before installing the QA-signed
+bundle. Boot that installed package into the existing mounted overwrite
+fixture and check exact cold bytes, failed repair writes and refusal of
+selected damage. This replaces the overlay evidence for this slice, not
+other sessions' capacity, xfstests, or cluster claims. Test signatures,
+VM cuts, and this one scoped regression are not release approval.
+
 ### Frame and receipt correspondence on the reserved-file QA package
 
 **Landed — exact software and simulated-circuit checks.** The [replay
