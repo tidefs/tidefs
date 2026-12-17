@@ -55,6 +55,44 @@ fn arb_patch() -> impl Strategy<Value = (u64, Vec<u8>)> {
     )
 }
 
+fn check_write_patch_roundtrip(
+    mut initial: Vec<u8>,
+    offset: usize,
+    patch: &[u8],
+) -> std::result::Result<(), proptest::test_runner::TestCaseError> {
+    let root = tempfile::tempdir().expect("temporary Pool");
+    let mut fs = LocalFileSystem::open_with_options(root.path(), prop_options()).expect("open fs");
+    fs.stop_background_scheduler();
+    fs.create_file("/data.bin", 0o644).expect("create file");
+    fs.write_file("/data.bin", 0, &initial)
+        .expect("write initial");
+    fs.write_file("/data.bin", offset as u64, patch)
+        .expect("write patch");
+
+    let end = offset + patch.len();
+    initial.resize(initial.len().max(end), 0);
+    initial[offset..end].copy_from_slice(patch);
+    let actual = fs.read_file("/data.bin").expect("read file");
+    prop_assert_eq!(actual.len(), initial.len());
+    prop_assert_eq!(actual, initial);
+    Ok(())
+}
+
+#[test]
+fn write_patch_roundtrip_at_eof_boundaries() {
+    let offset = 2 * FILESYSTEM_CONTENT_CHUNK_SIZE;
+    let patch = [0xa5; 259];
+    for (case, len) in [
+        ("at EOF", offset),
+        ("crossing EOF", offset + 1),
+        ("beyond EOF", offset - 17),
+        ("within file", offset + patch.len() + 1),
+    ] {
+        check_write_patch_roundtrip(vec![0x5a; len], offset, &patch)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+    }
+}
+
 // ── Roundtrip tests ──────────────────────────────────────────
 
 proptest! {
@@ -78,29 +116,9 @@ proptest! {
         initial in arb_bytes(),
         (patch_offset, patch_bytes) in arb_patch(),
     ) {
-        let root = prop_temp_root("write-patch-roundtrip");
-        let mut fs = LocalFileSystem::open_with_options(&root, prop_options()).expect("open fs");
-        fs.create_file("/data.bin", 0o644).expect("create file");
-        fs.write_file("/data.bin", 0, &initial).expect("write initial");
-
-        // Apply patch at a chunk-aligned offset.
-        let chunk_sz = FILESYSTEM_CONTENT_CHUNK_SIZE as u64;
-        let patch_offset = patch_offset.saturating_sub(patch_offset % chunk_sz);
-        fs.write_file("/data.bin", patch_offset, &patch_bytes).expect("write patch");
-
-        let read_back = fs.read_file("/data.bin").expect("read file");
-        let mut expected = initial.clone();
-        let po = patch_offset as usize;
-        if po < expected.len() {
-            let pb = patch_bytes.len().min(expected.len() - po);
-            expected[po..po + pb].copy_from_slice(&patch_bytes[..pb]);
-        } else if po > expected.len() {
-            expected.resize(po, 0);
-            expected.extend_from_slice(&patch_bytes);
-        }
-        prop_assert_eq!(read_back, expected);
-
-        prop_cleanup(&root);
+        let offset = patch_offset as usize;
+        let chunk = FILESYSTEM_CONTENT_CHUNK_SIZE;
+        check_write_patch_roundtrip(initial, offset - offset % chunk, &patch_bytes)?;
     }
 
     /// Truncate to a new size, verify bytes up to that size are preserved.
