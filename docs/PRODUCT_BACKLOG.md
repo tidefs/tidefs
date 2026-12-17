@@ -22463,6 +22463,10 @@ retained nine of ten maps and verified exact rollback and cold recovery.
 The inode index and written inode map still copy. Concurrent reader
 progress and publication work remain separate gates.
 
+**Taken — snajpagent 62fe, check mounted retained reads across a write.**
+Hold an admitted direct read before its reply and verify how the live
+owner revalidates it across writes to the same or another inode.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
