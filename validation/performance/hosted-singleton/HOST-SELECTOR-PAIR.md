@@ -2652,3 +2652,44 @@ barrier failure or read error to that guard.
 | Uninstrumented mixed run with read error | `dce70211b6cd05a1b705b39c46f939770e16ff993ff6f093830202bd9aa3e30e` |
 | Rotated mixed runs | `0bebcf558f29ad336e81ed04d83f3f7d9307e95fbc539f6c1115f950f7a96e59` |
 | Ordinary open during and after held READ | `61de55c80ba8e8b96d9272fe9dd78ed912648f535dd719981767a68bc4865f80` |
+
+### Open existing files during a READ pin
+
+On the local noatime trial, the receiver admits lookup, getattr, and
+non-truncating opens of existing files during a held READ. It uses the
+normal permission and handle registration paths. This exception does
+not apply while a WRITE publication is pending.
+
+The preceding trial refused the first stat with `EBUSY`. With the new
+guard, stat of an unwarmed path, writable open, and fstat completed while
+the worker held a payload read. A write through that handle, a truncate on
+open, and a create all returned `EBUSY`. Neither selector nor the witness
+changed during the hold. After the read drained, the same handle accepted
+and synced the write. A cold reopen found the edit, and the snapshot
+retained the original bytes. The prepared-WRITE hold still refused
+ordinary namespace and handle admission. The queued READ interruption
+and expiry tests also passed.
+
+This removes a refusal at open, not at write. The ordinary write path
+can commit previously admitted data to obtain credit or conversion
+capacity. Do not let that path run against a held pin on the assumption
+that it only changes memory. A successor needs either an explicit
+nonpublishing admission step or a bounded wait that retains the original
+payload and reply. Any retained request must recheck the handle and
+respect cancellation, and no success may precede authoritative acceptance.
+
+Four hosted-only screens and all sixteen arms of a four-round rotated
+mixed run completed byte-exact. The hosted arm varied from 5.1 to 15.5
+edits/s. OpenZFS ranged from 28.3 to 97.5 edits/s and led each paired
+round. The same-binary local path led the hosted path in three rounds.
+Guest steal varied from 33% to 43%. These results do not explain the
+earlier `pread()` error or establish a speedup. Keep the runtime private.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial runtime | `dc40df15f483aca71356030a4c60a300dfbffbc0` |
+| Checked admission model | `85b38d40d20b0a25d9c53e289130c2cd8268593d98baf27d231fdc2a88f8b479` |
+| Predecessor stat refusal | `5664d8989a9e616b225d6cd8e5477f39c76759a438d41488daf609870beabf32` |
+| Mounted transition and regressions | `d3a440d1a64d3174379c384d22f29a9ac8d2911ef85bde3fd7a894718211a8ea` |
+| Hosted-only mixed runs | `995b054fd938d11dccc47ddb65a9820fe9ea14f39aa1eb3d482f7e447a1308e4` |
+| Rotated mixed runs | `b9b847524a931d45d7697c65f61f77fdf6fe3788fdd178ec80417a2da76d0733` |
