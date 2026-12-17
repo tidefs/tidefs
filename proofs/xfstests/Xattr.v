@@ -2,9 +2,8 @@
 From Stdlib Require Import List PeanoNat Bool.
 Import ListNotations.
 
-(* One already-open regular inode, user.* only. Keys are interned byte
-   strings; the caller distinguishes rejected names before assigning a key.
-   Admission accounts for capacity outside this live map. *)
+(* One already-open regular inode. Keys are interned full names, including
+   their namespace. The caller handles name validation and admission. *)
 Section Attrs.
 Context {value : Type}.
 Definition table := nat -> option value.
@@ -110,6 +109,26 @@ Definition snapshots count long :=
   let drained := clear numbered full in
   let big := add drained 2 (Zeroes long) in
   map (record keys) [vacant; one; replaced; two; anchor; full; drained; big; remove big 2].
+
+(* generic/097: equal suffixes in separate namespaces have distinct keys.
+   Reopen starts with the saved map; this does not model its persistence. *)
+Inductive namespace_value := Beige | Pizza | Marone | Whack.
+Definition namespace_fixture : @table namespace_value :=
+  fold_left (fun s '(k, v) => snd (change s (Some k) (SetValue Upsert v) true))
+    [(2, Marone); (0, Beige); (1, Pizza); (3, Whack)] vacant.
+
+Example namespace_fixture_exact :
+  select [0; 1; 2; 3; 4] namespace_fixture = [0; 1; 2; 3] /\
+  map namespace_fixture [0; 1; 2; 3; 4] =
+    [Some Beige; Some Pizza; Some Marone; Some Whack; None].
+Proof. repeat split; reflexivity. Qed.
+
+Example removing_trusted_preserves_user_image :
+  let after_colour := clear [2] namespace_fixture in
+  let after_noise := clear [3] after_colour in
+  map after_colour [0; 1; 2; 3] = [Some Beige; Some Pizza; None; Some Whack] /\
+  map after_noise [0; 1; 2; 3] = [Some Beige; Some Pizza; None; None].
+Proof. split; reflexivity. Qed.
 
 (* generic/486 creates one ASCII '0', closes the descriptor, then replaces
    it with ASCII '1' bytes. Descriptor reopen does not change the live map.

@@ -64,7 +64,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **77 rows to partial models** and leaves **1,813 unmapped**.
+The TSV maps **78 rows to partial models** and leaves **1,812 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1364,6 +1364,21 @@ without closing the writer or syncing the parent again. Fresh read-only
 import must recover the same inode, both names, two links, and exact bytes.
 This tests FUSE owner loss, not the pinned row's `dm-flakey` media cut or
 native K7. It does not change upstream row admission.
+
+## Attribute namespace isolation: generic/097
+
+`Xattr.v` models the four exact bindings and verifies that removing the
+two `trusted.*` names leaves `user.colour` and `user.vomit` unchanged.
+The model assumes a reopened inode starts with its saved attribute map.
+
+The Linux FUSE companion uses `observe_xattr_namespace.py` on a disposable
+mount. Run `set SOURCE MOUNT`, cleanly export and reopen writable, then
+run `remove SOURCE MOUNT`. After another export, reopen read-only and run
+`final SOURCE MOUNT`. Both Strict and Writeback preserved the four values
+through the first reopen and only the user values through the second.
+Each phase checks exact names, values and witness bytes; the receipts
+identify the same inode. This does not run the upstream attr utilities,
+qualify permission enforcement, or test power loss.
 
 ## Truncate into a hole: generic/098
 
