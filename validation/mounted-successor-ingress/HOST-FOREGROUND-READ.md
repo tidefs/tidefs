@@ -247,6 +247,41 @@ ordinary traffic on the same runtime before expanding the route.
 | One and two shared READ workers | `7fefd44d6ec4ae5b5d649c37dbbc7533b229116ba40104880e0527bc9520a977`, `494ddf79e0f308680546a7714ae42cf857ab5b0ae4ae1de37cdde6125f90da88` |
 | Rocq reply selection model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+## Repost a withdrawn read once before its original deadline
+
+A qualifying read can use the shared READ service again instead of
+reading the live payload on the dispatcher. The trial retires the first
+transfer and drops its lease before looking up the live view. It tries
+the Pool owner without waiting and can post one fresh clean range into
+the same reply slot. It keeps the original request deadline and checks
+the handle and view again before returning bytes. Manifest and receipt
+planning still run on the dispatcher.
+
+| Mounted case | Result |
+| --- | --- |
+| One synced overwrite | The same request reached a different member offset on the shared worker and returned the exact replacement. |
+| Two synced overwrites | The second overwrite withdrew the reposted view. The request returned `EAGAIN` without a third transfer. |
+| Reposted worker held past the deadline | The request returned `EIO` on the original deadline. Worker release still drained custody. |
+| Synced truncate to 64 KiB | The shortened file did not qualify for retained clean-read admission. The request returned `EAGAIN` without an inline payload read. |
+
+Two diagnostic runs of each row passed. Interrupt, worker loss, and
+first-attempt deadline controls also passed. All eleven cases reopened
+with exact file contents after Pool owner loss. An earlier uninstrumented
+overwrite finished once but another run did not reach the second worker
+rendezvous. The fixture did not capture the refusal reason in that run.
+The diagnostic results do not establish reliable admission or better
+performance. Keep the prototype private. A production path needs to
+handle short and dirty views without blocking the dispatcher or exposing
+ordinary reads to internal retry conditions.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and fixture | `eabc74bfa79914964ed7f52eb61f85e83221108f`, `1d3f4445e99dd0ba6c3a26d4ea8b78e5ec4d6728` |
+| Linux CLI and READ worker | `1f69f2d2c3bb439188e8b42eb0032ac54ecd8d9d6608026dde8f13a00481829c`, `88d1fe33bb99ccb53ce3b87e92aa73eba7fe82f0975ca4739cd5db1f10780766` |
+| Eleven diagnostic mounted cases | `7e8a714982015ee3ee0850df33afbb179a8e3c03ffdd68d426e95bcebffc23e1` |
+| Earlier uninstrumented refusal | `892c4a5dd52a2ac724e07c90e9d8639ac63edbed5a363feaff159532ebc0b238` |
+| Rocq repost and deadline model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 ## Follow-up gate
 
 Make admission reliable for qualified reads, and test busy-owner and
