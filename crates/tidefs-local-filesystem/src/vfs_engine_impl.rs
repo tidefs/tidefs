@@ -19430,7 +19430,7 @@ mod tests {
             }
         }
 
-        let (engine, _td) = temp_fs();
+        let (engine, td) = temp_fs();
         engine
             .fs
             .borrow_mut()
@@ -19455,17 +19455,12 @@ mod tests {
         engine
             .setattr(fh.inode_id, &atime, Some(&fh), &ctx())
             .unwrap();
+        // The metadata update may have folded the write into the root.
+        // Observe the entire sparse image rather than the private buffer.
         assert_eq!(
-            engine
-                .fs
-                .borrow()
-                .read_from_write_buffer(fh.inode_id, 0x267e2, first.len())
-                .as_deref(),
-            Some(first.as_slice())
-        );
-        assert_eq!(
-            engine.read(&fh, 0x2045a, 0xe1f6, &ctx()).unwrap(),
-            expected[0x2045a..0x2045a + 0xe1f6]
+            engine.read(&fh, 0, expected.len() as u32 + 1, &ctx()).unwrap(),
+            expected,
+            "sparse file bytes after setting atime"
         );
 
         let copied = engine
@@ -19519,7 +19514,16 @@ mod tests {
             engine.read(&fh, 0, expected.len() as u32, &ctx()).unwrap(),
             expected
         );
-        engine.fs.borrow_mut().sync_all().unwrap();
+        engine.fsync(&fh, false, &ctx()).unwrap();
+        engine.release(&fh).unwrap();
+        drop(engine);
+
+        let reopened = PoolDatasetOwner::open(td.path()).unwrap();
+        assert_eq!(
+            reopened.read_file("/fsx075-seed0.bin").unwrap(),
+            expected,
+            "synced sparse file image after reopen"
+        );
     }
 
     #[test]
