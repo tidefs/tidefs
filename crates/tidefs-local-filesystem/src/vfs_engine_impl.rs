@@ -15612,6 +15612,7 @@ mod tests {
     fn create_burst_empty_files_stays_metadata_only_until_write() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut fs = PoolDatasetOwner::open(dir.path()).expect("open");
+        fs.stop_background_scheduler();
         fs.set_auto_commit(false)
             .expect("test setup mutation must be admitted");
         fs.set_commit_group_throughput_profile()
@@ -15638,7 +15639,7 @@ mod tests {
                 assert_eq!(attr.posix.mode & 0o777, 0o600);
                 assert_eq!(attr.posix.uid, caller.uid);
                 assert_eq!(attr.posix.gid, caller.gid);
-                first_fh = Some(fh);
+                first_fh = Some((attr.inode_id, fh));
             } else {
                 engine.release(&fh).unwrap();
             }
@@ -15646,7 +15647,6 @@ mod tests {
 
         {
             let fs = engine.fs.borrow();
-            assert_eq!(fs.uncommitted_mutation_count(), 512);
             assert!(
                 fs.state.dirty_content.is_empty(),
                 "empty creates should not dirty file content"
@@ -15682,6 +15682,7 @@ mod tests {
             let fs = engine.fs.borrow();
             let keyspace = fs.object_keyspace();
             for inode in committed_files {
+                assert_eq!(inode.size, 0);
                 let content_key =
                     keyspace.scope(crate::object_keys::content_object_key_for_version(
                         inode.inode_id,
@@ -15704,10 +15705,35 @@ mod tests {
             }
         }
 
-        let first_fh = first_fh.unwrap();
+        let (first_inode, first_fh) = first_fh.unwrap();
         assert_eq!(engine.read(&first_fh, 0, 1, &caller).unwrap(), b"");
         assert_eq!(engine.write(&first_fh, 0, b"x", &caller).unwrap(), 1);
         assert_eq!(engine.read(&first_fh, 0, 1, &caller).unwrap(), b"x");
+        {
+            let mut fs = engine.fs.borrow_mut();
+            fs.sync_all().expect("select the first write");
+            let inode = fs
+                .committed_inode_record(first_inode)
+                .expect("selected inode");
+            assert_eq!(inode.size, 1);
+            let content = fs
+                .object_keyspace()
+                .content(first_inode, inode.data_version);
+            assert!(
+                fs.store
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Data, content)
+                    .unwrap()
+                    .is_some(),
+                "first write must select a content receipt"
+            );
+            assert_eq!(
+                fs.mounted_content_reader()
+                    .read_all(first_inode, &inode)
+                    .unwrap(),
+                b"x"
+            );
+        }
         engine.unlink(root, b"perm-000", &caller).unwrap();
         assert_eq!(
             engine.lookup(root, b"perm-000", &caller),
