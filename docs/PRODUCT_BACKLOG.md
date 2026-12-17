@@ -34428,11 +34428,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
-**Taken — session 1550, compare warm held and reopened files across local carriers.**
-Measure exact 4 KiB and 128 KiB reads through held and freshly
-opened descriptors on TideFS FUSE, OpenZFS, and both CephFS clients.
-Keep cache evidence separate and do not infer native carrier parity
-from runs on a different kernel.
+**Compare warm held and reopened files across local carriers.**
+In the [four-carrier comparison](../validation/owner-cache-scan/README.md#separate-held-reads-from-fresh-opens),
+TideFS led OpenZFS on held 4 KiB reads in all 16 rounds, but trailed
+OpenZFS and kernel CephFS in every 4 KiB reopen round. Neither TideFS
+mode touched the owner payload cache. Keep the existing per-handle
+checks; improving the owner payload cache does not remove open cost.
 
 **Compare startup through first verified reads after native read-ahead.**
 In the [matched carrier comparison](../validation/owner-cache-scan/README.md#compare-startup-through-the-first-verified-pass),

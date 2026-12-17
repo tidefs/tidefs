@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Disposable same-host reference. No service units or host Ceph configuration.
 set -euo pipefail
-[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens || $4 == --writable-read-shapes || $4 == --owner-cache-scan || $4 == --fixed-warm-reopens || $4 == --mapped-cross-advice ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
+[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens || $4 == --writable-read-shapes || $4 == --owner-cache-scan || $4 == --fixed-warm-reopens || $4 == --held-warm-reopens || $4 == --held-warm-reopens-reverse || $4 == --mapped-cross-advice ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
 [[ $3 =~ ^[1-8]$ && -x $1 && -d $2 ]]
 [[ $(readlink /proc/self/ns/net) != "$(readlink /proc/1/ns/net)" ]]
 [[ $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]]
@@ -132,8 +132,11 @@ elif [[ ${4:-} == --xattr-scan ]]; then
     python3 -B "${probe%/*}/xattr-scan-reference.py" "$tidefs" "$d" --rounds "$rounds"
 elif [[ ${4:-} == --owner-cache-scan ]]; then
     python3 -B "${probe%/*}/../owner-cache-scan/rotated.py" "$tidefs" "$d" --rounds "$rounds"
-elif [[ ${4:-} == --fixed-warm-reopens ]]; then
-    python3 -B "${probe%/*}/../owner-cache-scan/fixed_cross_reopen.py" "$tidefs" "$d" --rounds "$rounds"
+elif [[ ${4:-} == --fixed-warm-reopens || ${4:-} == --held-warm-reopens* ]]; then
+    args=()
+    if [[ $4 == --held-warm-reopens* ]]; then args+=(--held); fi
+    if [[ $4 == --held-warm-reopens-reverse ]]; then args+=(--reverse); fi
+    python3 -B "${probe%/*}/../owner-cache-scan/fixed_cross_reopen.py" "$tidefs" "$d" --rounds "$rounds" "${args[@]}"
 elif [[ ${4:-} == --mapped-cross-advice ]]; then
     python3 -B "${probe%/*}/../owner-cache-scan/mapped_cross_advice.py" "$tidefs" "$d" --rounds "$rounds"
 elif [[ ${4:-} == --directory-listings ]]; then

@@ -1528,6 +1528,61 @@ without an owner payload probe, while each reopen still sent `OPEN` and
 shared host load. They do not isolate the burner's effect or establish
 stable ratios between carriers. No runtime or default changed.
 
+#### Separate held reads from fresh opens
+
+Use the same private mount and loopback setup as the fixed warm reopen
+comparison. Run `fixed-ceph-reference.sh TIDEFSCTL SCRATCH 8
+--held-warm-reopens`, then repeat with `--held-warm-reopens-reverse`
+to reverse the starting order. Use the script in
+`validation/local-read-progress/`. Both modes use `pread` at offset zero.
+One keeps a descriptor per file open outside the timed interval. The
+other opens and closes a descriptor for each read. Warm the same 32
+files twice before timing either mode. Rotate the four carriers and the
+two widths (4 KiB and 128 KiB) and descriptor modes. Each batch checks
+512 reads. The fixture checks all 128 carrier files again after remount.
+
+These runs used Linux `7.0.0-44-generic`, the TideFS FUSE release
+binary from the ACL comparison's control build, OpenZFS module
+`2.4.1-1ubuntu5.1` with tools `2.2.2-0ubuntu9.5`, and CephFS/FUSE
+`19.2.3-0ubuntu0.24.04.3`. The Ceph servers shared the guest with both
+clients and used one file-backed OSD with one replica. All backing
+images for these runs were in guest tmpfs. The table gives batch rate
+medians, rounded to the nearest 100 operations per second.
+
+| Carrier | 4 KiB held, first / repeat | 4 KiB reopen, first / repeat | 128 KiB held, first / repeat | 128 KiB reopen, first / repeat |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS FUSE | 222,000 / 168,200 | 10,900 / 10,000 | 21,700 / 17,700 | 7,100 / 4,700 |
+| OpenZFS | 90,300 / 90,600 | 39,800 / 39,800 | 25,500 / 17,700 | 17,600 / 13,300 |
+| CephFS/FUSE | 5,100 / 4,700 | 1,400 / 1,300 | 4,000 / 3,600 | 1,300 / 1,100 |
+| Kernel CephFS | 179,900 / 177,900 | 45,900 / 46,300 | 30,300 / 26,300 | 18,000 / 14,900 |
+
+TideFS led OpenZFS in all 16 held 4 KiB rounds, kernel CephFS in 9,
+and CephFS/FUSE in all 16. OpenZFS and kernel CephFS led TideFS in
+every 4 KiB reopen round. At 128 KiB, TideFS led OpenZFS in 6 held
+rounds and one reopen round, and kernel CephFS in 3 held rounds and
+no reopen rounds. TideFS led CephFS/FUSE in every 128 KiB round.
+At 4 KiB the paired median TideFS reopen batch took 20.2× and 15.8×
+as long as the held batch. Its reopen p95 medians were 118 and 136 µs,
+compared with 38 and 36 µs on OpenZFS and 32 and 30 µs on kernel CephFS.
+
+The fixture verified 131,072 timed reads with no TideFS owner payload
+hits, misses, or fills. Each OpenZFS batch recorded 512 demand-data
+ARC hits and no misses. CephFS/FUSE recorded no Objecter reads, sparse
+reads, or sends. The fixture does not sample comparable kernel CephFS
+counters. In a separate trace for each round, the TideFS task sent no
+FUSE requests on held 128 KiB reads, and one `OPEN` and one `RELEASE`
+per reopen with no `READ`. CephFS/FUSE sent one `GETATTR` per held read.
+These are warm, single-reader tests. They do not measure storage or
+network throughput or compare the TideFS native carrier. The held and
+reopen paths do different work; keep TideFS's per-open checks for fresh
+opens.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| TideFS control binary | `d17294178c1eeae86dddf2cbe7ef23bd6f68ffbd8d8d3489fa5bd6cdc68c603d` |
+| First run | `3b091654d7c108bd142de3e1f206f029b996a8119c47b19e8427a6420ac81415` |
+| Repeat run | `dbbe21b11273286c46c04de517d102150cb963b9ba61da1dfb572ee54e860a5d` |
+
 ### Compare sparse mapped reads across local carriers
 
 Use the [same-host CephFS setup](#compare-fixed-warm-reopens-against-openzfs-and-cephfs)
