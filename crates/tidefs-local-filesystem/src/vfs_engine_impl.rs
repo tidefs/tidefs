@@ -13377,10 +13377,97 @@ mod tests {
         );
     }
 
+    fn removal_recovery_members(root: &std::path::Path) -> Vec<PathBuf> {
+        use tidefs_local_object_store::device::DeviceBacking;
+        use tidefs_local_object_store::device_layout::{
+            encode_device_layout_v1, DeviceLayoutPolicy,
+        };
+        use tidefs_local_object_store::pool::{
+            bootstrap_labelled_pool, preflight_labelled_pool_bootstrap, PoolBootstrapConfig,
+            PoolBootstrapMember,
+        };
+        use tidefs_types_pool_label_core as label;
+
+        // Placement uses the member identities. Pin them on fresh test media
+        // so the fixture does not depend on a random hash ring.
+        let pool_guid = [0x51; 16];
+        let capacity_bytes = 8 * 1024 * 1024;
+        let layout = DeviceLayoutPolicy::Slice0Small
+            .compute(capacity_bytes)
+            .unwrap();
+        let mut layout_bytes = [0; label::POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE];
+        encode_device_layout_v1(&layout, &mut layout_bytes);
+        let mut members = Vec::new();
+        let mut devices = Vec::new();
+        for (index, device_guid) in [[0x42; 16], [0x91; 16]].into_iter().enumerate() {
+            let path = root.join(format!("dev{index}.img"));
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .unwrap();
+            file.set_len(capacity_bytes).unwrap();
+            let mut member_label = label::PoolLabelV1::new(pool_guid, device_guid, "tidefs");
+            member_label.pool_state = label::PoolState::Exported;
+            member_label.device_index = index as u32;
+            member_label.device_count = 2;
+            member_label.device_capacity_bytes = capacity_bytes;
+            member_label.system_area_pointer = layout.system_area_offset;
+            member_label.system_area_size = layout.system_area_len;
+            member_label.redundancy_policy = label::PoolRedundancyPolicy::replicated(1);
+            let member_label =
+                label::seal_label_with_device_layout(member_label, Some(&layout_bytes)).unwrap();
+            let mut encoded = [0; label::POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE];
+            label::encode_label_with_device_layout(
+                &member_label,
+                Some(&layout_bytes),
+                &mut encoded,
+            )
+            .unwrap();
+            for offset in [0, capacity_bytes - label::POOL_LABEL_SIZE as u64] {
+                file.seek(SeekFrom::Start(offset)).unwrap();
+                file.write_all(&encoded).unwrap();
+            }
+            file.sync_all().unwrap();
+            devices.push(path.clone());
+            members.push(PoolBootstrapMember {
+                file,
+                path,
+                backing: DeviceBacking::RegularFileDev,
+                device_index: index as u32,
+                capacity_bytes,
+                device_guid,
+                expected_label: label::decode_label(&encoded).unwrap(),
+                device_layout_v1: layout_bytes,
+                label_was_present: false,
+            });
+        }
+        let admission = preflight_labelled_pool_bootstrap(PoolBootstrapConfig {
+            pool_guid,
+            members,
+            encryption: None,
+        })
+        .expect("admit deterministic removal fixture");
+        bootstrap_labelled_pool(admission).expect("bootstrap deterministic removal fixture");
+        devices
+    }
+
     #[test]
     fn live_device_remove_pending_evacuation_recovers_before_cow_root_publication() {
-        let (engine, td, devices) = temp_fs_with_block_devices(2);
+        let td = tempfile::tempdir().unwrap();
+        let devices = removal_recovery_members(td.path());
         let metadata = td.path().join("metadata");
+        std::fs::create_dir(&metadata).unwrap();
+        let engine = VfsLocalFileSystem::new(
+            PoolDatasetOwner::open_with_block_devices(
+                &metadata,
+                &devices,
+                tidefs_local_object_store::StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+            )
+            .expect("open deterministic removal fixture"),
+        );
         engine
             .fs
             .borrow_mut()
