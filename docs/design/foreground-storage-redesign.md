@@ -5415,6 +5415,39 @@ then snapshot release and a second reopen. A byte-damaged surviving frame
 must refuse before writeback, selection or release. A smaller append with
 more reads or no sustained refill is not by itself a performance win.
 
+#### Reuse the ordinary allocation index for retirement candidates
+
+The ordinary receipt-producing rewrite already records the successor's
+allocation keys. The candidate builds that index in the dataset's key
+namespace and uses it to find predecessor frames that leave the live
+layout. This removes the separate index by logical chunk position and
+avoids rebuilding the allocation index to scope its keys. The old
+manifest key is handled separately. A removed key is a reclaim candidate,
+not a refund or permission to release its physical birth. The existing
+snapshot, receipt and Pool reclaim checks remain in force.
+
+The scoped-key test covers a retained frame, a replaced frame, and a
+frame replaced by a hole in both root and named dataset key namespaces.
+The baseline and candidate passed the same disposable Linux FUSE fixture
+with a retained snapshot. Both required a reclaim read grant of six reads
+and 2,504 bytes. The fixture refused checksum damage and a one-byte-short
+grant, kept the dirty overwrite available for retry, and checked exact
+cold reopen. Eleven focused library tests also passed. The checked Rocq
+model describes dependency membership and last use, not media behavior.
+
+Keep the candidate off `master`. Equal reclaim grants do not establish
+end-to-end non-regression for heap allocations, copies, CPU, or latency.
+The legacy format and mixed-span writable-open guard stay unchanged.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Baseline | `b3280dbc41` |
+| Candidate on `experiment/ordinary-frame-rewrite-index` | `b19b09654c296290a0bcf48119b0bcbe26bd88ce` |
+| Candidate Linux test executable | `3bb0838f7b13a1251c2aa9b01b619be072f45d04cd0b1eb0adc1b0eec01d9eb5` |
+| Baseline FUSE log | `8a8b0d759982ebdd8df5f290ceb0838cb92c16dbe51dac4cc527318fece84f2d` |
+| Candidate FUSE log | `9d3594441df7a86d2944ac25cb5a647de2e8fa6d6977ca5690c04159da127879` |
+| Rocq check log | `c580bef1009ac5f3642c9b55fc1dc586b1d30c3ac10134c520d37535683786b5` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

@@ -22141,10 +22141,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, share allocation and retirement keys in ordinary rewrites.**
-Use the emitted allocation index to identify content keys that leave the
-live layout. Preserve legacy bytes and reclaim gates. Measure through an
-ordinary rewrite and retain the new-format writable guard.
+**Measured — reuse the allocation keys for ordinary rewrite retirement.**
+The [candidate](design/foreground-storage-redesign.md#reuse-the-ordinary-allocation-index-for-retirement-candidates)
+passed the same mounted refusal, retry, and cold reopen as the baseline
+with the same reclaim read grant. Keep it off `master` until the affected
+allocation, copy, and performance gates pass.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
