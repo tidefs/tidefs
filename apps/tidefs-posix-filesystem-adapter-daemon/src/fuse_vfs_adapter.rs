@@ -780,6 +780,7 @@ pub struct DatasetReplacementHandle {
     directory_cache_policy: Arc<AtomicU8>,
     engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     kernel_writeback_cache_enabled: bool,
+    mutable_buffered_reply: Arc<AtomicBool>,
     page_cache: Arc<Mutex<ReadCache>>,
     writeback_page_cache: Option<Arc<PageCache>>,
     write_page_cache: Arc<PageCache>,
@@ -1041,6 +1042,12 @@ impl DatasetReplacementHandle {
             Ok(engine) => engine,
             Err(_) => return LivePoolAdminResponse::error(1, "live owner engine lock poisoned"),
         };
+        // A pending buffered reply may still install Linux pages. Do not
+        // notify until that reply has retired; the dispatcher registers it
+        // under this same engine guard before lending out the view.
+        if self.mutable_buffered_reply.load(Ordering::Acquire) {
+            return LivePoolAdminResponse::error(1, "snapshot rollback: mounted buffered read pending; retry");
+        }
         match self.dentry_invalidations.lock() {
             Ok(state) if state.incomplete => {
                 return LivePoolAdminResponse::error(1, Self::INCOMPLETE_OBSERVATIONS);
@@ -3274,7 +3281,7 @@ enum LocalReadRetention {
     OfflineSnapshot,
 }
 
-// Only fixed buffered requests may share the two existing read workers.
+// Only read-only buffered requests may share the two existing read workers.
 const FIXED_READ_SLOTS: usize = 2;
 
 // Keep the admitted engine handle alive through its final reply.
@@ -3295,6 +3302,7 @@ enum FixedReadRoute {
     Direct,
     Buffered,
     MetadataBuffered,
+    MutableBuffered,
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -3304,6 +3312,7 @@ pub struct FuseVfsAdapter {
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
     fixed_read_completion: Mutex<[Option<FixedReadCompletion>; FIXED_READ_SLOTS]>,
+    mutable_buffered_reply: Arc<AtomicBool>,
     dentry_policy: DentryPolicy,
     lock_dispatch: Arc<Mutex<DaemonLockDispatch>>,
     lock_wait_shutdown: Arc<AtomicBool>,
@@ -3447,6 +3456,7 @@ impl FuseVfsAdapter {
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
             directory_replies: DirectoryReplyLane::default(),
             fixed_read_completion: Mutex::new([None, None]),
+            mutable_buffered_reply: Arc::default(),
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
             base_dentry_policy,
             lock_dispatch: Arc::new(Mutex::new(DaemonLockDispatch::new())),
@@ -3530,6 +3540,7 @@ impl FuseVfsAdapter {
             directory_cache_policy: Arc::clone(&self.directory_cache_policy),
             engine: Arc::clone(&self.engine),
             kernel_writeback_cache_enabled: self.writeback_cache_enabled,
+            mutable_buffered_reply: Arc::clone(&self.mutable_buffered_reply),
             page_cache: Arc::clone(&self.page_cache),
             writeback_page_cache: self.writeback_page_cache.clone(),
             write_page_cache: Arc::clone(&self.write_page_cache),
@@ -3949,17 +3960,20 @@ impl FuseVfsAdapter {
             && !self.guest_transport
     }
 
-    fn prepare_host_pinned_direct_read(
-        &self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
-    ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
-        let mutable_local = cfg!(target_os = "linux")
+    fn mutable_host_reader(&self) -> bool {
+        cfg!(target_os = "linux")
             && self.local_read_retention == LocalReadRetention::Daemon
             && !self.read_only
             && self.timestamp_policy == TimestampPolicy::NoAtime
             && !self.force_direct_io
             && !self.writeback_cache_enabled
-            && !self.guest_transport;
-        if !(self.fixed_host_reader() || mutable_local) || offset < 0
+            && !self.guest_transport
+    }
+
+    fn prepare_host_pinned_direct_read(
+        &self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
+    ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
+        if !(self.fixed_host_reader() || self.mutable_host_reader()) || offset < 0
             || (offset as u64) % DIRECT_IO_ALIGNMENT != 0
             || u64::from(size) % DIRECT_IO_ALIGNMENT != 0
         {
@@ -3974,12 +3988,13 @@ impl FuseVfsAdapter {
         {
             return None;
         }
-        self.prepare_host_pinned_read(&handle, offset as u64, size, false, false)
+        self.prepare_host_pinned_read(&handle, offset as u64, size, FixedReadRoute::Direct, false)
     }
 
     fn prepare_host_pinned_read(
-        &self, handle: &EngineFileHandle, offset: u64, size: u32, buffered: bool, repeated_page_fill: bool,
+        &self, handle: &EngineFileHandle, offset: u64, size: u32, route: FixedReadRoute, repeated_page_fill: bool,
     ) -> Option<(usize, tidefs_vfs_engine::FixedRead)> {
+        let shares_slots = matches!(route, FixedReadRoute::Buffered | FixedReadRoute::MetadataBuffered);
         let mut completion = self.fixed_read_completion.lock().ok()?;
         for slot in completion.iter_mut() {
             if slot.as_ref().is_some_and(|job| !matches!(
@@ -3989,14 +4004,21 @@ impl FuseVfsAdapter {
             }
         }
         let available = completion.iter().position(Option::is_none);
-        let compatible = completion.iter().flatten().all(|job| buffered && job.buffered);
+        let compatible = completion.iter().flatten().all(|job| shares_slots && job.buffered);
         let Some(slot) = available.filter(|_| compatible) else {
             if let Ok(mut cache) = self.page_cache.lock() {
                 cache.record_fixed_read_busy();
             }
             return None;
         };
-        let admission = self.engine.lock().ok()?.prepare_fixed_read(handle, offset, size, buffered, repeated_page_fill);
+        let admission = {
+            let engine = self.engine.lock().ok()?;
+            let admission = engine.prepare_fixed_read(handle, offset, size, route != FixedReadRoute::Direct, repeated_page_fill);
+            if admission.is_ok() && route == FixedReadRoute::MutableBuffered {
+                self.mutable_buffered_reply.store(true, Ordering::Release);
+            }
+            admission
+        };
         match admission {
             Ok(start) => Some((slot, start)),
             Err(refusal) => {
@@ -4021,9 +4043,10 @@ impl FuseVfsAdapter {
         // Only the FUSE dispatcher prepares and hands off a job.
         let mut jobs = self.fixed_read_completion.lock().unwrap();
         assert!(jobs[slot].is_none());
-        jobs[slot] = Some(FixedReadCompletion { fh, buffered: route != FixedReadRoute::Direct, done: completion });
+        jobs[slot] = Some(FixedReadCompletion { fh, buffered: matches!(route, FixedReadRoute::Buffered | FixedReadRoute::MetadataBuffered), done: completion });
         drop(jobs);
         let pending = PendingFixedRead::start(Arc::clone(&self.page_cache), route == FixedReadRoute::MetadataBuffered);
+        let mutable_reply = (route == FixedReadRoute::MutableBuffered).then(|| Arc::clone(&self.mutable_buffered_reply));
         start(Box::new(move |result| {
             drop(pending);
             match result {
@@ -4041,6 +4064,9 @@ impl FuseVfsAdapter {
                     drop(fill);
                     reply.reply_errno(error);
                 }
+            }
+            if let Some(pending) = mutable_reply {
+                pending.store(false, Ordering::Release);
             }
             drop(timer);
             drop(done);
@@ -6263,22 +6289,31 @@ impl FuseVfsAdapter {
 
         if let Some(reply) = reply.filter(|_| {
             !fuse_direct_io && !posix_direct_io && resolved_allows_read && !resolved_allows_write
-                && (eligible_size || recent_fixed_demand.is_some())
-                && self.fixed_host_reader()
-                && self.block_volume.lock().is_ok_and(|volume| volume.is_none())
         }) {
-            let repeated_page_fill = fixed_page && repeated_window.is_some() && fill_ticket.is_some();
-            if let Some(start) = self.prepare_host_pinned_read(
-                &resolved_engine_fh, plan.offset, plan.size, true, repeated_page_fill,
-            ) {
-                let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
-                let route = if !eligible_size && recent_fixed_demand == Some(FixedPageDemand::Metadata) {
+            let route = if (eligible_size || recent_fixed_demand.is_some()) && self.fixed_host_reader() {
+                Some(if !eligible_size && recent_fixed_demand == Some(FixedPageDemand::Metadata) {
                     FixedReadRoute::MetadataBuffered
                 } else {
                     FixedReadRoute::Buffered
-                };
-                self.start_host_pinned_read(start, fh, route, reply.take().expect("FUSE read reply"), fill, timer);
-                return Ok(None);
+                })
+            } else if through_eof && plan.offset == 0 && plan.size == 128 * 1024
+                && self.dataset_id == Some(ROOT_DATASET_ID) && self.mutable_host_reader()
+            {
+                // The scan decision comes at fill time. Pass the original
+                // ticket so the worker cannot change the admission policy.
+                Some(FixedReadRoute::MutableBuffered)
+            } else {
+                None
+            };
+            if let Some(route) = route.filter(|_| self.block_volume.lock().is_ok_and(|volume| volume.is_none())) {
+                let repeated_page_fill = fixed_page && repeated_window.is_some() && fill_ticket.is_some();
+                if let Some(start) = self.prepare_host_pinned_read(
+                    &resolved_engine_fh, plan.offset, plan.size, route, repeated_page_fill,
+                ) {
+                    let fill = fill_ticket.map(|ticket| (ticket.into_owned(&self.page_cache), plan, repeated_window));
+                    self.start_host_pinned_read(start, fh, route, reply.take().expect("FUSE read reply"), fill, timer);
+                    return Ok(None);
+                }
             }
         }
 

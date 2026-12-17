@@ -1239,6 +1239,54 @@ view must leave the request inline. If a disjoint durable operation must
 wait for worker credit, or if an edit can leak an obsolete reply from a
 withdrawn view, leave writable mounts serial.
 
+### Test offloading a writable buffered scan miss
+
+A [mounted trace](../validation/owner-cache-scan/README.md#split-the-wait-by-cold-dispatch-and-scheduler-state)
+places about 95% of the overlapping warm request's send-to-receive
+wait inside a cold request on the same thread. Move the member read
+and verification, not the warm hit or the cache admission policy.
+The first candidate covers only ordinary read-only file descriptors
+on the standalone writable Linux root mount with noatime and no
+writeback. Target a 128 KiB request at offset zero, the measured
+scan shape; let the checked worker plan refuse other layouts.
+
+Use the existing optional worker credit and one outstanding mutable
+buffered job. Bind the exact clean view in the existing withdrawal
+table. Do not retain a manifest for this one-shot read. If both view
+slots are full or work is not eligible, keep the inline path. Release
+the raw pin before entering the selected Pool owner at completion.
+Reply with verified bytes and their EOF only if the binding still
+names that view. Otherwise obtain bytes and EOF together from the
+ordinary live read, ignoring an obsolete worker error. Retire the
+one-shot binding. Keep the owner through the cache fill decision and
+FUSE reply so a mutation cannot commit between validation and reply.
+Keep the original fill ticket, including its revocation and scan
+policy. The cache decides whether to bypass a fill after seeing the
+read result, so admission cannot assume this miss will bypass. No
+persistent format, mount flags or credit limits change.
+
+Unlike a direct reply, a buffered reply can install Linux pages.
+Mounted rollback holds the engine across kernel invalidation. Do not
+let rollback start that sequence while a mutable buffered job owns
+a reply. Register the reservation under the engine lock and have
+rollback check it under the same lock, returning a retryable failure
+before any invalidation. A candidate checked after rollback began
+must wait for the existing engine lock and use the new view. Release
+and unmount must join the accepted job before dropping its handle.
+Do not wait for an independent worker while holding the engine during
+rollback or loosen the direct-read fence to reuse its reply path.
+
+Compare matched release builds on the same disposable Linux mount.
+Hold the raw read and require an independent warm hit before release.
+Exercise same-file buffered overwrite and truncate, live rollback
+refusal and retry, and readback after export and reimport. Compare
+opposite-order unforced runs with the same warm footprint, scan,
+cache charges and byte checks. Reject on any stale reply or fill,
+failed drain, loss of progress in the held arm, or a warm latency gain
+that comes at a consistent scan throughput cost. The Pool owner is
+still serialized during validation, fallback and reply; also record
+whether those costs replace the original dispatcher wait.
+
 ### Dispatch a pinned read on a writable child mount
 
 At `tidefs/tidefs@dcaf78833`, a writable Linux child already has

@@ -1991,13 +1991,46 @@ Theorem revoked_buffered_worker_cannot_fill view offset requested :
   handoff_copy false view offset requested = None.
 Proof. reflexivity. Qed.
 
-Theorem writable_buffered_read_stays_inline miss :
-  buffered_worker_allowed false true miss = false.
+(* The writable admission is more restrictive than fixed dispatch. Once
+   registered under the engine, it excludes replacement until reply. *)
+Definition mutable_buffered_worker_allowed (local shaped miss clean credit idle : bool) :=
+  local && shaped && miss && clean && credit && idle.
+
+Definition replacement_can_notify (buffered_reply_pending : bool) :=
+  negb buffered_reply_pending.
+
+Definition buffered_result (current : bool) (verified : option (list nat))
+    (visible : list nat) :=
+  match current, verified with true, Some value => value | _, _ => visible end.
+
+Definition mutable_buffered_reply current verified visible offset requested :=
+  let view := buffered_result current verified visible in
+  (firstn requested (skipn offset view), length view).
+
+Theorem no_credit_starts_no_mutable_buffered_read local shaped miss clean idle :
+  mutable_buffered_worker_allowed local shaped miss clean false idle = false.
+Proof. unfold mutable_buffered_worker_allowed; now rewrite !andb_false_r. Qed.
+
+Theorem pending_buffered_reply_excludes_notification :
+  replacement_can_notify true = false.
 Proof. reflexivity. Qed.
+
+Theorem withdrawn_buffered_reply_uses_live_data_and_eof verified visible offset requested :
+  mutable_buffered_reply false verified visible offset requested =
+  (firstn requested (skipn offset visible), length visible).
+Proof. reflexivity. Qed.
+
+Theorem refused_buffered_plan_uses_live_data_and_eof current visible offset requested :
+  mutable_buffered_reply current None visible offset requested =
+  (firstn requested (skipn offset visible), length visible).
+Proof. now destruct current. Qed.
 
 Print Assumptions buffered_worker_preserves_eof.
 Print Assumptions revoked_buffered_worker_cannot_fill.
-Print Assumptions writable_buffered_read_stays_inline.
+Print Assumptions no_credit_starts_no_mutable_buffered_read.
+Print Assumptions pending_buffered_reply_excludes_notification.
+Print Assumptions withdrawn_buffered_reply_uses_live_data_and_eof.
+Print Assumptions refused_buffered_plan_uses_live_data_and_eof.
 
 (* Candidate filtering runs under the donor cache guard. The governor
    checks the post-transfer balance for the whole discarded copy, not

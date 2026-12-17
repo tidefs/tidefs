@@ -8691,8 +8691,8 @@ impl VfsEngine for VfsLocalFileSystem {
         let live = self.validate_file_handle(fh).map_err(|_| FixedReadRefusal::Unavailable)?;
         let direct_open = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
         if !open_flags_allow_read(live.open_flags) || direct_open == buffered
-            || (buffered && (!self.read_only || !self.retain_buffered_manifest
-                || open_flags_allow_write(live.open_flags)))
+            || (buffered && (open_flags_allow_write(live.open_flags)
+                || (self.read_only && !self.retain_buffered_manifest)))
         {
             return Err(FixedReadRefusal::Unavailable);
         }

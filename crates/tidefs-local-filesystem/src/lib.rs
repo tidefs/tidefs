@@ -3755,7 +3755,10 @@ impl SharedPoolDatasetOwner {
         use tidefs_local_object_store::worker_budget::OptionalWorkerRefusal;
         use tidefs_vfs_engine::{FixedReadData, FixedReadRefusal};
         // A read-only child mount does not fix a writable Pool's view.
-        if !self.supports_open_read() || (self.attached && read_only) || (buffered && !read_only) {
+        let mutable_buffered = buffered && !read_only;
+        if !self.supports_open_read() || (self.attached && (read_only || mutable_buffered))
+            || (mutable_buffered && (offset != 0 || len != MemberReadPlan::MIN_DETACHED_BYTES))
+        {
             return Err(FixedReadRefusal::Unavailable);
         }
         let permit = self.worker_budget.reserve_optional().map_err(|refusal| match refusal {
@@ -3780,7 +3783,7 @@ impl SharedPoolDatasetOwner {
             // eligible miss. Mutable direct handles may need to repin.
             match self.publish_open_read_selected(&selected, inode, binding) {
                 OpenReadRegistration::Shared => pin(),
-                OpenReadRegistration::Full if buffered => {
+                OpenReadRegistration::Full if buffered && read_only => {
                     // The fixed import and exact handle were checked above.
                     // This view never enters the retained registry.
                     let view = self.charge_clean_open_read(&selected, inode)?;
@@ -3796,20 +3799,31 @@ impl SharedPoolDatasetOwner {
             return Err(FixedReadRefusal::Unavailable);
         }
         drop(selected);
-        self.member_read_worker_pool().ok_or(FixedReadRefusal::Unavailable)?;
+        if self.member_read_worker_pool().is_none() {
+            if mutable_buffered {
+                self.discard_open_read(binding.0);
+            }
+            return Err(FixedReadRefusal::Unavailable);
+        }
         let owner = self.clone();
         let workers = Arc::clone(&self.member_read_workers);
         Ok(Box::new(move |reply| {
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
                 let plan = MemberReadPlan::prepare_for_open(
-                    reader, keyspace, &view, retained.then_some(&owner.direct_manifest_stats),
+                    reader, keyspace, &view, (retained && !mutable_buffered).then_some(&owner.direct_manifest_stats),
                     offset, len, buffered, repeated_page_fill,
                 );
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
                     None => Ok(None),
                 });
+                if mutable_buffered {
+                    owner.reply_mutable_buffered_read(&view, binding, offset, len, read, reply);
+                    // The pin was consumed by the plan before the reply.
+                    // The worker still owns its view charge and credit here.
+                    return;
+                }
                 let data = if buffered {
                     read.and_then(|bytes| match bytes {
                         Some(bytes) => Ok(FixedReadData {
@@ -3844,17 +3858,47 @@ impl SharedPoolDatasetOwner {
         // The raw lease is gone before taking the owner. Never wait here
         // for the adapter engine, another worker, or another worker credit.
         let owner = self.borrow();
-        let current = !owner.store.publication_requires_reopen()
-            && self.open_file_reads.lock().unwrap()[self.open_read_slots()].iter().flatten().any(|entry| {
-                entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, view)
-                    && entry.bindings.contains(&Some(binding))
-            });
+        let current = self.open_read_is_current(&owner, view, binding);
         if current {
             if let Some(bytes) = read? {
                 return Ok(bytes);
             }
         }
         owner.read_file_range_by_inode(view.file.inode, offset, len)
+    }
+
+    fn reply_mutable_buffered_read(
+        &self, view: &Arc<OpenFileRead>, binding: (u64, u64), offset: u64, len: usize,
+        read: Result<Option<Vec<u8>>>, reply: tidefs_vfs_engine::FixedReadReply,
+    ) {
+        use tidefs_vfs_engine::FixedReadData;
+        let owner = self.borrow();
+        let current = self.open_read_is_current(&owner, view, binding);
+        self.discard_open_read(binding.0);
+        let fallback = || owner.read_file_range_by_inode_with_size(view.file.inode, offset, len);
+        let data = if current {
+            read.and_then(|bytes| match bytes {
+                Some(bytes) => Ok((bytes, view.file.size)),
+                None => fallback(),
+            })
+        } else {
+            fallback()
+        };
+        // Unlike direct replies, the kernel can cache these bytes. Reply
+        // before any later mutation can pass the owner and publish its result.
+        reply(data.map(|(bytes, size)| FixedReadData::exact(bytes, Some(size)))
+            .map_err(|error| vfs_engine_impl::map_errno(&error)));
+        drop(owner);
+    }
+
+    fn open_read_is_current(
+        &self, owner: &PoolDatasetOwner, view: &Arc<OpenFileRead>, binding: (u64, u64),
+    ) -> bool {
+        !owner.store.publication_requires_reopen()
+            && self.open_file_reads.lock().unwrap()[self.open_read_slots()].iter().flatten().any(|entry| {
+                entry.dataset == self.dataset && Arc::ptr_eq(&entry.read, view)
+                    && entry.bindings.contains(&Some(binding))
+            })
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,
