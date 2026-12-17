@@ -4342,7 +4342,7 @@ impl PoolRuntime {
     }
 
     fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {
-        Ok(self.pending_payload.administrative_floor().ok_or(StoreError::NoSpace)?
+        Ok(self.pending_payload.protected_turn_floor().ok_or(StoreError::NoSpace)?
             .checked_add(self.file_append_floor(floor)?)
             .ok_or(StoreError::NoSpace)?)
     }
@@ -7610,9 +7610,8 @@ impl PoolVolume {
             (right.reference.object_key, right.bytes.as_slice()),
         ]);
         let budget = self.claim.reserved_bytes() + other.claim.reserved_bytes();
-        let peers = runtime.pending_payload.total()
-            .checked_sub(budget)
-            .expect("checked participants own both claims");
+        let Some(peers) = runtime.pending_payload.protected_turn_floor()
+            .and_then(|bytes| bytes.checked_sub(budget)) else { return Ok(false); };
         let Ok(floor) = runtime.volume_write_file_floor() else { return Ok(false) };
         let Some(protected) = peers.checked_add(floor) else { return Ok(false) };
         let cost = (|| {
@@ -8071,7 +8070,9 @@ impl PoolVolume {
                 wide = dependencies.collect::<Vec<_>>();
                 wide.as_slice()
             };
-            let protected_data = runtime.pending_payload.total() - self.claim.reserved_bytes();
+            let protected_data = runtime.pending_payload.protected_turn_floor()
+                .and_then(|bytes| bytes.checked_sub(self.claim.reserved_bytes()))
+                .ok_or(PoolRuntimeError::Bounds)?;
             runtime.publish_volume_writeback(
                 reference,
                 dependencies,

@@ -19,6 +19,13 @@ impl Ledger {
         // Both resize and selection check the aggregate before installing it.
         self.fixed + self.roots * self.root_price
     }
+
+    // One staged filesystem can use the regular commit reserve while alone.
+    // A competing independent turn must leave that preparation above the floor.
+    fn staged_preparation(&self, roots: u64) -> Option<u64> {
+        let staged = if roots > 1 { self.staged } else { 0 };
+        staged.checked_mul(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)
+    }
 }
 
 #[derive(Debug)]
@@ -36,14 +43,12 @@ impl PendingPayload {
         self.lock().total()
     }
 
-    // The usual commit reserve can carry a lone checkpoint. If another
-    // writer must still use Data afterwards, a catalog edit must leave the
-    // bounded filesystem dependencies above that reserve as well.
-    pub(super) fn administrative_floor(&self) -> Option<u64> {
+    // The usual commit reserve can carry a lone checkpoint. Once an
+    // independent writer also owns a turn, keep the staged filesystem's
+    // bounded preparation above that reserve until its exclusive selection.
+    pub(super) fn protected_turn_floor(&self) -> Option<u64> {
         let ledger = self.lock();
-        let staged = if ledger.roots > 1 { ledger.staged } else { 0 };
-        let dependencies = staged.checked_mul(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)?;
-        ledger.total().checked_add(dependencies)
+        ledger.total().checked_add(ledger.staged_preparation(ledger.roots)?)
     }
 
     pub(super) fn root_price(&self) -> u64 {
@@ -158,7 +163,10 @@ impl PayloadClaim {
         let others = ledger.total() - old;
         let roots = ledger.roots - u64::from(self.rooted) + u64::from(rooted);
         if next > old {
-            let protected = others.checked_add(floor).ok_or(PoolRuntimeError::Bounds)?;
+            let protected = ledger.staged_preparation(roots)
+                .and_then(|bytes| others.checked_add(bytes))
+                .and_then(|bytes| bytes.checked_add(floor))
+                .ok_or(PoolRuntimeError::Bounds)?;
             runtime.check_payload_capacity(next, protected, request)?;
             // With a peer, neither publisher may borrow the other's barrier
             // space. A solo checkpoint can use the Pool's commit reserve.
@@ -186,6 +194,9 @@ impl PayloadClaim {
         let ledger = self.owner.lock();
         let own = self.cost(&ledger);
         let others = ledger.total() - own;
+        let others = ledger.staged_preparation(ledger.roots)
+            .and_then(|bytes| others.checked_add(bytes))
+            .ok_or(PoolRuntimeError::Bounds)?;
         drop(ledger);
         runtime.check_payload_capacity(own, others, own)
     }

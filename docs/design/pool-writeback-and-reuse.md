@@ -518,15 +518,18 @@ that filesystem publish together. During the exclusive publication turn,
 the actual plan replaces this charge. A refusal restores the charge. The
 owner releases it after selection and fences an uncertain result.
 
-When another root is pending, a protected catalog edit must also leave
-room for the staged filesystem's metadata. Otherwise the file can sync
-first, spend the commit reserve and leave a previously admitted volume
-unable to sync. The ledger allows one bounded preparation (256 KiB) per
-staged filesystem in addition to the repriced roots. This can refuse a
-catalog edit early. It does not bound an oversized serial transaction or
-account for all subsequent maintenance. `stage_before_edit` in
-[PublicationBudget.v](../../proofs/local-root/PublicationBudget.v) checks
-conservation given bounds on spending, not the bounds or the Rust code.
+When another root is pending, every independent turn must also leave room
+for the staged filesystem's metadata. Otherwise a catalog edit or a newly
+arriving dataset writer can spend the commit reserve and leave previously
+accepted file data unable to sync. The Pool ledger therefore adds one bounded
+preparation (256 KiB) per staged filesystem to new claim growth, flush checks,
+protected catalog edits and dataset selection. The selecting filesystem
+temporarily replaces its own placeholder and does not charge the preparation
+twice. This can refuse the later operation before it changes mounted state.
+It does not bound an oversized serial transaction or account for all
+subsequent maintenance. `stage_before_edit` and `stage_before_peer` in
+[PublicationBudget.v](../../proofs/local-root/PublicationBudget.v) check
+conservation given supplied bounds, not the bounds or the Rust code.
 
 #### Budget the losing outcome too
 
