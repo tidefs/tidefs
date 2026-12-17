@@ -2425,6 +2425,7 @@ enum EncodeBatchParent<'a> {
         len: usize,
         encode: &'a mut EncodeRawBirthParent<'a>,
         checkpoint: Option<&'a mut EncodeMappingCheckpoint<'a>>,
+        selecting_root_len: Option<usize>,
     },
 }
 
@@ -11267,14 +11268,13 @@ impl Pool {
     }
 
     fn placement_receipt_record_bytes(&self) -> Result<u64> {
+        Ok(LocalObjectStore::checked_record_total_len_u64(self.placement_receipt_payload_bytes()?))
+    }
+
+    fn placement_receipt_payload_bytes(&self) -> Result<u64> {
         let policy = self.properties.redundancy_policy;
         let width = policy.total_targets()? as u64;
-        let len = PlacementReceipt::wire_size(
-            width,
-            width,
-            policy.layout()?.policy.encoded_len() as u64,
-        );
-        Ok(LocalObjectStore::checked_record_total_len_u64(len))
+        Ok(PlacementReceipt::wire_size(width, width, policy.layout()?.policy.encoded_len() as u64))
     }
 
     /// Reserve every batch receipt on every raw authority member before
@@ -11648,6 +11648,10 @@ impl Pool {
                 }
             }
         }
+        let selecting_root_len = match &parent {
+            Some(BatchParent::Immutable { encode: EncodeBatchParent::RawBirth { selecting_root_len, .. }, .. }) => *selecting_root_len,
+            _ => None,
+        };
         let mut newly_staged = BTreeSet::new();
         let (checkpoint, mut shared, protected_staging, serial_member_write, secure_external) = match parent {
             Some(BatchParent::Checkpoint { plan, serial_member_write, secure_external }) => {
@@ -11744,15 +11748,24 @@ impl Pool {
                 // refuses any selector repair or span seal at the endpoint.
                 let Some(start) = store.replacement_stage_offset(spent) else { return Ok(None); };
                 if remaining < protected {
+                    if selecting_root_len.is_some() { return Ok(None); }
                     return Err(StoreError::NoSpace);
                 }
                 self.check_write_admission(class, spent.checked_add(protected).ok_or(StoreError::NoSpace)?)?;
                 let mut cost = ReplacementCommitCredit::funded_append(spent);
                 cost.read.reads += reused_readback.reads;
                 cost.read.bytes += reused_readback.bytes;
-                if !staging.as_deref_mut().expect("protected stage budget").charge(cost) {
-                    return Ok(None);
+                let credit = staging.as_deref_mut().expect("protected stage budget");
+                let mut after_stage = *credit;
+                if !after_stage.charge(cost) { return Ok(None); }
+                if let Some(len) = selecting_root_len {
+                    // The last fresh pair is the typed filesystem root.
+                    let typed_len = planned.last().expect("fresh fused prefix").1.len() as u64;
+                    if !self.funds_mapping_selection(start, spent, count, typed_len, len, protected, after_stage)? {
+                        return Ok(None);
+                    }
                 }
+                *credit = after_stage;
                 let result = self.issue_funded_replacement_stage(start, spent, planned, &mut expected_receipts, planned_birth);
                 // No append below this branch: the optional stage never enters
                 // ordinary tail repair, rollback, or readback fallback.
@@ -12586,7 +12599,7 @@ impl Pool {
             &[leaf],
             BatchParent::Immutable {
                 parents: &[PrepublicationParent { key: parent, leaves: 0..1 }],
-                encode: EncodeBatchParent::RawBirth { len: parent_len, encode: &mut encode, checkpoint: None },
+                encode: EncodeBatchParent::RawBirth { len: parent_len, encode: &mut encode, checkpoint: None, selecting_root_len: None },
                 protected_data: Some(protected_data),
             },
             credit,
@@ -12608,6 +12621,7 @@ impl Pool {
         protected_data: u64,
         credit: &mut ReplacementCommitCredit,
         mut encode: impl FnMut(RawDependencyBirth) -> Vec<u8>,
+        selecting_root_len: Option<usize>,
         mut checkpoint: impl FnMut(&Pool, RawDependencyBirth, &[u8], &mut ReplacementDependencyReader<'_>)
             -> Result<Option<MappingCheckpointTail>>,
     ) -> Result<Option<SealedReplacementDependencies>> {
@@ -12623,7 +12637,7 @@ impl Pool {
             BatchParent::Immutable {
                 parents: &[PrepublicationParent { key: parent, leaves: 0..1 }],
                 encode: EncodeBatchParent::RawBirth {
-                    len: parent_len, encode: &mut encode, checkpoint: Some(&mut checkpoint),
+                    len: parent_len, encode: &mut encode, checkpoint: Some(&mut checkpoint), selecting_root_len,
                 },
                 protected_data: Some(protected_data),
             },
@@ -13384,16 +13398,8 @@ impl Pool {
         let Some(end_birth) = first.checked_add(2) else { return Ok(Deferred(PredecessorNotAdmitted)); };
         let planned_root = ObjectLocation { record_offset: start, payload_len: len as u64, ..ObjectLocation::default() };
         let planned_receipt = ObjectLocation { record_offset: start + root_bytes, payload_len: receipt_len, ..ObjectLocation::default() };
-        let (reads, read_bytes, write_bytes) = LocalObjectStore::quiet_checkpoint_control_cost(prefix_bytes);
-        let mut cost = ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads, bytes: read_bytes }, writes: 4, write_bytes, data_barriers: 2,
-        };
-        for loc in [marker, old_receipt, old_root, planned_root, planned_receipt, planned_receipt, marker] {
-            let (reads, bytes) = store.raw_frame_read_bound(loc);
-            cost.read.reads += reads;
-            cost.read.bytes += bytes;
-        }
-        if !credit.charge(cost) {
+        if !credit.charge(Self::quiet_replacement_cost(store, prefix_bytes, marker,
+            old_root, old_receipt, planned_root, planned_receipt)) {
             return Ok(Deferred(CommitNotFunded));
         }
         Ok(ReplacementCommitAdmission::Reserved(ReservedReplacementCommit {
@@ -13403,6 +13409,65 @@ impl Pool {
                 planned_receipt, prefix_bytes, first, end_birth, receipt,
             },
         }))
+    }
+
+    fn quiet_replacement_cost(
+        store: &LocalObjectStore, prefix_bytes: u64, marker: ObjectLocation,
+        old_root: ObjectLocation, old_receipt: ObjectLocation,
+        planned_root: ObjectLocation, planned_receipt: ObjectLocation,
+    ) -> ReplacementCommitCredit {
+        let (reads, read_bytes, write_bytes) = LocalObjectStore::quiet_checkpoint_control_cost(prefix_bytes);
+        let mut cost = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads, bytes: read_bytes }, writes: 4, write_bytes, data_barriers: 2,
+        };
+        for loc in [marker, old_receipt, old_root, planned_root, planned_receipt, planned_receipt, marker] {
+            let (reads, bytes) = store.raw_frame_read_bound(loc);
+            cost.read.reads += reads;
+            cost.read.bytes += bytes;
+        }
+        cost
+    }
+
+    fn funds_mapping_selection(
+        &self, start: u64, staged: u64, staged_count: usize, typed_len: u64,
+        canonical_len: usize, protected: u64, mut credit: ReplacementCommitCredit,
+    ) -> Result<bool> {
+        // Both phases stay in the same quiet window. The staged tail stop
+        // header is overwritten by the root pair; it is I/O, not extra room.
+        if !cfg!(target_os = "linux") || !(1..=64 * 1024).contains(&canonical_len)
+            || self.properties.low_watermark_bytes != 0
+            || !self.replacement_generations_fit(staged_count + 1)
+        {
+            return Ok(false);
+        }
+        let Some(old) = self.raw_canonical_selection() else { return Ok(false); };
+        let store = self.raw_primary_store();
+        let Some(marker) = self.raw_replacement_generation_location(store) else { return Ok(false); };
+        let receipt_len = self.placement_receipt_payload_bytes()?;
+        let receipt_bytes = LocalObjectStore::checked_record_total_len_u64(receipt_len);
+        let root_bytes = LocalObjectStore::checked_record_total_len_u64(canonical_len as u64);
+        let prefix_bytes = root_bytes + receipt_bytes;
+        let Some(total) = staged.checked_add(prefix_bytes) else { return Ok(false); };
+        let (capacity, free) = store.pool_member_append_capacity().expect("raw singleton");
+        if total.checked_add(protected).is_none_or(|charge| charge > data_append_credit(capacity, free))
+            || store.replacement_stage_offset(total) != Some(start)
+            || store.raw_member_next_record().and_then(|first| first.checked_add(2 * (staged_count as u64 + 1))).is_none()
+        {
+            return Ok(false);
+        }
+        let root_at = start + staged;
+        let planned_root = ObjectLocation { record_offset: root_at, payload_len: canonical_len as u64, ..ObjectLocation::default() };
+        let planned_receipt = ObjectLocation { record_offset: root_at + root_bytes, payload_len: receipt_len, ..ObjectLocation::default() };
+        let typed_receipt = ObjectLocation { record_offset: root_at - receipt_bytes, payload_len: receipt_len, ..ObjectLocation::default() };
+        let typed = ObjectLocation {
+            record_offset: typed_receipt.record_offset - LocalObjectStore::checked_record_total_len_u64(typed_len),
+            payload_len: typed_len, ..ObjectLocation::default()
+        };
+        let (body_reads, body_bytes) = store.raw_frame_read_bound(typed);
+        let (receipt_reads, receipt_read_bytes) = store.raw_frame_read_bound(typed_receipt);
+        Ok(credit.read.charge(ReplacementReadCredit { reads: body_reads + 2 * receipt_reads, bytes: body_bytes + 2 * receipt_read_bytes })
+            && credit.charge(Self::quiet_replacement_cost(store, prefix_bytes, marker,
+                old.records.payload, old.records.receipt, planned_root, planned_receipt)))
     }
 
     fn publish_reserved_replacement(
@@ -42898,19 +42963,19 @@ mod tests {
         let encode = |birth: RawDependencyBirth| birth.payload_sequence.to_le_bytes().to_vec();
         for forbidden in [root, leaf.0, map, receipt_generation_high_water_key()] {
             assert!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
-                &mut { full }, encode, |_, _, _, _| Ok(Some(vec![(forbidden, vec![1])]))).is_err());
+                &mut { full }, encode, None, |_, _, _, _| Ok(Some(vec![(forbidden, vec![1])]))).is_err());
         }
         assert_eq!(pool.raw_member_next_records(), before);
         assert_eq!(pool.next_placement_receipt_generation, first);
         crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
         let mut fault = full;
         assert!(matches!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
-            &mut fault, encode, |_, _, wire, _| Ok(Some(vec![(typed, wire.to_vec())]))),
+            &mut fault, encode, None, |_, _, wire, _| Ok(Some(vec![(typed, wire.to_vec())]))),
             Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure"));
         assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
         assert!(pool.mutation_requires_reopen());
         assert!(pool.stage_canonical_mapping_checkpoint(selected, leaf, map, 8, 0,
-            &mut { full }, encode, |_, _, _, _| panic!("a fenced owner encoded a checkpoint")).unwrap().is_none());
+            &mut { full }, encode, None, |_, _, _, _| panic!("a fenced owner encoded a checkpoint")).unwrap().is_none());
         drop(pool);
         let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
         assert_eq!(reopened.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));

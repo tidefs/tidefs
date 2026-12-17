@@ -146,3 +146,20 @@ Theorem admitted_draft_objects_fit cap inodes dirs snaps maps actual :
 Proof. unfold draft_fits. intros B A. apply Nat.leb_le in B. lia. Qed.
 
 Print Assumptions admitted_draft_objects_fit.
+
+(* The fused prefix and selecting pair occupy adjacent ranges in one
+   append window. The physical recovery and predecessor reserve stays
+   outside both. Neither a short selector grant nor a stage-only window
+   admits prefix issue. *)
+Definition funded_selection (spent root held free : nat) (selector_credit : bool) :=
+  selector_credit && (spent + root + held <=? free).
+
+Theorem combined_admission_preserves_hold spent root held free grant :
+  funded_selection spent root held free grant = true ->
+  grant = true /\ root + held <= free - spent.
+Proof.
+  unfold funded_selection. rewrite andb_true_iff.
+  intros [G F]. apply Nat.leb_le in F. split; auto; lia.
+Qed.
+
+Print Assumptions combined_admission_preserves_hold.

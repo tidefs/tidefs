@@ -1769,6 +1769,61 @@ impl PoolRuntime {
         leaf: (ObjectKey, &[u8]), mapping: (ObjectKey, usize),
         staging_credit: &mut ReplacementCommitCredit,
         encode_map: impl FnMut(tidefs_local_object_store::pool::RawDependencyBirth) -> Vec<u8>,
+        checkpoint: impl FnMut(&Pool, tidefs_local_object_store::pool::RawDependencyBirth, &[u8],
+            &mut tidefs_local_object_store::pool::ReplacementDependencyReader<'_>)
+            -> std::result::Result<Option<(u64, Vec<u8>, Vec<(ObjectKey, Vec<u8>)>)>, E>,
+    ) -> std::result::Result<Option<StagedFilesystemReplacement>, E> {
+        self.stage_mapped_filesystem_replacement(captured, leaf, mapping, staging_credit, None, encode_map, checkpoint)
+    }
+
+    /// Admit the exact fresh prefix, typed-root reread and canonical selection
+    /// together. Use the same exclusive owner through both effects. None means
+    /// the prefix was not issued; any failure after it was sealed is an error.
+    #[doc(hidden)]
+    pub fn select_filesystem_replacement_with_mapping<E: From<PoolRuntimeError>>(
+        &mut self, captured: &FilesystemRootReplacement,
+        leaf: (ObjectKey, &[u8]), mapping: (ObjectKey, usize),
+        credit: &mut ReplacementCommitCredit,
+        encode_map: impl FnMut(tidefs_local_object_store::pool::RawDependencyBirth) -> Vec<u8>,
+        checkpoint: impl FnMut(&Pool, tidefs_local_object_store::pool::RawDependencyBirth, &[u8],
+            &mut tidefs_local_object_store::pool::ReplacementDependencyReader<'_>)
+            -> std::result::Result<Option<(u64, Vec<u8>, Vec<(ObjectKey, Vec<u8>)>)>, E>,
+    ) -> std::result::Result<Option<DatasetRootRef>, E> {
+        self.ensure_publishable()?;
+        if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
+            return Ok(None);
+        }
+        // The fixed-width reference changes only this existing filesystem row.
+        let mut next = self.next_dataset_root(captured.source)?;
+        self.validate_root_publication(&next)?;
+        let len = self.quote_dataset_root_replacement(&mut next);
+        let Some(staged) = self.stage_mapped_filesystem_replacement(
+            captured, leaf, mapping, credit, Some(len), encode_map, checkpoint,
+        )? else { return Ok(None); };
+        let mut final_read = self.quote_filesystem_replacement_read(captured, &staged)
+            .ok_or(PoolRuntimeError::CorruptRoot("mapping seal lost its funded typed-root read"))?;
+        credit.read = ReplacementReadCredit {
+            reads: credit.read.reads.checked_sub(final_read.reads)
+                .ok_or(PoolRuntimeError::CorruptRoot("mapping seal changed its read quote"))?,
+            bytes: credit.read.bytes.checked_sub(final_read.bytes)
+                .ok_or(PoolRuntimeError::CorruptRoot("mapping seal changed its byte quote"))?,
+        };
+        let outcome = self.publish_filesystem_root_replacement_with_credit(captured, &staged, &mut final_read, credit);
+        // Transfer only the read balance that the existing selector did not
+        // debit. A failed submitted read is charged in full there.
+        credit.read.reads += final_read.reads;
+        credit.read.bytes += final_read.bytes;
+        match outcome? {
+            FilesystemReplacementOutcome::Selected => Ok(Some(staged.reference())),
+            _ => Err(PoolRuntimeError::CorruptRoot("funded mapping selection stopped after the prefix seal").into()),
+        }
+    }
+
+    fn stage_mapped_filesystem_replacement<E: From<PoolRuntimeError>>(
+        &mut self, captured: &FilesystemRootReplacement,
+        leaf: (ObjectKey, &[u8]), mapping: (ObjectKey, usize),
+        staging_credit: &mut ReplacementCommitCredit, selecting_root_len: Option<usize>,
+        encode_map: impl FnMut(tidefs_local_object_store::pool::RawDependencyBirth) -> Vec<u8>,
         mut checkpoint: impl FnMut(&Pool, tidefs_local_object_store::pool::RawDependencyBirth, &[u8],
             &mut tidefs_local_object_store::pool::ReplacementDependencyReader<'_>)
             -> std::result::Result<Option<(u64, Vec<u8>, Vec<(ObjectKey, Vec<u8>)>)>, E>,
@@ -1783,7 +1838,7 @@ impl PoolRuntime {
         let mut reference = None;
         let mut builder_error = None;
         let result = self.pool.stage_canonical_mapping_checkpoint(
-            captured.selection, leaf, mapping.0, mapping.1, protected, staging_credit, encode_map,
+            captured.selection, leaf, mapping.0, mapping.1, protected, staging_credit, encode_map, selecting_root_len,
             |pool, birth, bytes, reads| {
                 let (generation, root, mut metadata) = match checkpoint(pool, birth, bytes, reads) {
                     Ok(Some(candidate)) => candidate,
@@ -1812,6 +1867,9 @@ impl PoolRuntime {
             records.push((key, birth));
             true
         }) {
+            if selecting_root_len.is_some() {
+                return Err(PoolRuntimeError::CorruptRoot("mapping seal lost its funded record pairs").into());
+            }
             return Ok(None);
         }
         Ok(Some(StagedFilesystemReplacement {
