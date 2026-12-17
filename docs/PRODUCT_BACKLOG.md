@@ -16786,6 +16786,12 @@ layout, native block replay, or hosted dirty-close batching. The next trial
 It must quote and check a bounded extending fold in both readers before
 any writer can select the new entry.
 
+The [mounted read-only trial](../validation/ordinary-native-vfs/README.md#read-only-trial-of-the-selected-eof-prefix)
+now observes the same selected append prefix in native VFS and FUSE,
+including exact bytes, size, times and block count for both file shapes.
+Both reject six malformed selected prefixes without changing the member.
+This does not replace the selector-cut countercheck below or qualify folding.
+
 **Current prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
 cases with the existing overwrite log, before introducing EOF entries. A

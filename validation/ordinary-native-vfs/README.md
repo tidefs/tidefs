@@ -246,6 +246,44 @@ performance improvement.
 Guest checks SHA-256:
 `6d3656103fd6abbf88ba956d0e0ef5d2cc2865ac475087ad6f1fde2cab8f7abd`.
 
+## Read-only trial of the selected EOF prefix
+
+A development build based on `a93e833cf9` tested a separate append entry
+without enabling append writes. The trial initially failed at both raw
+prefix verifiers: they accepted only the 101-byte overwrite entry. The
+trial used the same exact-width predicate in both verifiers for the old
+101-byte and new 117-byte entries. It did not weaken record authentication,
+selector checks, or the mount's clean-export guard.
+
+The fixture first created and cleanly exported two 128 MiB singleton Pools
+through `tidefsctl`. Both base files were checked through a native cold
+mount. Then a test-only producer on copies of those images selected two
+real raw payload/entry/head triples with the existing selector. The
+payloads added 4,096 and 173 bytes to either an empty file or 131,079
+existing bytes (one full chunk and a short tail).
+
+Across 16 fresh Linux 7.3.8 KVM boots, native VFS and host FUSE mounted
+read-only and returned exactly 4,269 and 135,348 bytes, respectively for
+the two base files. Each pair agreed on mtime, ctime, 512-byte block count,
+and EOF. Both ran the same byte, stat and EOF checks. Each carrier also
+imported all six negative images but refused to mount the dataset: wrong
+inode birth, a gap at the next start, wrong payload checksum, wrong root
+identity, wrong length or a timestamp older than the preceding entry.
+All raw member SHA-256 values matched before and after each boot.
+
+This is trial reader evidence, not a feature on `master`. It establishes
+neither a bounded writable fold nor recovery in a partly written selector
+or root transition. The next cut checks must distinguish a damaged
+unselected suffix from a damaged selected frame, then verify the exact
+covered successor before clearing the prefix. The test producer is not a
+product writer. This run does not measure performance or cut physical power.
+
+Guest mounted evidence manifest SHA-256:
+`ea5bb91591482782c09fbdc8613e0e021cf15a83f604ad0e39c0970a3e6ec7fb`.
+The fixture inputs and native build manifests are
+`583bcee2247ce735c59143c1f6a8b3ef21292835abc8f73ed3477b59ddfdd863` and
+`deb72d9308e30d04d6d5b1a53103dc366a03f4639a718b297ae241d4381c2d1c`.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
