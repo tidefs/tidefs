@@ -47025,15 +47025,31 @@ completed FLUSH. Both fixed arms reopened with the new page, unchanged
 clone, and intact file grant. Inventory placement and mirror scheduling
 are unchanged; the six-copy mixed refill gate still fails.
 
-**Taken — session three, preserve a selected file grant during idle raw filesystem reclaim.**
-The raw filesystem deletion and legacy queue paths decide whether to use
-funded publication from dirty claims alone. Test the same mounted reclaim
-work with no dirty writer but a selected unwritten reservation near its
-physical conversion floor. If optional maintenance can spend that floor,
-route it through the existing protected publication and keep clean refusal
-replayable. Verify a real file conversion and exact cold filesystem and
-volume bytes. This is the shared Pool budget predicate, not a change to
-reclaim nominations, mounted write admission, compaction, or named FLUSH.
+**Mounted raw reclaim preserves a selected grant without a dirty writer.**
+On a 32 MiB Linux loop member in Strict and Writeback, a synced 1 MiB
+unwritten file grant held 1,232,128 bytes of backing. The fixture ran
+ordinary idle reclaim at an empty named ublk FLUSH, after the last block
+write had already synced. With 1,232,419 bytes in the preflight view, the
+old dirty-only route retired 64 objects, advanced the member frontier by
+320 records, and left 1,116,067 bytes. The funded route left the frontier,
+queue, and remaining bytes unchanged. With 1,494,051 bytes, it retired and
+dequeued all 64 and left 1,376,458 bytes in the same view. No new reserve
+or deletion authority was added.
+
+All six arms recovered exact file size and contents, guard and xattr,
+and the entire named volume after owner loss. In the funded arms two
+64 KiB writes synced before the cut and the remaining unwritten ranges
+read as zeros. A separate attempt to convert the whole grant at the
+artificial pressure point still returned `ENOSPC` in all arms. The
+change prevents optional reclaim from spending the selected backing;
+it does not establish that the backing alone funds every conversion
+shape. `ReclaimRunway.RawRetirement` checks that abstract funding rule,
+not Rust refinement or physical power loss. The uninstrumented Linux build
+passed the eight selected-grant and pending-writer Runtime cases and the
+mounted 12 MiB conversion regression with 122 durable named operations in
+each profile (CLI SHA-256
+`8a45c4604dfac4010e491f0b3bb6a0111efb3484e80b738b06177c19a05dd95e`).
+The sustained mixed refill and OpenZFS baseline remain open.
 
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named
