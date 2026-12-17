@@ -22137,11 +22137,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, plan an authenticated mixed-span overwrite.**
-Use an ordinary byte patch as input to the offline mixed carrier. Carry the
-exact surviving frame references, identify the frame that loses its last
-live reference, and refuse unsupported patch shapes without appending.
-Keep the writable-open guard and existing Pool authority.
+**Measured — plan an aligned overwrite against an authenticated mixed span.**
+The [offline patch test](design/bounded-metadata-publication.md#plan-an-aligned-overwrite-against-authenticated-mixed-spans)
+carried surviving frame references into one combined Pool selection and
+refused a damaged surviving frame before append. A frame removed from the
+live map stayed protected by its snapshot. The ordinary writer and
+writable-open guard are unchanged.
 
 **Measured — writable reopen after mixed-span owner loss.**
 The [writable reopen test](design/bounded-metadata-publication.md#keep-a-selected-mixed-span-root-read-only)

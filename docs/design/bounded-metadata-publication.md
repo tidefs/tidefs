@@ -660,6 +660,41 @@ disposable Linux member. It does not exercise FUSE or power loss.
 | Ordinary transaction retry control | `8f7126440baf3474a89b10357319634c693dc98447ccdd34ce26ebc52c8fe47d` |
 | Whole-frame checkpoint control | `8587a8264d6f740a6f0ebd97c1ecfa602de468a4aceac3d7ed4d97bb91dfed9b` |
 
+#### Plan an aligned overwrite against authenticated mixed spans
+
+The offline planner accepts one aligned 4 KiB patch to an existing dense
+128 KiB span. It projects the next live map from the checked predecessor
+references and the new patch bytes. The projection issues no member I/O
+and encodes only the replacement leaf. The combined Pool selection still
+reads and verifies the surviving frames before append. Partial, unaligned,
+out-of-range, and batched patches were refused without advancing the
+member frontier.
+
+A frame can leave the live map when its last unit is overwritten. That
+does not make it safe to reclaim: a snapshot still protected the short
+frame in the test. The existing reclaim path retired the frame only after
+snapshot release and drain. When the test damaged a surviving dense
+frame before selection, verification refused the exact payload without
+changing the selected root, append frontier, or write budget. Restoring
+that byte let the same patch select and reopen with exact file and
+snapshot bytes.
+
+The ordinary chunked manifest ties each row to one file position and its
+expected logical length. Treating the short frame as an ordinary row
+would lose its source range. A shared mutable layout must express that
+projection and account for physical frame lifetime separately. The
+experiment does not change the ordinary writer or writable-open guard.
+It does not qualify mounted throughput or sustained append refill.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline patch fixture | `bd142a5de9dec814e4f832a2c8aeaf6569632589` |
+| Linux test executable | `0a3e450d6207b9aff59adb6c11b9992465f53caa73fe2a97cfaf49fa176a91d1` |
+| Six mixed-span Linux tests | `f0fec7e30592ab3e94840d51b8eed3f52b8da1fc482241d9241eb60b0a3bae5a` |
+| Ordinary transaction retry control | `1d739ea3a797e47c1e9b38fb283ff6e3082f06d3c417abcead024e681c1ea874` |
+| Whole-frame checkpoint control | `c7c674f83ca6b7346c57e303b1c1993058099f5a8a03f51f59e12ee4537c68bf` |
+| Rocq last-use model | `d776d734fdf7b97212751e30866af8c6d220095bc7fac49591da7a85a313ec1f` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`
