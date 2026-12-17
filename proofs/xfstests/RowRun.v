@@ -207,3 +207,20 @@ Proof.
   destruct (needs_json_escape d) eqn:Test; [discriminate|].
   injection First as ->. congruence.
 Qed.
+
+(* On the local scoreboard, an explicit output mismatch takes precedence
+   over any time printed by check. Keep an explicit run failure distinct. *)
+Inductive local_outcome := LocalPass | LocalSkip | LocalFail | LocalDiff.
+Definition local_row skipped failed mismatch timed :=
+  if skipped : bool then LocalSkip else if failed : bool then LocalFail
+  else if mismatch : bool then LocalDiff else if timed : bool then LocalPass else LocalSkip.
+
+Theorem local_mismatch_never_passes skipped failed timed :
+  local_row skipped failed true timed <> LocalPass.
+Proof. destruct skipped, failed; discriminate. Qed.
+
+Theorem local_unfailed_mismatch_is_diff timed : local_row false false true timed = LocalDiff.
+Proof. reflexivity. Qed.
+
+Print Assumptions local_mismatch_never_passes.
+Print Assumptions local_unfailed_mismatch_is_diff.

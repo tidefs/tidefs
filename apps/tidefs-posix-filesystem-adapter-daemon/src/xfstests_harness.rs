@@ -248,6 +248,7 @@ pub fn expand_xfstests_group_aliases(tokens: &[String]) -> Vec<String> {
 ///   generic/101  1s
 ///   generic/101       [not run] ...
 ///   generic/101  [not run]
+///   generic/101 1s ... - output mismatch (see results/generic/101.out.bad)
 fn parse_xfstests_output(raw: &str, test_list: &[String]) -> Vec<ScoreboardEntry> {
     let mut entries: BTreeMap<String, ScoreboardEntry> = BTreeMap::new();
 
@@ -295,12 +296,20 @@ fn parse_xfstests_output(raw: &str, test_list: &[String]) -> Vec<ScoreboardEntry
             });
 
         let rest_lower = rest.to_lowercase();
+        let mismatch = rest_lower.split_once("- output mismatch (see ");
+        // Do not interpret text in the mismatch's output path as a verdict.
+        let status_text = mismatch.map_or(rest_lower.as_str(), |(prefix, _)| prefix);
 
-        if rest_lower.contains("not run") {
+        if status_text.contains("not run") {
             entry.status = TestStatus::Skip;
             entry.reason = Some(format!("xfstests reported: {rest}"));
-        } else if rest_lower.contains("fail") || rest_lower.contains("failed") {
+        } else if status_text.contains("fail") {
             entry.status = TestStatus::Fail;
+            entry.reason = Some(format!("xfstests reported: {rest}"));
+        } else if mismatch.is_some() {
+            // `check` can print last run's duration before this diagnostic.
+            entry.status = TestStatus::Diff;
+            entry.duration_secs = None;
             entry.reason = Some(format!("xfstests reported: {rest}"));
         } else {
             let mut found_duration = false;
@@ -862,6 +871,32 @@ mod tests {
         let results = parse_xfstests_output(raw, &list);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].status, TestStatus::Fail);
+    }
+
+    #[test]
+    fn parse_xfstests_output_mismatch_is_not_a_pass_with_or_without_prior_time() {
+        let tests = vec![
+            "generic/101".into(),
+            "generic/102".into(),
+            "generic/103".into(),
+        ];
+        let raw = concat!(
+            "generic/101       - output mismatch (see results/generic/101.out.bad)\n",
+            "generic/102 2s ... - output mismatch (see results/failed-job/generic/102.out.bad)\n",
+            "generic/103 3s ... [failed, exit status 1]- output mismatch (see results/generic/103.out.bad)\n",
+        );
+        let rows = parse_xfstests_output(raw, &tests);
+        assert_eq!(rows.len(), 3);
+        for row in &rows[..2] {
+            assert_eq!(row.status, TestStatus::Diff);
+            assert_eq!(row.duration_secs, None);
+            assert!(row
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("- output mismatch"));
+        }
+        assert_eq!(rows[2].status, TestStatus::Fail);
     }
 
     #[test]
