@@ -3778,6 +3778,12 @@ impl FuseVfsAdapter {
     /// Select retention at import, not on a later read-only transition.
     pub(crate) fn with_local_read_cache_retention(mut self, read_only_import: bool) -> Self {
         self.local_read_retention = if read_only_import && self.read_only {
+            #[cfg(target_os = "linux")]
+            if !self.guest_transport && self.retain_payload {
+                if let Ok(mode) = std::env::var("TIDEFS_QA_EARLY_ADMISSION") {
+                    self.page_cache.lock().unwrap().qa_early_admission(&mode);
+                }
+            }
             LocalReadRetention::ReadOnlyImport
         } else {
             LocalReadRetention::Daemon

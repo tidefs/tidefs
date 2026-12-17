@@ -587,6 +587,7 @@ impl Drop for PendingFixedRead {
 #[derive(Debug)]
 pub struct ReadCache {
     qa_paused: bool,
+    qa_first_completions: Option<FileReturns>,
     pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
     fixed_reads_pending: u8,
     fixed_page_hit: Option<std::time::Instant>,
@@ -1759,6 +1760,7 @@ impl ReadCache {
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
             qa_paused: false,
+            qa_first_completions: None,
             pending_fills: [None; FILL_TICKET_CAPACITY],
             fixed_reads_pending: 0,
             fixed_page_hit: None,
@@ -2288,6 +2290,14 @@ impl ReadCache {
     }
 
     fn fill_shape(&mut self, ino: u64, shape: FillShape, data: &[u8], generation: u64) {
+        if matches!(shape, FillShape::Complete) && !self.data.contains_key(&ino) {
+            if let Some(history) = &mut self.qa_first_completions {
+                if !history.take(ino) {
+                    history.remember(ino);
+                    return;
+                }
+            }
+        }
         let window = shape.page();
         if let Some(funding) = self.try_insert(ino, shape, data, generation, Self::prepare_payload) {
             self.record_fill(ino, shape, data.len(), funding);
@@ -3120,6 +3130,9 @@ impl ReadCache {
     }
 
     fn forget_inode_demand(&mut self, ino: u64) {
+        if let Some(history) = &mut self.qa_first_completions {
+            history.take(ino);
+        }
         self.forget_window_hint(ino);
         self.denied.forget(ino);
         if let Some(history) = &mut self.file_returns {
@@ -3162,6 +3175,16 @@ impl ReadCache {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn qa_early_admission(&mut self, mode: &str) {
+        match mode {
+            "return" => self.qa_first_completions = Some(FileReturns::default()),
+            // Fixed headroom from the QA fixture, not a pressure detector.
+            "cap" => self.max_bytes = self.max_bytes.min(2 * 1024 * 1024),
+            _ => (),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn qa_set_paused(&mut self, pause: bool) -> usize {
         let released = if pause { self.current_bytes + self.table_bytes() } else { 0 };
         if pause { self.clear(); }
@@ -3172,6 +3195,9 @@ impl ReadCache {
     /// Remove every derived read entry after a dataset generation
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
+        if let Some(history) = &mut self.qa_first_completions {
+            *history = FileReturns::default();
+        }
         self.revoke_fills(None);
         self.fixed_page_hit = None;
         self.fixed_metadata_reply = None;
