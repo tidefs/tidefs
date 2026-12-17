@@ -2135,3 +2135,32 @@ extracted `tidefsctl` is byte-identical to the installed CLI, and its
 | Proof and circuit correspondence | `0b36b0f1f19aa1f564a680a42b099dc5202a5f960e6f68ca115e12095e02267f` |
 | Physical procedure boot-input checks | `38cb95b26d1e1a4e9f30a7c0e7bf36170c022404647dfeaec4d839389214b844` |
 | Rehearsed `boot.cpio.gz` | `e2e09d37715a4c0487f399d282d42eff73a67faff5cbac37b07ddb8086a72cd3` |
+
+#### M3 and M4 guest carriers on `c18ab8f1f`
+
+The disconnected install passed the local owner-loss, native block and
+native VFS runs with its packaged Linux 7.3.8 kernel, and the mounted
+mirror rebuild and device-lifecycle tests. The seven M4 rows passed on
+the installed authority: named, named-reset and pinned-reset virtiofs;
+named, in-flight, failed-barrier and failed-selector guest block.
+
+The first M4 attempt stopped before boot because the staged runner's
+evidence directory was missing. The first log was retained. The retry
+created that directory, used the unchanged pinned inputs, and ran all
+seven rows. The mounted FUSE handoff separately completed exact reads
+and a fresh open while the fallback-root hold was active. At the
+selector hold reads stayed blocked, and the rearm test observed an
+entry completing before the next release.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Native owner-loss, block and VFS | `89ba95ca59f2fb5547d970228101e745a6ce887ad62c3937dbda39f960e87c8f` |
+| Mounted mirror rebuild | `3855510b1ef1bf79f151986af81537061f32d7eec9029500a246edb5dcc301d9` |
+| Device lifecycle | `5e37c294948df4c2b72d48eaf0ec95d057f88fa16dd2b9a5e515008aea69e226` |
+| M4 preboot refusal | `66a159e4fe3eaa0cc9ee45e711b1cbed2e5942f1fe8381e6f4c4bdc069ff7df5` |
+| M4 retry carrier plan | `b6a927b8f654224e8a82513b4fe05e490cd4adb1a96d0e35a64d44d4577a19ce` |
+| M4 seven-row result | `dd0b851fd43c7b1e6bcb16ac1239be89c89c351811fce4027e13e9d9ed1c0195` |
+| Mounted FUSE handoff | `8c2717323a351b022e5bab02d24cae60753e08a467ab889842924705b57170e4` |
+
+These runs do not establish physical persistence or an equal-guarantee
+performance pass. The clustered and physical gates have separate evidence.
