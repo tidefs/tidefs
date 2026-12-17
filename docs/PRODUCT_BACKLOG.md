@@ -46693,6 +46693,15 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, keep named-write bodies out of the selecting workspace.**
+Use the actual Pool named-volume replacement closure: new bodies and
+receipts stay outside the workspace while the selecting records and
+placement pages use it. Preserve the recovery floor and independent file
+funding in the exact selected successor. Compare on a real Linux raw member
+with mounted files and ublk, including cold recovery and a funded file
+conversion. This is allocator work, not a change to FUSE admission, the
+named intent publisher, or native startup. Keep the private wire disabled.
+
 **Verified privately — two turns of a bounded raw selecting workspace.**
 A disposable 64 MiB Linux loop member on VM 104 had 259,072 bytes of
 Data append credit above the recovery floor before the first turn. Each
