@@ -33454,6 +33454,10 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
+**Taken — session 1550, vary incoming file widths during a byte-limited scan.**
+Compare a uniform scan and alternating sizes at equal payload volume.
+Check warmed owner copies, returning scans, and read-only reimport.
+
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)
 confirmed no TideFS owner payload probes and one FUSE open and release
