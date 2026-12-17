@@ -43475,10 +43475,12 @@ exits without treating stderr as row evidence. The proof suite and 19
 scoreboard tests passed. The wider daemon comparison had the same 26 failures
 on both builds. Row selection, parsing, and guest runners are unchanged.
 
-**Taken — snajpagent a013, restore the metadata worker's missing-removexattr oracle.**
-The daemon suite expected `EIO` for a missing attribute even though the
-worker contract and mounted smoke test require `ENODATA`. Verify the
-return and reply, and keep unrelated attributes and runtime code unchanged.
+**The metadata worker test checks `ENODATA` for a missing attribute.**
+The old assertion expected `EIO`. The test now checks the worker result,
+the reply errno, and the exact value of a neighboring attribute. All 14
+focused adapter tests and the Linux mounted `removexattr` smoke test passed.
+The existing refusal model checked without axioms. Runtime behavior did not
+change; this does not account for the other daemon suite failures.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
