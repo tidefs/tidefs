@@ -16867,9 +16867,24 @@ selected frame. Authenticate what was actually selected and record whether
 each carrier recovered, refused, or changed the member. This owns the
 existing singleton filesystem intent cut and its recovery design, not
 new append ranges, inventory turnover, other Pool publication, or the EOF
-writer. Do not relax the native scan to stop at the first invalid frame,
-and do not build
-the EOF writer on the existing userspace fallback. A cursor that
+writer.
+
+The Linux 7.3.8 VM test failed the actual second witness sector write after
+the first `O_DSYNC` write and `fdatasync` returned. The member contained a
+complete staged triple and all three selector copies were byte-identical
+and still named the first overwrite. Both cold readers then saw the exact
+first write; native writable admission also accepted a distinct replacement.
+With a separate mutation in each staged data header, data footer and entry
+header, native refused both access modes and FUSE returned the exact first
+write in both. All four admissions refused damage to the selected data
+header. Every read-only attempt and every refusal preserved the entire
+member. This is a VM I/O fault followed by synthetic media tears, not an
+unplug or proof of a physical write order. The 20 admission observations are
+in guest `no-witness-control-classified`, checkset SHA-256
+`1f3a9b84dd3476dceb130d21bc9a0faa0feb49c82c58d117aaa773cd17ea124e`.
+
+Do not relax the native scan to stop at the first invalid frame, and do
+not build the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
 selected head. Verify the newest selection independently of damage to its
 append dependencies, bound the selected end, verify all selected rows,
