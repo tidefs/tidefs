@@ -43066,10 +43066,13 @@ survive reopen. All three safe-reclamation tests passed; the library run
 had 35 failures, down from 36, with no new failing tests. Checkpoint
 selection, retirement, and foreground compaction are unchanged.
 
-**Taken — snajpagent a013, verify exact reclaim nominations on ordinary unlink.**
-Check the new inode and content obligations for empty and populated files
-without treating existing transaction metadata debt as a test failure.
-Leave publication, drain limits, and mapped open-unlink recovery unchanged.
+The ordinary unlink fixtures now compare exact queue rows instead of
+assuming the queue starts empty. Empty unlink adds only its inode tombstone;
+a two-chunk file adds its inode tombstone, manifest obligations and both
+chunk obligations. Existing filesystem metadata rows and the selected
+predecessor remain unchanged before commit. Both fixtures and the neighboring
+truncate check passed on Linux. The full library run had 33 failures, down
+from 35, with no new failing tests. Runtime reclaim policy is unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
