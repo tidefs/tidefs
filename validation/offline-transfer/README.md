@@ -2368,3 +2368,23 @@ shell, clock timing, or a mixed software/card cluster.
 | --- | --- |
 | Software RXE, both source-split cases | `c4a92e6f6791e372a655defda4e42fc76277a69330d92b38b36bea7d874f45ca` |
 | Linux simulated PCIe provisioning | `ae80ceb6f8fba946ddf00181f6cd750ff5a56491cd116a21a1eca829d2521c4b` |
+
+#### Same-guest clean rebuild of `aaf6e1b43`
+
+The QA guest rebuilt the locked workspace, Linux 7.3.8 kernel and both
+native modules from the exact selected tree. The four package outputs
+were absent from the private build store before compilation. The build
+used pinned dependencies and the verified Cargo vendor input, with no
+network or substitutes during compilation. No previously built product
+outputs were imported. All 42 store paths matched the signed closure's
+NAR hashes, sizes and references. The CLI and kernel file hashes matched
+the installed copies, and both module hashes are in the rebuild record.
+
+This checks producer reproducibility on the same QA guest. It is not
+a second operator's rebuild, an approved release signature, or a new
+release candidate.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Clean rebuild plan | `748ee3b0d40089273aeb7a5fdccf90025eca23450be5e099442e298ed8c35ada` |
+| Verified rebuild and signed-closure comparison | `2bf342e96bf4107d67a5ccb542a1ad293249f2a0d1ac2679a57c3a773784479c` |

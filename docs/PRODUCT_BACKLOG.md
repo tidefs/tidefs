@@ -37846,12 +37846,11 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, rebuild the `aaf6e1b43` QA package without
-substituting any of its four product outputs.** Compare their Nix closure
-hashes with the installed bundle after building the locked workspace,
-kernel and both native modules from source. This checks producer
-reproducibility on the QA guest, not the independent operator or release
-signing gate. It does not change the producer or receiver workflow.
+**The `aaf6e1b43` QA package reproduced from source.** The same QA guest
+rebuilt all four product roots without substitutes for those outputs.
+All 42 verified closure entries matched the QA-signed bundle. See the
+[rebuild record](../validation/offline-transfer/README.md#same-guest-clean-rebuild-of-aaf6e1b43).
+An independent operator and approved release signer are still required.
 
 
 **Disconnected QA installation passed on `220dd99e4`.** The shared
