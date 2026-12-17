@@ -43418,6 +43418,11 @@ the inventory changed only this row's model mapping. This is not an
 upstream scratch-harness pass, an eviction test, or a power-loss result.
 Runtime truncate and row admission are unchanged.
 
+**Taken — snajpagent a013, verify same-name xattr namespace isolation from generic/097.**
+Check the exact user and trusted namespace images before and after clean
+FUSE remount and trusted-only removal. Leave permission policy and
+upstream row admission unchanged.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 77 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
