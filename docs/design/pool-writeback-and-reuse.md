@@ -3168,6 +3168,23 @@ alone, enlarge the verification unit, or reserve a fixed bank at the
 expense of the matched first fill. No reader should need to select a new
 format to confirm a geometry quote.
 
+**Trial: close gaps where the selected placement tree already changes.**
+The full-tree repack improved early refills but still fell short and had
+to allocate a second tree. Instead, in an edited leaf parent, compare
+adjacent checked leaves after applying the exact route edits. Merge only
+when their surviving rows fit one existing leaf and that reduces the
+number or total reserved width of replacement pages. Bound extra reads
+and COW work to the neighboring leaves of an edited child; don't consume
+an unchanged leaf's sector until selection. This changes neither logical
+names nor physical body births. The existing member reader must accept the
+result under ordinary parent fences. Count free *whole sectors* on the
+successor, not removed rows, and keep the predecessor's workspace and
+recovery floor until selection. Prefer this bounded local edit to recurring
+whole-tree scans, but reject it if it cannot keep the matched first fill
+and all subsequent file lengths while named flushes continue. Compare
+owner-loss recovery and unchanged read-only member bytes on both profiles;
+qualify performance only at equal durability.
+
 **Do not split detached bodies merely to pack their tails.** The mapped
 prototype trial separated the sector-aligned run from the 44-byte content
 remainder and put the existing authenticated fragment map beside the

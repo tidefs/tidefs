@@ -47316,6 +47316,16 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, merge sparse placement leaves in the selecting turn.**
+On the private mapped singleton, bound leaf coalescing to children of
+an edited placement parent. Share the existing wire widths, route and
+parent checks. If adjacent leaves fit together, replace their physical
+pages in the existing selection, preserving every surviving route and
+birth. No body movement, extra selection, global tree scan, reserve
+change, or mounted admission change. Test the tight named overwrite and
+the unchanged six-pass mixed Strict and Writeback gates; a smaller first
+fill, nonexact recovery, or another short refill does not qualify it.
+
 **Not shipped — local placement routes for exact named replacements.**
 After three durable mounted rewrites created all four eligible mapped
 body and receipt pairs, the experimental writer reused each retired
