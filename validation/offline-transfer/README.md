@@ -2256,10 +2256,11 @@ clocked RTL fixtures. This is correspondence evidence for the checked
 paths, not proof of the complete mounted implementation or physical
 FPGA acceptance.
 
-The NVMe rehearsal's initramfs is retained for the
-[physical procedure](../power-cut/PHYSICAL.md). Its extracted `tidefsctl`
-matches the installed CLI; `init` and BusyBox match the recorded inputs.
-No physical cut ran.
+The original NVMe rehearsal's initramfs is retained as historical
+emulator evidence only. Do not boot it on the physical bench: the
+[namespace-guarded fixture](../power-cut/PHYSICAL.md#namespace-guard-rehearsal)
+replaces it and checks the intended NVMe namespace before mounting. Both
+initramfs versions used the exact installed `tidefsctl`. No physical cut ran.
 
 | Guest artifact | SHA-256 |
 | --- | --- |
