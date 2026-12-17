@@ -25249,9 +25249,10 @@ now reaches that lane in the trial. Exact recovery passed, but the
 runtime lost each paired OpenZFS round. A [mounted custody test](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#retire-write-custody-independently-of-the-caller-reply)
 verified frame consumption and slot retirement in a live receiver.
 A [retained layout](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#reuse-the-selected-layout-at-sync)
-avoided a sync reread but did not improve paired throughput. Measure
-the remaining receiver and publication costs, test stale rejoin, and
-attribute the earlier READ error before accepting the runtime.
+avoided a sync reread but did not improve paired throughput. [Phase timing](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#attribute-the-mounted-write-and-sync-phases)
+puts commit startup and completion ahead of codec and append transfer
+cost in this workload. Isolate that publication work, test stale rejoin,
+and attribute the earlier READ error before accepting the runtime.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)

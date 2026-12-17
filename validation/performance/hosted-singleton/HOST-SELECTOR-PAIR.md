@@ -2935,3 +2935,39 @@ runtime private.
 | Checked layout identity model | `79834fe086224b29f7ff6d5dd220e1f2b0387dbac5640a01b30382494ff08b5b` |
 | Mounted control and cold reopen | `4196a64e2650a5f985e6471fc63e13b18e5b5ff2a00597cc7ac9d31fb25e9067` |
 | Rotated two-client runs | `6b2a526389cf787429c6be96faa5d9425e82abbdcf05f070c1304ec071d0214d` |
+
+### Attribute the mounted write and sync phases
+
+Publication took longer than preparing or transferring the payload in
+this compressed 128 KiB overwrite workload. Three rotated pairs at
+each client count compared the same hosted binary with layout reuse on
+and off. All 12 instrumented runs verified exact file and snapshot
+contents. The timed interval excludes seeding, export, and verification.
+
+| Phase with layout reuse | One client, ms | Two clients, ms |
+| --- | ---: | ---: |
+| Worker codec | 0.12–0.19 | 0.13–0.15 |
+| Receiver wait after posting the body | 0.50–1.25 | 0.85–0.90 |
+| Owner output verification | 0.21–0.24 | 0.20–0.24 |
+| Owner layout quote | 0.05–0.09 | 0.05–0.06 |
+| Worker append | 0.09–0.14 | 0.10–0.11 |
+| Start the selecting commit | 7.09–8.79 | 14.85–17.25 |
+| Wait for and finish the posted commit | 7.79–31.70 | 8.15–8.42 |
+
+The table shows ranges of per-run medians in elapsed wall time. Some
+phases overlap or contain others. The two-client runs already shared
+one root selection per pair: six selections for 12 edits with reuse
+on or off. The selector count does not explain the remaining startup
+cost. Break down the work before the append and measure ordered
+barriers and readback after it before changing publication.
+
+All 16 runs in a separate two-client rotation with timing disabled
+verified exact contents. OpenZFS beat the reuse trial in all four
+paired rounds. The trace is diagnostic; it does not establish a
+throughput gain or a CPU-cost breakdown.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private timing source | `b2a74406ca856bacb6445738f85cbd04bb9a96da` |
+| Instrumented one- and two-client runs | `5f95e211049a96a073cc93a2ff8cdb8a8b5b14941be2d5f8e2ea107763ca1e29` |
+| Timing-disabled two-client rotation | `0916cb7a9608fe2e23b14fa2a020e33740bc789df05be87647bfb59be4b60ae5` |
