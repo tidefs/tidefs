@@ -3,20 +3,21 @@
 """Split foreground FUSE cache-hit delivery with and without a concurrent scan."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
 import random
 import tempfile
-from threading import Barrier
+from threading import Event, get_native_id
 
 from concurrent_warm import cpu_steal, seed, tide_mount
 from rotated import HOT_PASSES
 from simultaneous import check_status, overlap
 from warm_read_delivery import attribute, stage
-from warm_timing import capture, read_pass, scan, summary, tracer, HOT, MAX_SCAN, WIDTH
+from warm_timing import (capture, read_pass, scan, summary, task_ids, trace_tasks, tracer,
+                         HOT, MAX_SCAN, WIDTH)
 
 MODES = ('idle', 'scan')
 
@@ -28,7 +29,7 @@ def stats(pool):
     return row | {'hit_probe_ns': status['mounted_read_cache']['activity']['hit_probe_ns']}
 
 
-def measure(pool, bodies, trial, mode, traced, scratch):
+def measure(pool, bodies, trial, mode, traced, scratch, dispatch):
     with tide_mount(pool, f'{trial}-{mode}-{traced}') as root, ExitStack() as stack:
         fds = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0)).fileno()
                for i in range(len(bodies) if mode == 'scan' else HOT)]
@@ -40,29 +41,40 @@ def measure(pool, bodies, trial, mode, traced, scratch):
         before = stats(pool)
         assert (before['whole_files'], before['windows'], before['two_chance_bytes']) == (HOT, 0, HOT * WIDTH)
         assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + WIDTH
+        scanner = None
+        if mode == 'scan':
+            tasks = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+            started = Future()
+            go = Event()
+
+            def scan_once():
+                started.set_result(get_native_id())
+                if not go.wait(timeout=30):
+                    raise TimeoutError('scan start')
+                return read_pass(fds, bodies, range(HOT, HOT + MAX_SCAN))
+
+            peer = tasks.submit(scan_once)
+            scanner = started.result(timeout=30)
+        caller = get_native_id()
         trace = stack.enter_context(tracer(False)) if traced else None
         if trace is not None:
             events = trace / 'events'
-            channels = stage.trace_filters(events, pool, os.getpid())
-            (events / 'sched/sched_switch/enable').write_text('0\n')
-            (events / 'fuse/fuse_request_send/filter').write_text(f'common_pid == {os.getpid()} && opcode == 15\n')
-            (trace / 'buffer_size_kb').write_text('2048\n')
+            channels = stage.trace_filters(events, pool, caller)
+            if dispatch and scanner is not None:
+                callers = f'(common_pid == {caller} || common_pid == {scanner})'
+                trace_tasks(trace, task_ids(pool.status()['pid']))
+                (trace / 'buffer_size_kb').write_text('4096\n')
+            else:
+                callers = f'common_pid == {caller}'
+                (events / 'sched/sched_switch/enable').write_text('0\n')
+                (trace / 'buffer_size_kb').write_text('2048\n')
+            (events / 'fuse/fuse_request_send/filter').write_text(f'{callers} && opcode == 15\n')
         stolen, ticks = cpu_steal()['cpu']
         with capture(trace) if traced else nullcontext():
-            if mode == 'scan':
-                gate = Barrier(2, timeout=30)
-
-                def scan_once():
-                    gate.wait()
-                    return read_pass(fds, bodies, range(HOT, HOT + MAX_SCAN))
-
-                with ThreadPoolExecutor(max_workers=1) as tasks:
-                    peer = tasks.submit(scan_once)
-                    gate.wait()
-                    warm = read_pass(fds, bodies, hot * HOT_PASSES)
-                    cold = peer.result()
-            else:
-                warm, cold = read_pass(fds, bodies, hot * HOT_PASSES), []
+            if scanner is not None:
+                go.set()
+            warm = read_pass(fds, bodies, hot * HOT_PASSES)
+            cold = peer.result() if scanner is not None else []
         later_steal, later_ticks = cpu_steal()['cpu']
         after = stats(pool)
         delta = {key: after[key] - before[key] for key in before}
@@ -80,7 +92,8 @@ def measure(pool, bodies, trial, mode, traced, scratch):
         if traced:
             raw = (trace / 'trace').read_text()
             try:
-                row.update(attribute(raw, warm, os.getpid(), channels, False, subset=set(both)))
+                competitor = (scanner, cold) if dispatch and scanner is not None else None
+                row.update(attribute(raw, warm, caller, channels, False, subset=set(both), competitor=competitor))
             except AssertionError:
                 (scratch / f'failed-{trial}-{mode}.trace').write_text(raw)
                 (scratch / f'failed-{trial}-{mode}.json').write_text(json.dumps(dict(warm=warm, cold=cold)))
@@ -88,7 +101,7 @@ def measure(pool, bodies, trial, mode, traced, scratch):
         print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds, reverse):
+def run(cli, scratch, rounds, reverse, dispatch):
     scan.require_private_runtime()
     scan.configure('one')
     bodies = [scan.data(i) for i in range(HOT + MAX_SCAN)]
@@ -103,7 +116,7 @@ def run(cli, scratch, rounds, reverse):
                 for mode in order:
                     flags = (True, False) if bool((trial + MODES.index(mode)) % 2) != reverse else (False, True)
                     for traced in flags:
-                        measure(pool, bodies, trial, mode, traced, scratch)
+                        measure(pool, bodies, trial, mode, traced, scratch, dispatch)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 for i, body in enumerate(bodies):
                     assert (mounted / f'entry-{i}').read_bytes() == body
@@ -118,6 +131,7 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', choices=range(1, 7), type=int, default=4)
     parser.add_argument('--reverse', action='store_true')
+    parser.add_argument('--dispatch', action='store_true', help='join competing dispatch and scheduler state')
     args = parser.parse_args()
     assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch)
