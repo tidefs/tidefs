@@ -5,6 +5,8 @@ use libc::{c_int, c_void, size_t};
 use crate::reply::ReplySender;
 #[cfg(target_os = "linux")]
 use crate::{CompletionReady, CompletionSources};
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
@@ -80,8 +82,14 @@ impl Channel {
             sources.write.map(|fd| fd.as_raw_fd()).unwrap_or(-1)]
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         loop {
+            let timeout = sources.deadline.map_or(-1, |deadline| {
+                // Round up without moving the absolute deadline. Linux poll
+                // uses milliseconds and can be interrupted before it expires.
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                remaining.as_nanos().div_ceil(1_000_000).min(c_int::MAX as u128) as c_int
+            });
             // SAFETY: the live descriptors are borrowed and poll writes only within fds.
-            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
                     continue;
@@ -102,10 +110,12 @@ impl Channel {
             if (read | write) & libc::POLLNVAL != 0 {
                 return Err(io::Error::other("FUSE completion descriptor is invalid"));
             }
-            if (read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
+            let expired = sources.deadline.is_some_and(|deadline| Instant::now() >= deadline);
+            if (expired || read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
                 return Ok(SessionEvent::Completion(CompletionReady {
                     read: read != 0,
                     write: write != 0,
+                    expired,
                 }));
             }
             if kernel != 0 {
@@ -187,8 +197,8 @@ mod tests {
         let (read, mut read_worker) = UnixStream::pair().unwrap();
         let (write, write_worker) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
-        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()) };
-        let ready = SessionEvent::Completion(CompletionReady { read: true, write: true });
+        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()), deadline: None };
+        let ready = SessionEvent::Completion(CompletionReady { read: true, write: true, expired: false });
 
         read_worker.write_all(b"completion").unwrap();
         drop(write_worker);

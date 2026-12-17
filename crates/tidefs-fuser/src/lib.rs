@@ -425,6 +425,9 @@ pub struct CompletionReady {
     pub read: bool,
     /// A write completion source is ready.
     pub write: bool,
+    /// The earliest parked-work deadline has elapsed. The filesystem checks
+    /// which requests expired before consuming results or making a reply.
+    pub expired: bool,
 }
 
 /// Borrowed completion descriptors for parked work; guests and other carriers
@@ -436,6 +439,8 @@ pub struct CompletionSources<'a> {
     pub read: Option<std::os::fd::BorrowedFd<'a>>,
     /// Write work completion source, when write work is pending.
     pub write: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Earliest absolute deadline of parked work, even if it has no descriptor.
+    pub deadline: Option<std::time::Instant>,
 }
 
 /// Filesystem trait.
@@ -460,8 +465,8 @@ pub trait Filesystem {
         CompletionSources::default()
     }
 
-    /// Collect ready results without waiting. Drain or withdraw the indicated
-    /// sources, handle terminal errors, and revalidate before replying. Destroy
+    /// Collect ready results and settle expired work without waiting. Update the
+    /// completion sources and their deadline, and revalidate before replying. Destroy
     /// remains responsible for unresolved custody if the receive loop stops.
     #[cfg(target_os = "linux")]
     fn complete_ready(&mut self, _ready: CompletionReady) -> io::Result<()> {
