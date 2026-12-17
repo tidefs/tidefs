@@ -4029,21 +4029,34 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_readdir_offset_beyond_end_returns_empty_eof() {
+    fn dispatch_readdir_distinguishes_eof_from_stale_cookies() {
         let mut backend = TestDirStreamBackend::new();
         backend.add_dir_with_inode(2);
         backend.populate_dir(2, 3);
         let h = dispatch_opendir(&mut backend, 2, 0).unwrap().handle;
 
-        // First, drain the directory
-        let r1 = dispatch_readdir(&backend, h, 0, 128).unwrap();
-        assert_eq!(r1.entries.len(), 3);
-        assert!(r1.eof);
-        // FUSE cookies are 1-indexed offsets; 3 entries => last cookie is 3.
-        // Reading from an offset past the last entry returns empty with eof.
-        let result = dispatch_readdir(&backend, h, 999, 128).unwrap();
-        assert!(result.entries.is_empty());
-        assert!(result.eof);
+        let listing = dispatch_readdir(&backend, h, 0, 128).unwrap();
+        assert_eq!(listing.entries.len(), 3);
+        assert!(listing.eof);
+        let cookie = listing.entries.last().unwrap().cookie;
+        let end = dispatch_readdir(&backend, h, cookie, 128).unwrap();
+        assert!(end.entries.is_empty());
+        assert!(end.eof);
+        assert_eq!(end.next_offset, 0);
+
+        let unversioned = tidefs_dir_index::format::dir_cookie_skip(cookie) as u64;
+        let error = dispatch_readdir(&backend, h, unversioned, 128).unwrap_err();
+        assert_eq!(error, NsOpError::StaleCursor);
+        assert_eq!(error.errno(), libc::EAGAIN);
+
+        backend.dir_index_mut(2).unwrap().insert(b"new", 400, 0, 1).unwrap();
+        let error = dispatch_readdir(&backend, h, cookie, 128).unwrap_err();
+        assert_eq!(error, NsOpError::StaleCursor);
+        assert_eq!(error.errno(), libc::EAGAIN);
+        let restarted = dispatch_readdir(&backend, h, 0, 128).unwrap();
+        assert!(restarted.eof);
+        assert_eq!(restarted.entries.len(), 4);
+        assert_eq!(restarted.entries.last().unwrap().name.as_bytes(), b"new");
     }
 
     #[test]
