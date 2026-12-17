@@ -366,11 +366,41 @@ Qed.
 Theorem required_action_cannot_follow_closed_horizon horizon cursor newer rest :
   horizon <= cursor -> ~ Admissible horizon cursor (Require newer :: rest).
 Proof. intros Closed H; inversion H; lia. Qed.
+(* A zero header at the verified scan end permits ordinary writable
+   admission. An exact older-normal roster with a newer overwrite witness
+   permits only named repair. Every other nonzero stop is ambiguous, not
+   evidence that required Pool actions end at the filesystem bound. *)
+Inductive WritableTail := ZeroStop | WitnessedStage | AmbiguousTail.
+Inductive TailAuthority := Append | RepairOnly | Refuse.
+Definition writable_tail_authority (tail : WritableTail) (verified : bool) : TailAuthority :=
+  if verified then
+    match tail with
+    | ZeroStop => Append
+    | WitnessedStage => RepairOnly
+    | AmbiguousTail => Refuse
+    end
+  else Refuse.
+
+Theorem ambiguous_tail_cannot_restore_an_old_pool_writer verified :
+  writable_tail_authority AmbiguousTail verified = Refuse.
+Proof. now destruct verified. Qed.
+
+Theorem only_a_verified_zero_stop_enables_append tail verified :
+  writable_tail_authority tail verified = Append -> tail = ZeroStop /\ verified = true.
+Proof. now destruct tail, verified. Qed.
+
+Theorem selected_witness_permits_only_verified_repair verified :
+  writable_tail_authority WitnessedStage verified = RepairOnly -> verified = true.
+Proof. now destruct verified. Qed.
+
 End PoolFrontier.
 
 Print Assumptions PoolFrontier.filesystem_stop_alone_cannot_choose_pool_view.
 Print Assumptions PoolFrontier.authenticated_horizon_excludes_required_suffix.
 Print Assumptions PoolFrontier.required_action_cannot_follow_closed_horizon.
+Print Assumptions PoolFrontier.ambiguous_tail_cannot_restore_an_old_pool_writer.
+Print Assumptions PoolFrontier.only_a_verified_zero_stop_enables_append.
+Print Assumptions PoolFrontier.selected_witness_permits_only_verified_repair.
 
 (* One already selected overwrite strand. The only event still staged by
    its witness is an adjacent triple in the same bound/receipt lifetime.

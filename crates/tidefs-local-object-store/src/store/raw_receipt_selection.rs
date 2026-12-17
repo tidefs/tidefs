@@ -227,6 +227,7 @@ impl Selection {
     pub(super) fn repair_authenticated_intent(
         &mut self, file: &File, path: &Path,
         dataset: [u8; 16], root_tag: [u8; 32], coverage: [u8; 32],
+        abandoned_stop: Option<u64>,
     ) -> Result<()> {
         let Some(repair) = self.intent_repair else { return Ok(()); };
         let bound = repair.next.intent.or(repair.old.intent)
@@ -244,6 +245,25 @@ impl Selection {
             let bytes = expected.ok_or_else(|| invalid("incomplete raw intent repair roster"))?
                 .encode(self.id);
             Self::verify_written_copy(file, path, slot, &bytes)?;
+        }
+        if let Some(stop) = abandoned_stop {
+            const HEADER: usize = super::RECORD_HEADER_LEN;
+            if self.unselected_overwrite_stop(u64::MAX) != Some(stop)
+                || repair.rewrite_slot != WITNESS
+            {
+                return Err(invalid("raw intent repair has no exact abandoned overwrite"));
+            }
+            let io = RawPositionedIo::SingleAttempt;
+            io.write_at(file, &[0; HEADER], stop)
+                .map_err(|source| io_error("write abandoned filesystem intent stop", path, source))?;
+            io.sync_data(file)
+                .map_err(|source| io_error("sync abandoned filesystem intent stop", path, source))?;
+            let mut observed = [0xff; HEADER];
+            io.read_at(file, &mut observed, stop)
+                .map_err(|source| io_error("read abandoned filesystem intent stop", path, source))?;
+            if observed != [0; HEADER] {
+                return Err(invalid("abandoned filesystem intent stop failed verification after sync"));
+            }
         }
         let bytes = repair.selected.encode(self.id);
         Self::write_choice(file, path, repair.rewrite_slot, &bytes, RawPositionedIo::SingleAttempt)?;
@@ -386,15 +406,15 @@ mod tests {
                 let mut recovered = Selection::recover(file, path, id).unwrap();
                 assert!(recovered.intent_repair().is_some());
                 assert!(recovered.repair(file, path).is_err());
-                assert!(recovered.repair_authenticated_intent(file, path, [8; 16], root, cover).is_err());
-                assert!(recovered.repair_authenticated_intent(file, path, bound.dataset, [8; 32], [8; 32]).is_err());
+                assert!(recovered.repair_authenticated_intent(file, path, [8; 16], root, cover, None).is_err());
+                assert!(recovered.repair_authenticated_intent(file, path, bound.dataset, [8; 32], [8; 32], None).is_err());
                 assert_eq!(copies(), before);
                 Selection::overwrite_slot(file, WITNESS, &[0; LEN]);
                 let changed = copies();
-                assert!(recovered.repair_authenticated_intent(file, path, bound.dataset, root, cover).is_err());
+                assert!(recovered.repair_authenticated_intent(file, path, bound.dataset, root, cover, None).is_err());
                 assert_eq!(copies(), changed);
                 Selection::overwrite_slot(file, WITNESS, &before[WITNESS]);
-                recovered.repair_authenticated_intent(file, path, bound.dataset, root, cover).unwrap();
+                recovered.repair_authenticated_intent(file, path, bound.dataset, root, cover, None).unwrap();
                 let choice = if selected { next } else { prior };
                 assert_eq!(copies(), [choice.encode(id); 3]);
                 assert_eq!(Selection::recover(file, path, id).unwrap(), recovered);

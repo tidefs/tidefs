@@ -3656,6 +3656,20 @@ impl LocalObjectStore {
         if guarded_read && receipt_selection.needs_repair() {
             return Err(StoreError::InvalidOptions { reason: "guarded inspection requires settled receipt selectors" });
         }
+        let scan_limit = active.end.min(device_end);
+        let staged_stop = receipt_selection.unselected_overwrite_stop(
+            scan_limit.min(active.start.saturating_add(2 * raw_span::TARGET)),
+        );
+        let repair_only = mode.is_writable()
+            && staged_stop.is_some()
+            && receipt_selection.intent_repair().is_some()
+            && !active.needs_repair()
+            && options.replica_count() == 0;
+        let discard_stop = if mode == StoreOpenMode::ReadOnlyExisting || repair_only {
+            staged_stop
+        } else {
+            None
+        };
         #[cfg(test)]
         BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
         let (mut index, history, retired_raw_births, next_sequence, current_offset,
@@ -3669,18 +3683,16 @@ impl LocalObjectStore {
                 checkpoint,
                 expected_identity.is_some(),
                 receipt_selection.intent(),
-                if mode == StoreOpenMode::ReadOnlyExisting {
-                    receipt_selection.unselected_overwrite_stop(active.end.min(device_end)
-                        .min(active.start.saturating_add(2 * raw_span::TARGET)))
-                } else {
-                    None
-                },
+                discard_stop,
                 RawPositionedIo::Recovery,
             )?;
+        let complete_stop = || {
+            current_offset
+                .checked_add(RECORD_HEADER_LEN_U64)
+                .is_some_and(|end| end <= scan_limit)
+        };
         if guarded_read {
-            if current_offset.checked_add(RECORD_HEADER_LEN_U64)
-                .is_none_or(|end| end > active.end.min(device_end))
-            {
+            if !complete_stop() {
                 return Err(StoreError::InvalidOptions { reason: "guarded inspection has no complete raw stop header" });
             }
             let mut stop = [0; RECORD_HEADER_LEN];
@@ -3688,6 +3700,34 @@ impl LocalObjectStore {
                 .map_err(|source| io_error("read_guarded_raw_stop", &device_path, source))?;
             if stop != [0; RECORD_HEADER_LEN] {
                 return Err(StoreError::InvalidOptions { reason: "guarded inspection requires a zero raw stop header" });
+            }
+        }
+        if mode.is_writable() && receipt_selection.intent().is_some() {
+            // A short scan can hide required Pool records after this intent,
+            // including a generation reservation with the same receipt.
+            if repair_only {
+                if discard_stop != Some(current_offset) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "verified overwrite replay did not reach the witnessed stop",
+                    });
+                }
+            } else {
+                if !complete_stop() {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "writable filesystem intent replay has no complete raw stop header",
+                    });
+                }
+                let mut stop = [0xff; RECORD_HEADER_LEN];
+                RawPositionedIo::Recovery
+                    .read_at(&file, &mut stop, current_offset)
+                    .map_err(|source| io_error(
+                        "read writable filesystem intent stop", &device_path, source,
+                    ))?;
+                if stop != [0; RECORD_HEADER_LEN] {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "writable filesystem intent replay requires a zero raw stop header",
+                    });
+                }
             }
         }
         // A visible live attempt must not be overwritten by ordinary
@@ -8055,6 +8095,13 @@ impl LocalObjectStore {
     }
 
     fn flush_and_verify_prepublication_tail(&mut self) -> Result<()> {
+        // An empty batch can still overwrite the current stop. Only the
+        // named repair may do so while a same-receipt choice is unresolved.
+        if self.pending_filesystem_intent_repair_dataset().is_some() {
+            return Err(StoreError::InvalidOptions {
+                reason: "raw intent selector repair requires filesystem admission",
+            });
+        }
         if !self.block_device_mode {
             return Ok(());
         }
@@ -8698,7 +8745,25 @@ impl LocalObjectStore {
             });
         }
         let selection = self.raw_receipt_selection.as_mut().expect("raw member has receipt selection");
-        let result = selection.repair_authenticated_intent(&self.current_file, &self.root, dataset, root_tag, coverage);
+        let result = (|| {
+            let active = self.raw_span.ok_or(StoreError::InvalidOptions {
+                reason: "raw intent selector repair requires an active span",
+            })?;
+            let limit = active.end.min(self.raw_member_geometry.expect("raw member geometry").data_end)
+                .min(active.start.saturating_add(2 * raw_span::TARGET));
+            let stop = selection.unselected_overwrite_stop(limit).filter(|_| !active.needs_repair());
+            if let Some(stop) = stop {
+                if stop != self.current_offset {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "raw intent repair lost its exact witnessed stop",
+                    });
+                }
+                active.verify_settled_selectors(&self.current_file, &self.root)?;
+            }
+            selection.repair_authenticated_intent(
+                &self.current_file, &self.root, dataset, root_tag, coverage, stop,
+            )
+        })();
         if result.is_err() { self.fence_raw_checkpoint_predecessor(); }
         result
     }
