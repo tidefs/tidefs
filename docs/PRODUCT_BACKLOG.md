@@ -46257,6 +46257,20 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, reserve a second exact placement for mapped control turnover.**
+After the authenticated reuse phase, test putting a small selecting
+publication's controls and placement pages in one predecessor-free
+workspace, with a second physical fit of the same measured shape which
+survives selection. Use the actual framed widths and COW paths. Include
+other held claims and require the selected successor to restore the
+unchanged floor. No new address authority, borrow from unselected
+retirement, or changes to mounted admission, manifests, or the native wire.
+An identical shape is a bounded trial, not a promise that an arbitrary
+future transaction fits. Compare the same 256 MiB Strict and Writeback
+FUSE/ublk refills, including the first-fill cohort, overlap and exact
+cold recovery. Do not retain it as a refill fix if the file lengths still
+fall short. Native and equal-durability OpenZFS checks remain independent.
+
 **Rejected — placing named replacement births together did not restore full refills.**
 The private 256 MiB mixed trial kept the same 257,687,552-byte first
 fill and 61 complete files. The first version applied only to the

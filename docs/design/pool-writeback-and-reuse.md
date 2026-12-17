@@ -3157,6 +3157,22 @@ loan out of the allocator. A usable continuation must reduce what remains
 live across selections or combine the exact body and closure in a single
 selection; making more control addresses eligible is not enough on its own.
 
+**Trial: leave a second concrete control fit after the actual edit.**
+The current allocator fills the control lane and spills individual pages
+into Data gaps. Reserving extra aggregate bytes does not ensure another
+physical fit, and throwing excess lane space back to Data did not change
+that. Test a bounded alternative using the exact current control widths
+and path edits: keep the current body allocations, place the selecting
+controls in one predecessor-free interval, and leave an equal, disjoint
+interval untouched. A named replacement's complete small body counts
+as control for this quote. The second interval must still be free in
+the computed successor and must not pay independent claims. The selected
+successor must restore the ordinary reserve. Failures before issue keep
+the existing allocator choice; retries after issue still require reopen.
+This only tests reuse for a measured shape; prepare must reprice the next
+actual request. Do not promote the second fit into a new reservation or
+persist another workspace authority.
+
 **Rejected: placing the exact named replacement in one control interval.**
 The private mapped writer grouped all new named replacement bodies,
 including the canonical pair, in an already-free aligned sector range
