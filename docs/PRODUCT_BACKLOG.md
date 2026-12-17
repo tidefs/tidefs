@@ -22111,6 +22111,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, check owner loss during mixed-span selection.**
+Cut the combined offline carrier after the prefix and at the two normal
+selector writes. Verify the exact selected root, file and snapshot bytes
+through fresh read-only Linux reopen. This does not take mounted custody,
+writable recovery, or physical power-cut qualification.
+
 **Measured — admit one mixed-span prefix and its selection together.**
 The [offline selection test](design/bounded-metadata-publication.md#admit-the-mixed-span-prefix-and-selection-together)
 refused before appending when only the prefix fit. Exact combined credit
