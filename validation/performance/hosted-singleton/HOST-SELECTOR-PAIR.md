@@ -3222,3 +3222,34 @@ capacity across Pools.
 | Untraced rotation | `f15eef88c283bb3854f916c68675850000db60274ea8d866675d23248440696b` |
 | Mounted cut before selection | `397ef3f2fc566abdf69d9997203d63978e8406466c40d4ad4c855e72d6eb5709` |
 | Mounted cut after selection | `34dc9167f5db9e6edc21c0e2e00f834f18f64ce70964f3f37054ccede5699005` |
+
+### Refuse a damaged inherited chunk before selection
+
+A mounted fault test flipped one byte in chunk 2 of the first file in
+an already admitted overwrite pair. The pair overwrote chunk 1, so the
+new checkpoint would have inherited the damaged chunk. The owner
+rejected it during the signer’s retained-content check. `fsync()`
+returned `EIO` without staging a new checkpoint or changing the
+witness or either normal selector.
+
+One run killed the owner after the refusal. After the fixture restored
+the test byte, a read-only import recovered the previous selection and
+snapshot exactly. In a separate run, the same owner committed both
+accepted overwrites on retry after byte restoration, without another
+write. It selected one root, and a read-only import verified both new
+files and the previous snapshot. Restoring a byte in the fixture does
+not test repair of a damaged member.
+
+Across three instrumented two-client candidate runs, each combined
+prepare checked four inherited chunks. The per-chunk median was
+0.78–0.84 ms, including the Pool read, verification, and decode. The
+checkpoint signer and reclaim verification still ran on the owner.
+Do not replace fresh reads with cached receipt identities: this fixture
+would miss corruption introduced after write admission.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private diagnostic build source | `ebde89558dd38688000f751e181750514ee07d33` |
+| Mounted refusal and recovery | `a2d03824125acd8263ce7803617cabc062c8992052e77284fc06434869e0b120` |
+| Mounted retry after byte restoration | `a1ff23b0d6a53ba5e4c596edaaffbf6ceb722cb7b4e475cc2353c412b2d64996` |
+| Retained-content timing | `060ba70faa723976fe27da3432b2261b4e2745cb4469f14bcc7c19580c5a2f95` |

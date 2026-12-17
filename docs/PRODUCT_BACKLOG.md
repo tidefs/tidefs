@@ -25326,8 +25326,10 @@ checks the live reservations and exact recovery of a signed pair.
 The [mounted combined prepare trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#combine-content-and-checkpoint-prepare-on-mounted-fsync)
 recovered exact files on either side of selection and improved over
 separate sealing, but lost every throughput round to OpenZFS.
-Keep the trial private.
-Test stale rejoin and attribute the earlier READ error.
+A [mounted retained-chunk fault](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#refuse-a-damaged-inherited-chunk-before-selection)
+refused selection without losing the admitted pair. Keep the trial
+private, and preserve fresh verification when moving work off the
+owner. Test stale rejoin and attribute the earlier READ error.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
