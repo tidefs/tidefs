@@ -47932,6 +47932,37 @@ fill, another durability barrier, consuming a peer or recovery reserve,
 or a separate allocator in an adapter. This does not claim FUSE writeback
 scheduling, native writes, hosted WRITE custody, or small-sync performance.
 
+**Current mixed control — recovering the old first fill is not enough.**
+The unchanged 256 MiB Linux loop/FUSE/ublk fixture on `ce9679a9cc`
+filled 253,231,104 bytes (60 full files) in both profiles. All five
+refills left shorter files, the last two accepted no file data, and the
+first named overwrite returned `ENOSPC` before any successful flush.
+The exact older `2e8ed2e8c` build with the same fixture filled 257,556,480
+bytes (61 full files) and managed one overlapping flush in each profile.
+It still missed the first-fill floor by 128 KiB and left shorter files in
+all five refills. Both revisions recovered the exact accepted image
+through fresh FUSE and ublk; the separate read-only import did not write
+the member.
+
+A separate stock trace found that the first 4 KiB named write needed
+9,190 charged bytes, with no pending peer claim. The selected append
+window provided zero ordinary Data credit. Raw retirement had opened
+11,264,000 predecessor-free bytes across 122 ranges; the largest was
+7,909,376 bytes, short of the existing 8,371,200-byte reserve alone.
+Neither the total free bytes nor retreating to the older capacity is
+an admission guarantee. Session three is testing the next placement
+against the exact prepared tree. Session five retains construction and
+retry of the signed mounted request at the first no-fit; the Pool/Store
+must receive its complete dependency set before the adapter accepts it.
+Do not treat a synthetic continuation as a funded mounted request.
+
+VM104 stock Strict / Writeback log SHA-256:
+`f8bb74265f8a62d4af7b9d4c439b33582b27d3546e23521c582821f9d83f4864` /
+`16880fb627074ab01efe2d1ee1ac2942299f1a409b86a012b314d86d0ac448fb`.
+Older Strict / Writeback on the same runner:
+`f86871de9cc113dfa4aa4f2e7e0ede00269ed67e8af1fff13fcbf4e943fe72c8` /
+`8b9fc1896b10a12a534dc561c8dd35b41b04c9eb8b0887d3c64b7fa621b8b651`.
+
 **Rejected — merging adjacent placement leaves did not restore mixed refill.**
 On VM 104, the same private build with merging on and off filled
 257,687,552 bytes and 61 complete files in both profiles. All four
