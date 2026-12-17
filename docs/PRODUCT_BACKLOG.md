@@ -42639,11 +42639,13 @@ publication (`EIO`). The Linux baseline failed two stale assertions; all
 six focused errno tests passed after the repair. Runtime mapping did not
 change. Other local library failures remain open.
 
-**Taken — snajpagent a013, restore directory-sync fixture coverage.**
-The selected singleton commits creates directly, so tests that expect a
-queued create fail before reaching their sync assertions. Restore coverage
-of a clean retained handle and the dirty directory publication boundary.
-No runtime intent, rename, or root-seal policy changes.
+Three local directory-sync tests now use the two-member fixture that queues
+creates. The singleton commits creates directly, so the old fixtures failed
+before reaching the sync checks. The repaired tests still verify that a clean
+or displaced handle does not publish unrelated work, and that failure before
+root selection preserves the previous root and leaves the queue available
+for retry. Linux passed all 12 focused directory-sync tests, including three
+repeat runs. Runtime intent, rename, and root-seal behavior did not change.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
