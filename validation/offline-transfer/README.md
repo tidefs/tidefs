@@ -2164,3 +2164,27 @@ entry completing before the next release.
 
 These runs do not establish physical persistence or an equal-guarantee
 performance pass. The clustered and physical gates have separate evidence.
+
+#### M5 clustered guests on `c18ab8f1f`
+
+The exact offline install passed the userspace and native grouped TCP
+cases, the standalone nested virtiofs test, and the standalone clustered
+ublk test. The userspace tests cut or recalled owners with requests in
+flight, then checked retry and durable publisher identity. The native
+runs covered minority refusal, recall and handoff, lost replies, and a
+retained directory cursor. The nested virtiofs guest kept its mount
+across minority EIO; the successor recovered the exact files and retry
+did not add another publication. In the ublk run, all three voters
+restarted, all 1,024 blocks matched on cold open, minority direct reads
+and writes refused, and the successor kept the authorized grant.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Userspace clustered groups | `e52a291cfd3c54f66c07cba827be222c84c1fc92089222bdb1e17bf0a259d986` |
+| Native clustered groups | `7eb750e22a4900711e1442e09ebc54a6b9ddb518bf546046ea788718b94e3eed` |
+| Nested virtiofs voter VMs | `5ed64f5063bd59f377f9c518a76776eea277f074efddc8c3af501e6ec8ae5ae7` |
+| Standalone clustered ublk | `0266b588662403db8a31eff65df559f45a18e6be218556f6db121d74e5ba9184` |
+
+These were separate guest kernels on one QA host, not independent
+compute, power and data domains. The earlier software-RDMA and
+sustained OpenZFS runs apply only to their own installed revisions.
