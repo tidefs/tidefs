@@ -22348,6 +22348,12 @@ damaged off-path data; the strict retained-body check refused it. Keep
 the test format off the ordinary writer and price those reads separately
 before comparing any mounted format candidate.
 
+**Taken — snajpagent 62fe, measure ordinary mounted retained-body checks.**
+Trace fresh reads, just-sealed evidence, and same-owner reuse during
+ordinary `fsync`. Compare first and later overwrites and damage a
+retained frame on disposable Linux media. Do not change publication,
+recovery, routing, or the mounted integrity contract in this slice.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
