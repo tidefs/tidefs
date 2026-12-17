@@ -3073,3 +3073,46 @@ does not model a power-loss cut or test near-full admission.
 | Timing-disabled rotation | `593b3ea0108925a6f13419c4d56b6f8322396debfb03e14df8f4e5d72d3ef3c5` |
 | Mounted cut after content readback | `ef291019504f50dad5c7d660ea2660347ebd36a7ef108dbb7273402b5b3b15ad` |
 | Checked model of content and root boundaries | `a410e1292bbf53547320abdf53d63c65fa847ec0d25c45d36a3bc0308278740f` |
+
+### Count the paired member syncs and fail the content barrier
+
+The paired overwrite trial removed content sync calls, not just Pool
+batch calls. Three rotated trial/control pairs at each client count
+verified exact files and snapshots. Each two-client run made the
+following calls during 12 edits and six root selections:
+
+| Member sync call | Same-binary control | Paired content batch |
+| --- | ---: | ---: |
+| Content and placement dependencies | 12 | 6 |
+| Checkpoint prefix and witness | 6 | 6 |
+| Normal selector copies | 6 | 6 |
+| Other Store member sync | 1 | 1 |
+| Total observed | 25 | 19 |
+
+Each one-client run observed 37 calls in either arm. The diagnostic
+count combines the Store's ordinary sync wrapper and its direct raw
+`fdatasync` wrapper. It is not a count of physical device flushes and
+cannot establish a throughput gain.
+
+The mounted fault test injected `EIO` at the paired content sync, after
+staging and before calling `fdatasync`. Trace markers identified one
+paired batch and no checkpoint prepare or selection. The original
+`fsync()` and retries on both handles returned `EIO`, even after the
+fixture disarmed the fault. The selectors and witness did not change.
+A read-only import after owner death recovered the exact previous files
+and snapshot. The test did not simulate a device that reports success
+without persisting data.
+
+A [shared prepare](../../../docs/design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+would need to price and verify the whole overwrite and checkpoint
+before the selector can advance. Test that the Pool rejects a stale
+receipt quote after an unrelated append, keeps both dirty claims on a
+clean decline, and fences on failure after the first possible write.
+Do not remove the selector sync or simply skip the content sync in the
+current path.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private member sync probe | `1b7b736cad2cee748bd9e7dcdb59cf6838b13aeb` |
+| Matched instrumented rotation | `719237bf35eeb4afcc78bd0948b55ee63502f15cbec9f9de9de9c2d04c3010aa` |
+| Mounted failed content sync and reopen | `a6662caabffc993f2f32c686161506f0ccf236da5194bf53dbd33dc3ae8dd49a` |

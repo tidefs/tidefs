@@ -25283,8 +25283,9 @@ retained the damage checks but increased verification time. Require
 independent owner progress and measure ordinary READ contention before
 revisiting it. [Paired overwrite sealing](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#seal-two-ready-overwrites-in-one-content-batch)
 reduced content batches and median sync latency, but did not meet the
-OpenZFS throughput gate. Keep it private. Test stale rejoin and
-attribute the earlier READ error.
+OpenZFS throughput gate. [Member sync counts and fault tests](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#count-the-paired-member-syncs-and-fail-the-content-barrier)
+confirm the saved content calls and the unchanged selection boundary.
+Keep the trial private. Test stale rejoin and attribute the earlier READ error.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
