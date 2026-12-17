@@ -23849,6 +23849,13 @@ mod tests {
     #[test]
     fn unlink_burst_prunes_removed_cached_paths() {
         let td = tempfile::tempdir().expect("tempdir");
+        // This is a cache test, not a capacity test on the 64 MiB default
+        // image. The singleton can publish each namespace mutation directly.
+        PoolDatasetOwner::ensure_default_development_device_image_with_min_bytes(
+            td.path(),
+            1024 * 1024 * 1024,
+        )
+        .expect("size disposable member for the full create/unlink burst");
         let mut fs = PoolDatasetOwner::open(td.path()).expect("open");
         fs.set_auto_commit(false)
             .expect("test setup mutation must be admitted");
@@ -23874,7 +23881,7 @@ mod tests {
             }
             let (attr, fh) = engine
                 .create(target.inode_id, &name, 0o644, 0, &ctx())
-                .unwrap();
+                .unwrap_or_else(|error| panic!("create {idx} in cache fixture: {error:?}"));
             engine.release(&fh).unwrap();
             created.push((attr.inode_id, name));
         }
@@ -23885,7 +23892,15 @@ mod tests {
         );
 
         for (inode_id, name) in &created {
-            engine.unlink(target.inode_id, name, &ctx()).unwrap();
+            let name_text = std::str::from_utf8(name).unwrap();
+            let path = format!("/permname/b/{name_text}");
+            assert_eq!(
+                cached_path(&engine, *inode_id).as_deref(),
+                Some(path.as_str())
+            );
+            engine
+                .unlink(target.inode_id, name, &ctx())
+                .unwrap_or_else(|error| panic!("unlink {path} in cache fixture: {error:?}"));
             assert_eq!(cached_path(&engine, *inode_id), None);
             assert_eq!(
                 cached_path(&engine, stable.inode_id).as_deref(),
