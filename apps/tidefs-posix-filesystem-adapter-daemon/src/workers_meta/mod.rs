@@ -8673,22 +8673,25 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_removexattr_missing_xattr_returns_error() {
+    fn dispatch_removexattr_missing_xattr_returns_enodata_without_removing_neighbor() {
         let mut table = MockInodeTable::new();
         table.insert(test_inode_attr(1, NodeKind::File));
+
+        table.set_xattr(1, b"user.keep", b"value", 0).unwrap();
 
         let store = MockAttrStore::new();
         let ctx = xattr_ctx(1, 100);
         let mut sink = MockReplySink::new();
 
         let result = dispatch_removexattr(&ctx, b"user.missing", &table, &store, &mut sink);
-        assert!(result.is_err());
+        assert_eq!(result, Err(MetaError::XattrNoData));
         match sink.last_reply().unwrap() {
             CapturedReply::Error { errno, .. } => {
-                assert_eq!(*errno, 5); // EIO
+                assert_eq!(*errno, Errno::ENODATA.raw() as i32);
             }
             other => panic!("expected Error reply, got {other:?}"),
         }
+        assert_eq!(table.get_xattr(1, b"user.keep").unwrap(), b"value");
     }
 
     #[test]
