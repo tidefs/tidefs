@@ -2901,6 +2901,27 @@ unchanged first-fill bounds in both profiles. If the exact scan still
 cannot sustain the workload, it does not fix the staging geometry; move
 inventory control off the Data window instead of raising the hint again.
 
+#### Move a bounded bridge only after a discard refuses
+
+The second-cycle refusal had one predecessor-free staging gap. None of
+the aligned windows could keep the backed floor within the ordinary
+8 MiB copy limit, even if the inventory could be split across gaps. The
+exact discarding scan had already nominated old pairs. It was possible
+to place the successor by moving about 15 MiB of retained frames out of
+its way. Moving the trigger earlier or clipping an optional window at
+reopen did not make that space available in the tested carrier.
+
+On an exact refused bounded discard, after the ordinary plan fails,
+Store can search one contiguous predecessor-free gap with a copy cap of
+16 MiB and a separate charge for the exact aligned inventory. This uses
+the ordinary relocation and verified selector handoff. Pins and exact
+physical lifetimes still split the search. No retaining checkpoint or
+serial first switch gains access to this budget. Do not select a window
+unless it grows and pays the same exact next publication, file grant,
+recovery reserve and stop. A quote that does not fit changes neither
+selector. Restrict the extra I/O to this failed discard; it does not
+make larger foreground copies a general allocator strategy.
+
 #### What survives a volume flush
 
 At `81e5c0ad2`, [the filesystem owner](../../crates/tidefs-local-filesystem/src/lib.rs)

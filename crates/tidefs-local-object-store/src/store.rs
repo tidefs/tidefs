@@ -92,6 +92,7 @@ use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
 pub(crate) struct RawCheckpointFloor {
     pub(crate) data: u64,
     pub(crate) allow_first_inventory_debit: bool,
+    pub(crate) discard_rescue: bool,
 }
 
 /// Verified from the exact current Pool receipt and indexed payload under
@@ -11324,7 +11325,7 @@ impl LocalObjectStore {
         let key = blake3::derive_key("TideFS missing mirror grant window v1", &demand.to_le_bytes());
         let Some(attempt) = self.begin_raw_grant_checkpoint(key, demand) else { return Ok(false) };
         let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false }), &[], None, true)? else {
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false, discard_rescue: false }), &[], None, true)? else {
             return Ok(false);
         };
         Ok(self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 != 0)
@@ -11498,7 +11499,7 @@ impl LocalObjectStore {
             return Ok(None);
         }
         self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: held_and_retry, allow_first_inventory_debit: false }), prepares, None, false)
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: held_and_retry, allow_first_inventory_debit: false, discard_rescue: false }), prepares, None, false)
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -11547,7 +11548,7 @@ impl LocalObjectStore {
         self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
             unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
             verified_rebuild_receipts, grant_demand.map(|data| RawCheckpointFloor {
-                data, allow_first_inventory_debit: false,
+                data, allow_first_inventory_debit: false, discard_rescue: false,
             }), &[], None, false)
     }
 
@@ -11764,7 +11765,7 @@ impl LocalObjectStore {
         let mut copies = Vec::new();
         // A direct successor that pays this write needs no live record copies.
         if online && (repack.is_some() || required.is_none_or(|width| direct < width || direct <= minimum)) {
-            let retained = projected.iter().flat_map(|(key, records)| {
+            let retained: Vec<_> = projected.iter().flat_map(|(key, records)| {
                 let pinned = self.snapshot_extent_pin_set.is_pinned(&ReclaimObjectKey(*key.as_bytes()));
                 let exact = &exact;
                 records.iter().map(move |record| {
@@ -11796,10 +11797,24 @@ impl LocalObjectStore {
                 None
             };
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
-                raw_span::plan_relocation(
+                let rescue = grant_demand.is_some_and(|floor| floor.discard_rescue) && retired_live_pair
+                    && active.epoch() != 0 && hold.is_none();
+                let fallback = if rescue {
+                    required.zip(minimum.checked_add(1))
+                        .map(|(width, growth)| (width.max(growth), retained.clone()))
+                } else {
+                    None
+                };
+                let ordinary = raw_span::plan_relocation(
                     limit, &staging, retained, bytes, minimum, direct, empty || repack.is_some(),
                     pressure_floor, required.is_some(),
-                )
+                );
+                if let Some((width, retained)) = fallback.filter(|(width, _)| {
+                    ordinary.as_ref().is_none_or(|plan| plan.window.end - plan.window.start < *width)
+                }) {
+                    return raw_span::plan_contiguous_discard_rescue(limit, &staging, retained, bytes, width).or(ordinary);
+                }
+                ordinary
             });
             if let Some(pack) = pack {
                 let mut destinations = pack.copies;

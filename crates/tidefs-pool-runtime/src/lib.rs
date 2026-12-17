@@ -2325,7 +2325,7 @@ impl PoolRuntime {
 
     fn carry_for_filesystem_conversion(&mut self, demand: u64) -> Result<()> {
         let result = (|| {
-            if !volume_retirement::checkpoint_for_volume_claim(self, demand)? {
+            if !volume_retirement::checkpoint_for_volume_claim(self, demand, false)? {
                 self.pool.make_raw_grant_append_room(demand)?;
             }
             Ok(())
@@ -5519,7 +5519,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         let floor = runtime.volume_write_file_floor()?;
         let Some(demand) = floor.checked_add(claim) else { return Ok(false); };
         let select = (|| {
-            if volume_retirement::checkpoint_for_volume_claim(runtime, demand)? {
+            if volume_retirement::checkpoint_for_volume_claim(runtime, demand, self.can_prepare_volume_discard_room())? {
                 return Ok(true);
             }
             runtime.pool.make_raw_grant_append_room(demand).map_err(Into::into)

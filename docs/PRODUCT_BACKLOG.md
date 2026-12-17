@@ -59201,26 +59201,35 @@ retained case stopped early; the no-snapshot controls still pass at
 244,318,208 bytes of refill. This verifies process recovery on the raw
 singleton, not a physical power cut or the OpenZFS performance target.
 
-**Taken — session three, repeat near-full discard across writable recovery.**
-Repeat near-full discard and refill across three successive owner losses on
-one mounted raw member, with the same retained volume snapshot and synced
-unwritten file throughout. All releases must sync, refill to the original
-capacity, and leave the last volume, converted file, and snapshot verifiable.
-This covers recurring named retirement and append placement after a prior
-inventory turn, not concurrent filesystem write admission or overwrite latency.
+**Repeat near-full named discard across writable recovery.**
+On a settled singleton, a refused bounded discard with verified named
+retirements can use a larger relocation after the ordinary plan fails.
+It must stage the whole inventory and at most 16 MiB of movable records
+in one predecessor-free range. It still needs a strictly larger append
+window that pays the exact next demand, existing file grant, recovery
+reserve and stop. Ordinary writes, file conversion, retaining retries,
+and serial first fill cannot use the larger move. The existing verified
+selector handoff still controls when any byte can be reused.
 
 The [three-round gate](../validation/named-ublk-geometry/README.md#repeat-near-full-discard-after-recovery)
-reproduces the second-round failure on VM 104. Both coherency profiles
-refilled to 244,056,064 bytes, then hit `ENOSPC` on the next release after
-syncing 1,835,008 bytes. The entire last synced live volume and converted
-file remained exact, the retained snapshot scrub passed, and read-only
-import did not change the member. At the final Strict refusal the scan
-found 747 eligible omissions. The planner found a successor window of
-17,055,744 bytes, short of the required 17,525,455 with the file grant,
-next publication, recovery reserve and stop intact. An earlier turn
-allowed to debit an inventory against actual retired records did not
-restore progress. Keep that candidate off `master`; the placement must
-preserve room for the following inventory without reducing the first fill.
+now passes on the mounted Linux raw singleton in both profiles. First
+fill remained 243,531,776 bytes. The three rounds synced 243,269,632,
+243,793,920 and 243,793,920 discard bytes, each followed by a fresh owner
+and a 244,056,064-byte refill. The final cold import verified the full
+volume, converted 4 MiB file and the retained snapshot; read-only import
+did not write the member. Both no-snapshot controls had unchanged first
+fill (243,793,920 bytes) and refill (244,318,208 bytes).
+
+Previously the second round synced only 1,835,008 bytes before
+`ENOSPC`. The final Strict refusal found 747 eligible omissions, but
+there was only one predecessor-free staging range and no aligned
+successor that fit the existing copy budget. Earlier inventory attempts
+and a reserved suffix on reopen did not restore progress. The rescue
+can stall a refused discard for copy and verification I/O; it does not
+establish a general allocator liveness bound or qualify physical power
+loss. The [matched durable overwrite repeat](../validation/standalone-zvol-read/README.md#repeat-with-the-bounded-discard-relocation)
+showed no clear regression, but still missed the separate small-write
+performance target in both profiles.
 
 **Not shipped — stage the whole discard at the failing append frontier.**
 Both profiles reached the Store placement check on the second FLUSH with

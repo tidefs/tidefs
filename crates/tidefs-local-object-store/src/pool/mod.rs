@@ -5428,6 +5428,7 @@ impl RawBirthCheckpointAttempt {
 #[derive(Clone, Copy)]
 pub enum RawNamedHistoryPressure {
     Bytes,
+    BoundedDiscard,
     MountedMirror,
     CompleteRoster,
     SingletonIdleNamedVolume,
@@ -20550,12 +20551,16 @@ impl Pool {
             }
             let Some(demand) = self.raw_member_checkpoint_demand(0, demand)? else { return Ok(None); };
             if !self.devices[0].store().raw_request_checkpoint_due(demand) { return Ok(None); }
-            Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false })
+            Some(RawCheckpointFloor {
+                data: demand,
+                allow_first_inventory_debit: false,
+                discard_rescue: matches!(pressure, RawNamedHistoryPressure::BoundedDiscard),
+            })
         } else if let RawNamedHistoryPressure::FundedNamedTurn { file_floor, .. } = pressure {
             if birth_attempt.is_none() { return Ok(None); }
             let Some(turn) = file_floor.checked_add(MAX_SHARED_PREPARE_BYTES) else { return Ok(None); };
             let Some(data) = self.raw_member_checkpoint_demand(0, turn)? else { return Ok(None); };
-            Some(RawCheckpointFloor { data, allow_first_inventory_debit: true })
+            Some(RawCheckpointFloor { data, allow_first_inventory_debit: true, discard_rescue: false })
         } else {
             if !self.has_raw_online_checkpoint_work() && birth_attempt.is_none() { return Ok(None); }
             None
@@ -21364,7 +21369,7 @@ impl Pool {
             request.update(&[u8::from(canonical.is_some()), u8::from(latest.is_some()), u8::from(demand.is_some())]);
             if let Some(bytes) = demand {
                 request.update(&bytes.data.to_le_bytes());
-                request.update(&[u8::from(bytes.allow_first_inventory_debit)]);
+                request.update(&[u8::from(bytes.allow_first_inventory_debit), u8::from(bytes.discard_rescue)]);
             }
             if let Some(key) = latest {
                 request.update(key.as_bytes());

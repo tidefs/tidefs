@@ -442,3 +442,23 @@ Theorem first_inventory_funded_debit first_inventory previous metadata width res
 Proof. unfold funded_window_minimum; destruct first_inventory; simpl; lia. Qed.
 
 Print Assumptions first_inventory_funded_debit.
+
+(* The blocked discard can spend a larger bounded copy only out of an
+   observed predecessor-free gap. It cannot expense the inventory against
+   the selected append window, the file grant, or the recovery reserve. *)
+Definition rescue_copy_budget staging metadata bound :=
+  Nat.min bound (staging - metadata).
+
+Theorem rescue_preserves_budget_and_promises staging metadata bound copied
+    old width reserve stop grant work :
+  metadata <= staging ->
+  copied <= rescue_copy_budget staging metadata bound ->
+  old < width -> reserve + stop + grant + work <= width ->
+  copied <= bound /\ copied + metadata <= staging /\
+  old < width /\ grant + work <= width - reserve - stop.
+Proof.
+  unfold rescue_copy_budget. intros Meta Copy Grow Floor.
+  apply Nat.min_glb_iff in Copy as [Bound Fit]. repeat split; lia.
+Qed.
+
+Print Assumptions rescue_preserves_budget_and_promises.

@@ -315,8 +315,9 @@ pub(super) fn funded_named_turn(runtime: &mut PoolRuntime, file_floor: u64) -> R
     }
 }
 
-pub(super) fn checkpoint_for_volume_claim(runtime: &mut PoolRuntime, demand: u64) -> Result<bool> {
-    match select(runtime, false, RawNamedHistoryPressure::Bytes, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
+pub(super) fn checkpoint_for_volume_claim(runtime: &mut PoolRuntime, demand: u64, bounded_discard: bool) -> Result<bool> {
+    let pressure = if bounded_discard { RawNamedHistoryPressure::BoundedDiscard } else { RawNamedHistoryPressure::Bytes };
+    match select(runtime, false, pressure, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
         Ok(Some((bytes, _))) if bytes != 0 => Ok(true),
         Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(false),
         Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),

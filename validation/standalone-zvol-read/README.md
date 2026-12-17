@@ -720,6 +720,31 @@ gap, not a release-speed qualification, physical cut, or small regression.
 | Strict log | `3c4e6b2e93772e38656b1a21b5906c5fec4c23fb28032d94dcfd17f4754a51d2` |
 | Writeback log | `a0b0200ba328792c57fdadf0c54f79bfa9125e7cc470545ee86077438f94b434` |
 
+### Repeat with the bounded discard relocation
+
+On the same Linux and OpenZFS stack, applied the discard fix to `82c59b9a29`
+and repeated the four alternating pairs per profile with the same storage
+optimization and link settings. This measures ordinary durable overwrite,
+not the cost of the near-full discard. Every arm verified all 8 MiB after
+fresh attachment.
+
+| Profile | TideFS IOPS / p95 | OpenZFS IOPS / p95 | IOPS through export, TideFS / OpenZFS |
+| --- | ---: | ---: | ---: |
+| Strict | 679 / 1.619 ms | 1,589 / 0.720 ms | 491 / 1,272 |
+| Writeback | 723 / 1.527 ms | 1,725 / 0.624 ms | 524 / 1,363 |
+
+Member write and flush counts were unchanged from the previous repeat on
+both carriers. Ordinary TideFS throughput and p95 showed no clear
+regression from that repeat. Variation exceeded 5% in some arms, so do not
+infer a small improvement. The comparison still misses the required
+throughput and latency in both profiles.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `3a1fa2193c852c4445a4be1775ce714e351afef359025d8307f4782758fc0a58` |
+| Strict log | `6b586a95e36ba9b412e1d7b63c3a0e3806c50dfed9ea27f8c75c7069d232f308` |
+| Writeback log | `3bc5bcf72d3dd98370a6bff3f81335841dfd8c02aa2eb81f3441dd50bd9f3d83` |
+
 ### Wake the attach client reader
 
 The live owner used to join the attach socket reader after the block

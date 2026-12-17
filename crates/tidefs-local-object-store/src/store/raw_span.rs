@@ -751,6 +751,29 @@ pub(super) fn plan_relocation(
     best
 }
 
+/// Last resort for an exact, blocked discard with authenticated omissions.
+pub(super) fn plan_contiguous_discard_rescue(
+    limit: u64, staging: &[Range<u64>], mut retained: Vec<(Range<u64>, bool)>, metadata: u64, width: u64,
+) -> Option<RelocationPlan> {
+    let stage = largest_gap(staging)?;
+    let ceiling = (stage.end - stage.start).checked_sub(metadata)?.min(2 * TARGET);
+    if ceiling <= TARGET { return None; }
+    retained.sort_unstable_by_key(|(range, _)| range.start);
+    retained.push((limit..limit, false));
+    let mut best = None;
+    for budget in [ceiling, ceiling.saturating_sub(ALIGN)] {
+        let pack = stage.end - (metadata + budget)..stage.end;
+        let Some((window, copied)) = relocation_window(limit, &pack, &retained, budget) else { continue; };
+        if window.end - window.start < width { continue; }
+        if best.as_ref().is_none_or(|(old, _)| copied < *old) {
+            best = Some((copied, RelocationPlan {
+                window, descriptor: stage.end - metadata, copies: CopyPlacement::Packed { cursor: pack.start },
+            }));
+        }
+    }
+    best.map(|(_, plan)| plan)
+}
+
 /// The descriptor needs a contiguous interval; each copied record needs only
 /// its own predecessor-free interval outside the proposed successor window.
 fn scattered_checkpoint_window(
@@ -1091,6 +1114,26 @@ mod checkpoint_activation_tests {
         assert!(cursor + 3 * mib <= selected.descriptor);
         assert!(selected.descriptor + ALIGN <= stage.end);
         assert!(choose(false, true).is_none());
+    }
+
+    #[test]
+    fn discard_rescue_moves_a_larger_bridge_without_borrowing_or_moving_a_pin() {
+        let mib = 1024 * 1024;
+        let at = |i| DATA_START + i * mib;
+        let staging = [at(20)..at(36)];
+        let rows = |movable| vec![(at(4)..at(16), movable), (at(19)..at(20), false)];
+        let floor = 18 * mib;
+        assert!(plan_relocation(at(36), &staging, rows(true), ALIGN,
+            15 * mib, 15 * mib, false, Some(floor), true)
+            .is_none_or(|plan| plan.window.end - plan.window.start < floor));
+        let plan = plan_contiguous_discard_rescue(at(36), &staging, rows(true), ALIGN, floor).unwrap();
+        assert_eq!(plan.window, at(0)..at(19));
+        assert_eq!(plan.descriptor + ALIGN, staging[0].end);
+        let CopyPlacement::Packed { cursor } = plan.copies else { panic!("one staging gap") };
+        assert!(cursor >= staging[0].start && cursor + 12 * mib <= plan.descriptor);
+        assert!(plan_contiguous_discard_rescue(at(36), &staging, rows(false), ALIGN, floor).is_none());
+        let fragmented = [at(20)..at(28), at(28)..at(36)];
+        assert!(plan_contiguous_discard_rescue(at(36), &fragmented, rows(true), ALIGN, floor).is_none());
     }
 
     #[test]

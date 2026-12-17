@@ -102,11 +102,12 @@ The final owner cut checks the full live volume and converted file exactly,
 then verifies the retained snapshot and an unchanged read-only member.
 A short round stops the workload without skipping the cold check.
 
-This test currently reproduces a failure. On source `1dffc6b710`, both
-profiles filled to 243,531,776 bytes and refilled to 244,056,064 bytes in
-round one. In round two both synced only 1,835,008 bytes of discard before
-the next ioctl returned `ENOSPC`. The cold check passed, but the case
-exited nonzero. See the [product backlog](../../docs/PRODUCT_BACKLOG.md#local-block-volume-and-shared-transaction-owner).
+On Linux 7.0.0-44 both profiles filled to 243,531,776 bytes and
+refilled to 244,056,064 bytes in all three rounds. Each round released
+all mapped ranges except the guard. The original source `1dffc6b710`
+hit `ENOSPC` in round two after syncing only 1,835,008 bytes of discard.
+The cold check passed even in that failed case. See the
+[product backlog](../../docs/PRODUCT_BACKLOG.md#local-block-volume-and-shared-transaction-owner).
 
 These are process-recovery tests, not physical power-cut or performance
 qualification. They do not cover mirrors or mapped zeroout.
