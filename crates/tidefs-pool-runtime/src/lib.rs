@@ -3811,13 +3811,8 @@ impl PoolRuntime {
         keys: &[ObjectKey],
         permits_payload: impl FnMut(&[u8]) -> bool,
     ) -> Result<Vec<ObjectKey>> {
-        let max_append_bytes = if self.raw_reclaim_protects_payload_claims() {
-            let unwritten = self.root.file_reservations.total;
-            let backing = self.file_append_floor(unwritten)?;
-            let (turns, held) = self.pending_payload
-                .maintenance_turn_budget(self.pool.file_conversion_workspace(unwritten))
-                .ok_or(StoreError::NoSpace)?;
-            let floor = held.checked_add(backing).ok_or(StoreError::NoSpace)?;
+        let max_append_bytes = if self.raw_reclaim_requires_funding() {
+            let (turns, floor) = self.reclaim_payload_budget(self.root.file_reservations.total)?;
             Some(self.pool.raw_checkpoint_payload_limit(turns.max(1))?.unwrap_or(0).saturating_sub(floor))
         } else {
             None
@@ -3825,10 +3820,10 @@ impl PoolRuntime {
         Ok(self.pool.try_delete_unreachable_raw_batch(keys, permits_payload, max_append_bytes)?)
     }
 
-    /// Optional queue and deletion writes on an exact raw roster must use
-    /// a funded prefix while a writer holds its publication credit.
-    pub fn raw_reclaim_protects_payload_claims(&self) -> bool {
-        self.pending_payload.total() != 0
+    /// Optional raw reclaim must use a funded prefix while any file grant
+    /// or pending writer holds append credit, even when the owner is idle.
+    pub fn raw_reclaim_requires_funding(&self) -> bool {
+        (self.root.file_reservations.total != 0 || self.pending_payload.total() != 0)
             && (self.pool.has_single_raw_checkpoint_inventory()
                 || self.pool.has_complete_raw_protection_mirror())
     }
@@ -4471,11 +4466,15 @@ impl PoolRuntime {
     }
 
     fn held_reclaim_payload_bytes(&self, unwritten: u64) -> Result<u64> {
+        Ok(self.reclaim_payload_budget(unwritten)?.1)
+    }
+
+    fn reclaim_payload_budget(&self, unwritten: u64) -> Result<(u64, u64)> {
         let backing = self.file_append_floor(unwritten)?;
-        self.pending_payload
-            .maintenance_turn_floor(self.pool.file_conversion_workspace(unwritten))
-            .and_then(|held| held.checked_add(backing))
-            .ok_or_else(|| StoreError::NoSpace.into())
+        let (turns, held) = self.pending_payload
+            .maintenance_turn_budget(self.pool.file_conversion_workspace(unwritten))
+            .ok_or(StoreError::NoSpace)?;
+        Ok((turns, held.checked_add(backing).ok_or(StoreError::NoSpace)?))
     }
 
     fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {

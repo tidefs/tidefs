@@ -9041,7 +9041,7 @@ impl PoolDatasetOwner {
 
     fn pending_reclaim_queue(&self, queue: &BPlusTreeReclaimQueue) -> Result<Option<reclaim_persistence::PendingQueue>> {
         let keyspace = self.object_keyspace();
-        if self.store.raw_reclaim_protects_payload_claims() {
+        if self.store.raw_reclaim_requires_funding() {
             // Legacy mutable inline publication has no held-writer budget.
             // Convert on the same protected path used by indexed queues.
             reclaim_persistence::pending_checkpoint(&self.store, keyspace, queue)
@@ -9985,7 +9985,7 @@ impl PoolDatasetOwner {
             && self.filesystem.reclaim_queue.lock().unwrap().encoded_len() <= 64 * 1024
             && self.pending_reclaim_queue_publication()?.is_none();
         if !close_batch {
-            if self.store.raw_reclaim_protects_payload_claims() {
+            if self.store.raw_reclaim_requires_funding() {
                 if !self.sync_reclaim_before_handoff()? {
                     return Ok(ReclaimDrainStats { entries_drained: 0 });
                 }
@@ -10137,7 +10137,7 @@ impl PoolDatasetOwner {
         // retirement slice or raw checkpoint. Do not start a serial deletion
         // that cannot reserve its cleanup before it changes the member.
         let checkpoint_retirement = rotate && checkpoint_retirement_enabled(self.store.pool());
-        let defer_serial = self.store.raw_reclaim_protects_payload_claims();
+        let defer_serial = self.store.raw_reclaim_requires_funding();
         let mut batched = BTreeSet::new();
         if (rotate || defer_serial) && canonical_reclaim_evidence_enabled(self.store.pool()) {
             let candidates: Vec<_> = batch
@@ -10345,7 +10345,7 @@ impl PoolDatasetOwner {
             .map_err(invalid_queue)?;
         let candidate = next.as_ref().map_or(&*current, |(queue, _)| queue);
         let publication = if mounted
-            && !self.store.raw_reclaim_protects_payload_claims()
+            && !self.store.raw_reclaim_requires_funding()
             && self.store.pool().has_single_raw_checkpoint_inventory()
             && current.encoded_len() <= reclaim_persistence::INLINE_BYTES
             && self
