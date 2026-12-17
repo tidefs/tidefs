@@ -66733,16 +66733,39 @@ Coq checked eight properties in `VolumeRanges` and `NativeGraphAdmission`.
 The focused run passed 127 catalog and 105 Pool runtime tests. Guest evidence
 manifest SHA-256: `b61ab3c7b14150c0827e4a4b082d1aa5e00fcdaa4a5b1a39df138bcb6c6cd278`.
 
-**Taken — session three, finish completed volume release on a full singleton.**
-The raw release worker can ask the existing inventory planner for space
-while handing off payload rows, but it does not try that path for the
-completed cursor's plan. Check whether this can strand the plan and the
-cursor when the final deletion prefix cannot fit. Only a selected,
-completed cursor can supply this omission. Preserve live views, grants,
-and the recovery reserve. Exercise the original Linux block attachment,
-a fresh owner between inventory and cursor removal, and an exact retained
-volume. This does not change mirror release, filesystem reclaim, or
-admission thresholds.
+**Delivered — a full singleton can remove a completed volume release.**
+If a completed release cannot fund its final serial delete, the existing
+singleton inventory planner can omit the exact plan while preserving active
+and pinned roots, the held file grant, and the recovery reserve. The selected
+cursor remains until a separate funded root publication removes it. No mirror
+inventory path or on-disk encoding changed.
+
+On VM 104, Linux `7.0.0-44-generic`, stock stalled on a 64 MiB block loop with
+163 bytes above its 1,232,128-byte held floor. The fixed Runtime removed the
+plan and cursor and reopened with the same 1 MiB selected file grant and
+exact retained volume data. A fresh reader opened the member after the
+inventory barrier and before cursor removal: it recovered the old cursor
+with the plan absent. A fresh writer removed that cursor exactly once.
+
+In the separate 40 MiB ublk trial, the same instrumented CLI injected
+identical pressure (291 bytes of Data credit) on both arms. With only the
+new fallback disabled, the first pressured idle turn left the cursor and
+member frontier unchanged; the fixed turn selected generation 261 → 262
+and left no cursor. Both arms later synced 128 KiB on their original
+Linux descriptor and checked all 16 MiB on a fresh attachment. Later idle
+work was allowed and also cleared the control's debt. This shows immediate
+progress on that turn, not that every stock worker schedule stalls.
+
+Rocq checked the replay model, not Rust or I/O. The Runtime suite passed
+191 tests (two ignored). These are Linux loop and owner reopen checks,
+not physical power-loss qualification, mixed refill, or OpenZFS parity.
+
+| VM evidence | SHA-256 |
+| --- | --- |
+| Stock and candidate focused Linux tests | `11b124a5ce162a026a01b5a5a08f2c90d5bf871966b6400c4cca8a1e433b9dcd` / `f4f2575a03e6cc53b63734c220e521d91f10846633e32e7f7965c25d7ec6b6eb` |
+| Cold replay and full Runtime suite | `6cd3033e877b2cc24d97dc7b100e26ab7d92c4d4a55f0803a7c020d3848050c8` / `6312e294e9d9fa759435549eb89b2195d4d0e71ced2114b36f8f76a52ff6945d` |
+| Instrumented CLI and pressure script | `aca72466b2a9e56a54c10da00ef391d7845a5cef6563e6511157134046c73f99` / `e33d8aa0917ecb762474c6b846b3537c3a7d1d6ad3a8a98d74a535d540b6dab3` |
+| ublk control and fixed owner logs | `8dd80b015c9ea37d51d0dc049a98fe52e46ad51b90610e1124f4181b1c783751` / `75e1361d37e2389a0cb540a894e38a160b88ac934f4b0a66082ad78615ba26af` |
 
 **Delivered — standalone ublk drains a selected volume release.**
 The existing idle worker now gives an already selected release cursor one
