@@ -43194,9 +43194,12 @@ checks passed before and after the concurrent Pool checkpoint changes.
 The full library run removed the obsolete recovery failure and exposed a
 separate short-stripe parity panic. Runtime recovery policy is unchanged.
 
-**Taken — snajpagent a013, zero-pad empty trailing columns in the XOR layout helper.**
-Cover short and uneven inputs and reconstruction of every missing column.
-Keep the deployed Pool erasure codec and layout unchanged.
+The local-filesystem XOR layout helper now zero-fills trailing data columns
+when short or uneven input does not reach them. The deterministic checks
+verify the exact data and parity bytes and reconstruct every missing
+column. All 32 helper tests passed on Linux, and Rocq checked the padding
+properties. The full library run had 29 failures, down from 30, with no
+new failing tests. The deployed Pool erasure codec and layout are unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
