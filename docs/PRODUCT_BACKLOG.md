@@ -43939,11 +43939,13 @@ tests passed. Both full daemon runs, including the recheck with the raw
 replay change, had 2,607 passes, no failures, and eight ignored. Runtime
 cache policy is unchanged; this is not a mounted or performance test.
 
-**Taken — snajpagent a013, check the preallocated half-block overwrite.**
-Use the `generic/086` write and allocation geometry on private mounted
-Strict and Writeback FUSE. Read the entire file before and after the
-second half-block write and a clean reopen. Leave global cache state,
-guest policy and upstream row qualification unchanged.
+**Taken — snajpagent a013, fix the mounted Writeback `fallocate` reply stall.**
+The `generic/086` geometry passed in Strict. Writeback blocked before the
+first `fallocate` reply: the caller waited for the daemon while the
+synchronous invalidation notifier waited for kernel page writeback. Keep
+engine and daemon cache reconciliation. Leave the kernel extension to
+the host callback reply, and verify exact data through both reopens.
+Do not change guest policy or upstream row qualification.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
