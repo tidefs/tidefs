@@ -759,6 +759,39 @@ write throughput or crash recovery.
 | Wake CLI | `3fd548f4c4ab1558a533bb7d206ec68f1d3f5a55f89623623f71eeb6ad7e77d8` |
 | Paired log | `70d55ffbfb4038ecb741914d887dbb5a414c00b085ba4b597122fa150ac17448` |
 
+### Standalone Pool export wakes the serving queue
+
+On VM 104 (Linux 7.0.0-44), three alternating pairs each ran three
+exports on a fresh 256 MiB loop member with an ordinary standalone
+ublk owner. Before each export, an opener held the Linux device: the
+command refused, the same disk sequence stayed live, and the original
+file descriptor read the previous page and synced a new one. After the
+opener closed, export ran the final backend flush and the owner exited.
+The next attachment checked all 8 MiB, including the guard and holes.
+All 18 timed rows and all six final reopens passed.
+
+| Median of nine rows per build | Stock | Queue wake |
+| --- | ---: | ---: |
+| Busy export refusal | 196.2 ms | 16.8 ms |
+| Clean `pool export` | 225.5 ms | 75.6 ms |
+| Export through owner exit | 228.3 ms | 104.8 ms |
+
+Both builds recorded two lower-member flushes from the end of the last
+client fsync through each export. Both used the same reduced optimization
+settings for the three storage crates. This isolates export on this
+carrier, not write throughput, OpenZFS parity, or a power cut.
+
+Run `export-wake.py CLI SCRATCH` as root in a private mount namespace
+with a private `/run/tidefs` on the test VM. `SCRATCH` must be empty.
+The fixture creates a disposable loop device. Do not run it in a
+namespace serving other ublk test devices.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Stock CLI | `c36d77c746bf3f483e0f078846ceb737757a5879f31eac520fae1bd2a937dd61` |
+| Wake CLI | `0d3b1085c8ea5b8ac664947c65f85b0bf7f6abcf1114a501520eea7a77d9adf9` |
+| Paired log | `1b90b6c485b229097eefa927309ef77364b2bc60f69bdd9faf03833eda7906b5` |
+
 ## Reuse released space on the same standalone attachment
 
 Run `release.py CLI NEW_SCRATCH_DIRECTORY` as root on a disposable Linux

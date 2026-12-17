@@ -56096,12 +56096,14 @@ win. Target fewer persistence round trips rather than more worker jobs.
 | Paired log SHA-256 | `7986964806fb5536ff968ed25d94f99e62c7b0036163844f83910296c22cfebd` |
 | Fixture Git revision | `445ed962f203418578b133028ebcc8a9e548bc20` (`session6/mirror-selection-fixture`) |
 
-**Taken — session three, wake the standalone ublk queue for operator export.**
-Reuse the mounted carrier's queue wake for a standalone `pool export`
-request and its Linux stop result. Compare on the real Linux device with a
-held opener and after close. Require the same busy refusal, final flush,
-and exact fresh attachment. Do not change mounted shutdown, signal
-handling, recovery, or the per-write durability path.
+**Delivered — wake the standalone ublk queue for operator export.**
+The operator request and Linux stop result now wake the serving queue.
+On the [paired Linux run](../validation/standalone-zvol-read/README.md#standalone-pool-export-wakes-the-serving-queue),
+median `pool export` fell from 225 to 76 ms, and busy refusal from 196
+to 17 ms. Busy refusal left the same disk serving; every arm reopened
+all 8 MiB exactly and issued the same two lower-member flushes through
+export. This does not change write durability or qualify the overwrite
+performance gate.
 
 **Open — sustained 4 KiB overwrite and FLUSH cost on ordinary named ublk.**
 Continue under [shared preparation](#shared-storage-implementation). Compare
