@@ -43317,6 +43317,11 @@ carrier conformance separate. Start with the existing
 [observation models](../proofs/xfstests/). This does not claim the timed
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
+**Taken — snajpagent a013, model and verify the ACL count boundary in generic/026.**
+Check the accepted predecessor, exact-limit update, and oversized refusal
+against TideFS's own bound. Keep the unmodified upstream row's applicability
+and the runtime ACL policy unchanged.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 74 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
