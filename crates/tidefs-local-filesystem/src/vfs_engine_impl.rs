@@ -7620,7 +7620,11 @@ impl VfsLocalFileSystem {
                 &self.fs.read_cache_budget, fh.inode_id, offset, size as usize,
             ).map(|(bytes, size)| (bytes, Some(size)))
         } else {
-            self.fs.borrow().read_file_range_by_inode_with_size(fh.inode_id, offset, size as usize)
+            let owner = self.fs.borrow();
+            if offset == 0 && size == 128 * 1024 {
+                crate::qa_scan_stages::mark(fh.inode_id.get(), "inline_owner");
+            }
+            owner.read_file_range_by_inode_with_size(fh.inode_id, offset, size as usize)
                 .map(|(bytes, size)| (bytes, Some(size)))
         };
         let data = match result {

@@ -6259,6 +6259,9 @@ impl FuseVfsAdapter {
             Some(ReadProbe::Miss { ticket, window, recent_fixed_demand }) => (ticket, window, recent_fixed_demand),
             None => (None, None, None),
         };
+        if plan.offset == 0 && plan.size == 128 * 1024 {
+            tidefs_local_filesystem::qa_scan_stages::mark(ino, "miss");
+        }
         let eligible_size = plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size);
 
         if let Some(reply) = reply.filter(|_| {
@@ -10420,6 +10423,7 @@ impl Filesystem for FuseVfsAdapter {
         for done in self.fixed_read_completion.get_mut().unwrap().iter_mut().filter_map(Option::take) {
             done.wait();
         }
+        tidefs_local_filesystem::qa_scan_stages::drain();
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -10849,7 +10853,15 @@ impl Filesystem for FuseVfsAdapter {
         );
         if let Some(reply) = reply {
             match result {
-                Ok(data) => reply.data(&data.expect("inline FUSE read data")),
+                Ok(data) => {
+                    if offset == 0 && size == 128 * 1024 {
+                        tidefs_local_filesystem::qa_scan_stages::mark(ino, "inline_reply");
+                    }
+                    reply.data(&data.expect("inline FUSE read data"));
+                    if offset == 0 && size == 128 * 1024 {
+                        tidefs_local_filesystem::qa_scan_stages::mark(ino, "done");
+                    }
+                }
                 Err(errno) => reply.reply_errno(errno),
             }
         }
