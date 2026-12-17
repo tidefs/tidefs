@@ -5772,6 +5772,49 @@ optimization as the next architectural step.
 | Focused Linux test log | `8cd50d468a8e7830d39d9ca461a377d1bb5b852534a6714a891548825918dda2` |
 | Rocq log | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Prepare a record without reserving the append frontier
+
+A Store-only trial tested a read-only quote for one ordinary record on a
+plain raw singleton. The worker borrows the existing immutable payload.
+It prepares the header, footer, and integrity trailer without a member
+handle or a reservation. The Store uses that result only when the actual
+append still has the same offset, full header, and payload slice. If
+another write advances the frontier or the effective bytes change, the
+Store encodes the actual record in the existing append turn. Space checks,
+selector repair, barriers, and independent readback stay in that path.
+
+Four focused Linux tests passed against a disposable regular-file raw
+member. The new test held the framing worker while an unrelated write
+advanced the same stream. Both reuse and stale fallback produced the
+serial encoder's exact record bytes. A different same-length payload
+also forced fresh framing. The test reopened the earlier records and
+checked their exact contents. In a separate final case the test changed
+one persisted payload byte after the data barrier. Strict readback failed
+even though the prepared frame had matched at append. The Rocq model
+checks byte equivalence and readback independence given its input
+assumptions; it does not model replay or the Linux scheduler.
+
+Keep this trial off `master`. It has no mounted caller, no shared host
+executor, and no performance evidence. To test the mounted path, capture
+the tentative cursor while pinning an existing dirty image and bind the
+quote to the encoded bytes after releasing the owner. Pass a matching
+result through ordinary Pool preflight without hashing the same compact
+checksum again. Never wait for framing after reserving the append
+frontier. Receipt-generation high-water extension and span rollover can
+move that frontier even without a competing writer. Test both transitions
+and count accepted and stale work under same-mount and cross-Pool load
+before comparing latency, allocations, and copies. A stale result that
+repeats costly work can erase the gain.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source base | `7a6d621b3b417619d653f3d2bc7e9bf5c0b659f2` |
+| Store trial and model | `ff89440fe17e5af2c7688e3bffb114de0b663a05` |
+| Focused Linux tests | `ecfad17be8b24201f2992b3486b2f6aa480ab422` |
+| Linux test executable | `dbf3bc9a09808c3b90fff98a6df300a0afc28e1dee0780952102dc465136a80b` |
+| Linux test log | `923ca055d4a916869a47a0d35b301a8b05f945e9fc8b8b3f5003b3dc7410138b` |
+| Rocq log | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
