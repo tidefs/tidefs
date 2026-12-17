@@ -2107,3 +2107,35 @@ workload points to the envelope and namespace path, not reuse of the
 Pool admission result. The profile does not separate member waits,
 record verification, and namespace reconstruction inside that call.
 It does not qualify a product or default-carrier change.
+
+
+### Separate file admission from namespace reconstruction
+
+Eight more alternating stock and diagnostic pairs used the same exported
+member, CLI, Linux 7.3.8 kernel, and reopen fixture. The diagnostic module
+used the locked build at `tidefs/tidefs@975ed5d523`. Its phase timers
+recorded wall time and the sum of time inside the member-read function.
+That function calls `kernel_read`; the timer includes buffered copies,
+waiting, and scheduling. It does not measure physical disk latency.
+The counters belonged to the held member, and the fixture had no sibling
+readers. The stock and diagnostic mount medians were 491 and 496 ms;
+aggregate outer CPU steal was 0.25% and 0.14%, respectively.
+
+| Diagnostic phase | Median elapsed (ms) | Median within member reads (ms) | Member read calls |
+| --- | ---: | ---: | ---: |
+| Superblock and manifest | 0.274 | 0.004 | 11 |
+| Inode inventory | 0.725 | 0.033 | 132 |
+| Directory graph | 0.087 | 0.001 | 7 |
+| Selected-file admission | 478 | 357 | 352 |
+
+File admission took over 99% of the four profiled phases. The median
+per-run share inside its member-read calls was 74%; work outside those
+calls took a median of 122 ms. The latter includes record checks and
+file layout processing, not just hashing. All 2,560 timed reads returned
+exact bytes, both modules matched the startup sector counts and visible
+inodes, and the read-only boots left the member unchanged.
+
+Evaluate fewer transfers for the same selected framed record before
+changing when TideFS verifies it. A faster reader must preserve the
+same selected identity and refuse damage at the same boundary. This
+profile does not test a different admission or caching policy.
