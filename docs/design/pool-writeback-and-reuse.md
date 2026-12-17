@@ -2880,6 +2880,27 @@ noncontiguous free-byte sum is not admission. If early semantic retirement
 cannot sustain a contiguous window, move control authority off the Data
 tail rather than increasing the setup debit or retry count.
 
+#### Use the refused claim's member demand to schedule named retirement
+
+The retained-snapshot trial keeps a small overwritten range and a synced
+file reservation. The authenticated scan could nominate old live-volume
+pairs, but the exact refusal path did not reach that scan. The generic
+retirement hint asks if raw Data credit is below 8 MiB. On this path the
+credit can still be above that hint while already too small for the grant
+and the next publication. The later retaining retry cannot nominate
+those pairs, even when their checked retirement could make a placement fit.
+
+Use the same member-priced demand for both the named scan and the Store's
+bounded exact attempt. Ordinary file/idle work keeps its existing hint.
+This changes eligibility to quote a plan, not admission, on-disk layout,
+selector order, or the physical reserve. Retained roots and pins remain
+excluded from omissions, and both the aligned placement and selector
+handoff are checked before any reuse. A failed quote is not progress.
+Validate the near-full retained case and the no-snapshot controls at
+unchanged first-fill bounds in both profiles. If the exact scan still
+cannot sustain the workload, it does not fix the staging geometry; move
+inventory control off the Data window instead of raising the hint again.
+
 #### What survives a volume flush
 
 At `81e5c0ad2`, [the filesystem owner](../../crates/tidefs-local-filesystem/src/lib.rs)

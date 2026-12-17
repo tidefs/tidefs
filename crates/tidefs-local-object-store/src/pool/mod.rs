@@ -20549,7 +20549,7 @@ impl Pool {
                 return Ok(None);
             }
             let Some(demand) = self.raw_member_checkpoint_demand(0, demand)? else { return Ok(None); };
-            if !self.devices[0].store().raw_retirement_checkpoint_due() { return Ok(None); }
+            if !self.devices[0].store().raw_request_checkpoint_due(demand) { return Ok(None); }
             Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false })
         } else if let RawNamedHistoryPressure::FundedNamedTurn { file_floor, .. } = pressure {
             if birth_attempt.is_none() { return Ok(None); }

@@ -11176,13 +11176,15 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn raw_retirement_checkpoint_due(&self) -> bool {
-        self.raw_request_checkpoint_due(raw_span::TARGET)
+        self.raw_request_checkpoint_due(0)
     }
 
-    fn raw_request_checkpoint_due(&self, demand: u64) -> bool {
+    /// Use the same member-priced demand for an authenticated scan and its
+    /// exact attempt. Ordinary file retirement supplies only the base hint.
+    pub(crate) fn raw_request_checkpoint_due(&self, demand: u64) -> bool {
         self.raw_checkpoint_attempts().is_none_or(|attempt| {
             attempt.requests.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
-        }) && !self.raw_read_pins_active() && self.raw_online_checkpoint_has_pressure(demand)
+        }) && !self.raw_read_pins_active() && self.raw_online_checkpoint_has_pressure(demand.max(raw_span::TARGET))
     }
 
     /// These states can settle without advancing the raw replay frontier.
@@ -11280,7 +11282,7 @@ impl LocalObjectStore {
         &mut self, request: Option<[u8; 32]>, demand: u64, spend_ordinary: bool,
     ) -> Option<RawCheckpointAttempt> {
         if let Some(request) = request {
-            if !self.raw_request_checkpoint_due(demand.max(raw_span::TARGET))
+            if !self.raw_request_checkpoint_due(demand)
                 || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.requests.contains(&request))
             {
                 return None;

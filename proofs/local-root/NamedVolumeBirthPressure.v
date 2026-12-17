@@ -140,3 +140,22 @@ Theorem reopen_retirement_then_repack_preserves_floor old retired repacked stop 
 Proof. destruct repack_selected; simpl; intros A B C; [specialize (B eq_refl)|]; lia. Qed.
 
 Print Assumptions reopen_retirement_then_repack_preserves_floor.
+
+(* The member's scan hint and exact-attempt gate share the proved member
+   demand. All other eligibility checks must still hold. A short grant may
+   need retirement even while raw credit exceeds the generic byte hint. *)
+Definition exact_request_scan ready bounded credit ordinary_hint member_demand :=
+  ready && bounded && (credit <=? Nat.max ordinary_hint member_demand).
+
+Theorem short_member_claim_reaches_the_same_bounded_scan credit ordinary_hint member_demand :
+  credit < member_demand ->
+  exact_request_scan true true credit ordinary_hint member_demand = true.
+Proof. unfold exact_request_scan. cbn. intros H. apply Nat.leb_le. lia. Qed.
+
+Theorem exact_request_scan_requires_existing_guards ready bounded credit ordinary_hint member_demand :
+  exact_request_scan ready bounded credit ordinary_hint member_demand = true ->
+  ready = true /\ bounded = true.
+Proof. unfold exact_request_scan. rewrite !andb_true_iff. tauto. Qed.
+
+Print Assumptions short_member_claim_reaches_the_same_bounded_scan.
+Print Assumptions exact_request_scan_requires_existing_guards.
