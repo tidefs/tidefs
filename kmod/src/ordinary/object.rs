@@ -321,6 +321,16 @@ impl Object {
         self.record.payload_len
     }
 
+    /// Hint at the already selected plain body. The caller must still check
+    /// the complete frame and body before admitting the object.
+    pub(crate) fn prefetch_body(&self, member: &Member, expected: usize) {
+        if self.record.compression_algorithm == 0
+            && self.record.payload_len == expected as u64
+        {
+            member.prefetch(self.range.payload_offset, expected);
+        }
+    }
+
     pub(crate) fn from_checked_frame(
         record: Header,
         range: CheckedRecordRange,

@@ -50,6 +50,7 @@ unsafe extern "C" {
     fn tidefs_claim_ordinary_file(input: *mut c_void, bytes: *mut u64, write: bool) -> *mut c_void;
     fn tidefs_release_ordinary_member(file: *mut c_void);
     fn tidefs_read_ordinary_member(file: *mut c_void, at: u64, out: *mut u8, len: usize) -> isize;
+    fn tidefs_prefetch_ordinary_member(file: *mut c_void, at: u64, len: usize);
     fn tidefs_write_ordinary_member(
         file: *mut c_void,
         at: u64,
@@ -111,6 +112,14 @@ impl Member {
             return Err(code::EIO);
         }
         Ok(())
+    }
+
+    pub(crate) fn prefetch(&self, at: u64, len: usize) {
+        if len != 0 && at.checked_add(len as u64).is_some_and(|end| end <= self.bytes) {
+            // SAFETY: this is a live restricted file. The hint supplies
+            // only a checked range; Linux does not retain a caller buffer.
+            unsafe { tidefs_prefetch_ordinary_member(self.file.as_ptr(), at, len) };
+        }
     }
 
     /// The carrier serializes writes under its sole writable reservation.

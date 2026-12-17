@@ -271,6 +271,9 @@ pub(super) fn load(
         // receipt generation. Still bind the candidate to this layout row.
         let len = len as usize;
         let backing = if stream_chunks {
+            if len <= 128 * 1024 {
+                record.prefetch_body(objects.member, CHUNK_HEADER + len);
+            }
             let (bytes, selected) = record.select(objects.member, CHUNK_HEADER + len)?.into_parts();
             check_chunk(&bytes, inode, index, data, len, checksum)?;
             Backing::Selected(selected)

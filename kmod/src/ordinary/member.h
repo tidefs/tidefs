@@ -8,6 +8,7 @@
 #include <linux/bio.h>
 #include <linux/blkdev.h>
 #include <linux/capability.h>
+#include <linux/fadvise.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/mutex.h>
@@ -17,6 +18,7 @@ struct file *tidefs_claim_ordinary_member(u32 fd, u64 *bytes, bool write);
 struct file *tidefs_claim_ordinary_file(struct file *input, u64 *bytes, bool write);
 void tidefs_release_ordinary_member(struct file *member);
 ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size_t len);
+void tidefs_prefetch_ordinary_member(struct file *member, u64 at, size_t len);
 
 ssize_t tidefs_write_ordinary_member(struct file *member, u64 at, const void *buf, size_t len);
 int tidefs_sync_ordinary_member(struct file *member);
@@ -125,6 +127,13 @@ ssize_t tidefs_read_ordinary_member(struct file *member, u64 at, void *out, size
 	if (len > MAX_RW_COUNT || at > S64_MAX - len)
 		return -EINVAL;
 	return kernel_read(member, out, len, &pos);
+}
+
+void tidefs_prefetch_ordinary_member(struct file *member, u64 at, size_t len)
+{
+	if (!(member->f_mode & FMODE_WRITE) && len >= PAGE_SIZE &&
+	    len <= MAX_RW_COUNT && at <= S64_MAX - len)
+		vfs_fadvise(member, at, len, POSIX_FADV_WILLNEED);
 }
 
 ssize_t tidefs_write_ordinary_member(struct file *member, u64 at, const void *buf, size_t len)
