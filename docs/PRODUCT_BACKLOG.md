@@ -47244,6 +47244,26 @@ Reclaim observer logs (Strict; 1 MiB / 12 MiB), SHA-256:
 `0e177242c0e08085fef5644cda53441119046d7c7586f444f03c1534843902ee` /
 `41103cc3a9fdee3fcdcee2a3cb9be7c828bc172de15d8ed7f587dc827d80f6da`.
 
+**Verified — one conversion window under mounted fill.**
+On a 32 MiB raw singleton, the Pool holds a single additional window
+for file grants instead of charging the volume's full relocation floor
+or taking space from the predecessor grant. Independent file admission
+also holds its own selecting allowance. The exact publisher still checks
+the closure and can refuse before staging it. Both profiles converted and
+synced 4 KiB, 1 MiB and 12 MiB at mounted fill, both without named writes
+and after 122 durable named operations. The 1 MiB and 12 MiB mixed arms
+synced 15,728,640 and 5,636,096 bytes of unrelated data respectively,
+about 1.1 and 1.4 MiB less than the earlier failing control. The original
+921-flush and 122-flush regressions also passed. After killing the owner,
+read-only FUSE returned the exact file, fill, guard and xattr without
+writing the member; cold ublk returned the exact named volume. Cuts before
+the requested final sync recovered the selected byte prefix and an
+unwritten suffix, not a guarantee for the whole accepted write.
+`FileGrantBatch` checks the conditional budget arithmetic, not allocator
+placement, Rust refinement, or power-loss durability. This does not
+qualify sustained refill, larger manifests or the OpenZFS baseline.
+Evidence and reproduction: [reserved sync under pressure](../validation/fuse-full-copy-reuse/README.md#sync-a-file-reservation-under-named-block-pressure).
+
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named
 ublk [gate](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)

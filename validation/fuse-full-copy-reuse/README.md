@@ -353,12 +353,19 @@ writes without a refused request. It requires the FUSE write and subsequent
 read-only FUSE must recover the exact converted bytes, guard and xattr
 without writing the member. Direct ublk reads must return the entire
 acknowledged volume. This checks process-loss recovery, not device power
-loss or the larger 12 MiB conversion.
+loss. Use `--case large` for the 12 MiB reservation after 122 named
+flushes. The `page-fill`, `one-fill` and `large-fill` cases sync a
+competing file until it cannot grow; `page-mixed-fill`, `one-mixed-fill`
+and `large-mixed-fill` add the named block writes first. Each fill case
+requires useful growth, successful sync of every admitted fill prefix,
+and exact cold recovery of the fill and reservation. With
+`--cut-before-sync`, the expected state is a byte-exact selected prefix
+followed by zeros, not necessarily the entire accepted write.
 
 On VM 104, the uninstrumented `307bc97bf9` CLI
 (`5c6ab951f1d9666de1f1ec121067a11cc84566ec168694dc39c6586f3dc306f8`)
 passed both profiles, the neighboring 920-sync case, and the 512 KiB
-conversion with headroom. The 12 MiB case still refused sync without
+conversion with headroom. That build refused the 12 MiB sync without
 changing the selected file. Integrated log SHA-256:
 `431c3565f34769394fdf991c82e536f68af51c96caa5b712111e25eb1c6759c8`.
 In a separate build, an observer stopped the carrier after the successful
@@ -367,3 +374,18 @@ the complete named image after `SIGKILL`. Cut log SHA-256:
 `d2991d010944e9fcdc655acb1d1a7fdeeb96389cc23efc62914a01e2413375aa`.
 The regression runner also passed both profiles with the observer unarmed
 (log SHA-256 `74d43d30014bf62f450a2ab736d06aeb2020fb66342b39fb5008c98f71769b83`).
+
+The subsequent singleton conversion-window change passed all 18 cases of
+the extended runner on VM 104, including both pre-sync cuts of the mixed
+12 MiB case. The uninstrumented functional build used source base
+`69f87f2117` plus the conversion-window change. This is not a performance
+measurement or a proof that every append geometry can convert.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| CLI | `e1fdbd5014414915b47316b9fbabc79b41c600dbfa565bf24f0de79dc0566c4c` |
+| Extended carrier results | `966bfff2bb5c817382fa88a43a301ae9dbd0e7f713cfa8a02429a40216c833e4` |
+| Strict 12 MiB mixed fill, after sync | `43243a9a2e0e5ad516b28669ab5e0028ccdc472883127621ae402912fd2c2cb1` |
+| Writeback 12 MiB mixed fill, after sync | `c1480d26e78af3091809ae3652edf7107f3aa39689248d4e5ec3a37e0b4f69ef` |
+| Strict 12 MiB mixed fill, before sync | `cf7966f28eefb3cdc859b83a18a3de79add2f61d4e417c76dd7c892d31949923` |
+| Writeback 12 MiB mixed fill, before sync | `b5e3c205fc537735611d04db53acbc8f5fcf915e8644a7091da7360f2fa16b9d` |
