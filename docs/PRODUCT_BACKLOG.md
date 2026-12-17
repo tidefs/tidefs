@@ -59065,6 +59065,14 @@ retained case stopped early; the no-snapshot controls still pass at
 244,318,208 bytes of refill. This verifies process recovery on the raw
 singleton, not a physical power cut or the OpenZFS performance target.
 
+**Taken — session three, repeat near-full discard across writable recovery.**
+Repeat near-full discard and refill across three successive owner losses on
+one mounted raw member, with the same retained volume snapshot and synced
+unwritten file throughout. All releases must sync, refill to the original
+capacity, and leave the last volume, converted file, and snapshot verifiable.
+This covers recurring named retirement and append placement after a prior
+inventory turn, not concurrent filesystem write admission or overwrite latency.
+
 **Not shipped — stage the whole discard at the failing append frontier.**
 Both profiles reached the Store placement check on the second FLUSH with
 settled selection and no read pins. The largest aligned range available
