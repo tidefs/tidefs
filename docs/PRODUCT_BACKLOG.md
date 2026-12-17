@@ -34394,6 +34394,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
+**Taken — session 1550, attribute clean native member-read waits.**
+Compare identical sealed members with disk-backed and RAM-backed
+virtual devices. Measure block submission and completion and mount
+task CPU time where the fixture supports it. Keep mount verification
+and the carrier unchanged. Do not equate elapsed time with media latency.
+
 **Keep the native mount digest after profiling its cost.**
 The [mounted profile](../validation/owner-cache-scan/README.md#measure-digest-cost-on-clean-native-mount)
 attributed 4.2% of mount time to the immutable-object digest and 72.4%
