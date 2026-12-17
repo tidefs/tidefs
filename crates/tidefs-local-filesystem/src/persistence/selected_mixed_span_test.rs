@@ -158,11 +158,33 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
 #[test]
 fn mixed_span_last_use_keeps_the_snapshot_dependency() {
     for release in [false, true] {
-        check_last_use(release);
+        check_last_use(release, Maintenance::None);
     }
 }
 
-fn check_last_use(release: bool) {
+#[test]
+fn mixed_span_idle_drain_respects_snapshot_protection() {
+    for release in [false, true] {
+        check_last_use(release, Maintenance::Drain);
+    }
+}
+
+#[test]
+fn mixed_span_checkpoint_restores_append_window_under_fixture_pressure() {
+    for release in [false, true] {
+        check_last_use(release, Maintenance::DrainAndCheckpoint);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Maintenance {
+    None,
+    Drain,
+    DrainAndCheckpoint,
+}
+
+fn check_last_use(release: bool, maintenance: Maintenance) {
+    let drain = maintenance != Maintenance::None;
     const UNIT: usize = 4096;
     const SPAN: usize = 32 * UNIT;
     let dir = tempfile::tempdir().unwrap();
@@ -303,9 +325,41 @@ fn check_last_use(release: bool) {
         // It must not retire the dense source or either live short frame.
         fs.delete_snapshot("first").unwrap();
     }
+    if drain {
+        assert_eq!(fs.mounted_mutation_quiescence_failure(), None);
+        fs.enable_idle_reclaim();
+        let before = fs.store.pool().raw_data_append_credit().unwrap().unwrap();
+        let mut completed = 0;
+        let mut checkpoint = 0;
+        for _ in 0..16 {
+            let progress = fs.idle_reclaim_slice(16, 128, std::time::Duration::from_secs(1)).unwrap();
+            completed += progress.entries_drained;
+            checkpoint += progress.checkpoint_bytes;
+        }
+        let after = fs.store.pool().raw_data_append_credit().unwrap().unwrap();
+        assert_eq!(checkpoint, 0);
+        if release {
+            assert!(completed >= 2 && after < before);
+        } else {
+            assert_eq!(completed, 0);
+            assert_eq!(after, before);
+        }
+        let pool = fs.store.pool();
+        for key in [leaves[0], maps[0]] {
+            assert_eq!(pool.get_with_current_receipt(DeviceIoClass::Data, key).unwrap().is_none(), release);
+            assert_eq!(pool.raw_primary_store().location_of(key).is_none(), release);
+        }
+        eprintln!("mixed-span idle drain: release={release} completed={completed} checkpoint={checkpoint} credit={before}->{after}");
+    }
+    let probe = (maintenance == Maintenance::DrainAndCheckpoint)
+        .then(|| spend_checkpoint_window(&mut fs, release));
     fs.recovery_policy = RecoveryPolicy::ReadOnly;
     drop(fs);
     let mut fs = open(RecoveryPolicy::ReadOnly);
+    if let Some((key, body)) = probe {
+        let (stored, _) = fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+        assert_eq!(stored, body);
+    }
     assert_eq!(fs.read_file("/data").unwrap(), expected);
     assert_eq!(fs.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original);
     if release {
@@ -345,12 +399,73 @@ fn check_last_use(release: bool) {
         queue.get(&crate::ReclaimObjectKey(*key.as_bytes())).is_some_and(|entry|
             entry.family == crate::ReclaimQueueFamily::Extent && entry.delta < 0)
     };
-    assert_eq!(nominated(leaves[0]), release);
-    assert_eq!(nominated(maps[0]), release);
+    assert_eq!(nominated(leaves[0]), release && !drain);
+    assert_eq!(nominated(maps[0]), release && !drain);
     for key in [base, leaves[1], leaves[2], maps[2]] {
         assert!(!nominated(key));
     }
     let retired = fs.store.pool().raw_primary_store().location_of(leaves[0]).is_none();
-    assert!(!retired);
-    eprintln!("mixed last use: maps={map_sizes:?} snapshot_released={release} first_leaf_protected={} first_leaf_nominated={release} first_leaf_absent={retired}", !release);
+    assert_eq!(retired, drain && release);
+    eprintln!("mixed last use: maps={map_sizes:?} snapshot_released={release} first_leaf_protected={} first_leaf_nominated={} first_leaf_absent={retired}", !release, release && !drain);
+}
+
+// Add and retire only test-owned Data objects. This makes turnover
+// measurable without claiming that the 4 KiB frame alone supplied the space.
+fn spend_checkpoint_window(fs: &mut LocalFileSystem, release: bool) -> (ObjectKey, Vec<u8>) {
+    const FLOOR: u64 = 512 << 10;
+    const FILL: usize = 3 << 20;
+    let mut discarded = Vec::new();
+    let mut ranges = Vec::new();
+    let filler = vec![0x4a; FILL];
+    let pool = fs.store.pool_mut();
+    let credit = |pool: &Pool| pool.raw_data_append_credit().unwrap().unwrap();
+    let overhead = pool.data_object_append_cost(0).unwrap();
+    for i in 0..24_u64 {
+        let available = credit(pool);
+        if available <= FLOOR + overhead { break; }
+        let len = (available - FLOOR - overhead).min(FILL as u64) as usize;
+        let key = ObjectKey::from_name([b"mixed-span-drain-pressure/".as_slice(), &i.to_le_bytes()].concat());
+        pool.put_with_receipt(DeviceIoClass::Data, key, &filler[..len]).unwrap();
+        let location = pool.raw_primary_store().location_of(key).unwrap();
+        ranges.push(location.payload_offset..location.payload_offset + location.payload_len);
+        discarded.push(key);
+    }
+    assert!(credit(pool) <= FLOOR + overhead);
+    pool.sync_all().unwrap();
+    assert!(!discarded.is_empty());
+    // These keys are private to the pressure fixture and were never linked
+    // from a filesystem, retained snapshot, or another dataset.
+    for batch in discarded.chunks(8) {
+        assert_eq!(pool.try_delete_unreachable_raw_batch(batch, |_| true).unwrap(), batch);
+    }
+    pool.sync_all().unwrap();
+    assert!(pool.has_raw_online_checkpoint_work());
+    let before = credit(pool);
+    let key = ObjectKey::from_name(b"mixed-span-drain-fresh-probe");
+    let body = vec![0xe7; 1 << 20];
+    let price = pool.data_object_append_cost(body.len() as u64).unwrap();
+    assert!(before < price);
+    let frontier = pool.raw_member_next_records();
+    assert!(matches!(pool.put_prepublication_data_batch(&[(key, body.clone())]), Err(StoreError::NoSpace)));
+    assert_eq!(pool.raw_member_next_records(), frontier);
+    assert!(pool.raw_primary_store().location_of(key).is_none());
+
+    let mut checkpoint = 0;
+    for _ in 0..16 {
+        let slice = fs.idle_reclaim_slice(16, 128, std::time::Duration::from_secs(1)).unwrap();
+        checkpoint += slice.checkpoint_bytes;
+        if credit(fs.store.pool()) >= price { break; }
+    }
+    let pool = fs.store.pool_mut();
+    let after = credit(pool);
+    eprintln!("mixed-span pressure: release={release} fixture_objects={} checkpoint={checkpoint} credit={before}->{after} probe_cost={price}", discarded.len());
+    assert!(checkpoint > 0);
+    assert!(after >= price);
+    pool.put_prepublication_data_batch(&[(key, body.clone())]).unwrap();
+    let location = pool.raw_primary_store().location_of(key).unwrap();
+    let end = location.payload_offset + location.payload_len;
+    assert!(ranges.iter().any(|old| location.payload_offset < old.end && old.start < end),
+        "no overlap with discarded fixture payloads at {location:?}");
+    pool.sync_all().unwrap();
+    (key, body)
 }
