@@ -78,11 +78,15 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         for (i, page) in original.chunks_exact_mut(UNIT).enumerate() { page.fill(i as u8 + 1); }
         fs.create_file("/data", 0o640).unwrap();
         fs.write_file("/data", 0, &original).unwrap();
+        let unrelated = vec![0x5c; SPAN];
+        fs.create_file("/other", 0o640).unwrap();
+        fs.write_file("/other", 0, &unrelated).unwrap();
         fs.sync_all().unwrap();
         fs.create_snapshot("before").unwrap();
         fs.sync_all().unwrap();
         let keyspace = fs.object_keyspace();
         let inode_id = fs.stat("/data").unwrap().inode_id;
+        let other_id = fs.stat("/other").unwrap().inode_id;
         let runtime = &mut fs.store;
         let captured = runtime.capture_filesystem_root_replacement(ROOT_DATASET_ID).unwrap();
         let old = runtime.filesystem_replacement_source(&captured).unwrap();
@@ -120,6 +124,11 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
         let mut candidate = fs.filesystem.state.clone();
         assert_eq!(candidate.generation, selected_root.generation);
+        let other = candidate.inodes[&other_id].clone();
+        let other_inode_key = candidate.committed_inode_keys[&other_id];
+        let other_rows = prior.manifest.content_entries(&other, other_inode_key, keyspace).unwrap();
+        assert_eq!(other_rows.len(), 2);
+        assert_eq!(other_rows[1].role, TransactionManifestObjectRole::VersionedContentChunk);
         let before = candidate.inodes[&inode_id].clone();
         let inode_key = candidate.committed_inode_keys[&inode_id];
         let rows = prior.manifest.content_entries(&before, inode_key, keyspace).unwrap();
@@ -162,7 +171,8 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         let quoted = std::cell::Cell::new(0);
         let before_retained = std::cell::Cell::new(ReplacementReadCredit::default());
         let after_retained = std::cell::Cell::new(ReplacementReadCredit::default());
-        let plan_checkpoint = |prior: &AuthenticatedPredecessor, retained: &ContentChunkRef, pool: &Pool, birth, wire: &[u8],
+        let plan_checkpoint = |state: &FileSystemState, prior: Option<&AuthenticatedPredecessor>,
+                               retained: &ContentChunkRef, pool: &Pool, birth, wire: &[u8],
                                reads: &mut ReplacementDependencyReader<'_>| -> Result<_> {
             let (_, map) = mixed_span_trial::encode_candidate(keyspace, &next, retained, birth);
             before_retained.set(reads.remaining());
@@ -170,12 +180,18 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             after_retained.set(reads.remaining());
             let Some((key, rows)) = rows? else { return Ok(None); };
             let before = pool.stats().total_read_ops;
-            let draft = stage_state_with_planned_content_inner(pool, &candidate,
-                TransactionIdentity::VacantRingSuccessor(tx), auth, Some(prior), None, false,
+            let draft = stage_state_with_planned_content_inner(pool, state,
+                TransactionIdentity::VacantRingSuccessor(tx), auth, prior, None, false,
                 &[(inode_id, &rows)], true)?;
             assert_eq!(pool.stats().total_read_ops, before, "successor draft must not read old metadata in this fixture");
             let Some((prepared, mut entries)) = draft else { return Ok(None); };
             assert_eq!(prepared.signed.transaction_id, tx);
+            let signed_rows = &prepared.manifest_rows.entries;
+            let first = signed_rows.iter().position(|row| row.object_key == other_rows[0].object_key).unwrap();
+            assert_eq!(&signed_rows[first..first + other_rows.len()], other_rows);
+            assert_eq!(signed_rows[first + other_rows.len()].object_key, other_inode_key);
+            assert!(entries.iter().all(|(key, _)| *key != other_inode_key
+                && !other_rows.iter().any(|row| row.object_key == *key)));
             entries.push((key, map));
             let root = encode_root_commit(&prepared.signed);
             let mut price = 96;
@@ -186,7 +202,7 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             Ok(Some((prepared.signed.generation, root, entries)))
         };
         let checkpoint = |pool: &Pool, birth, wire: &[u8], reads: &mut ReplacementDependencyReader<'_>| {
-            plan_checkpoint(&prior, &retained, pool, birth, wire, reads)
+            plan_checkpoint(&candidate, Some(&prior), &retained, pool, birth, wire, reads)
         };
         let pointer = |birth: RawDependencyBirth| mixed_span_trial::encode_candidate(keyspace, &next, &retained, birth).0;
         let full = ReplacementCommitCredit {
@@ -267,7 +283,7 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         let mut changed = exact;
         assert!(matches!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
             &mut changed, |birth| mixed_span_trial::encode_candidate(keyspace, &next, &changed_source, birth).0,
-            |pool, birth, wire, reads| plan_checkpoint(&prior, &changed_source, pool, birth, wire, reads),
+            |pool, birth, wire, reads| plan_checkpoint(&candidate, Some(&prior), &changed_source, pool, birth, wire, reads),
         ), Err(FileSystemError::CorruptState { reason: "mixed frame receipt or digest changed" })));
         no_write(&changed);
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
@@ -282,6 +298,28 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         ).unwrap().is_none());
         assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, price - 1, 1));
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        let mut dirty_other = candidate.clone();
+        dirty_other.dirty_content.insert(other_id);
+        let mut changed_other = candidate.clone();
+        std::sync::Arc::make_mut(&mut changed_other.inodes).get_mut(&other_id).unwrap().metadata_version += 1;
+        for (state, trusted_prior) in [
+            (&dirty_other, Some(&prior)),
+            (&changed_other, Some(&prior)),
+            (&candidate, None),
+        ] {
+            let mut denied = exact;
+            quoted.set(0);
+            assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut denied, pointer,
+                |pool, birth, wire, reads| plan_checkpoint(state, trusted_prior, &retained, pool, birth, wire, reads),
+            ).unwrap().is_none());
+            no_write(&denied);
+            assert_eq!(quoted.get(), 0);
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+            assert!(runtime.pool().raw_primary_store().location_of(leaf_key).is_none());
+        }
+        eprintln!("mixed signed-only draft: dirty, changed inode and missing predecessor refused without fallback");
         if let Some(receipted) = occupied {
             let key = keyspace.transaction_manifest(tx);
             let occupied = b"unfinished successor";
@@ -316,6 +354,8 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             assert_eq!(reopened.store.dataset_root(ROOT_DATASET_ID), Some(&old));
             assert_eq!(reopened.read_file("/data").unwrap(), original);
             assert_eq!(reopened.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original);
+            assert_eq!(reopened.read_file("/other").unwrap(), unrelated);
+            assert_eq!(reopened.extract_snapshot_file_from_open_pool("before", "/other").unwrap(), unrelated);
             continue;
         }
         let mut funding = exact;
@@ -332,7 +372,7 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         assert_eq!(funding, exact);
         let staged = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
             &mut funding, |birth| mixed_span_trial::encode_candidate(keyspace, &next, &funded_source, birth).0,
-            |pool, birth, wire, reads| plan_checkpoint(&funded_prior, &funded_source, pool, birth, wire, reads),
+            |pool, birth, wire, reads| plan_checkpoint(&candidate, Some(&funded_prior), &funded_source, pool, birth, wire, reads),
         ).unwrap().expect("funded signed mixed prefix");
         assert_eq!(funding, ReplacementCommitCredit::default());
         eprintln!("mixed envelope and stage: quoted={combined:?}");
@@ -361,6 +401,8 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         assert_eq!(reopened.store.dataset_root(ROOT_DATASET_ID), Some(&selected));
         assert_eq!(reopened.read_file("/data").unwrap(), if select { &expected } else { &original }.as_slice());
         assert_eq!(reopened.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original);
+        assert_eq!(reopened.read_file("/other").unwrap(), unrelated);
+        assert_eq!(reopened.extract_snapshot_file_from_open_pool("before", "/other").unwrap(), unrelated);
         drop(reopened);
         if select {
             assert!(matches!(open(RecoveryPolicy::default()), Err(FileSystemError::CorruptState {

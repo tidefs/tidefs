@@ -114,6 +114,7 @@ fn get_pool_transaction_metadata(pool: &Pool, key: ObjectKey) -> Result<Option<V
 
 struct PoolTransactionMetadataBatch<'a> {
     pool: &'a Pool,
+    allow_member_reads: bool,
     pending: BTreeMap<ObjectKey, Vec<u8>>,
     // These content-derived keys do not change with the proposed transaction
     // number. They still pass through the Pool's strict immutable batch seal.
@@ -124,6 +125,7 @@ impl<'a> PoolTransactionMetadataBatch<'a> {
     fn new(pool: &'a Pool) -> Self {
         Self {
             pool,
+            allow_member_reads: true,
             pending: BTreeMap::new(),
             extent_pages: BTreeSet::new(),
         }
@@ -144,6 +146,11 @@ impl TransactionMetadataStore for PoolTransactionMetadataBatch<'_> {
     fn get_transaction_metadata(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
         if let Some(payload) = self.pending.get(&key) {
             return Ok(Some(payload.clone()));
+        }
+        if !self.allow_member_reads {
+            return Err(FileSystemError::CorruptState {
+                reason: "signed-only successor tried to read unstaged metadata",
+            });
         }
         get_pool_transaction_metadata(self.pool, key)
     }
@@ -1298,7 +1305,9 @@ fn stage_state_with_planned_content_inner(
     planned_content: &[(InodeId, &[TransactionManifestEntry])],
     single_raw_attempt: bool,
 ) -> Result<Option<StagedFilesystemTransaction>> {
-    if single_raw_attempt && !matches!(identity, TransactionIdentity::VacantRingSuccessor(_)) {
+    if single_raw_attempt
+        && (prior.is_none() || !matches!(identity, TransactionIdentity::VacantRingSuccessor(_)))
+    {
         return Ok(None);
     }
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
@@ -1323,25 +1332,31 @@ fn stage_state_with_planned_content_inner(
     let mut chunk_evidence = chunk_evidence;
     loop {
         let mut batch = PoolTransactionMetadataBatch::new(pool);
+        batch.allow_member_reads = !single_raw_attempt;
         // Each candidate transaction owns its own write set. A vacant-key
         // retry discards both the encoded batch and its notes.
         let mut writes = TransactionMetadataWrites::default();
         let prior_pages = prior.map(|prior| &prior.pages);
-        let mut draft = persist_transaction_objects_impl(
-            &mut batch,
-            state,
-            transaction_id,
+        let content = if single_raw_attempt {
+            ManifestContent::SignedOnly(planned_content)
+        } else {
             ManifestContent::Receipts {
                 pool,
                 chunk_evidence: chunk_evidence.as_deref_mut(),
                 planned_content,
-            },
+            }
+        };
+        let Some(mut draft) = try_encode_transaction_objects(
+            &mut batch,
+            state,
+            transaction_id,
+            content,
             keyspace,
             prior_index,
             false,
             prior_index.is_some().then_some(&mut writes),
             prior_pages,
-        )?;
+        )? else { return Ok(None); };
         // An occupied transaction-keyed manifest page also forces a new
         // number. An extent page, in contrast, is independent of that number.
         if single_raw_attempt {
@@ -1910,6 +1925,7 @@ enum ManifestContent<'a> {
         chunk_evidence: Option<&'a mut PublicationChunkEvidence>,
         planned_content: &'a [(InodeId, &'a [TransactionManifestEntry])],
     },
+    SignedOnly(&'a [(InodeId, &'a [TransactionManifestEntry])]),
     #[cfg(test)]
     Prevalidated(&'a BTreeMap<InodeId, Vec<TransactionManifestEntry>>),
 }
@@ -1926,13 +1942,29 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     store: &mut S,
     state: &FileSystemState,
     transaction_id: u64,
+    content: ManifestContent<'_>,
+    keyspace: FilesystemObjectKeyspace,
+    prior_manifest: Option<&IndexedTransactionManifest>,
+    receive_extent_maps: bool,
+    writes: Option<&mut TransactionMetadataWrites>,
+    prior_pages: Option<&VerifiedPages>,
+) -> Result<EncodedTransaction> {
+    Ok(try_encode_transaction_objects(store, state, transaction_id, content, keyspace,
+        prior_manifest, receive_extent_maps, writes, prior_pages)?
+        .expect("ordinary encoder supplies a content fallback"))
+}
+
+fn try_encode_transaction_objects<S: TransactionMetadataStore>(
+    store: &mut S,
+    state: &FileSystemState,
+    transaction_id: u64,
     mut content: ManifestContent<'_>,
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&IndexedTransactionManifest>,
     receive_extent_maps: bool,
     mut writes: Option<&mut TransactionMetadataWrites>,
     prior_pages: Option<&VerifiedPages>,
-) -> Result<EncodedTransaction> {
+) -> Result<Option<EncodedTransaction>> {
     use TransactionManifestObjectRole::TransactionInode;
 
     // Direct snapshot/receive staging has no predecessor admission. Preserve
@@ -2020,39 +2052,31 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
             (_, None) => None,
         };
         if inode.is_file_like() {
-            match &mut content {
-                ManifestContent::Receipts {
-                    pool,
-                    chunk_evidence,
-                    planned_content,
-                } if inode.size != 0 => {
-                    // The same exact old inode bytes authorize reuse of its
-                    // content span, unless its content needs receipt checks.
-                    let planned = planned_content.iter().find(|(id, _)| *id == inode.inode_id);
-                    match (prior_manifest, inherited_inode.as_ref()) {
-                        _ if planned.is_some() => {
-                            manifest_entries.extend_from_slice(planned.expect("matched planned content").1);
-                        }
-                        (Some(prior), Some(entry))
-                            if !state.dirty_content.contains(&inode.inode_id) =>
-                        {
-                            manifest_entries.extend_from_slice(prior.content_entries(
-                                inode,
-                                entry.object_key,
-                                keyspace,
-                            )?);
-                        }
-                        _ => manifest_entries.extend(checked_pool_content_manifest_entries(
-                            pool,
-                            inode,
-                            keyspace,
-                            prior_manifest,
-                            chunk_evidence.as_deref_mut(),
-                            None,
-                        )?),
+            match &content {
+                ManifestContent::SignedOnly(_) | ManifestContent::Receipts { .. }
+                    if inode.size != 0 => {
+                    let planned_content = match &content {
+                        ManifestContent::SignedOnly(planned)
+                        | ManifestContent::Receipts { planned_content: planned, .. } => *planned,
+                        #[cfg(test)]
+                        ManifestContent::Prevalidated(_) => unreachable!(),
+                    };
+                    if let Some((_, rows)) = planned_content.iter().find(|(id, _)| *id == inode.inode_id) {
+                        manifest_entries.extend_from_slice(rows);
+                    } else if let (Some(prior), Some(entry), false) = (
+                        prior_manifest, inherited_inode.as_ref(), state.dirty_content.contains(&inode.inode_id),
+                    ) {
+                        manifest_entries.extend_from_slice(prior.content_entries(inode, entry.object_key, keyspace)?);
+                    } else {
+                        let ManifestContent::Receipts { pool, chunk_evidence, .. } = &mut content else {
+                            return Ok(None);
+                        };
+                        manifest_entries.extend(checked_pool_content_manifest_entries(
+                            pool, inode, keyspace, prior_manifest, chunk_evidence.as_deref_mut(), None,
+                        )?);
                     }
                 }
-                ManifestContent::Receipts { .. } => {}
+                ManifestContent::SignedOnly(_) | ManifestContent::Receipts { .. } => {}
                 #[cfg(test)]
                 ManifestContent::Prevalidated(entries) => {
                     manifest_entries.extend_from_slice(entries.get(&inode.inode_id).ok_or(
@@ -2252,11 +2276,11 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
         manifest_entry_count,
         root_authentication: Some(authentication),
     };
-    Ok(EncodedTransaction {
+    Ok(Some(EncodedTransaction {
         root,
         manifest: manifest_bytes,
         rows: manifest,
-    })
+    }))
 }
 
 #[cfg(test)]

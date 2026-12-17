@@ -119,3 +119,17 @@ Proof.
 Qed.
 
 Print Assumptions one_identity_requires_empty_slots.
+
+(* The fused builder has no content fallback. An unplanned nonempty
+   inode needs matching clean inode authority and its prior signed rows. *)
+Definition signed_content_admitted (planned clean exact_inode inherited_rows : bool) :=
+  planned || (clean && exact_inode && inherited_rows).
+
+Theorem unplanned_content_requires_signed_inheritance clean exact_inode inherited_rows :
+  signed_content_admitted false clean exact_inode inherited_rows = true ->
+  clean = true /\ exact_inode = true /\ inherited_rows = true.
+Proof.
+  unfold signed_content_admitted. simpl. rewrite !andb_true_iff. tauto.
+Qed.
+
+Print Assumptions unplanned_content_requires_signed_inheritance.
