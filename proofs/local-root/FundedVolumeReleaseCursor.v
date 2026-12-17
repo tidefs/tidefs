@@ -92,6 +92,37 @@ Theorem exact_absent_replay_after_inventory_selection old done :
   old + length done.
 Proof. apply retry_after_durable_absence_advances_once. Qed.
 
+(* A completed cursor is a cleanup ticket, not a read dependency.
+   Omitting its exact plan and removing the cursor are separate selections. *)
+Definition completed_plan_omission (next count : nat) exact protected inventory_selected :=
+  (next =? count) && exact && negb protected && inventory_selected.
+
+Definition keep_cleanup_ticket funded exact_absent root_selected :=
+  negb (funded && exact_absent && root_selected).
+
+Theorem completed_plan_omission_requires_finished_exact_unheld next count exact protected selected :
+  completed_plan_omission next count exact protected selected = true ->
+  next = count /\ exact = true /\ protected = false /\ selected = true.
+Proof.
+  unfold completed_plan_omission. repeat rewrite andb_true_iff.
+  now rewrite Nat.eqb_eq, negb_true_iff, !and_assoc.
+Qed.
+
+Theorem completed_plan_inventory_cut_is_replayable count :
+  completed_plan_omission count count true false true = true /\
+  keep_cleanup_ticket true true false = true /\
+  keep_cleanup_ticket true true true = false.
+Proof. unfold completed_plan_omission. now rewrite Nat.eqb_refl. Qed.
+
+Theorem completed_plan_cleanup_cannot_ack_unfunded_or_unverified funded absent selected :
+  keep_cleanup_ticket funded absent selected = false ->
+  funded = true /\ absent = true /\ selected = true.
+Proof. unfold keep_cleanup_ticket. destruct funded, absent, selected; simpl; intros; try discriminate; auto. Qed.
+
+Print Assumptions completed_plan_omission_requires_finished_exact_unheld.
+Print Assumptions completed_plan_inventory_cut_is_replayable.
+Print Assumptions completed_plan_cleanup_cannot_ack_unfunded_or_unverified.
+
 Print Assumptions no_advance_past_held.
 Print Assumptions retires_only_unreachable.
 Print Assumptions refusal_keeps_cursor.
