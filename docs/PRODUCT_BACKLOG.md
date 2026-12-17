@@ -48715,13 +48715,27 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
-**Taken — session three, resume funded volume release on writable reopen.**
-After the selected protection graph outgrows a mounted turn, test using
-an administrative protection scan on writable reopen while retaining the
-same funded deletion and cursor publication. Exercise a large surviving
-volume, a destroyed volume with pending work, and an independent file
-grant on a Linux loop member. Do not extend mounted scans, bypass grant
-funding, or change the on-media format.
+**Funded raw volume release can resume after a large protection scan.**
+Writable reopen tries a larger bounded scan when a live file reservation
+prevents unpriced cleanup and the mounted scan exhausts its budget.
+Without a complete view, or if the funded retirement cannot fit, work
+stays pending. The online scan, retirement batch size, and wire format
+are unchanged.
+
+On 128 MiB Linux loop members, Strict and Writeback both left all 19
+objects of a destroyed volume pending after the mounted turn. With a
+12 MiB surviving volume holding 1,100 separately synced ranges, the
+control also left all 19 pending on writable reopen; the fix retired
+all 19 and cleared the cursor. Each run converted and synced the full
+512 KiB file reservation and recovered the exact file, guard and volume
+after killing the owner. Read-only imports left the member unchanged.
+Rocq checked that an exhausted scan authorizes no deletion and that the
+larger scan still requires unreachable rows and funded cursor progress.
+The run does not qualify mirror recovery, physical power loss, sustained
+near-full refill, or the OpenZFS baseline. Matched driver SHA-256:
+`117b861accc405ee7c23260f97dbc8f09923a0ddd31e1a8d8d0fd01dd9dc11b7`.
+The uninstrumented build repeated both fixed runs on the integration base.
+Driver SHA-256: `49a3f0b37de1132b724c6796a9904a2b4d6b89182ae6842cf158198d2b7e9b59`.
 
 **Landed — funded batching for stock singleton volume release.**
 Administrative destroy and writable reopen now reuse the bounded mounted
