@@ -42694,11 +42694,12 @@ fixture never produced the pending record. The repaired test checks the
 record's name, parent, inode identity, mode, and parent timestamps. All seven
 focused Linux create-file tests passed. Runtime behavior did not change.
 
-**Taken — snajpagent a013, check the sparse copy regression through file reads.**
-The `fsx075` seed-zero regression stops at a private write-buffer assertion
-before exercising sparse copy and truncate. Verify the same bytes via the
-local VFS and after reopen. Do not change the sparse-copy runtime or claim
-coverage of the mounted xfstests row.
+The local `fsx075` seed-zero regression now checks the entire sparse image
+after the atime update and checks the final bytes after file sync and reopen.
+The old test stopped at a private write-buffer assertion before it reached
+sparse copy or truncate. All ten focused Linux tests passed, including after
+rebasing. Runtime behavior did not change; the upstream mounted row was
+not run.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
