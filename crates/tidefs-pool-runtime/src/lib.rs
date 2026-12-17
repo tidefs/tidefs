@@ -17050,19 +17050,18 @@ mod tests {
     }
 
     #[test]
-    fn mirror_retirement_preserves_a_pending_volume_at_the_short_member() {
+    fn raw_retirement_preserves_a_pending_volume_at_the_short_member() {
         const GRANT: u64 = 1 << 20;
-        let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
         let options = StoreOptions::default();
-        for (headroom, fits) in [(0, false), (96 << 10, true)] {
+        for (copies, headroom, fits) in [(1, 0, false), (1, 96 << 10, true), (2, 0, false), (2, 96 << 10, true)] {
             let dir = tempfile::tempdir().unwrap();
             let members = [dir.path().join("short"), dir.path().join("long")];
-            for (member, capacity) in members.iter().zip([16 << 20, 24 << 20]) {
+            for (member, capacity) in members.iter().take(copies).zip([16 << 20, 24 << 20]) {
                 OpenOptions::new().create_new(true).write(true).open(member).unwrap()
                     .set_len(capacity).unwrap();
             }
             let mut owner = PoolRuntime::open_block_devices(
-                dir.path(), &members, "tank", policy, &options,
+                dir.path(), &members[..copies], "tank", PoolRedundancyPolicy::replicated(copies as u8), &options,
             ).unwrap();
             owner.create_dataset_with_root(
                 "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
@@ -17074,7 +17073,7 @@ mod tests {
             }]).unwrap();
             create_volume(&mut owner, "volume", 12);
             let keys: Vec<_> = (0_u64..32).map(|id| {
-                let key = ObjectKey::from_name(&[b"mirror retirement test ".as_slice(), &id.to_le_bytes()].concat());
+                let key = ObjectKey::from_name(&[b"raw retirement test ".as_slice(), &id.to_le_bytes()].concat());
                 owner.pool_mut().put(DeviceIoClass::Data, key, b"dead").unwrap();
                 key
             }).collect();
