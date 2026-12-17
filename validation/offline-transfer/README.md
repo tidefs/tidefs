@@ -1986,3 +1986,39 @@ not release signing or a second operator's reproduction.
 | `harness-missing-fixture/checks.sha256` | `7c8ce290e8d315250f0f7d3fddce2145c2bd904ddfbcf27caf518c1d4a011f66` |
 | `recovery/checks.sha256` | `db11aaed651c7e38f4ff832dd108e854171b0b5dcd10867d3ba9e763f8744b9c` |
 | `correspondence/checks.sha256` | `6347889dad1f86ac399e6ca47f7f5c4d06b06dc71117734b66b799362b38d2b4` |
+
+#### Local host and guest carriers on the same package
+
+Owner loss, native block and native VFS passed with the installed package.
+Mounted rebuild passed for blank replacement, retained prefix and cuts
+on both sides of selection. The lifecycle guest passed six base rows and
+both capacity matrix rows. All seven M4 rows passed: three virtiofs rows
+(named cut, named reset and pinned reset), and four vhost-user-blk rows
+(normal handback, in-flight loss, failed barrier and failed selector).
+The failed barrier and selector returned `EIO` and the cold checks saw
+the expected selected state. These were isolated guest tests.
+
+In the three loaded FUSE handoff rows, first durable write came at
+974.8–975.3 ms from rebuild start. Exact paced 16 KiB direct reads had
+p99 of 12.26–12.62 ms. The maxima were 39.2, 39.9 and 157.3 ms; this is
+not a bound on read stalls or a causally matched revision comparison.
+The receipt, live-root and fallback-root holds each let 125 paced reads
+and a fresh open and read complete. Reads stayed excluded during the
+selector hold. In the rearm test, 251 reads entered after the selector
+hold and completed before the next hold released.
+
+The physical boot input receipt binds the tested emulated-NVMe initramfs
+(`966b3587746fda4ce6abca4a1a71b2c1af676f8e6877068c509ef67cf94d91df`)
+to the exact CLI, its source boot script and matching BusyBox. Pair it
+with the installed kernel using the [physical bench procedure](../power-cut/PHYSICAL.md).
+No scratch disk has been prepared on a physical bench and no physical
+power loss has been observed.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `host-retry-again/checks.sha256` | `a291605c26d59c161ea53503846e70b9fe203c8305fea00b67eb8784a45cf9b4` |
+| `mirror-rebuild/checks.sha256` | `7cbab919c2a9a7693e202bd2d5732723cfbb18c9d6cf436d14441654fb079208` |
+| `device-lifecycle/checks.sha256` | `53e636b2f435d10506f09fcecef8af9e76544511c65b60a24329ac2f2c273265` |
+| `m4-guests/checks.sha256` | `d0ed96f3467b9b0869cb3edad8b7b675431ca8fd137e96e86cb1cbed18aa694f` |
+| `installed-matched-handoff/selected/checks.sha256` | `5c048e3e108b4598cabb72af37379cf640358129c1531dbc5e7c4e93d21108c0` |
+| `physical-boot-inputs/checks.sha256` | `0f20e8104732f6f809af6f9a28c850f0b0533ef718b0748d0243497bb1c46374` |
