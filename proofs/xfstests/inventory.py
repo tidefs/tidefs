@@ -94,6 +94,7 @@ MODELS = {
     "generic/090": "DataRecovery.v",
     "generic/097": "Xattr.v",
     "generic/098": "DataRecovery.v",
+    "generic/101": "DataRecovery.v",
     "generic/486": "Xattr.v",
 }
 

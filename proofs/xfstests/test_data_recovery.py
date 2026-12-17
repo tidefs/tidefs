@@ -6,6 +6,8 @@ import sys
 
 images = {
     "56": b"\xaa" * 4096,
+    "101-foo": b"\xaa" * 65536 + bytes(62464),
+    "101-bar": bytes(259072),
     "57": b"\xaa" * 8192 + b"\xcc" * 4096,
     "98": b"\xaa" * 131072 + bytes(32768),
     "90": b"\xaa" * 32768 + b"\xbb" * 32768,
@@ -29,4 +31,9 @@ for wrong in (b"\xaa" * 65536, b"\xaa" * 32767 + b"\xbb" * 32769,
 for wrong in (b"\xaa" * 163840, b"\xaa" * 131072 + b"\xbb" * 32768,
               b"\xaa" * 131073 + bytes(32767)):
     assert subprocess.run([sys.argv[1], "98"], input=wrong, timeout=5).returncode == 1
+for row, offsets in (("101-foo", (65535, 65536, 127999)), ("101-bar", (0, 65536, 127999))):
+    for offset in offsets:
+        image = bytearray(images[row])
+        image[offset] ^= 0xff
+        assert subprocess.run([sys.argv[1], row], input=image, timeout=5).returncode == 1
 print("durable data: rejected partial, extended, stale appended, and wrong punch-edge images")

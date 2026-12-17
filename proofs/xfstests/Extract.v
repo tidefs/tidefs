@@ -63,7 +63,7 @@ Extraction "metadata_recovery.ml" MetadataRecovery.accept_hundred MetadataRecove
   MetadataRecovery.inherited_copy_acl MetadataRecovery.copy_default_acl
   MetadataRecovery.zero_truncate_accepts.
 Require DataRecovery.
-Extraction "data_recovery.ml" DataRecovery.expected DataRecovery.image_at.
+Extraction "data_recovery.ml" DataRecovery.expected DataRecovery.regrowth_fixture DataRecovery.image_at.
 Require InsertRange.
 Extraction "insert_range.ml" InsertRange.schedule InsertRange.attempt.
 Require XattrRestore.

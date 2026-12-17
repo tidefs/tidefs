@@ -64,7 +64,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **79 rows to partial models** and leaves **1,811 unmapped**.
+The TSV maps **80 rows to partial models** and leaves **1,810 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1409,6 +1409,22 @@ for the distant write, clean export and read-only import preserved the
 original inode, exact 160 KiB EOF, and all bytes. See
 [`--truncate-into-hole`](../../validation/fuse-zero-range-growth/README.md).
 This is not a full upstream row pass, eviction test, or power-loss result.
+
+## Truncate, regrow, and recover: generic/101
+
+`DataRecovery.v` models the selected file image after a shrink, regrowth,
+and file sync. The extracted checker requires 64 KiB of `0xaa` followed by
+61 KiB of zeros for `foo`, and 253 KiB of zeros for `bar`. It rejects stale
+suffix bytes, a damaged prefix, or the wrong EOF.
+
+Run `python3 -B proofs/xfstests/recover_linked_append.py TIDEFSCTL SCRATCH
+--workload truncate-regrowth` on Linux with a disposable scratch directory
+and permission to mount and unmount FUSE. The companion syncs the original
+files and parent, shrinks and regrows each file, then syncs each file
+without syncing the parent again. After killing the FUSE owner with both
+writers still open, it checks the original inodes and exact bytes on a
+fresh read-only import. This is not a full upstream row, `dm-flakey` write
+drop, physical power loss, or a check of physical hole allocation.
 
 ## Insert-range images and refusals: generic/058, generic/060, generic/061, and generic/063
 

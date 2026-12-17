@@ -78,6 +78,33 @@ Qed.
 
 Print Assumptions truncate_into_hole_keeps_prefix_and_zeroes_gap.
 
+(* 101: the caller has received the file sync for the new size and map.
+   Reopen then selects that saved logical image, not the pre-shrink bytes. *)
+Definition regrowth_receipt cut grow original :=
+  file_receipt (resize true grow (resize true cut original)) (Saved original false false).
+
+Theorem regrowth_receipt_exact cut grow original i :
+  cut <= eof original -> cut <= grow ->
+  read (payload (regrowth_receipt cut grow original)) i =
+  if i <? grow then Some (if i <? cut then contents original i else 0) else None.
+Proof.
+  intros Original Grown. unfold regrowth_receipt; cbn [file_receipt payload].
+  destruct (i <? grow) eqn:F.
+  - apply Nat.ltb_lt in F. destruct (i <? cut) eqn:C.
+    + apply Nat.ltb_lt in C. rewrite !resize_preserves_prefix by (try rewrite resize_eof; lia).
+      unfold read. rewrite (proj2 (Nat.ltb_lt i (eof original))) by lia. reflexivity.
+    + apply Nat.ltb_ge in C. now apply resize_cannot_resurrect.
+  - apply Nat.ltb_ge in F. apply read_eof. now rewrite resize_eof.
+Qed.
+
+Print Assumptions regrowth_receipt_exact.
+
+Definition regrowth_fixture bar :=
+  if bar : bool then
+    payload (regrowth_receipt 0 259072 (write_run 65536 62464 255 (solid 65536 238)))
+  else
+    payload (regrowth_receipt 65536 128000 (write_run 65536 62464 187 (solid 65536 170))).
+
 Definition expected row : file :=
   match row with
   | 56 => solid 4096 170
