@@ -16781,7 +16781,10 @@ Use the existing native/FUSE intent and Pool recovery authority; do not
 reinterpret existing overwrite intents or add a native-only wire layout.
 Check size, times, data, usage, drain credit and the before/after-fold
 boundary before enabling a writer. This does not claim the shared manifest
-layout, native block replay, or hosted dirty-close batching.
+layout, native block replay, or hosted dirty-close batching. The next trial
+[uses the existing exact selector but does not reinterpret overwrites](design/foreground-storage-redesign.md#price-contiguous-native-growth-against-the-existing-selector).
+It must quote and check a bounded extending fold in both readers before
+any writer can select the new entry.
 
 **Current prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

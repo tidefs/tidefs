@@ -9483,6 +9483,61 @@ after reply. Keep the pinned full row and an equal-acknowledgment
 comparator, and report clean reopen and bytes/names alongside time and
 space. A phase count or a faster single rename is not acceptance.
 
+#### Price contiguous native growth against the existing selector
+
+**Trial design, not enabled.** Native
+[`tidefs_ordinary_grow`](../../crates/tidefs-kmod-posix-vfs/ordinary_mount.rs)
+still selects a new full filesystem root for each accepted extension. The
+ordinary overwrite path already has a separate, exact selected-prefix
+bound under the same Pool authority. Its readers require every range to
+fit an allocated predecessor extent; the native fold stages a
+single existing extent. Neither reinterpreting those records beyond EOF
+nor turning on the older generic userspace replay establishes a safe fold.
+
+Test a distinct shared append entry under the existing selected interval
+and coverage digest, not a second selector or a new interpretation of an
+overwrite. For the first trial, admit only a dense regular-file extension
+at the current EOF, with one inode incarnation and one authenticated base
+for the whole prefix. Bind the base data version, predecessor EOF, exact
+payload, and resulting size and timestamps. Each row starts at the EOF
+derived from the preceding selected rows. Check the end before emitting
+an entry or a successful byte count. Both native and FUSE cold readers
+must reject a selected hole, duplicate, wrong base, wrong payload or
+out-of-order row without repairing the member. An unselected damaged
+suffix is irrelevant only when the exact selected interval excludes it.
+Do not silently expand the data-only overwrite parser or mix the two
+entry kinds within the first prefix implementation.
+
+Quote the complete fold, including a possible short base tail, the newly
+filled chunks, exact placement receipts, metadata pages, Pool publication
+and retirement records, before acknowledging an append. Bound the first
+trial by the existing 32 rows and 4 KiB per row (128 KiB of staged payload);
+that is not a bound for fold I/O or metadata. Keep pinned predecessor
+references rather than reconstruct all preceding file bytes. On a full
+window, change of inode, namespace mutation, explicit full sync or export,
+fold or refuse before doing work not covered by the quote. Verify the
+covered successor's size, timestamps and appended bytes before clearing
+any selected interval. Failure after effects fences the writer; an
+underfunded fold must not discard an acknowledged prefix. Keep older media
+readable and enable the new entry only after both readers and the fold
+handle it. Unsupported growth still uses the existing checked path before
+any new append effects.
+
+Use the mounted native writer, starting with a shallow named file. Check
+multiple accepted appends, crossing a content-chunk boundary, reads and
+`stat` on the existing descriptor, and a final sync and handback through
+FUSE. Cut before the append selector, after one normal selector, after
+reply, and after the covering checkpoint but before retirement. Compare
+cold size, timestamps and all bytes through both carriers. Keep separate
+negative copies for a damaged selected frame, damaged unselected suffix,
+stale base and one short fold quote. At low RAM price the retained tail
+and temporary fold buffers; at high concurrency price the serialized
+selector and how often the single-inode window must drain. Do not select
+the mechanism if the original tree-copy row still folds on most accepted
+writes, or if complete write/sync/export/reopen at equal guarantees does
+not repay the extra intent records. The native grow-only timing is a
+screen, not acceptance: the full row also needs bounded namespace work.
+
 #### Bound the foreground work of a native name edit
 
 The exact-frame recheck left native throughput at 0.209 of OpenZFS. It
