@@ -122,6 +122,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
               'overwriterepairfault': 'M3:ordinary-overwrite-repair-fenced',
+              'fuseoverwritefault': 'M3:ordinary-fuse-overwrite-repair-fenced',
               'repairwitnessonly': 'M3:ordinary-overwrite-witness-restored',
               'fault': 'M3:ordinary-native-write-fenced',
               'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
@@ -164,7 +165,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
-        faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
+        faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'fuseoverwritefault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
@@ -452,6 +453,28 @@ def witnessed_overwrite_repair(arm, pending, first, stop, slots):
         if sector is not None:
             rule += f'sector = "{sector}"\n'
         rules.write_text(rule)
+        fuse = clone(raw, f'{label}-fuse')
+        out = boot(fuse, 'inline', 'fuseoverwritefault', f'{label}-fuse-failed',
+                   fault=f'blkdebug:{rules}:{fuse}')
+        operation = 'sync abandoned filesystem intent stop' if sector is None else 'sync raw intent selector repair'
+        assert operation in out, out[-6000:]
+        if sector is None:
+            assert digest(fuse) == before
+        else:
+            # Writable FUSE Pool import can publish lifecycle labels before
+            # named recovery. Compare the entire region between those
+            # labels, including both normals and the unretired witness.
+            label_bytes = 256 << 10
+            data_end = len(pending) - label_bytes
+            with fuse.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                observed, original = memoryview(media), memoryview(pending)
+                assert observed[label_bytes:stop] == original[label_bytes:stop]
+                assert observed[stop:stop + 96] == bytes(96)
+                assert observed[stop + 96:data_end] == original[stop + 96:data_end]
+                observed.release()
+                original.release()
+        boot(fuse, 'inline', 'first', f'{label}-fuse-retry')
+        fuse.unlink()
         boot(raw, 'inline', 'overwriterepairfault', label, fault=f'blkdebug:{rules}:{raw}')
         if sector is None:
             assert digest(raw) == before
@@ -2229,6 +2252,43 @@ def check_post_intent_reservation():
     assert u64(persisted, stop + 16) == head + 1 and persisted[next_stop:next_stop + 96] == bytes(96)
     marker = after[0][1]
     del prior, persisted
+    with disk.open('rb') as f:
+        f.seek(stop)
+        record = f.read(next_stop - stop)
+    assert len(record) == next_stop - stop
+    for tag, damage in [('intact', None), ('body', stop + 96 + 63),
+                        ('header', stop), ('footer', stop + 96 + 64)]:
+        for access in ('ro', 'rw'):
+            path = work / f'reservation-{tag}-{access}.raw'
+            sp.run(['cp', '--sparse=always', disk, path], check=True)
+            if damage is not None:
+                with path.open('r+b', buffering=0) as f:
+                    old, = os.pread(f.fileno(), 1, damage)
+                    assert os.pwrite(f.fileno(), bytes([old ^ 0x80]), damage) == 1
+                    os.fdatasync(f.fileno())
+            with path.open('rb') as f:
+                preimage = hashlib.file_digest(f, 'sha256').hexdigest()
+            out = boot(path, 'inline', f'refillfuse{access}', f'reservation-{tag}-{access}')
+            lines = [x for x in out.splitlines() if x.startswith('M3:refill-fuse=')]
+            with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                if tag == 'intact' and access == 'rw':
+                    assert lines == ['M3:refill-fuse=writer-ack'], out[-6000:]
+                    assert media[stop:next_stop] == record
+                    assert high_water(media, 294912, len(media))[-1][1] > marker
+                    current = choices(media)
+                    assert current == [current[0]] * 3 and u64(current[0], 8) > u64(a, 8)
+                else:
+                    assert hashlib.sha256(media).hexdigest() == preimage
+                    assert choices(media) == [a] * 3
+                    if tag == 'body':
+                        assert lines == ['M3:refill-fuse=pool-denied'], out[-6000:]
+                        assert 'checksum mismatch' in out, out[-6000:]
+                    elif access == 'rw':
+                        assert lines == ['M3:refill-fuse=pool-denied'], out[-6000:]
+                        assert 'writable filesystem intent replay requires a zero raw stop header' in out, out[-6000:]
+                    else:
+                        assert lines == ['M3:refill-fuse=read-only-view'], out[-6000:]
+            path.unlink()
     with disk.open('rb') as f:
         before = hashlib.file_digest(f, 'sha256').hexdigest()
     boot(disk, 'inline', 'wholepending', 'after-refill-native-read-only')

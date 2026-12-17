@@ -312,8 +312,11 @@ another VM cut. The same fixture checks the writable FUSE predecessor.
 Fail the stop write and then, on a fresh copy, fail the witness write.
 The first failure must leave the entire member unchanged. The second
 must leave exactly the 96-byte zero stop and the original witness.
-Both must permit a retry with a surviving witness. A synthetic torn
-witness after the durable stop must preserve both read-only views. Native
+Both must permit a retry with a surviving witness, through either native
+VFS or FUSE. At the FUSE witness-write failure, compare the whole member
+between the two Pool labels: writable Pool import can update lifecycle
+labels before filesystem attachment. A synthetic torn witness after the
+durable stop must preserve both read-only views. Native
 Pool custody alone must not write. An authenticated writable mount must
 restore only the witness, verified by a full-member comparison after
 cutting the VM before a new file write. Failure of that write leaves the
@@ -325,7 +328,7 @@ These are VM fault injections, not physical power-cut evidence.
 
 ## Generation reservation after a selected overwrite
 
-Pass `--refill-frontier-only` to run a separate nine-boot matrix. After
+Pass `--refill-frontier-only` to run a separate 17-boot matrix. After
 acknowledging two native overwrites, stop an attempted fold after the
 reservation flush but before any successor receipt is durable. The entire
 member must match the old image except for the new high-water record. Both
@@ -333,8 +336,12 @@ cold readers must return the acknowledged bytes without writing. A second
 cold fold must advance beyond the new high-water mark, and retry must
 select a covering root readable by both carriers. Damaging the first new
 reservation must make native writable import refuse without changing the
-member. This is a VM I/O fault and a synthetic record tear, not proof of
-power-loss ordering on a physical device.
+member. On separate copies of the initial cut, FUSE must retain the intact
+reservation and advance it before acknowledging a synchronized directory
+creation. Header, body and footer damage must deny writable Pool import
+without changing the member. Read-only FUSE returns the exact selected
+file on header or footer damage and refuses body damage. These are VM I/O
+faults and synthetic record tears, not physical power-cut evidence.
 
 ## Same-member read-only prefix
 

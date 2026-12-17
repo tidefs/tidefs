@@ -16,6 +16,7 @@ signal() {
         M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
+        M3:ordinary-fuse-overwrite-repair-fenced|\
         M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut|M3:ordinary-crosssyncpendingfault-cut)
             # Record the same kernel error before permitting the host to cut.
             # Kernel logging can lag the failed syscall.
@@ -631,6 +632,13 @@ overwriterepairfault)
     ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
     signal M3:ordinary-overwrite-repair-fenced
     while :; do $bb sleep 1; done;;
+fuseoverwritefault)
+    if import >/attach.log 2>&1; then exit 85; fi
+    $bb cat /attach.log
+    $bb grep -F 'Input/output error' /attach.log
+    ! $bb grep -q ' /child .* - fuse' /proc/self/mountinfo
+    signal M3:ordinary-fuse-overwrite-repair-fenced
+    while :; do $bb sleep 1; done;;
 resumezero|resumeone)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
@@ -1108,6 +1116,48 @@ wholerefuse)
     ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
     $bb sha256sum -c /before
     echo M3:ordinary-named-wholerefuse-verified;;
+refillfusero|refillfuserw)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    option=
+    if [ "$phase" = refillfusero ]; then option=--read-only; fi
+    tidefsctl pool import "$p" $option --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo &&
+          $bb timeout 3 tidefsctl pool status "$p" --json >/ready.log 2>&1; do
+        i=$((i+1))
+        if ! kill -0 "$pid"; then
+            if wait "$pid"; then exit 90; fi
+            $bb cat /owner.log
+            echo M3:refill-fuse=pool-denied
+            echo "M3:ordinary-named-$phase-verified"
+            exit 0
+        fi
+        if [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 93; fi
+        $bb sleep 0.05
+    done
+    if ! tidefsctl filesystem mount "$target" /child $option >/attach.log 2>&1; then
+        $bb cat /attach.log
+        tidefsctl pool export "$p"
+        wait "$pid"
+        echo M3:refill-fuse=attach-denied
+        echo "M3:ordinary-named-$phase-verified"
+        exit 0
+    fi
+    /bin/check-write wholecheck /child/subdir/ordinary
+    if [ "$phase" = refillfuserw ]; then
+        if $bb mkdir /child/refillprobe; then
+            $bb sync -f /child
+            echo M3:refill-fuse=writer-ack
+        else
+            echo M3:refill-fuse=writer-denied
+        fi
+    else
+        $bb grep -E ' /child ro.* - fuse' /proc/self/mountinfo
+        echo M3:refill-fuse=read-only-view
+    fi
+    export_pool
+    echo "M3:ordinary-named-$phase-verified";;
 wholefuse)
     $bb sha256sum "$f" >/before
     tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
