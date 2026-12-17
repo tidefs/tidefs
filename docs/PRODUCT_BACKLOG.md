@@ -59350,6 +59350,18 @@ retained case stopped early; the no-snapshot controls still pass at
 244,318,208 bytes of refill. This verifies process recovery on the raw
 singleton, not a physical power cut or the OpenZFS performance target.
 
+**Taken — session three, retire resize history on mounted raw singletons.**
+On a 64 MiB Linux loop member holding 40 MiB of synced named ublk data,
+repeatedly growing and shrinking one sparse volume across a map-depth
+boundary left old roots in the append history. Resize 10,484 refused with
+`ENOSPC` even though no data was added. A fresh read-only FUSE owner and
+ublk export recovered the last acknowledged size and exact data without
+changing the member. Use the existing authenticated retirement before a
+valid named resize exhausts the bounded history scan. Keep read pins,
+retained snapshots, file grants, and existing refusal and recovery rules.
+This covers live local resize on the ordinary raw singleton, not offline
+or clustered resize, mounted file admission, or a new on-disk layout.
+
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named
 retirements can use a larger relocation after the ordinary plan fails.
