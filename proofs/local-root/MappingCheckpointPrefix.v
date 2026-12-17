@@ -100,3 +100,22 @@ Proof.
 Qed.
 
 Print Assumptions retained_seal_checks_the_planned_receipt.
+
+(* On a settled raw singleton both live slots must be absent. A split
+   pair is not empty. A refused identity cannot become a different one
+   in the same attempt. *)
+Definition exact_vacancy (settled payload receipt : bool) : bool :=
+  settled && negb payload && negb receipt.
+Definition one_identity (tx : nat) (vacant : bool) : option nat :=
+  if vacant then Some tx else None.
+
+Theorem one_identity_requires_empty_slots tx admitted settled payload receipt :
+  one_identity tx (exact_vacancy settled payload receipt) = Some admitted ->
+  admitted = tx /\ settled = true /\ payload = false /\ receipt = false.
+Proof.
+  unfold one_identity, exact_vacancy.
+  destruct settled, payload, receipt; simpl; intros E; try discriminate.
+  now inversion E.
+Qed.
+
+Print Assumptions one_identity_requires_empty_slots.

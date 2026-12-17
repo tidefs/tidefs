@@ -60,7 +60,7 @@ fn read_inline_predecessor(
 fn signed_mixed_span_selection_cold_reopens_exact_root() {
     const UNIT: usize = 4096;
     const SPAN: usize = 32 * UNIT;
-    for select in [false, true] {
+    for (select, occupied) in [(false, None), (true, None), (false, Some(true)), (false, Some(false))] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("member.img");
         let devices = [path.clone()];
@@ -169,9 +169,13 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             let rows = mixed_span_trial::planned_rows(pool, keyspace, &next, wire, &map, &leaf, birth, reads);
             after_retained.set(reads.remaining());
             let Some((key, rows)) = rows? else { return Ok(None); };
-            let (prepared, mut entries) = stage_state_with_planned_content(pool, &candidate,
+            let before = pool.stats().total_read_ops;
+            let draft = stage_state_with_planned_content_inner(pool, &candidate,
                 TransactionIdentity::VacantRingSuccessor(tx), auth, Some(prior), None, false,
-                &[(inode_id, &rows)])?;
+                &[(inode_id, &rows)], true)?;
+            assert_eq!(pool.stats().total_read_ops, before, "successor draft must not read old metadata in this fixture");
+            let Some((prepared, mut entries)) = draft else { return Ok(None); };
+            assert_eq!(prepared.signed.transaction_id, tx);
             entries.push((key, map));
             let root = encode_root_commit(&prepared.signed);
             let mut price = 96;
@@ -278,6 +282,42 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         ).unwrap().is_none());
         assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, price - 1, 1));
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        if let Some(receipted) = occupied {
+            let key = keyspace.transaction_manifest(tx);
+            let occupied = b"unfinished successor";
+            let pool = runtime.pool_mut();
+            if receipted {
+                pool.put(DeviceIoClass::Metadata, key, occupied).unwrap();
+            } else {
+                pool.raw_primary_store_mut().put(key, occupied).unwrap();
+            }
+            pool.sync_all().unwrap();
+            let frontier = pool.raw_member_next_records();
+            let location = pool.raw_primary_store().location_of(key).unwrap();
+            let capture = runtime.capture_filesystem_root_replacement(ROOT_DATASET_ID).unwrap();
+            assert_eq!(runtime.filesystem_replacement_source(&capture), Some(old));
+            quoted.set(0);
+            let mut denied = exact;
+            assert!(runtime.stage_filesystem_replacement_with_mapping(&capture, (leaf_key, &leaf), mapping,
+                &mut denied, pointer, checkpoint,
+            ).unwrap().is_none());
+            assert_eq!(quoted.get(), 0, "must not prepare a different transaction identity");
+            no_write(&denied);
+            let pool = runtime.pool();
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            assert_eq!(pool.raw_primary_store().location_of(key), Some(location));
+            assert!(pool.raw_primary_store().location_of(keyspace.transaction_manifest(tx + FILESYSTEM_ROOT_SLOT_COUNT)).is_none());
+            assert!(pool.raw_primary_store().location_of(leaf_key).is_none());
+            assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+            eprintln!("mixed vacancy: receipted={receipted} refused without retry or frontier change");
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            drop(fs);
+            let mut reopened = open(RecoveryPolicy::ReadOnly).unwrap();
+            assert_eq!(reopened.store.dataset_root(ROOT_DATASET_ID), Some(&old));
+            assert_eq!(reopened.read_file("/data").unwrap(), original);
+            assert_eq!(reopened.extract_snapshot_file_from_open_pool("before", "/data").unwrap(), original);
+            continue;
+        }
         let mut funding = exact;
         funding.read.reads += envelope_cost.reads + source_cost.reads;
         funding.read.bytes += envelope_cost.bytes + source_cost.bytes;
@@ -465,8 +505,9 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
                     _ => unreachable!(),
                 };
                 assert_eq!(rows[2..].iter().map(|row| row.object_key).collect::<Vec<_>>(), expected_frames);
-                let (draft, mut entries) = stage_state_with_planned_content(pool, &candidate,
-                    TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false, &[(inode, &rows)])?;
+                let Some((draft, mut entries)) = stage_state_with_planned_content_inner(pool, &candidate,
+                    TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
+                    &[(inode, &rows)], true)? else { return Ok(None); };
                 let root = encode_root_commit(&draft.signed);
                 let generation = draft.signed.generation;
                 staged_map = Some((map_key, map.len()));

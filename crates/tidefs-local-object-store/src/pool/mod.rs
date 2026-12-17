@@ -20681,6 +20681,25 @@ impl Pool {
         }
     }
 
+    /// One bounded preflight under the serial replacement owner. Do not
+    /// read occupied slots or search history. The prefix seal rechecks the
+    /// same indexed slots before issue.
+    #[doc(hidden)]
+    pub fn raw_replacement_stage_keys_are_vacant(
+        &self,
+        keys: impl ExactSizeIterator<Item = ObjectKey>,
+    ) -> bool {
+        keys.len() <= Self::MAX_REPLACEMENT_STAGING_OBJECTS
+            && !self.read_only
+            && self.raw_canonical_selection().is_some()
+            && keys.into_iter().all(|key| {
+                key != Self::canonical_root_key()
+                    && !crate::is_pool_placement_scan_internal_key(key)
+                    && !crate::store::is_pool_pending_deletion_key(key)
+                    && self.raw_retirement_slots_empty(key)
+            })
+    }
+
     /// Cheap close-candidate ordering hint, never a proof of absence. The
     /// funded retirement path must strictly check both names under this owner.
     pub fn raw_retirement_slots_empty(&self, key: ObjectKey) -> bool {
@@ -42852,8 +42871,22 @@ mod tests {
         let root = Pool::canonical_root_key();
         pool.put(IoClass::Data, root, b"predecessor").unwrap();
         pool.sync_all().unwrap();
+        let split = ObjectKey::from_name(b"checkpoint receipt-only transaction metadata");
+        let vacant = ObjectKey::from_name(b"checkpoint vacant transaction metadata");
+        pool.put(IoClass::Metadata, split, b"unfinished transaction").unwrap();
+        assert!(pool.raw_primary_store_mut().delete(split).unwrap());
+        pool.sync_all().unwrap();
         let selected = pool.raw_canonical_selection().unwrap();
         let before = pool.raw_member_next_records();
+        let reads = pool.stats().total_read_ops;
+        let store = pool.raw_primary_store();
+        assert!(store.location_of(split).is_none());
+        assert!(store.location_of(placement_receipt_object_key(split)).is_some());
+        assert!(pool.raw_replacement_stage_keys_are_vacant([vacant].into_iter()));
+        assert!(!pool.raw_replacement_stage_keys_are_vacant([split].into_iter()));
+        assert_eq!(pool.stats().total_read_ops, reads);
+        assert_eq!(pool.raw_member_next_records(), before);
+        eprintln!("mixed vacancy: receipt-only slot refused with no reads or frontier change");
         let first = pool.next_placement_receipt_generation;
         let leaf = (ObjectKey::from_name(b"checkpoint leaf"), b"new data".as_slice());
         let map = ObjectKey::from_name(b"checkpoint map");

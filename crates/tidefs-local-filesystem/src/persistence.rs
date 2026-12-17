@@ -1280,6 +1280,27 @@ fn stage_state_with_planned_content(
     retain_reclaim_evidence: bool,
     planned_content: &[(InodeId, &[TransactionManifestEntry])],
 ) -> Result<(PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>)> {
+    Ok(stage_state_with_planned_content_inner(pool, state, identity, root_authentication_key,
+        prior, chunk_evidence, retain_reclaim_evidence, planned_content, false)?
+        .expect("ordinary staging either prepares or returns an error"))
+}
+
+type StagedFilesystemTransaction = (PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>);
+
+fn stage_state_with_planned_content_inner(
+    pool: &Pool,
+    state: &FileSystemState,
+    identity: TransactionIdentity,
+    root_authentication_key: RootAuthenticationKey,
+    prior: Option<&AuthenticatedPredecessor>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+    planned_content: &[(InodeId, &[TransactionManifestEntry])],
+    single_raw_attempt: bool,
+) -> Result<Option<StagedFilesystemTransaction>> {
+    if single_raw_attempt && !matches!(identity, TransactionIdentity::VacantRingSuccessor(_)) {
+        return Ok(None);
+    }
     let minimum = state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let (mut transaction_id, stride, fold) = match identity {
         TransactionIdentity::VacantSnapshotSource(floor) => (floor.max(minimum), 1, None),
@@ -1323,7 +1344,13 @@ fn stage_state_with_planned_content(
         )?;
         // An occupied transaction-keyed manifest page also forces a new
         // number. An extent page, in contrast, is independent of that number.
-        if !batch.transaction_keys_are_vacant()? {
+        if single_raw_attempt {
+            // Every tail object is fresh for the fused seal, including extent
+            // pages. One candidate may not switch transaction identity.
+            if !pool.raw_replacement_stage_keys_are_vacant(batch.pending.keys().copied()) {
+                return Ok(None);
+            }
+        } else if !batch.transaction_keys_are_vacant()? {
             transaction_id =
                 transaction_id
                     .checked_add(stride)
@@ -1370,7 +1397,7 @@ fn stage_state_with_planned_content(
             || (None, BTreeSet::new()),
             |ValidatedSuccessor { keys, pages }| (Some(keys), pages),
         );
-        return Ok((
+        return Ok(Some((
             PreparedFilesystemTransaction {
                 signed,
                 successor_keys,
@@ -1381,7 +1408,7 @@ fn stage_state_with_planned_content(
                 page_keys,
             },
             batch.into_entries(),
-        ));
+        )));
     }
 }
 
