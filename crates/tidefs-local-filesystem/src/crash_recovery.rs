@@ -19,28 +19,18 @@ use crate::{
     try_encode_inode,
 };
 
-pub(crate) fn apply_crash_matrix_boundary(
+pub(crate) fn stage_raw_crash_matrix_boundary(
     fs: &mut LocalFileSystem,
     staged: &FileSystemState,
     inode_id: InodeId,
     bytes: &[u8],
     boundary: CrashInjectionBoundary,
-) -> Result<CrashRecoveryExpectation> {
+) -> Result<()> {
     let transaction_id = staged.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID);
     let root_authentication_key = fs.root_authentication_key;
     let mut staging =
         CrashMatrixStagingAuthority::validation_only(fs.store.pool_mut(), root_authentication_key);
     match boundary {
-        CrashInjectionBoundary::NoCrash | CrashInjectionBoundary::AfterRootCommitSynced => {
-            staging.stage_content(staged, inode_id, bytes)?;
-            let observed = staging
-                .persist_until_boundary(staged, FilesystemCommitBoundary::RootCommitSynced)?;
-            if observed != FilesystemCommitBoundary::RootCommitSynced {
-                return Err(FileSystemError::CorruptState {
-                    reason: "crash matrix failed to reach root commit sync boundary",
-                });
-            }
-        }
         CrashInjectionBoundary::BeforeContentObjects => {
             staging.sync_all()?;
         }
@@ -90,18 +80,13 @@ pub(crate) fn apply_crash_matrix_boundary(
             staging.stage_root_commit_without_transaction_objects(staged, transaction_id)?;
             staging.sync_all()?;
         }
-        CrashInjectionBoundary::AfterRootCommitWritten => {
-            staging.stage_content(staged, inode_id, bytes)?;
-            let observed = staging
-                .persist_until_boundary(staged, FilesystemCommitBoundary::RootCommitWritten)?;
-            if observed != FilesystemCommitBoundary::RootCommitWritten {
-                return Err(FileSystemError::CorruptState {
-                    reason: "crash matrix failed to reach root commit write boundary",
-                });
-            }
+        CrashInjectionBoundary::NoCrash
+        | CrashInjectionBoundary::AfterRootCommitWritten
+        | CrashInjectionBoundary::AfterRootCommitSynced => {
+            unreachable!("canonical checkpoint boundaries cannot use raw staging")
         }
     }
-    Ok(boundary.expected_recovery())
+    Ok(())
 }
 
 struct CrashMatrixStagingAuthority<'a> {

@@ -772,7 +772,7 @@ use crate::allocation::*;
 use crate::content::*;
 use crate::crash_hooks::check_crash_hook;
 #[cfg(test)]
-pub(crate) use crate::crash_recovery::apply_crash_matrix_boundary;
+pub(crate) use crate::crash_recovery::stage_raw_crash_matrix_boundary;
 use crate::dedup::DedupIndex;
 pub(crate) use crate::encoding::*;
 use crate::helpers::*;

@@ -3247,70 +3247,6 @@ fn write_transaction_superblock(
     root
 }
 
-fn apply_crash_boundary(
-    fs: &mut LocalFileSystem,
-    staged: &FileSystemState,
-    inode_id: InodeId,
-    bytes: &[u8],
-    boundary: CrashInjectionBoundary,
-) -> CrashRecoveryExpectation {
-    apply_crash_matrix_boundary(fs, staged, inode_id, bytes, boundary)
-        .expect("apply Pool-backed crash boundary")
-}
-
-fn assert_recovery_outcome(
-    root: &Path,
-    candidate_path: &str,
-    new_bytes: &[u8],
-    expectation: CrashRecoveryExpectation,
-) {
-    match expectation {
-        CrashRecoveryExpectation::OldCommittedRoot => {
-            let reopened =
-                LocalFileSystem::open_with_options(root, options()).expect("reopen previous root");
-            assert_eq!(
-                reopened.read_file("/stable.txt").expect("read stable"),
-                b"stable-before-crash".to_vec()
-            );
-            assert!(matches!(
-                reopened.read_file(candidate_path),
-                Err(FileSystemError::NotFound { .. })
-            ));
-        }
-        CrashRecoveryExpectation::NewCommittedRoot => {
-            let reopened =
-                LocalFileSystem::open_with_options(root, options()).expect("reopen new root");
-            assert_eq!(
-                reopened.read_file("/stable.txt").expect("read stable"),
-                b"stable-before-crash".to_vec()
-            );
-            assert_eq!(
-                reopened.read_file(candidate_path).expect("read candidate"),
-                new_bytes.to_vec()
-            );
-        }
-        CrashRecoveryExpectation::OldOrNewCommittedRoot => {
-            let reopened = LocalFileSystem::open_with_options(root, options())
-                .expect("reopen previous-or-new root");
-            assert_eq!(
-                reopened.read_file("/stable.txt").expect("read stable"),
-                b"stable-before-crash".to_vec()
-            );
-            match reopened.read_file(candidate_path) {
-                Ok(actual) => assert_eq!(actual, new_bytes.to_vec()),
-                Err(FileSystemError::NotFound { .. }) => {}
-                Err(err) => panic!("unexpected recovery error: {err}"),
-            }
-        }
-        CrashRecoveryExpectation::ExplicitIntegrityOrMediaError => {
-            assert!(matches!(
-                LocalFileSystem::open_with_options(root, options()),
-                Err(FileSystemError::CorruptState { .. }) | Err(FileSystemError::Store(_))
-            ));
-        }
-    }
-}
-
 #[test]
 fn create_paths_initialize_posix_times_from_wall_clock() {
     let root = temp_root("create-posix-wall-clock-times");
@@ -7889,25 +7825,116 @@ fn missing_manifest_newer_root_is_skipped_without_operator_repair() {
 
 #[test]
 fn crash_injection_boundaries_select_only_old_or_new_committed_roots() {
+    const STABLE: &[u8] = b"stable-before-crash";
+    const CANDIDATE: &[u8] = b"candidate bytes after crash boundary";
+    const PATH: &str = "/candidate.txt";
     for boundary in CrashInjectionBoundary::ALL {
-        let root = temp_root(boundary.human_name());
-        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
-        fs.create_file("/stable.txt", 0o644)
-            .expect("create stable file");
-        fs.write_file("/stable.txt", 0, b"stable-before-crash")
-            .expect("write stable file");
-        fs.sync_all().expect("sync stable state");
-
-        let (staged, candidate_path, inode_id, new_bytes) = stage_probe_file_state(
-            &fs,
-            b"candidate.txt",
-            b"candidate bytes after crash boundary",
-        );
-        let expectation = apply_crash_boundary(&mut fs, &staged, inode_id, &new_bytes, boundary);
+        let root = tempfile::tempdir().expect("temporary Pool");
+        let key = RootAuthenticationKey::demo_key();
+        let mut fs =
+            LocalFileSystem::open_with_root_authentication_key(root.path(), options(), key)
+                .expect("open filesystem");
+        fs.stop_background_scheduler();
+        fs.create_file("/stable.txt", 0o644).unwrap();
+        fs.replace_file("/stable.txt", STABLE).unwrap();
+        fs.sync_all().unwrap();
+        let old = fs
+            .selected_current_root_summary()
+            .expect("selected predecessor");
+        let new_generation = match boundary {
+            CrashInjectionBoundary::NoCrash
+            | CrashInjectionBoundary::AfterRootCommitWritten
+            | CrashInjectionBoundary::AfterRootCommitSynced => {
+                fs.set_auto_commit(false).unwrap();
+                fs.create_file(PATH, 0o644).unwrap();
+                fs.replace_file(PATH, CANDIDATE).unwrap();
+                assert_eq!(fs.selected_committed_root_summary().unwrap(), old);
+                let generation = fs.generation();
+                if boundary == CrashInjectionBoundary::AfterRootCommitWritten {
+                    fs.store
+                        .fail_next_root_sync_for_test(std::io::Error::from_raw_os_error(5));
+                    assert!(matches!(
+                        fs.commit(),
+                        Err(FileSystemError::PublishOutcomeUncertain {
+                            completed_boundary: FilesystemCommitBoundary::RootCommitWritten,
+                            recovery_expectation: CrashRecoveryExpectation::OldOrNewCommittedRoot,
+                            source: StoreError::Io {
+                                operation: "sync written canonical root",
+                                ..
+                            },
+                            ..
+                        })
+                    ));
+                    assert!(fs.store.publication_requires_reopen());
+                } else {
+                    fs.sync_all().expect("select the canonical successor");
+                    assert_eq!(
+                        fs.selected_current_root_summary().unwrap().generation,
+                        generation
+                    );
+                }
+                Some(generation)
+            }
+            _ => {
+                let (staged, path, inode, bytes) =
+                    stage_probe_file_state(&fs, b"candidate.txt", CANDIDATE);
+                assert_eq!(path, PATH);
+                stage_raw_crash_matrix_boundary(&mut fs, &staged, inode, &bytes, boundary)
+                    .unwrap_or_else(|error| panic!("{}: {error}", boundary.stable_id()));
+                None
+            }
+        };
+        // Observe what was already selected. Close must not finish the write
+        // and reopen must not replay intents into a new checkpoint.
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
         drop(fs);
-
-        assert_recovery_outcome(&root, &candidate_path, &new_bytes, expectation);
-        cleanup(&root);
+        let mut reopened = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            root.path(),
+            LocalFileSystemOpenConfig {
+                options: options(),
+                allocator_policy: LocalStorageAllocatorPolicy::default(),
+                root_authentication_key: key,
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: RecoveryPolicy::ReadOnly,
+                block_devices: None,
+            },
+        )
+        .unwrap_or_else(|error| panic!("{}: {error}", boundary.stable_id()));
+        let selected = reopened.selected_current_root_summary().unwrap();
+        let expected = boundary.expected_recovery();
+        assert_eq!(reopened.read_file("/stable.txt").unwrap(), STABLE);
+        if selected == old {
+            assert_ne!(
+                expected,
+                CrashRecoveryExpectation::NewCommittedRoot,
+                "{}",
+                boundary.stable_id()
+            );
+            assert!(matches!(
+                reopened.read_file(PATH),
+                Err(FileSystemError::NotFound { .. })
+            ));
+            assert_eq!(
+                reopened.space_counters().logical_used_bytes,
+                STABLE.len() as u64
+            );
+        } else {
+            assert_ne!(
+                expected,
+                CrashRecoveryExpectation::OldCommittedRoot,
+                "{}",
+                boundary.stable_id()
+            );
+            assert_eq!(Some(selected.generation), new_generation);
+            assert!(selected.transaction_id > old.transaction_id);
+            assert_eq!(reopened.read_file(PATH).unwrap(), CANDIDATE);
+            assert_eq!(
+                reopened.space_counters().logical_used_bytes,
+                (STABLE.len() + CANDIDATE.len()) as u64
+            );
+        }
     }
 }
 
