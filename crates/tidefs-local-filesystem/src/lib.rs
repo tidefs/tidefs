@@ -24041,88 +24041,91 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn reclaim_delta_recorded_on_unlink() {
-        let root = std::env::temp_dir().join("rd_test_unlink");
-        if root.exists() {
-            let _ = std::fs::remove_dir_all(&root);
-        }
-        let mut fs = LocalFileSystem::open(&root).expect("open");
-        fs.create_file("/file", 0o644).expect("create_file");
-        fs.write_file("/file", 0, &[0u8; 4096]).expect("write");
-        fs.do_commit().expect("commit");
-
-        // Before unlink, reclaim queue should be empty.
-        assert!(fs.reclaim_queue_depth() == 0);
-
-        // Disable auto-commit so reclaim deltas stay in the queue for inspection.
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.unlink("/file").expect("unlink");
-
-        // After unlink (nlink 0), reclaim queue should have at least two entries
-        // (Extent delta + InodeTombstone).  The exact count varies with the number
-        // of object-key variants produced by record_reclaim_delta.
-        let q = fs.reclaim_queue.lock().unwrap();
-        let count = q.len();
-        assert!(
-            count >= 2,
-            "reclaim queue should have at least 2 entries after unlink, got {count}"
-        );
-        let entries = q.entries();
-        // First entry should be an Extent delta (per-object count, not byte count).
-        let extent_entry = entries
-            .iter()
-            .find(|(_, e)| e.family == ReclaimQueueFamily::Extent);
-        assert!(
-            extent_entry.is_some(),
-            "must have an Extent reclaim entry after unlink"
-        );
-        assert_eq!(
-            extent_entry.unwrap().1.delta,
-            -1,
-            "extent delta should be -1 (per-object)"
-        );
-        // Must have an InodeTombstone entry.
-        let tombstone = entries
-            .iter()
-            .find(|(_, e)| e.family == ReclaimQueueFamily::InodeTombstone);
-        assert!(
-            tombstone.is_some(),
-            "must have an InodeTombstone entry after unlink"
-        );
-        assert_eq!(
-            tombstone.unwrap().1.delta,
-            -1,
-            "inode tombstone delta should be -1"
-        );
+        let payload = vec![0x5a; 2 * content_chunk_size() as usize];
+        check_unlink_reclaim_nominations(&payload);
     }
 
     #[test]
     fn empty_file_unlink_records_only_inode_tombstone_reclaim() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let mut fs = LocalFileSystem::open(root.path()).expect("open");
-        fs.create_file("/empty", 0o644).expect("create_file");
-        fs.do_commit().expect("commit");
+        check_unlink_reclaim_nominations(&[]);
+    }
 
-        assert_eq!(fs.reclaim_queue_depth(), 0);
+    fn check_unlink_reclaim_nominations(payload: &[u8]) {
+        let root = tempfile::tempdir().expect("temporary Pool");
+        let mut fs = LocalFileSystem::open(root.path()).expect("open filesystem");
+        fs.stop_background_scheduler();
+        let inode = fs
+            .create_file("/file", 0o644)
+            .expect("create file")
+            .inode_id;
+        if !payload.is_empty() {
+            fs.write_file("/file", 0, payload).expect("write file");
+        }
+        fs.sync_all().expect("select the predecessor");
+        let selected = fs
+            .selected_current_root_summary()
+            .expect("read predecessor root");
+        let record = fs
+            .committed_inode_record(inode)
+            .expect("read predecessor inode");
+        let keyspace = fs.object_keyspace();
+        let mut expected: BTreeMap<_, _> = fs
+            .reclaim_queue
+            .lock()
+            .unwrap()
+            .entries()
+            .into_iter()
+            .collect();
+        assert!(
+            !expected.is_empty(),
+            "the checkpoint should owe metadata retirement"
+        );
+        assert!(expected
+            .values()
+            .all(|row| row.family == ReclaimQueueFamily::FilesystemMetadata));
+        let mut expect_decrement = |key: ObjectKey, family| {
+            let key = ReclaimObjectKey(*key.as_bytes());
+            assert!(expected
+                .insert(key, ReclaimQueueEntry::new(key, -1, family))
+                .is_none());
+        };
+        expect_decrement(keyspace.inode(inode), ReclaimQueueFamily::InodeTombstone);
+        if !payload.is_empty() {
+            expect_decrement(
+                keyspace.content(inode, record.data_version),
+                ReclaimQueueFamily::Extent,
+            );
+            expect_decrement(keyspace.content(inode, 0), ReclaimQueueFamily::Extent);
+            let ContentLayout::Chunked(manifest) = fs
+                .mounted_content_reader()
+                .read_layout(inode, &record)
+                .expect("read predecessor manifest")
+            else {
+                panic!("expected a chunked file");
+            };
+            assert_eq!(manifest.chunks.len(), 2);
+            for chunk in manifest.chunks {
+                assert!(!chunk.is_hole());
+                expect_decrement(
+                    keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index),
+                    ReclaimQueueFamily::Extent,
+                );
+            }
+        }
 
         fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.unlink("/empty").expect("unlink");
-
-        let q = fs.reclaim_queue.lock().unwrap();
-        assert_eq!(q.len(), 1);
-        let entries = q.entries();
-        assert!(
-            entries
-                .iter()
-                .all(|(_, entry)| entry.family != ReclaimQueueFamily::Extent),
-            "zero-length unlink should not enqueue content extent reclaim entries"
-        );
-        let tombstone_count = entries
-            .iter()
-            .filter(|(_, entry)| entry.family == ReclaimQueueFamily::InodeTombstone)
-            .count();
-        assert_eq!(tombstone_count, 1);
+            .expect("keep unlink private for inspection");
+        fs.unlink("/file").expect("unlink file");
+        let actual: BTreeMap<_, _> = fs
+            .reclaim_queue
+            .lock()
+            .unwrap()
+            .entries()
+            .into_iter()
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
     }
 
     #[test]
