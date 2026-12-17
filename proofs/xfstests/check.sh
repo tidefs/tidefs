@@ -11,7 +11,7 @@ case $# in
   *) usage ;;
 esac
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-for control in test_inventory.py test_fuse_suite_stage.py test_fuse_host_report.py test_fuse_mount_helper.py test_fuse_row_cleanup.py test_k7_pool_mount.py test_k7_disks.py test_k7_evidence_run.py test_row_witness_verdicts.py; do
+for control in test_inventory.py test_fuse_suite_stage.py test_fuse_request.py test_fuse_host_report.py test_fuse_mount_helper.py test_fuse_row_cleanup.py test_k7_pool_mount.py test_k7_disks.py test_k7_evidence_run.py test_row_witness_verdicts.py; do
   python3 -B "$src/$control"
 done
 [ "$controls_only" -eq 0 ] || exit 0

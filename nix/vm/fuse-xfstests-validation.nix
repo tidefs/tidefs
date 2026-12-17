@@ -131,12 +131,35 @@ EOF
       case "$1" in
         --timeout) TIMEOUT_SEC="$2"; TIMEOUT_EXPLICIT=1; shift 2 ;;
         --keep-tmp) KEEP_TMP=1; shift ;;
-        --tests) TEST_LIST="$2"; FOCUSED_TESTS=1; shift 2 ;;
+        --tests)
+          if [ "$#" -lt 2 ]; then
+            echo "ERROR: --tests requires a row list" >&2
+            exit 2
+          fi
+          TEST_LIST="$2"; FOCUSED_TESTS=1; shift 2 ;;
         --output) JSON_OUT="$2"; shift 2 ;;
         --trace-xfstests) TRACE_XFSTESTS=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
       esac
+    done
+
+    # Flatten the same literal row list for guest staging and the report.
+    IFS=$' \t\n' read -r -d "" -a requested_tests <<< "$TEST_LIST" || true
+    if [ -z "''${requested_tests[0]-}" ]; then
+      echo "ERROR: --tests requires at least one xfstests row" >&2
+      exit 2
+    fi
+    TEST_LIST=""
+    for row in "''${requested_tests[@]}"; do
+      if [[ ! "$row" =~ ^[a-zA-Z0-9_-]+/[0-9]{3}[a-zA-Z0-9-]*$ ]]; then
+        printf 'ERROR: invalid xfstests row: %q\n' "$row" >&2
+        exit 2
+      fi
+      case " $TEST_LIST " in
+        *" $row "*) echo "ERROR: duplicate xfstests row: $row" >&2; exit 2 ;;
+      esac
+      TEST_LIST="''${TEST_LIST:+$TEST_LIST }$row"
     done
 
     FIRST_TEST="''${TEST_LIST%% *}"

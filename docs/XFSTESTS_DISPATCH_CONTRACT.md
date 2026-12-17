@@ -108,8 +108,12 @@ fourth (`all`) dispatches every matrix job.
   stripping sets the evidence manifest `evidence_scope` to `focused`; an empty
   or whitespace-only input sets it to `broad`.
 - **How each target uses `tests`**:
-  - `fuse`: Passed to `tidefs-fuse-xfstests-validation` as `--tests "..."`.
-    Defaults to `generic/001`–`generic/013`.
+  - `fuse`: A nonblank input is passed to `tidefs-fuse-xfstests-validation`
+    as `--tests "..."`. Blank dispatch input uses `generic/001`–`generic/013`.
+    An explicit `--tests` list must contain at least one literal `group/NNN`
+    row (including registered-style suffixes such as `shared/001-a`). Extra
+    spaces, tabs, and line breaks are normalized without reordering. The
+    wrapper rejects malformed and duplicate names before staging the guest.
   - `kmod-smoke`: Passed to `tidefs-kmod-xfstests-smoke` as `--tests "..."`.
     Defaults to `authority/missing-pool configured-pool-member` (internal smoke
     labels).

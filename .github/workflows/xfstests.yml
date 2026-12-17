@@ -86,10 +86,14 @@ jobs:
           fi
           case "${{ matrix.target }}" in
             fuse)
+              # The optional dispatch input uses the default rows when blank.
+              if [[ -z "${XFSTESTS_TESTS//[[:space:]]/}" ]]; then
+                maybe_tests_args=()
+              fi
               TIDEFS_FUSE_XFSTESTS_TMPDIR="$WORK_ROOT/fuse" \
                 timeout --foreground 14400s \
                   nix run .#fuse-xfstests-validation -- \
-                    "${maybe_tests_args[@]}" \
+                    ${maybe_tests_args[@]+"${maybe_tests_args[@]}"} \
                     --output "$ARTIFACT_ROOT/validation.json"
               ;;
             kmod-smoke)

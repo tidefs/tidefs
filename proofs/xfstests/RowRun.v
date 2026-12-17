@@ -119,6 +119,53 @@ Proof.
   - cbn [reported fst]. now rewrite (proj2 (Nat.eqb_neq host row) (not_eq_sym H)).
 Qed.
 
+(* The host has already parsed each literal row as one identity. Staging
+   takes exactly the nonempty list in its original order, or no list. *)
+Fixpoint distinct_requests (rows : list nat) : bool :=
+  match rows with
+  | [] => true
+  | row :: rest => negb (existsb (Nat.eqb row) rest) && distinct_requests rest
+  end.
+
+Lemma distinct_requests_exact rows : distinct_requests rows = true <-> NoDup rows.
+Proof.
+  induction rows as [|row rest IH]; cbn.
+  - split; [constructor | reflexivity].
+  - rewrite andb_true_iff, negb_true_iff, IH.
+    assert (E: existsb (Nat.eqb row) rest = true <-> In row rest).
+    { rewrite existsb_exists. split.
+      - intros [x [I Eq]]. apply Nat.eqb_eq in Eq. now subst x.
+      - intro I. exists row. now rewrite Nat.eqb_refl. }
+    split.
+    + intros [A B]. constructor; [intro I; apply E in I; congruence | exact B].
+    + intro D. inversion D as [|? ? N R]. split; [|exact R].
+      destruct (existsb (Nat.eqb row) rest); [exfalso; apply N, E; reflexivity | reflexivity].
+Qed.
+
+Definition admit_requests (rows : list nat) : option (list nat) :=
+  match rows with
+  | [] => None
+  | _ :: _ => if distinct_requests rows then Some rows else None
+  end.
+
+Theorem admitted_requests_exact rows staged :
+  admit_requests rows = Some staged <-> rows <> [] /\ NoDup rows /\ staged = rows.
+Proof.
+  destruct rows as [|row rest].
+  - cbn; intuition discriminate.
+  - change ((if distinct_requests (row :: rest) then Some (row :: rest) else None)
+            = Some staged <-> row :: rest <> [] /\ NoDup (row :: rest) /\ staged = row :: rest).
+    destruct (distinct_requests (row :: rest)) eqn:D.
+    + split.
+      * intro E. inversion E; subst staged.
+        repeat split; [discriminate | now apply distinct_requests_exact].
+      * intros [_ [_ ->]]. reflexivity.
+    + split; [discriminate|intros [_ [N _]]].
+      apply distinct_requests_exact in N. congruence.
+Qed.
+
+Print Assumptions admitted_requests_exact.
+
 (* JSON string payloads are data, not structure. Abstract the concrete
    spellings of escape sequences; each quotes exactly one character. *)
 Inductive json_char := Literal (c : nat) | Escaped (c : nat).
