@@ -2307,3 +2307,43 @@ physical power-loss evidence.
 The [installed ublk comparison](../sustained-mirror-zvol/README.md#repeat-the-installed-mirror-gate-on-aaf6e1b43)
 passed cold byte verification in every arm but missed the sustained
 write target. The OpenZFS reference also exceeded the stability limit.
+
+#### M5 clustered guests on `aaf6e1b43`
+
+The packaged CLI and Linux 7.3.8 passed the userspace and native grouped
+quorum runs and the nested virtiofs voter-VM run. Standalone clustered
+ublk recovered all 1,024 blocks after restarting all three voters and
+refused the direct minority write while retaining the old grant. Its first
+attempt stopped on the memory guard after installation but before boot;
+the retry staged only the consumed source paths and kept the same memory
+guard, runtime hashes and fixture hashes. These were isolated guest
+runs, not three independent power and storage failure domains.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Grouped userspace quorum | `2050f0298a207b30442128a358e05da05aa52043e478c0c64177d5715993cc06` |
+| Grouped native quorum | `94f0b86882c3d17c4a662f050e4ccfa33d97790aaaa01f3a95cd33cb33fbe44a` |
+| Nested virtiofs voter VMs | `7714000341c876092c2b78a851675c533918132dea191f933832e56d161008b4` |
+| Standalone clustered ublk, verified final manifest | `c091d05270d3c9227f09074ac4d3b410532ae0402ec651eeb88209abe96ec93a` |
+
+#### Supplemental local-root and receiver checks on `aaf6e1b43`
+
+Rocq 9.3.0 with Stdlib 9.2.0 compiled and checked the four exact
+local-root model files changed since `c18ab8f1f`: cached whole-file reads,
+ledger publication, reclaim runway, and retained snapshot scrub. Their
+277 explicit assumption checks reported closed terms. The unchanged
+`PublicationBudget` dependency also reported all 22 checks closed. These
+are model checks, not a proof of runtime correspondence for these paths.
+
+In an isolated receiver, unsigned, wrong-key, wrong-revision and altered
+archive, roots or closure inputs refused before Nix import. Valid QA
+signatures did not let altered closure contents or swapped module roles
+produce an installed profile. The untouched bundle then installed all
+42 paths in a separate empty store and reproduced the expected runtime
+hashes. This uses QA trust, not the approved release signer or an
+independent rebuild.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Supplemental local-root proof checks | `99f5d0b4b73f85efb77c02e5b92dcd2b6d7b963d21e3ce0a0fb9d1b2ed69b6ca` |
+| Offline receiver refusals and positive control | `76e01cab862ec77b2062ac2bdd98040d21847578a9518dfc221de28d52127a34` |
