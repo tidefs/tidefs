@@ -46755,6 +46755,14 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, keep exact named replacements local in the placement index.**
+Reuse only the ordering prefixes of retired mapped pairs, never their
+predecessor-owned media, for exact new named-volume pairs. Test whether
+rewriting fewer placement pages lets multiple overwrites sync on a filled
+Linux loop/FUSE and ublk carrier while a file reservation remains funded.
+Keep the current reader, durability protocol, and reserve unchanged.
+Neither the native path nor mounted admission is in this slice.
+
 **Verified privately — mapped Pool resize can preserve a mounted unwritten grant.**
 Route immutable resize dependencies through the mapped Pool publisher,
 not the forbidden serial append. It keeps both the old file and the
