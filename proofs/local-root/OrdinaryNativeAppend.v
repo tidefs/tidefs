@@ -192,6 +192,37 @@ Proof.
   - intros [_ E]. subst. contradiction.
 Qed.
 
+(* The growth planner retains the full stable chunks. It copies at most
+   one short base tail, then the new payload. This prices the replacement
+   chunk bodies, not the work to authenticate the selected predecessor. *)
+Definition chunk_count grain tail incoming :=
+  if tail + incoming <=? grain then 1 else 2.
+
+Theorem one_window_prices_two_chunk_bodies grain tail incoming limit header :
+  tail < grain -> 0 < incoming <= limit -> limit <= grain ->
+  chunk_count grain tail incoming <= 2 /\
+  tail + incoming + chunk_count grain tail incoming * header
+    <= tail + limit + 2 * header.
+Proof.
+  intros Htail Hin Hlimit. unfold chunk_count.
+  destruct (tail + incoming <=? grain); simpl; lia.
+Qed.
+
+(* Charge fixed bodies, the map and layout for retained plus new rows, and
+   the complete manifest. A quote may conservatively include both new
+   chunks and two rows added for the initially empty file. The bounds for
+   fixed, map, layout and manifest are obligations of their real encoders. *)
+Definition fold_body_bytes fixed map layout manifest chunks :=
+  fixed + map + layout + manifest + chunks.
+
+Theorem shape_budget_covers_actual_bodies
+    fixed map layout manifest chunks max_fixed max_map max_layout max_manifest max_chunks :
+  fixed <= max_fixed -> map <= max_map -> layout <= max_layout ->
+  manifest <= max_manifest -> chunks <= max_chunks ->
+  fold_body_bytes fixed map layout manifest chunks <=
+  fold_body_bytes max_fixed max_map max_layout max_manifest max_chunks.
+Proof. unfold fold_body_bytes; lia. Qed.
+
 Print Assumptions admitted_step_exact.
 Print Assumptions selected_payload_is_bounded.
 Print Assumptions missing_selected_rows_refuse.
@@ -199,3 +230,5 @@ Print Assumptions unselected_suffix_cannot_change_view.
 Print Assumptions apply_rows_join.
 Print Assumptions checked_and_quoted_append.
 Print Assumptions clear_needs_exact_cover.
+Print Assumptions one_window_prices_two_chunk_bodies.
+Print Assumptions shape_budget_covers_actual_bodies.

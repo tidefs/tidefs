@@ -9587,8 +9587,8 @@ entry kinds within the first prefix implementation.
 checks the contiguous byte and size transition, a monotonic timestamp,
 the bound on staged payload and refusal of missing selected entries. It
 also checks that the covering view matches before clearing and reuses the
-existing byte-and-record credit theorem. Rocq 9.3.0 checked seven closed
-results. The model takes authenticated entries and a whole-fold quote as
+existing byte-and-record credit theorem. Rocq 9.3.0 checked nine closed
+results, including the two-chunk body bound. The model takes authenticated entries and a whole-fold quote as
 inputs; it does not produce either of them or verify carrier behavior.
 
 Quote the complete fold, including a possible short base tail, the newly
@@ -9605,6 +9605,43 @@ underfunded fold must not discard an acknowledged prefix. Keep older media
 readable and enable the new entry only after both readers and the fold
 handle it. Unsupported growth still uses the existing checked path before
 any new append effects.
+
+#### Quote the extending fold without building it for each append
+
+The existing growth encoder can carry a dense 128 KiB window forward in
+at most two new chunk bodies. The old short tail is charged once; stable
+full chunks keep their references. At 128 KiB of new payload the two
+bodies together contain at most 262,231 bytes including their headers.
+Add six fixed graph members: inode, extent map, layout, superblock,
+manifest and signed filesystem root. Count map pages at the promoted
+shape; the sixth-to-seventh chunk changes the allocator map from inline
+to paged. Allow two extra manifest rows for an initially empty file and
+the new chunk rows without crediting the old short-tail row. Use
+`Credit`'s cold graph framing to include both placement records and a
+possible high-water refill; add the raw append triple, stop and retirement
+records without double-counting the shared final stop. None of these
+estimates substitutes for checked byte and record credit.
+
+Bind that maximum shape once to the authenticated base and inode. Before
+selecting the first append, verify the dense map and its exact old-tail
+reference, successor identity and vacancy, allocator and usage limits,
+and the feasibility of the planned root and placement. An append may use
+only the part of that window already priced and admitted. Later appends
+still verify the current selection and exact triples; they must not
+rebuild the graph just to quote the same window. Rotation refuses a live
+selected intent, so a proof of space in a fresh window does not admit a
+prefix in the current window. If admission cannot reserve the entire
+fold there, drain the previous prefix first or use the existing growth
+publication before selecting the new append. Do not repair a partial
+selector using only the signed-root tag: check the exact payloads and
+predecessor or covered result first.
+
+The [installed growth control](../../validation/ordinary-native-vfs/README.md#installed-extending-write-control-on-fbded6dfa)
+selects a full root for each append and provides an independent recovery
+comparison. A guest-only shared-entry trial checked strict record shape,
+old overwrite separation and the maximum quote on smaller prefixes. It
+has no carrier caller. The published model does not check the actual map
+encoder or the import and selector I/O.
 
 Use the mounted native writer, starting with a shallow named file. Check
 multiple accepted appends, crossing a content-chunk boundary, reads and
