@@ -34377,6 +34377,11 @@ the probe accounted for 12.5% of summed application read time. The
 trace split the read time around the FUSE request interval. It did not
 separate scheduling or kernel work within those intervals.
 
+**Taken — session 1550, locate the dispatcher during the warm read wait.**
+Join the foreground FUSE receive interval with the competing read on the
+same dispatcher and its scheduler states. Keep the existing cache and
+dispatch behavior. Attribute only requests the mounted trace can match.
+
 **Warm FUSE hits wait for daemon receipt during a same-mount scan.**
 The [mounted delivery trace](../validation/owner-cache-scan/README.md#locate-the-delay-on-an-overlapping-warm-hit)
 places 51–52% of overlapping warm read time between FUSE submission
