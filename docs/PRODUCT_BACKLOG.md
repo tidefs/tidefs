@@ -46997,6 +46997,16 @@ completed FLUSH. Both fixed arms reopened with the new page, unchanged
 clone, and intact file grant. Inventory placement and mirror scheduling
 are unchanged; the six-copy mixed refill gate still fails.
 
+**Taken — session three, preserve a selected file grant during idle raw filesystem reclaim.**
+The raw filesystem deletion and legacy queue paths decide whether to use
+funded publication from dirty claims alone. Test the same mounted reclaim
+work with no dirty writer but a selected unwritten reservation near its
+physical conversion floor. If optional maintenance can spend that floor,
+route it through the existing protected publication and keep clean refusal
+replayable. Verify a real file conversion and exact cold filesystem and
+volume bytes. This is the shared Pool budget predicate, not a change to
+reclaim nominations, mounted write admission, compaction, or named FLUSH.
+
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named
 ublk [gate](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)
