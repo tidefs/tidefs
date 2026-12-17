@@ -2347,3 +2347,23 @@ independent rebuild.
 | --- | --- |
 | Supplemental local-root proof checks | `99f5d0b4b73f85efb77c02e5b92dcd2b6d7b963d21e3ce0a0fb9d1b2ed69b6ca` |
 | Offline receiver refusals and positive control | `76e01cab862ec77b2062ac2bdd98040d21847578a9518dfc221de28d52127a34` |
+
+#### Software RDMA and simulated PCIe on `aaf6e1b43`
+
+Both RXE source-split cases passed, holding the split until the warm
+and cold checks respectively. The same ublk reader refused direct reads
+in minority, recovered on quorum, then drained before handoff. The
+successor read the exact two blocks, wrote the third, and read all three.
+These are software RDMA results, not physical RNIC or independent-node
+fencing evidence.
+
+The packaged Linux provisioning and launch path passed on the QEMU
+PCIe proxy and Verilated endpoint, including both virtio functions,
+clean grant returns and unresolved retirement after a lost reply. The
+simulator does not qualify board enumeration, DMA or FLR in the physical
+shell, clock timing, or a mixed software/card cluster.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Software RXE, both source-split cases | `c4a92e6f6791e372a655defda4e42fc76277a69330d92b38b36bea7d874f45ca` |
+| Linux simulated PCIe provisioning | `ae80ceb6f8fba946ddf00181f6cd750ff5a56491cd116a21a1eca829d2521c4b` |
