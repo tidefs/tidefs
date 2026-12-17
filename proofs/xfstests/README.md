@@ -473,7 +473,9 @@ from guest row results. A verified row can still be marked `pass`, but
 an incomplete VM run cannot produce a passing manifest or exit status.
 An observed row failure still makes the run fail. The host control supplies
 simulated VM outcomes to the wrapper's report code and checks the published
-JSON, manifest, and command status.
+JSON, manifest, and command status. It also checks that paths containing
+quotes, backslashes, tabs, or Unicode survive JSON decoding, and that the
+manifest's command keeps the output path as one shell argument.
 
 In the FUSE guest, a daemon readiness message does not establish that the
 scratch mount has the requested write mode. The mount helper checks the
