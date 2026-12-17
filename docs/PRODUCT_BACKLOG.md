@@ -5705,6 +5705,13 @@ Both now refuse without changing the generation, selected volume root, or
 raw checkpoint frontier. Restoring the node allows rollback and exact reopen.
 This bounded check does not replace full snapshot scrub.
 
+**Taken — session three, refuse live volume rollback to damaged retained data.**
+Use the pinned complete volume scrub in bounded owner turns before a local
+operator rollback can publish. Recheck the selected snapshot, source and
+placement identity under the existing mutation admission. Test on a mounted
+owner and named ublk, including refusal without writes and exact recovery.
+This does not change filesystem rollback, clustered rollback, or repair.
+
 **Delivered — offline volume rollback refuses damaged retained data.**
 The offline path uses the existing complete snapshot verifier before writable
 activation and again under recovered custody for the same typed snapshot.
