@@ -26,11 +26,13 @@ def stats(pool):
     status = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-only', '--json'))
     row = check_status(status)
     assert row is not None, status
-    return row | {'hit_probe_ns': status['mounted_read_cache']['activity']['hit_probe_ns']}
+    cache = status['mounted_read_cache']
+    return row | {name: cache['activity'][name] for name in ('hit_probe_ns', 'fixed_reads_deferred',
+                                                           'fixed_reads_inline_busy', 'fixed_reads_inline_unavailable')}
 
 
-def measure(pool, bodies, trial, mode, traced, scratch, dispatch):
-    with tide_mount(pool, f'{trial}-{mode}-{traced}') as root, ExitStack() as stack:
+def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options):
+    with tide_mount(pool, f'{trial}-{mode}-{traced}', *options) as root, ExitStack() as stack:
         fds = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0)).fileno()
                for i in range(len(bodies) if mode == 'scan' else HOT)]
         for fd in fds:
@@ -87,6 +89,7 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch):
                    application=summary(stop - start for start, stop in warm),
                    overlap_application=summary(stop - start for start, stop in both) if both else None,
                    overlapping=len(both),
+                   scan_span_ns=cold[-1][1] - cold[0][0] if cold else None,
                    charge=after['retained_bytes'], counters=delta, guest_steal_ticks=later_steal - stolen,
                    guest_cpu_ticks=later_ticks - ticks)
         if traced:
@@ -101,9 +104,17 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch):
         print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds, reverse, dispatch):
+def run(cli, scratch, rounds, reverse, dispatch, worker_comparison):
     scan.require_private_runtime()
     scan.configure('one')
+    options = ()
+    if worker_comparison:
+        workers = Path('/run/tidefs/worker-slots')
+        workers.mkdir(mode=0o755)
+        (workers / 'limit').write_text('3\n')
+        for i in range(3):
+            (workers / f'slot-{i}').touch(exist_ok=False)
+        options = ('--active-worker-limit', '3')
     bodies = [scan.data(i) for i in range(HOT + MAX_SCAN)]
     with tempfile.TemporaryDirectory(prefix='warm-scan-delivery-', dir=scratch) as root:
         pool = scan.Pool(cli, Path(root) / 'pool', b's')
@@ -115,8 +126,8 @@ def run(cli, scratch, rounds, reverse, dispatch):
                 order = MODES[::-1] if bool(trial % 2) != reverse else MODES
                 for mode in order:
                     flags = (True, False) if bool((trial + MODES.index(mode)) % 2) != reverse else (False, True)
-                    for traced in flags:
-                        measure(pool, bodies, trial, mode, traced, scratch, dispatch)
+                    for traced in ((False,) if worker_comparison else flags):
+                        measure(pool, bodies, trial, mode, traced, scratch, dispatch, options)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 for i, body in enumerate(bodies):
                     assert (mounted / f'entry-{i}').read_bytes() == body
@@ -131,7 +142,9 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', choices=range(1, 7), type=int, default=4)
     parser.add_argument('--reverse', action='store_true')
-    parser.add_argument('--dispatch', action='store_true', help='join competing dispatch and scheduler state')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--dispatch', action='store_true', help='join competing inline dispatch and scheduler state')
+    modes.add_argument('--worker-comparison', action='store_true', help='use identical worker credit without inline-only tracing')
     args = parser.parse_args()
     assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch, args.worker_comparison)
