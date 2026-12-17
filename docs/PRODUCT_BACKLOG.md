@@ -33853,6 +33853,11 @@ admission. After verified scan-page discard, the next pass admitted all
 available from the owner. A second completion alone cannot distinguish
 hot files from a returning scan.
 
+**Taken — session 1550, measure owner-visible revisit distance.**
+Trace the mixed fixed read-only FUSE workload before choosing another
+admission rule. Separate application reads from owner-visible requests
+and test whether local scan revisits also look hot. No runtime change.
+
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
 `mounted_getattr_cache.activity` and its own `sampling` coverage. A
