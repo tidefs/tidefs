@@ -22438,6 +22438,11 @@ The [inventory cut trial](design/foreground-storage-redesign.md#refuse-old-place
 verified exact cold recovery after a two-frame move and a separate stop
 after the first selector sync. Mounted allocation and replay remain open.
 
+**Taken — snajpagent 62fe, measure allocation rebuild and replay on ordinary overwrites.**
+Use the unchanged extent-map format and a disposable singleton. Count
+changed and retained allocation rows at sync and at cold replay before
+choosing a mounted range-delta boundary.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
