@@ -464,6 +464,39 @@ The ordinary mounted writer and media format did not change.
 | Store alias and failed-readback control | `7b4085a0846b938debab3df9f8b3e684c630587694d62da4613519aa97057ce1` |
 | Rocq model check | `cc44f516228733442080b90b0c74445efe6c466cdb53ddfaee8b95e373312a9d` |
 
+#### Refuse an occupied mixed-span transaction identity
+
+The offline fused builder proposes one successor transaction ID. Under
+its settled singleton owner, it checks that both indexed slots for each
+staged metadata key are empty. It does not read an occupied object or
+search for another ID. The prefix seal checks the same slots again before
+issuing the append.
+
+The filesystem fixture refused both a complete payload and receipt pair
+and a payload without a receipt. Neither refusal advanced the raw record
+frontier or wrote a candidate under the next transaction ID. Cold reopen
+returned the original file and snapshot byte-for-byte in both cases. The
+Store control also refused a receipt without a payload. Its vacancy check
+issued no member reads. With vacant keys, the mixed edit still sealed and
+selected normally. The existing ordinary transaction path still skips an
+occupied key and finds the next eligible ID.
+
+This removes the serial retry from the experimental path. It does not
+bound all inherited metadata or content reads for an arbitrary filesystem.
+The tested draft reused the authenticated predecessor rows without a
+counted Store read. Paged predecessor manifests remain out of scope, and
+the mounted publisher and media format did not change.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline publisher and fixture | `605bf92311b815e08a34672fe665c4ebf597e8e5` |
+| Linux filesystem test executable | `3c40b865a36e3eb9cedbdc8b7fcc833ef037cc250e8dc544a3cf7cd316800677` |
+| Five mixed-span Linux tests | `4decedf64b85a84356f462ee70c7cc5795469c5e62bd1d5f13a3bd96c329558c` |
+| Ordinary transaction retry control | `b814550634215ea28c6a533e4725e4b35f29dc2e1d223e60790ee57ca286211a` |
+| Whole-frame checkpoint control | `7fcee0faf9717ff006b0e440ae7475c1ceb487e5bebd85f4098c619c911ca76e` |
+| Store split-slot and failed-readback control | `c846311a8a41f80f34d1b6856b2321661059f8ee6ed8422d6eff3ffa9b23d153` |
+| Rocq model check | `cc3b61f2bd579a2c45e8af87ef17388547b67f33a264941ab4346808364c0373` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`
