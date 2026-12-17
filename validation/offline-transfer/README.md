@@ -2059,6 +2059,24 @@ recovered exact data but did not pass the performance gate.
 | Nested virtiofs voter VMs `checks.sha256` | `240987ec8e2e742f203f95c9768ff7a91c633e6bc5a9c049993e5ae94cb1f8cf` |
 | Standalone clustered ublk `checks.sha256` | `73f4f54c3c73f8f34f90fb053a0e30ec9b333c382d7327981aeaf90c8e9768a1` |
 
+#### Software-RDMA source split on `f2dbb3d08`
+
+Using the same installed CLI and Linux 7.3.8, the RXE run cut all three
+voter kernels and held the source-to-Raft split across restart until
+warm contact in one run and until the cold attempt in the other. In
+both runs the same direct ublk reader refused warm and cold reads in
+minority, then recovered exact data and drained before grant handoff.
+The successor wrote and read three exact blocks. The switch trace
+recorded the dropped traffic in each window, alongside the cold
+outcome; no retry was substituted for the first cold attempt.
+
+This runs the frame transport through software RDMA inside the QA
+host. It does not qualify a physical RNIC, physical power cuts, or
+independent failure domains. The verified RXE `checks.sha256` has
+SHA-256 `5ec6166cd3506008a6b8278e1a6a414fa4ad297dfa825176940e81173d87da54`;
+`rxe-kit.sha256` has
+`69a592f452388eed8e64ad2f71173b8018b40e40539ac07bf5b6ff96098c43ce`.
+
 <a id="offline-verified-c18ab8f1f"></a>
 
 ### Offline-verified `c18ab8f1f`
