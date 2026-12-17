@@ -47084,6 +47084,19 @@ named-write dependencies and preserve independent mounted file funding.
 VM log SHA-256:
 `050182aeccb3b2a8a6a48d9a31d5486ef0c88e51db72ec9527d6af4b1fee9aa0`.
 
+**Taken — session three, carry a complete named write through mapped workspace turnover.**
+The shipped six-copy singleton hit 253,231,104 bytes and 60 complete
+files on first fill in both profiles. The first named write refused;
+passes five and six wrote nothing. Both fresh imports were exact. The
+private control-only turnover does not carry a volume dependency or
+preserve a mounted writer's real grant. Test the exact bounded named
+replacement through two actual selections. Price its whole staged
+footprint and a distinct successor workspace; keep the existing floor,
+file grants and exact serial births. Take cuts before and after each
+selection and repeat the original uncapped mixed workload. Do not copy
+the archived private format into product code or change mounted ingress,
+volume maps, selector authority, native custody, or block reply policy.
+
 **Verified privately — mapped recovery quotes retain the frozen serial birth.**
 The old Strict quote counted 12,574,720 successor bytes where the selected
 view had 12,566,528. Replacing a mapped control record does not retire a
