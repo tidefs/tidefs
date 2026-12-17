@@ -12687,16 +12687,24 @@ fn assert_transform_rejected(result: Result<LocalFileSystem>) {
 }
 
 #[test]
-fn mounted_open_recovery_authority_raw_only_initializes_empty_pool() {
-    let root = temp_root("mounted-open-recovery-authority");
-    {
-        let mut store = LocalFileSystem::default_development_pool(&root, &options(), None, None)
-            .expect("open pool");
-        let mut authority = MountedOpenRecoveryAuthority::raw_only(
-            &mut store,
-            default_root_authentication_key().expect("auth key"),
-            RecoveryPolicy::default(),
-        );
+fn mount_refuses_authenticated_raw_slots_without_a_selected_pool_root() {
+    let root = tempfile::tempdir().expect("temporary Pool");
+    let key = default_root_authentication_key().expect("auth key");
+    let read_slots = |pool: &Pool| -> Vec<_> {
+        (0..FILESYSTEM_ROOT_SLOT_COUNT)
+            .map(|slot| {
+                pool.raw_primary_store()
+                    .get(root_slot_object_key(slot))
+                    .unwrap()
+            })
+            .collect()
+    };
+    let (slots, frontier) = {
+        let mut store =
+            LocalFileSystem::default_development_pool(root.path(), &options(), None, None)
+                .expect("open pool");
+        let mut authority =
+            MountedOpenRecoveryAuthority::raw_only(&mut store, key, RecoveryPolicy::default());
         assert_eq!(
             authority.transform_mode(),
             MountedOpenRecoveryTransformMode::RawOnlyNoDeviceTransforms
@@ -12717,17 +12725,39 @@ fn mounted_open_recovery_authority_raw_only_initializes_empty_pool() {
             authority.recover_commit_group_generation(state.generation),
             state.generation
         );
-        assert_eq!(
-            state.space_accounting.counters().total_consumed_bytes(),
-            0
-        );
-    }
+        assert_eq!(state.space_accounting.counters().total_consumed_bytes(), 0);
+        let slots = read_slots(&store);
+        let mut present = slots.iter().flatten();
+        let raw_root = decode_root_commit(present.next().expect("raw slot was written"))
+            .expect("decode raw filesystem root");
+        assert!(present.next().is_none());
+        validate_root_authentication_record(&raw_root, key).expect("authenticate raw slot");
+        assert_eq!(raw_root.generation, state.generation);
+        let frontier = store.raw_member_next_records();
+        assert!(!frontier.is_empty());
+        (slots, frontier)
+    };
 
-    let fs = LocalFileSystem::open_with_options(&root, options())
-        .expect("regular open should load authority-initialized pool");
-    assert_eq!(fs.filesystem.state.generation, 1);
-
-    cleanup(&root);
+    let inspect = || {
+        let (runtime, root_id) = open_cold_recovery_runtime(root.path(), &options())
+            .expect("inspect Pool selection without mounting the filesystem");
+        assert!(runtime.is_unpublished());
+        assert_eq!(root_id, None);
+        assert_eq!(read_slots(runtime.pool()), slots);
+        assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        runtime
+    };
+    let reason = "root slots exist but no Pool-authorized committed root could be selected";
+    assert!(matches!(
+        LocalFileSystem::probe_mounted_access_on_pool(inspect().into_pool(), "root", None),
+        Err(FileSystemError::CorruptState { reason: actual }) if actual == reason
+    ));
+    drop(inspect());
+    assert!(matches!(
+        LocalFileSystem::open_with_options(root.path(), options()),
+        Err(FileSystemError::CorruptState { reason: actual }) if actual == reason
+    ));
+    drop(inspect());
 }
 
 #[test]
