@@ -22368,6 +22368,12 @@ mutation paths. Carry exact owner-bound pairs into the range-reference
 trial before revisiting watches. Mounted cost and safe recovery of the
 selected file path remain open.
 
+**Taken — snajpagent 62fe, compare exact pairs on the selected file patch.**
+Try the owner-bound one-index-view check in ordinary mounted publication
+with the existing file format. Keep fresh reads for new or unproved
+edges and cold recovery. Do not change generic checkpoint indexing,
+allocation, or retirement.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
