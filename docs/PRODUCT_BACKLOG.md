@@ -43378,13 +43378,18 @@ failure reproduced on the same revision without this test: the idle
 handoff did not return the expected `NoSpace` after the selected-grant
 changes. The explicit-drain fix above resolves that separate failure.
 
-**Taken — snajpagent a013, verify the hard-link extension observed by generic/090.**
-Use an explicit file sync after extending a linked inode and check both
-names, inode identity, EOF, and bytes on fresh Linux FUSE import after
-owner exit. Keep the upstream dm-flakey verdict and runtime policy separate.
+The `generic/090` companion recovered the exact 64 KiB linked file on
+Linux `6.8.0-147-generic` in Strict and Writeback FUSE. After syncing the
+extension, the test killed the writer before closing its handle or syncing
+the parent again. Fresh read-only import recovered both names with the
+original inode, two links, and exact prefix and suffix. The proof suite
+passed, including rejection of stale EOF and shifted byte boundaries.
+This covers owner loss, not an upstream `dm-flakey` pass, K7, or power loss.
+The inventory changed only the model mapping; runtime and admission are
+unchanged.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-75 current model mappings cover selected observations; the remaining rows
+76 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
 literal FUSE scoreboard exclusions separately from the two VM guest default
 requests and static applicability. The pinned Linux comparison found all
