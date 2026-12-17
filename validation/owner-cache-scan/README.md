@@ -2429,3 +2429,51 @@ establish a speedup or qualify any alternative admission design.
 | Stock module | `242f4c002faa58ea2df1e40b9078e1b0f5821e98a01060de60cee4bd8a982c57` |
 | Instrumented module | `f9cb4def96e6c5747e7828595d946beb4f32ead6ac59774049d12241cbe18fd5` |
 | Eight pairs | `72f0f513929546efc7ac3d6d0ee8454e1eec87fea67df5ca39d44577c3d73ce1` |
+
+
+### Measure virtual block reads during clean native mount
+
+Compare the same sealed 32-file image on an ext4-backed file and a
+byte-identical copy in tmpfs. Use QEMU 8.2.2, nested KVM, Linux 7.3.8,
+and the same instrumented module as the digest profile. Both instances
+use the same virtio-blk device model and `cache=none`. This comparison
+changes the virtual device backing. It does not measure a product change.
+
+Alternate backing order over eight pairs with QEMU block events enabled.
+Run another eight pairs with QEMU tracing off and reverse the starting
+order. The file-admission probes stay on in both runs. The nested
+kernel does not build ftrace, so the fixture uses QEMU submission and
+completion event order, not a Linux scheduler trace. It matches each
+request to a successful completion before reusing its request ID and
+checks trace totals against the nested guest's virtual block counters.
+The trace backend provides no timestamps. A `wait4` wrapper also samples
+the mount command's CPU usage; this is coarse accounting for the mount
+process, not a breakdown of the time inside member reads.
+
+| QEMU block trace | Backing | Filesystem mount (ms) | File-admission member reads (ms) | Virtual device read time during mount (ms) |
+| --- | --- | ---: | ---: | ---: |
+| On | ext4 | 636.5 | 449.9 | 430.5 |
+| On | tmpfs | 401.0 | 223.5 | 207.0 |
+| Off | ext4 | 512.7 | 366.7 | 352.5 |
+| Off | tmpfs | 336.6 | 190.1 | 175.5 |
+
+The table gives medians. RAM backing reduced mount time in all 16
+pairs. The paired median reductions were 36% with tracing and 35%
+without it. The mount task's median accounted CPU time with QEMU
+tracing off was 14.6 ms on ext4 and 13.8 ms on tmpfs. Aggregate outer
+CPU steal stayed below 0.8% in each arm. The two runs took place at
+different times; their difference does not isolate trace overhead.
+
+All mounts read 7,936 virtual sectors in 992 requests during the
+filesystem mount call. The traced mounts matched sector order across
+backings and had at most one request outstanding at the virtual device.
+All 5,120 timed reads returned exact bytes, without reading the virtual
+member during either pass. The fixture matched visible inodes, checked
+exclusive custody and release, and left both exported images unchanged.
+The virtual request times include guest and host work. They do not
+identify physical SSD latency or predict the gain from prefetch.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Traced pairs | `42e137952dfbe480798d8ca12d0c8829415ed3481e8c52d6387bff4cfd881e93` |
+| Pairs with QEMU tracing off | `cb2cb3f7470cbf76a4b44a5996d8613d579e411fb72df9ca43a9586b93ccf22c` |

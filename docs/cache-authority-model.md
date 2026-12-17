@@ -627,9 +627,12 @@ and directory structure. The [whole-frame trial][native selected frame trial]
 cut member-read calls without a repeatable mount or read speedup. Keep
 the existing admission checks and split reader for larger frames. The
 [digest profile][native mount digest profile] found that the immutable
-object digest alone accounted for 4.2% of mount time. Keep that check;
-separate waiting, copying, and scheduling inside the member-read
-interval before choosing how to change the admission work.
+object digest alone accounted for 4.2% of mount time. Keep that check.
+The [virtual block comparison][native mount block comparison] observed
+one outstanding read at a time and lower mount latency with the same
+image on RAM backing. This supports a bounded prefetch trial. Prefetch
+must not authorize or publish bytes; the verified mount still depends
+on the same selected records and the held member.
 
 Keep the [FUSE authority check][fixed authority check] and the
 [native admission and damage checks][ordinary native validation]. The
@@ -666,6 +669,7 @@ against the native references before claiming parity.
 [native file admission profile]: ../validation/owner-cache-scan/README.md#separate-file-admission-from-namespace-reconstruction
 [native selected frame trial]: ../validation/owner-cache-scan/README.md#test-one-transfer-per-selected-content-frame
 [native mount digest profile]: ../validation/owner-cache-scan/README.md#measure-digest-cost-on-clean-native-mount
+[native mount block comparison]: ../validation/owner-cache-scan/README.md#measure-virtual-block-reads-during-clean-native-mount
 [ordinary native validation]: ../validation/ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission
 
 ### Reopen on an offline Linux snapshot export
