@@ -43753,10 +43753,14 @@ After clean export and read-only import, all four results matched the
 live bytes. No runtime change was needed. This is not a pass of the
 upstream scratch harness, a large-page check, or a power-loss test.
 
-**Taken — snajpagent a013, remove the incompatible FUSE sector-image fixture.**
-The test attaches a sector-only image to a byte-addressed extent seam.
-Remove that unsupported test join while preserving the mapped-byte and
-failed-fsync controls and the independent sector alignment tests.
+**The FUSE daemon no longer tests writeback against a sector-only image.**
+The test was the only caller that attached such an image. It attempted to
+write at the byte-addressed locator 1, which cannot satisfy the image's
+512-byte alignment. The five mapped-byte and writeback controls and the
+independent sector-alignment check passed on Linux. On the `e2a068c28e`
+baseline with the fixture removed, the full daemon run had 2,591 passes,
+18 failures, and eight ignored; the only failure absent from the earlier
+list was this fixture. Mounted FUSE and native block behavior are unchanged.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
