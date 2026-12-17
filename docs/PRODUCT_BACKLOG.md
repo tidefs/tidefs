@@ -33767,6 +33767,11 @@ matched ten FUSE payload replies across 12 exact reads. The six direct
 reads did not count as cache hits or misses. Linux page hits sent no
 FUSE request. Keep the existing counters and document their scope.
 
+**Taken — session 1550, price owner cache fallback after Linux reader reclaim.**
+Compare reserved and bypassed on the same local FUSE workload, with and
+without scoped reader cgroup reclaim. Verify Linux residency and owner
+cache probes. Do not change admission or host pressure settings.
+
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
 `mounted_getattr_cache.activity` and its own `sampling` coverage. A
