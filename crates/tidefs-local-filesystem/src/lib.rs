@@ -9026,11 +9026,18 @@ impl PoolDatasetOwner {
     }
 
     fn pending_reclaim_queue_publication(&self) -> Result<Option<reclaim_persistence::PendingQueue>> {
-        reclaim_persistence::pending(
-            &self.store,
-            self.object_keyspace(),
-            &self.filesystem.reclaim_queue.lock().unwrap(),
-        )
+        self.pending_reclaim_queue(&self.filesystem.reclaim_queue.lock().unwrap())
+    }
+
+    fn pending_reclaim_queue(&self, queue: &BPlusTreeReclaimQueue) -> Result<Option<reclaim_persistence::PendingQueue>> {
+        let keyspace = self.object_keyspace();
+        if self.store.raw_mirror_checkpoint_waits_for_payload_claims() {
+            // Legacy mutable inline publication has no held-writer budget.
+            // Convert on the same protected path used by indexed queues.
+            reclaim_persistence::pending_checkpoint(&self.store, keyspace, queue)
+        } else {
+            reclaim_persistence::pending(&self.store, keyspace, queue)
+        }
     }
 
     /// Persist the exact mounted reclaim queue through current Pool receipt
@@ -9968,7 +9975,13 @@ impl PoolDatasetOwner {
             && self.filesystem.reclaim_queue.lock().unwrap().encoded_len() <= 64 * 1024
             && self.pending_reclaim_queue_publication()?.is_none();
         if !close_batch {
-            self.persist_local_reclaim_queue(true)?;
+            if self.store.raw_mirror_checkpoint_waits_for_payload_claims() {
+                if !self.sync_reclaim_before_handoff()? {
+                    return Ok(ReclaimDrainStats { entries_drained: 0 });
+                }
+            } else {
+                self.persist_local_reclaim_queue(true)?;
+            }
         }
 
         let batch = self.peek_reclaim_batch(limit, rotate);
@@ -9981,19 +9994,28 @@ impl PoolDatasetOwner {
         keys: &HashSet<ObjectKey>,
     ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain mounted reclaim queue")?;
+        if !self.sync_reclaim_before_handoff()? {
+            return Ok(ReclaimDrainStats { entries_drained: 0 });
+        }
+        self.drain_persisted_reclaim_queue(batch, true, Some(keys), false)
+    }
+
+    fn sync_reclaim_before_handoff(&mut self) -> Result<bool> {
         if let Some(pending) = self.pending_reclaim_queue_publication()? {
             let keyspace = self.object_keyspace();
             if let Err(error) = pending.persist(&mut self.store, keyspace) {
-                // The last checkpoint may have shortened the live queue.
-                // Leave both queues alone and start no handoff on refusal.
+                // Keep both queues and start no handoff on a clean refusal.
                 if pending.refused_before_write(&self.store, &error) {
-                    return Ok(ReclaimDrainStats { entries_drained: 0 });
+                    return Ok(false);
+                }
+                if self.store.publication_requires_reopen() {
+                    self.arm_mutation_reopen_fence();
                 }
                 return Err(error);
             }
         }
         self.store.pool_mut().sync_all()?;
-        self.drain_persisted_reclaim_queue(batch, true, Some(keys), false)
+        Ok(true)
     }
 
     fn peek_reclaim_batch(&self, limit: usize, rotate: bool) -> Vec<(ReclaimObjectKey, ReclaimQueueEntry)> {
@@ -10281,7 +10303,9 @@ impl PoolDatasetOwner {
             // dequeue_batch is a read-only peek. Protected and uncertain
             // entries already retain their exact obligations; don't rewrite
             // them. Remove only the originals whose handoff completed.
-            if !completed_keys.is_empty() && !self.forget_completed_reclaim_entries(&completed_keys, rotate)? {
+            if !completed_keys.is_empty()
+                && !self.forget_completed_reclaim_entries(&completed_keys, rotate || defer_mirror_serial)?
+            {
                 // The old exact entries are still selected and replayable.
                 // No queue progress is reported for a refused forget.
                 entries_drained = 0;
@@ -10335,9 +10359,7 @@ impl PoolDatasetOwner {
             } else {
                 Ok(false)
             }
-        } else if let Some(pending) =
-            reclaim_persistence::pending(&self.store, keyspace, candidate)?
-        {
+        } else if let Some(pending) = self.pending_reclaim_queue(candidate)? {
             match pending.persist(&mut self.store, keyspace) {
                 Err(error) if mounted && pending.refused_before_write(&self.store, &error) => {
                     return Ok(false);
