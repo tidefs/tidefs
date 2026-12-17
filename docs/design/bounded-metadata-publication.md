@@ -497,6 +497,38 @@ the mounted publisher and media format did not change.
 | Store split-slot and failed-readback control | `c846311a8a41f80f34d1b6856b2321661059f8ee6ed8422d6eff3ffa9b23d153` |
 | Rocq model check | `cc3b61f2bd579a2c45e8af87ef17388547b67f33a264941ab4346808364c0373` |
 
+#### Keep clean file rows without a fallback read
+
+The offline fused builder uses the edited file's checked rows and inherits
+unrelated nonempty files only when their clean inode matches the authenticated
+predecessor and their signed rows are available. The builder has no content
+fallback and cannot fetch unstaged metadata. The ordinary writer keeps its
+existing read and retry behavior.
+
+In the two-file fixture, the builder carried forward the second file's exact
+layout and data rows. It neither read those objects during the draft nor
+included them in the prefix write. Marking that file's content dirty, changing
+its inode bytes, or withholding the authenticated predecessor declined the
+fused attempt. Each refusal left the selected root, append frontier, and write
+credit unchanged. The earlier vacancy refusals still passed. Cold reopen
+verified both files and their snapshot bytes.
+
+The accepted two-file edit used 21 quoted read requests and 151,314 bytes of
+credit before selection. That covers the inline envelope, source plan, and
+staging for this fixture. It does not bound the builder's CPU work for a large
+namespace or cover a paged predecessor, mounted writes, or final selection.
+The Rocq model checks that an unplanned nonempty inode requires clean,
+matching inode authority and inherited rows.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline publisher and fixture | `6b008e348c102fdd11eedf4eb56ef0c625b96d12` |
+| Linux test executable | `3e2e16e3089f74edc699fd319d349ece814c847183c4705d7f1d0e91c80676ff` |
+| Five mixed-span Linux tests | `a6a6e5ab48f1df1c99ea21cdd8dd84e827469350fdf2d2fe9dcb3711cf67e329` |
+| Ordinary transaction retry control | `6257fd5d87cfbf81fea8ca6616806277971efe736c60cdc399f36b04b23e4a22` |
+| Whole-frame checkpoint control | `04d6ebbbbbd9bb85b916e369b10d8f84f591b47793e441315099984bcea3a839` |
+| Rocq model check | `fd680f66c328956df7761b86f6839791c39ee7fbdbb4a324040af45a1be0cee6` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`

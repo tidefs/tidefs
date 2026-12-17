@@ -22111,10 +22111,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, refuse unplanned content in a fused mixed-span draft.**
-Use predecessor rows for an unchanged second file. Refuse an unplanned
-change before any content fallback reads or prefix append. Leave ordinary
-publication unchanged.
+**Measured — inherit clean file rows without a fallback read.**
+The [offline two-file test](design/bounded-metadata-publication.md#keep-clean-file-rows-without-a-fallback-read)
+carried forward an unchanged file and refused unplanned content without
+an append. The ordinary writer still uses its existing path. Bound the
+draft work and qualify a real Linux mount before integration.
 
 **Measured — refuse an occupied mixed-span successor without retrying.**
 The [offline vacancy test](design/bounded-metadata-publication.md#refuse-an-occupied-mixed-span-transaction-identity)
