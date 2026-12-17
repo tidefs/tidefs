@@ -34428,6 +34428,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
+**Taken — session 1550, compare startup through first read after native read-ahead.**
+Compare FUSE and native on the same sealed mixed singleton, with
+pre-hint native as a control. Report startup, first verified reads,
+and warm reopens separately. Keep both carriers and their checks;
+this does not compare either carrier with OpenZFS or CephFS.
+
 **Check native read-ahead beside a warm Pool.**
 In the [shared-memory comparison](../validation/owner-cache-scan/README.md#mount-beside-a-warm-pool-under-memory-pressure),
 read-ahead cut paired median mount time by 65% and 63% in the two
