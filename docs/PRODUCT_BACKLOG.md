@@ -34285,6 +34285,12 @@ the probe accounted for 12.5% of summed application read time. The
 trace split the read time around the FUSE request interval. It did not
 separate scheduling or kernel work within those intervals.
 
+**Taken — session 1550, compare foreground reads during a cold scan.**
+Use the mounted owner-cache comparison on TideFS, OpenZFS, and both
+CephFS clients. Measure the warm reader alone and while a second reader
+scans different files. Count actual overlap rather than treating a
+post-scan return as a concurrent read. Keep runtime policy unchanged.
+
 **OpenZFS still led warm return in the rotated scan comparison.**
 TideFS served all 1,016 return reads from its owner cache at the same
 charge. In the [four-carrier comparison](../validation/owner-cache-scan/README.md#rotate-the-four-mounted-carriers),
