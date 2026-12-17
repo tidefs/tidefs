@@ -62051,12 +62051,13 @@ rename selects its namespace and cursor together; replay applies only the
 remaining committed suffix. A collision-free history digest is a model
 assumption, not a proof of BLAKE3 or of real power-cut behavior.
 
-**Taken — session b851, installed clustered host FUSE recovery cuts.**
-Use the exact signed `67ddb6080` QA bundle for a host FUSE overwrite
-with a lost reply on a used edit connection and a separate raw follower
-replay interrupted on two different edits. Check the original held file,
-its mounted successor, and the reopened voter members. This is post-first
-mutation, with no first-mount implementation, block, guest or RDMA work.
+**Installed clustered host FUSE recovery cuts.** The signed `67ddb6080`
+QA bundle recovered the second overwrite after losing its reply on the
+same TCP connection. A separate raw follower test survived cuts during
+two different overwrites and a further cut during cold replay. The cold
+quorum and successor agreed with the original holder. See the [exact
+histories](../validation/offline-transfer/README.md#clustered-host-fuse-on-67ddb6080).
+These were same-host VM cuts, not independent cluster fencing.
 
 **Clustered FUSE host preflight.** `cluster filesystem-mount`
 [refuses a missing, incorrect, or inaccessible `/dev/fuse`](../validation/clustered-filesystem/README.md#refuse-a-missing-or-incorrect-fuse-device)

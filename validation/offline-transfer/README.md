@@ -2786,6 +2786,31 @@ restart are not part of this run. All voter VMs shared one physical host.
 Clustered native block check list SHA-256:
 `072532101100f92fa4e16ae906b31b0d4e24dd721fd4452b345420fbbef8e85e`.
 
+#### Clustered host FUSE on `67ddb6080`
+
+A fresh empty disconnected store installed the same signed QA bundle.
+Both cases used the archived fixture without source changes and three
+voter VMs with separate virtual block members on one host.
+
+- **Lost reply on a used connection.** The fixture withheld the second
+  durable overwrite reply on the same TCP connection and killed the
+  leader before forwarding it to FUSE. The held file recovered the exact
+  bytes. A new mounted FUSE holder verified them after cold reopen and
+  grant handback. All three raw members agreed on exactly two committed
+  edits, the last at index 4.
+- **Interrupted follower replay across two edits.** The sixth overwrite
+  abandoned 32 frames across the seal, then replayed in seven frames.
+  The seventh overwrite cut the same voter before its backup root write;
+  another cut during replay left the edit in backup generation 18 only.
+  The final restart changed only the missing root sector. The original
+  holder, a successor FUSE mount and all three cold members agreed; the
+  members reported exactly seven edits, the last at index 9.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Host FUSE recovery check list | `72612a7ef414fbfc45ab040e458c17f8251f7876ed61ae0668dd480ec2695d14` |
+| QA-disk host FUSE copy manifest | `ec0b50dfcc4be72840dfb992cbd28b2c9ba2a083fa1034e05d663b4f90b6a299` |
+
 #### Clustered software guests on `67ddb6080`
 
 Each runner installed the same signed QA bundle into a fresh empty
