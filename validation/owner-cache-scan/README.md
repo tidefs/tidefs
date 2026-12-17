@@ -1337,6 +1337,56 @@ validation on the current FUSE path. Evaluate a design that avoids the
 per-open userspace round trip only if it preserves authorization and
 inode lifetime guarantees under remount, unlink, and concurrent access.
 
+### Compare sparse mapped reads across local carriers
+
+Use the [same-host CephFS setup](#compare-fixed-warm-reopens-against-openzfs-and-cephfs)
+with a private mount and loopback network namespace. The fixture runs
+TideFS, OpenZFS, CephFS/FUSE, and kernel CephFS on the same guest:
+
+```sh
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 8 --mapped-cross-advice
+```
+
+Each carrier opens the same 16 read-only files of 128 KiB and reads them
+once to warm available caches. Each arm advises Linux to discard clean
+pages, then loads one matching interior 4 KiB page per file from a new
+mapping. A second pass maps the same files without page-drop advice.
+The timer covers mapped access and byte checks, not open, advice, mapping,
+or close. The fixture alternates advice order per carrier and rotates and
+reverses carrier order. A separate pair of passes traces the two FUSE
+carriers, with one connection at a time.
+
+Two runs checked 6,144 mapped pages and 128 full file contents after
+fresh import or remount. The guest ran Linux `7.0.0-44-generic`, TideFS
+with the runtime from `tidefs/tidefs@cfaf67d613`, OpenZFS module
+`2.4.1-1ubuntu5.1` with tools `2.2.2-0ubuntu9.5`, and CephFS/FUSE
+`19.2.3-0ubuntu0.24.04.3`. The table shows median untraced time in
+milliseconds to check 16 pages. Each cell gives the first run / repeat.
+
+| Carrier | After page advice, default | After page advice, `MADV_RANDOM` | Warm, default | Warm, `MADV_RANDOM` |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS | 99.81 / 109.65 | 30.60 / 46.37 | 0.81 / 1.05 | 0.42 / 0.45 |
+| OpenZFS | 0.57 / 0.51 | 0.52 / 1.78 | 0.16 / 0.18 | 0.24 / 0.24 |
+| CephFS/FUSE | 76.63 / 75.50 | 15.34 / 56.33 | 0.91 / 0.82 | 0.64 / 0.89 |
+| Kernel CephFS | 277.29 / 402.38 | 75.32 / 150.77 | 0.36 / 6.40 | 0.33 / 0.44 |
+
+Both FUSE carriers returned the same 16 payload replies per pass. Default
+advice returned 1,688–1,940 KiB per pass. With `MADV_RANDOM`, both returned
+exactly the requested 64 KiB. Neither carrier sent payload on the warm
+passes. TideFS accounted for the traced bytes as owner-cache hits and
+recorded no fill or eviction. The CephFS/FUSE Objecter recorded zero read
+operations and sends during the timed passes. OpenZFS recorded 64 demand
+ARC hits per advice mode per run, with zero demand-data misses, across 128
+page loads. The ARC counters do not prove that page-drop advice removed
+every Linux page. This fixture has no comparable kernel CephFS counters.
+
+This is a sparse, same-host test, not cold media. Cache budgets and durability
+costs differ, and Ceph used one loopback OSD and one replica. Guest CPU steal
+was 35.9% and 36.7% across measured arms. OpenZFS led the median in both advice
+modes; TideFS and CephFS/FUSE traded the lead on the `MADV_RANDOM` first pass.
+Use the byte counts to identify excess FUSE readahead in this workload, not
+to infer storage traffic or select a mount-wide readahead policy.
+
 ### Check fixed reopen authority
 
 Run `python3 -B validation/owner-cache-scan/fixed_open_authority.py TIDEFSCTL SCRATCH`

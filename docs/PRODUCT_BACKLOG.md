@@ -33423,9 +33423,12 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
-**Taken — session 1550, compare sparse mapped reads across local carriers.**
-Compare fixed TideFS, OpenZFS, and both CephFS clients using the same
-file offsets and mapping advice. Verify bytes before comparing costs.
+**Compare sparse mapped reads across local carriers.**
+The [matched read-only check](../validation/owner-cache-scan/README.md#compare-sparse-mapped-reads-across-local-carriers)
+found the same 16 FUSE replies on TideFS and CephFS/FUSE: 1,688–1,940 KiB
+with default advice and 64 KiB with `MADV_RANDOM`. OpenZFS led the median
+of both modes. Keep the existing defaults; this comparison does not match
+cache budgets or durability costs.
 
 **Check mapped reads across an alias hole punch.**
 The [mounted mapping check](../validation/owner-cache-scan/README.md#check-a-live-mapping-after-an-alias-hole-punch)
