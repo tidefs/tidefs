@@ -43149,9 +43149,12 @@ The full library run removed the obsolete redirect failure but exposed a
 separate write-patch property-test oracle error at exact EOF. Runtime
 receipt selection and reclaim policy are unchanged.
 
-**Taken — snajpagent a013, correct the filesystem write-patch property-test oracle at EOF.**
-Check the entire patch at, across, and beyond EOF with deterministic cases
-as well as arbitrary inputs. Leave runtime write and accounting paths unchanged.
+The write-patch property test now checks the entire patch, including any
+extension and zero-filled gap beyond EOF. Deterministic cases cover writes
+at, across, and beyond EOF and wholly within the file. The boundary test
+and randomized write-patch and persistence checks passed on Linux. The full
+library run had 30 failures, down from 31, with no new failing tests.
+Runtime write and accounting paths are unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
