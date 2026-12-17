@@ -43536,6 +43536,11 @@ false pass on stock and passed after the change, with ordinary pass,
 failure, skip, and noisy stderr controls intact. The proof suite and all
 20 scoreboard unit tests passed. No selection, guest, or mount policy changed.
 
+**Taken — snajpagent a013, trace short readback in the FUSE fsync block-volume fixture.**
+Two in-process writeback tests miss the final byte. Trace the engine bytes,
+extent mapping and mock volume reads before changing the test or runtime.
+This does not cover named or mapped volume FLUSH funding.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
