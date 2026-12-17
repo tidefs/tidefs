@@ -7133,6 +7133,46 @@ mod tests {
     }
 
     #[test]
+    fn mounted_whole_chunk_preserves_receipt_checksum_and_sparse_fallback() {
+        let mut pool = temp_pool("whole-chunk-read");
+        let grain = content_chunk_size();
+        let payload = vec![0x95; grain as usize];
+        let record = test_record(77, 3, u64::from(grain));
+        let key = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID)
+            .content_chunk(record.inode_id, record.data_version, 0);
+        let encoded = encode_content_chunk(&record, 0, &payload, &ContentCompressionPolicy::off()).unwrap();
+        let (_, receipt) = pool.put_with_receipt(DeviceIoClass::Data, key, &encoded).unwrap();
+        let row = ContentChunkRef {
+            chunk_index: 0,
+            data_version: record.data_version,
+            len: grain,
+            checksum: checksum64(&encoded),
+            placement_receipt_generation: receipt.generation,
+        };
+        let read = |size, row| {
+            let manifest = ContentManifestObject {
+                inode_id: record.inode_id,
+                data_version: record.data_version,
+                file_size: size,
+                chunk_size: grain,
+                chunks: vec![row],
+            };
+            MountedContentReadAuthority::new(&pool).read_all_from_layout(ContentLayout::Chunked(manifest), size)
+        };
+        assert_eq!(read(record.size, row.clone()).unwrap(), payload);
+        assert!(matches!(read(record.size, ContentChunkRef {
+            placement_receipt_generation: receipt.generation + 1, ..row.clone()
+        }), Err(FileSystemError::ReceiptAuthorityStale { .. })));
+        assert!(matches!(read(record.size, ContentChunkRef {
+            checksum: IntegrityDigest64(row.checksum.0 ^ 1), ..row.clone()
+        }), Err(FileSystemError::CorruptState { .. })));
+        let extended = read(record.size * 2, row).unwrap();
+        assert_eq!(extended.len(), grain as usize * 2);
+        assert_eq!(&extended[..grain as usize], payload);
+        assert!(extended[grain as usize..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
     fn manifest_range_clips_both_frames_and_preserves_explicit_and_implicit_holes() {
         let inode = InodeId::new(1);
         let row = |chunk_index| ContentChunkRef {
