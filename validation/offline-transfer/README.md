@@ -2841,3 +2841,34 @@ The guests and voters shared one physical host.
 | virtiofs cold and retry, voter VMs | `2cd2aca6f0d22f31497ce26d728a5803254cc327afb5eb0e3e4effe89cbc6c79` |
 | virtiofs recall and lost-reply refusal, process voters | `d6579ce93368d0256d9af4bc926d775c74f4e8b5bf795abb5063be27d2f0b6e9` |
 | vhost-user-blk lost receipt and minority, voter VMs | `8cf35f911d4d900f1b71c8446ec2b6a446ab43120bf5e61d9673b04ed4efd4a1` |
+
+##### Clustered virtiofs with the packaged guest kernel
+
+Use the existing x86-64 process-voter fixture on a disposable Linux
+host with `/dev/kvm`, `/dev/fuse`, QEMU, static BusyBox and a C compiler.
+From the exact revision's checkout, on private scratch with an unused
+`/run/tidefs`, point both tests at the same installed profile. Use a new
+output directory for each run:
+
+```sh
+for row in virtiofs-retry virtiofs-recall; do
+    python3 -E -s -B -u validation/clustered-filesystem/voter.py \
+        "$profile/bin/tidefsctl" "$scratch/$row" "--$row" \
+        --guest-x86-kvm --guest-kernel "$profile/bzImage" \
+        --guest-busybox /usr/bin/busybox
+done
+```
+
+A fresh disconnected install on the QA host passed both commands with
+built-in virtiofs in the signed 7.3.8 kernel. After a committed reply
+was lost, guest `fsync` recovered the same edit without another commit
+or publication. Live recall drained and returned the grant; the old
+guest made no further edit. A host successor read the exact bytes in
+both cases. These two x86-64 rows need no separately staged guest kernel
+or module. They do not replace the other ARM64 histories or qualify
+independent failure domains.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Packaged-kernel virtiofs check list | `a8c68004253e087685b4a6b32307b3254a7e33803f552ab243c6e9e1a848bcff` |
+| QA-disk virtiofs copy manifest | `d04eb516a00a5a3714a71ad9f878c431ef775c3b33e27317cba00f0e216f8cb8` |
