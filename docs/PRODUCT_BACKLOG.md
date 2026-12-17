@@ -43734,6 +43734,11 @@ After clean export and read-only import, all four results matched the
 live bytes. No runtime change was needed. This is not a pass of the
 upstream scratch harness, a large-page check, or a power-loss test.
 
+**Taken — snajpagent a013, remove the incompatible FUSE sector-image fixture.**
+The test attaches a sector-only image to a byte-addressed extent seam.
+Remove that unsupported test join while preserving the mapped-byte and
+failed-fsync controls and the independent sector alignment tests.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
