@@ -46269,19 +46269,24 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, reserve a second exact placement for mapped control turnover.**
-After the authenticated reuse phase, test putting a small selecting
-publication's controls and placement pages in one predecessor-free
-workspace, with a second physical fit of the same measured shape which
-survives selection. Use the actual framed widths and COW paths. Include
-other held claims and require the selected successor to restore the
-unchanged floor. No new address authority, borrow from unselected
-retirement, or changes to mounted admission, manifests, or the native wire.
-An identical shape is a bounded trial, not a promise that an arbitrary
-future transaction fits. Compare the same 256 MiB Strict and Writeback
-FUSE/ublk refills, including the first-fill cohort, overlap and exact
-cold recovery. Do not retain it as a refill fix if the file lengths still
-fall short. Native and equal-durability OpenZFS checks remain independent.
+**Rejected — a second control fit did not preserve file refill space.**
+On VM 104, all four arms of the same private build started with
+257,687,552 bytes and 61 complete files. The enabled arm selected 1,798
+paired fits in Strict (935 named) and 2,188 in Writeback (1,146 named).
+Both matched controls kept 58 complete files on every refill, accepted
+at least 257,294,336 bytes each pass, and recovered the accepted image
+exactly after owner loss. With the new rule enabled, Strict fell to
+230,686,720 bytes and Writeback to 217,972,736. Strict stopped on a live
+metadata mismatch on pass five. Writeback verified the whole named
+volume but stopped on a live file-byte mismatch after pass six. The
+enabled runs never reached the owner-loss check. These mismatches do
+not establish loss of acknowledged data. Keep the patch private.
+
+VM archives (Strict on / off, Writeback on / off):
+`1bdfc2d808c7ecd5e067b8ae3e168c41aefdf41bc302ef8645572e0b99b54b0f` /
+`09f3b9550efab741a3d365df70d5b6cf1785b802b0323fd2596356d53157e18d`,
+`be158ea4fdefe83ac6d63fc43598ec1ba651367db55cd8bb1fea0431beb57a0b` /
+`13ebc3166ca5eed044d0a47969b945fe011a97c3baba25d9cb20204260ab7c06`.
 
 **Rejected — placing named replacement births together did not restore full refills.**
 The private 256 MiB mixed trial kept the same 257,687,552-byte first

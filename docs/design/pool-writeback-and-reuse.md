@@ -3157,21 +3157,18 @@ loan out of the allocator. A usable continuation must reduce what remains
 live across selections or combine the exact body and closure in a single
 selection; making more control addresses eligible is not enough on its own.
 
-**Trial: leave a second concrete control fit after the actual edit.**
-The current allocator fills the control lane and spills individual pages
-into Data gaps. Reserving extra aggregate bytes does not ensure another
-physical fit, and throwing excess lane space back to Data did not change
-that. Test a bounded alternative using the exact current control widths
-and path edits: keep the current body allocations, place the selecting
-controls in one predecessor-free interval, and leave an equal, disjoint
-interval untouched. A named replacement's complete small body counts
-as control for this quote. The second interval must still be free in
-the computed successor and must not pay independent claims. The selected
-successor must restore the ordinary reserve. Failures before issue keep
-the existing allocator choice; retries after issue still require reopen.
-This only tests reuse for a measured shape; prepare must reprice the next
-actual request. Do not promote the second fit into a new reservation or
-persist another workspace authority.
+**Rejected: a second fit of the current control shape.**
+The private Store trial placed the actual controls and COW pages in a
+single interval after the authenticated reuse phase. It kept a second
+fit of the same shape free before and after the edit, including the
+recovery floor and held credit checks. When the control lane did not
+have space, the quote could use the end of a Data gap. It ran on both
+real mounted profiles, but later file refills got smaller despite
+continued named flushes. Near the end of Strict, a 133,883-byte file
+claim saw just 58,157 available behind a 4,223,187-byte held claim. A
+second fit for small controls does not protect the actual next file's
+staging and signed completion. Keep this rule off the product path;
+do not size or move the control interval to hide the failure.
 
 **Rejected: placing the exact named replacement in one control interval.**
 The private mapped writer grouped all new named replacement bodies,
