@@ -6678,6 +6678,52 @@ retirement. This test does not qualify mounted performance or a power cut.
 | Two focused Linux tests | `b0e3266e9db9e24085004f10e352dd5b1214e501cdbd855ac7118937a5db6279` |
 | Rocq decision model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+#### Bind the file range directory to the signed transaction
+
+The offline Linux fixture selected a normal signed filesystem commit
+whose manifest carried two content entries for an 8 MiB file: the
+versioned file pointer and a digest-named range directory. It carried
+no separate rows for the 64 leaf frames. The directory named two
+immutable pages. Each page bound the logical position and expected
+receipt generation and digest of its data. A second signed overwrite
+reused one page and staged one replacement page, a new directory, and
+a new pointer. Those three objects contained 2,032 bytes of mapping
+payload, excluding the new data, full transaction metadata, receipts,
+and member framing.
+
+Read-only filesystem recovery authenticated the selected transaction,
+followed the range graph, and recovered the exact live file and the
+original snapshot. The retention walker protected the indirect page
+and frame keys. It excluded the superseded page and frame from the
+live root and kept the original frame through the retained snapshot.
+An incomplete walk deferred instead of returning partial reachability.
+
+Corrupting the pointer, directory, shared page, or off-path frame
+caused both recovery and the retention walk to refuse. A valid Pool
+receipt for different bytes did not authorize replacing the selected
+page. A separate rewrite removed the directory's wire tag. The walker
+recognized the directory from its signed key and refused instead of
+treating it as ordinary content with no child references. These checks
+left the selected root unchanged.
+
+The trial is confined to the Linux test build and uses a narrow dense
+layout. The normal decoder refused it, and writable recovery also
+refused with the test decoder enabled. The signer and cold recovery
+still checked all 64 frames. The test did not route ordinary mounted
+writes through the format, update the allocator, run the product
+reclaim queue, or establish a performance improvement. The next step
+is to check the replaced path and exact newly reachable dependencies
+without rescanning all retained data during a warm publication. Keep
+strict verification on cold recovery and bound the work of the
+retention walker before qualifying writable use.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private test-only trial | `31800b97c8bc8aed2cadb99a31b867aafcfa8ed7`, `5148b3f5764cee125a23ed4ba11039a4cb43a784` |
+| Linux test executable | `fa2c341e34a6eef5c69ceec12570a065a5566195bb1b5fd4d43a08b512c48936` |
+| Signed recovery and retention test | `6044a718a0ab68b2ae5b85b47f20d78a7a861a954d29ef5d3c85317f7497d483` |
+| Rocq reachability model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

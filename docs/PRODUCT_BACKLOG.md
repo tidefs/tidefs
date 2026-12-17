@@ -22390,10 +22390,12 @@ one frame, but reclaim waited for selected snapshot removal and refused
 an unreadable retained page. The product filesystem still refuses the
 trial format. Mounted allocation, recovery, and performance remain open.
 
-**Taken — snajpagent 62fe, bind a file range directory to a signed transaction.**
-Use a disposable read-only recovery fixture with a digest-bound range
-pointer. Check the real transaction and retention readers, and keep the
-experimental format out of product mounts and writes.
+**Measured — a signed file range directory binds indirect content.**
+The [signed range trial](design/foreground-storage-redesign.md#bind-the-file-range-directory-to-the-signed-transaction)
+recovered and protected 64 frames from two signed content entries. A
+second overwrite shared an unchanged page. The signer and cold recovery
+still verified every frame. Keep the trial format read-only and out of
+the product; mounted publication and allocation remain open.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
