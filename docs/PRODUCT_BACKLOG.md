@@ -46669,6 +46669,16 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, carry a selecting workspace through two raw turns.**
+Use predecessor-free whole sectors for the exact staged control writes.
+After each selection, the next control turn must fit in a different
+workspace in the exact successor view. Price that view with the unchanged
+recovery floor, held file grants, and all retained serial and mapped births.
+Exercise two consecutive turns near full on a Linux block member, with an
+owner cut before activation and cold import between turns. Keep the existing
+private mapped format off `master`; do not change mounted admission or let
+ordinary append spend the selecting workspace.
+
 **Verified privately — mapped recovery quotes retain the frozen serial birth.**
 The old Strict quote counted 12,574,720 successor bytes where the selected
 view had 12,566,528. Replacing a mapped control record does not retire a
