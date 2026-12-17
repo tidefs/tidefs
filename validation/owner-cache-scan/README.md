@@ -2388,3 +2388,44 @@ unchanged. The candidate passed the native admission suite, including
 compiled and checked `ColdRawFramingWindow.native_small_frame_same_verdict`.
 The theorem applies to any frame width under its stable-media assumption;
 it does not prove that a single transfer is atomic.
+
+
+### Measure digest cost on clean native mount
+
+Eight paired runs used the same sealed 32-file singleton on Linux 7.3.8 with stock and
+instrumented native modules from `tidefs/tidefs@c509e15894`. The probe
+adds timers around the file-admission member reads, the framed trailer
+checks (including their checksums and digests), and the separate
+immutable-object digest. Both modules use the scalar implementation
+here: the host supports AVX, not AVX2. No verification changes.
+
+Eight pairs alternated the modules. Stock and instrumented mount
+medians were 579 and 580 ms. Guest-wide outer CPU steal was 0.71% and
+0.61%, respectively. The table gives diagnostic medians; each share
+uses that run's filesystem mount time as its denominator.
+
+| File-admission interval | Time (ms) | Share of mount | Calls per mount |
+| --- | ---: | ---: | ---: |
+| Entire file-admission phase | 549.0 | 94.7% | |
+| Inside member reads | 420.1 | 72.4% | 352 |
+| Framed trailer checks | 76.7 | 13.5% | 128 |
+| Immutable-object digest | 24.1 | 4.2% | 32 |
+
+Even removing the immutable-object digest's entire measured interval
+would recover only about 4% in this workload, assuming the rest of the
+mount stayed unchanged. Reusing the existing read accelerator would
+recover less, and this trial did not measure that accelerator. Keep the
+current check. The member-read interval includes waiting, copies, and
+scheduling; it is not a measure of physical disk latency.
+
+All 2,560 timed reads returned exact bytes. Both modules mounted
+read-only, matched inode identity, read 7,936 virtual member sectors
+during filesystem mount, and left the exported member unchanged.
+Neither timed read pass read the virtual member. The profile does not
+establish a speedup or qualify any alternative admission design.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock module | `242f4c002faa58ea2df1e40b9078e1b0f5821e98a01060de60cee4bd8a982c57` |
+| Instrumented module | `f9cb4def96e6c5747e7828595d946beb4f32ead6ac59774049d12241cbe18fd5` |
+| Eight pairs | `72f0f513929546efc7ac3d6d0ee8454e1eec87fea67df5ca39d44577c3d73ce1` |
