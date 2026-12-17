@@ -58776,6 +58776,25 @@ publishable and retest refill and reservation conversion across cuts.
 This covers named release, not mounted file admission, the private
 mapped allocator or the zvol performance claim.
 
+**Recover a fully synced discard beyond the mounted history limit.**
+On a 256 MiB raw singleton with a durable 4 MiB unwritten file,
+Strict and Writeback both synced 230,424,576 bytes of named discard
+but previously refilled only 4,456,448 bytes after owner loss. The
+first raw span had never turned over, so the fragmented-window hint
+could not schedule its history and the mounted scan was already over
+budget. The exclusive writable opener now tries the existing bounded
+retirement scan once when the history exceeds the mounted limit. It
+keeps the selected root, live readers, retained snapshots, and the same
+append reserve. Neither a partial scan nor a no-fit spends nominations.
+
+Both mounted profiles refilled 230,686,720 bytes after the first cut,
+matching first fill, then converted and synced the file reservation.
+After a second cut all 256 MiB read back exactly, and read-only import
+left the entire member unchanged. The retained volume snapshot also
+passed a live-owner scrub through the read-only mount on both profiles.
+The no-reservation controls still refilled 253,231,104 bytes. This is
+process recovery; the near-full discard FLUSH above remains open.
+
 **Resume named discard reclaim after owner loss on an ordinary raw singleton.**
 After the last discard sync, killing the owner before idle previously
 left a byte-exact volume but reduced refill to 248,774,656 bytes in
