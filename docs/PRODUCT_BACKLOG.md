@@ -42559,10 +42559,12 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
-**Taken — snajpagent a013, preserve failed QEMU completion in the FUSE xfstests host report.**
-A timed-out or nonzero VM exit must not publish a passing run merely
-because all requested rows were already printed. Preserve the observed
-row verdicts and leave guest execution, mount behavior, and K7 unchanged.
+The FUSE xfstests host report no longer passes a run after QEMU times out
+or exits nonzero. It records a separate blocked VM result without replacing
+completed guest rows. An existing row failure still takes precedence.
+Host controls exercised the report, manifest and exit status using simulated
+VM outcomes; they did not boot a guest. Rocq checked the report model in
+[`RowRun.v`](../proofs/xfstests/RowRun.v).
 
 The FUSE guest mount-helper controls now check `pool import --foreground`
 with `--exit-on-unmount`, the exact target and member, and the requested

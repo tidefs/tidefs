@@ -468,6 +468,13 @@ mount readiness, cleanup, and row reporting on the host. The guest emits
 A blocked or skipped row retains that classification. These controls neither
 start a VM nor count as mounted xfstests passes.
 
+The FUSE host wrapper records a timeout or nonzero QEMU exit separately
+from guest row results. A verified row can still be marked `pass`, but
+an incomplete VM run cannot produce a passing manifest or exit status.
+An observed row failure still makes the run fail. The host control supplies
+simulated VM outcomes to the wrapper's report code and checks the published
+JSON, manifest, and command status.
+
 In the FUSE guest, a daemon readiness message does not establish that the
 scratch mount has the requested write mode. The mount helper checks the
 matching entry in `/proc/self/mountinfo`: a writable request needs `rw` on
