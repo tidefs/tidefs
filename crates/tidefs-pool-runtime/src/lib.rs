@@ -12567,6 +12567,97 @@ mod tests {
     }
 
     #[test]
+    fn full_singleton_can_finish_a_completed_release_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = match std::env::var_os("TIDEFS_TEST_COMPLETED_RELEASE_MEMBER") {
+            #[cfg(target_os = "linux")]
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let member = PathBuf::from(path);
+                assert!(member.metadata().unwrap().file_type().is_block_device());
+                PoolRuntime::open_block_devices(
+                    dir.path(), &[member], "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+                ).unwrap()
+            }
+            _ => runtime(dir.path()),
+        };
+        owner.pool.set_low_watermark_bytes(0);
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        owner.publish_metadata_with_roots(&[DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID,
+            kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2,
+            bytes: b"grant",
+            unwritten_bytes: 1 << 20,
+        }]).unwrap();
+        create_volume(&mut owner, "live", 44);
+        create_volume(&mut owner, "victim", 45);
+        let mut live = owner.open_volume("live").unwrap();
+        live.write_blocks(&owner, 0, &[0x44; 4096]).unwrap();
+        live.flush(&mut owner).unwrap();
+        let mut victim = owner.open_volume("victim").unwrap();
+        victim.write_blocks(&owner, 0, &[0x45; 4096]).unwrap();
+        victim.flush(&mut owner).unwrap();
+        drop(victim);
+
+        // Leave an earlier reusable run separate from today's append tail.
+        let padding = vec![0x5a; 512 << 10];
+        let retired: Vec<_> = (0..16_u8).map(|id| ObjectKey::from_name(&[b'r', id])).collect();
+        for &key in &retired {
+            owner.pool.put(DeviceIoClass::Data, key, &padding).unwrap();
+        }
+        owner.pool.sync_all().unwrap();
+        assert_eq!(owner.pool.try_delete_unreachable_raw_batch(&retired, |_| true, None).unwrap(), retired);
+        let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "victim");
+        assert_eq!(owner.resume_mounted_volume_reclaim(16).unwrap(), candidates.len());
+        let cursor = owner.root.volume_reclaim_cursors[0];
+        assert_eq!(cursor.next_index, cursor.candidate_count);
+        assert!(owner.pool.get_with_current_receipt(DeviceIoClass::Data, cursor.plan.object_key).unwrap().is_some());
+        let floor = owner.held_administrative_payload_bytes().unwrap();
+        for n in 0..128_u8 {
+            let available = owner.pool.raw_data_append_credit().unwrap().unwrap();
+            if available <= floor + 128 { break; }
+            let len = (available - floor - 128).min(padding.len() as u64) as usize;
+            owner.pool.raw_primary_store_mut().put(ObjectKey::from_name(&[b'p', n]), &padding[..len]).unwrap();
+        }
+        owner.pool.sync_all().unwrap();
+        let credit = owner.pool.raw_data_append_credit().unwrap().unwrap();
+        assert!(credit.abs_diff(floor) <= 128, "credit {credit}, floor {floor}");
+        let mut next = owner.root.clone();
+        next.volume_reclaim_cursors.clear();
+        next.member_next_records = owner.pool.raw_member_next_records();
+        let next_len = encode_pool_root(&next).len();
+        let frontier = owner.pool.raw_member_next_records();
+        assert!(!owner.pool.try_retire_before_checkpoint(
+            &[cursor.plan.object_key], |bytes| blake3::hash(bytes).as_bytes() == &cursor.plan.digest,
+            &[], next_len, floor,
+        ).unwrap(), "the serial retirement must not fit");
+        assert_eq!(frontier, owner.pool.raw_member_next_records());
+        let generation = owner.generation();
+        assert_eq!(owner.resume_mounted_volume_reclaim(16).unwrap(), 1, "completed cursor stalled at {credit} with {floor} held");
+        assert_eq!(owner.generation(), generation + 1);
+        assert_eq!(owner.volume_reclaim_debt(), VolumeReclaimDebt::default());
+        assert!(owner.pool.raw_retirement_slots_empty(cursor.plan.object_key));
+        assert!(owner.pool.raw_data_append_credit().unwrap().unwrap() >= floor);
+        assert_eq!(live.read_blocks(&owner, 0, 1).unwrap(), [0x44; 4096]);
+        let config = owner.pool.config().clone();
+        drop(live);
+        drop(owner);
+        let cold = PoolRuntime::open(Pool::open_read_only_existing(
+            config, PoolProperties::default(), &StoreOptions::default(),
+        ).unwrap()).unwrap();
+        assert_eq!(cold.generation(), generation + 1);
+        assert_eq!(cold.volume_reclaim_debt(), VolumeReclaimDebt::default());
+        assert!(cold.pool.raw_retirement_slots_empty(cursor.plan.object_key));
+        assert!(!cold.dataset_catalog().contains("victim"));
+        assert_eq!(cold.filesystem_reserved_bytes(ROOT_DATASET_ID), 1 << 20);
+        assert_eq!(cold.open_volume("live").unwrap().read_blocks(&cold, 0, 1).unwrap(), [0x44; 4096]);
+    }
+
+    #[test]
     fn invalid_selected_dependency_refuses_runtime_open_before_reclaim() {
         const ROOT: &[u8] = b"selected filesystem dependency";
         const CASES: [(Option<&[u8]>, &str); 2] = [
