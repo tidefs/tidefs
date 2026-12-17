@@ -43260,6 +43260,11 @@ file bytes, and exact raw history. Three focused Linux checks passed. The
 full library run had 27 failures, down from 28, with no new failing tests.
 Runtime mount and diagnostic policy are unchanged.
 
+**Taken — snajpagent a013, verify empty VFS creates do not select content receipts.**
+Check the selected inode and receipt state before and after the first write.
+Do not require a particular create batching schedule. Leave intent selection,
+namespace publication, and cache policy unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
