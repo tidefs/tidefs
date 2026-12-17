@@ -288,6 +288,8 @@ pub mod capacity_authority;
 mod commit_group;
 mod constants;
 mod content;
+#[cfg(all(test, target_os = "linux"))]
+mod mixed_span_trial;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use content::PostedOpenRead;
