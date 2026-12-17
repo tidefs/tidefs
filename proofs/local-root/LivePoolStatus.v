@@ -264,3 +264,40 @@ Proof. reflexivity. Qed.
 
 Print Assumptions coverage_only_preserves_mount_counts.
 Print Assumptions coverage_only_after_failure_keeps_total_unavailable.
+
+(* Watching keeps one selected Pool and one import. A refused response or
+   a missing identity cannot establish or extend the stream. *)
+Definition watch_sample (selected_pool : nat) (pinned : option nat)
+    (reply : option (nat * nat)) : option nat :=
+  match reply with
+  | Some (pool, import_id) =>
+      if Nat.eqb pool selected_pool then
+        match pinned with
+        | Some first => if Nat.eqb first import_id then pinned else None
+        | None => Some import_id
+        end
+      else None
+  | None => None
+  end.
+
+Theorem watch_refusal_yields_no_sample pool pinned :
+  watch_sample pool pinned None = None.
+Proof. reflexivity. Qed.
+
+Theorem watch_first_sample_pins_live_import pool import_id :
+  watch_sample pool None (Some (pool, import_id)) = Some import_id.
+Proof. simpl. now rewrite Nat.eqb_refl. Qed.
+
+Theorem watch_emission_preserves_pool_and_import selected first pool import_id next :
+  watch_sample selected (Some first) (Some (pool, import_id)) = Some next ->
+  pool = selected /\ import_id = first /\ next = first.
+Proof.
+  simpl. destruct (Nat.eqb pool selected) eqn:Pool; [|discriminate].
+  destruct (Nat.eqb first import_id) eqn:Import; [|discriminate].
+  intro Next. injection Next as Next.
+  apply Nat.eqb_eq in Pool, Import. repeat split; congruence.
+Qed.
+
+Print Assumptions watch_refusal_yields_no_sample.
+Print Assumptions watch_first_sample_pins_live_import.
+Print Assumptions watch_emission_preserves_pool_and_import.

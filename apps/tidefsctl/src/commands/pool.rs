@@ -170,6 +170,9 @@ pub enum PoolCommand {
         /// Sample mounted payload and GETATTR counters without residency or charge lookups
         #[arg(long, requires_all = ["pool_name", "json"], conflicts_with_all = ["devices", "cache_only"])]
         cache_activity_only: bool,
+        /// Repeat activity-only status in one process, one JSON object per line
+        #[arg(long, requires = "cache_activity_only", value_parser = clap::value_parser!(u64).range(20..=60_000))]
+        watch_ms: Option<u64>,
         /// Output as JSON
         #[arg(long = "json")]
         json: bool,
@@ -577,6 +580,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             check_append_space,
             cache_only,
             cache_activity_only,
+            watch_ms,
             json,
         } => {
             let Some(pool_name) = pool_name else {
@@ -592,6 +596,13 @@ pub fn handle_pool(cmd: PoolCommand) {
                 let mut args = LivePoolAdminArgs([("cache_only".into(), LivePoolAdminArg::Bool(true))].into());
                 if cache_activity_only {
                     args.0.insert("activity_only".into(), LivePoolAdminArg::Bool(true));
+                }
+                if let Some(interval) = watch_ms {
+                    if let Err(message) = super::live_owner::watch_cache_activity(&pool_name, args, interval) {
+                        eprintln!("tidefsctl pool status: {message}");
+                        process::exit(1);
+                    }
+                    return;
                 }
                 super::live_owner::route_unique_reachable_owner_with_format_and_args(
                     "pool", "status", &pool_name, json, args,

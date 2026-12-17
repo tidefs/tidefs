@@ -918,6 +918,62 @@ fn request_from_live_owner(
     }
 }
 
+pub(crate) fn watch_cache_activity(pool: &str, args: LivePoolAdminArgs, interval_ms: u64) -> Result<(), String> {
+    let root = pool_runtime_root();
+    let uuid = unique_reachable_owner_uuid_by_pool_at(&root, pool).map_err(|error| match error {
+        NamedOwnerLookupError::Unavailable(message) => message,
+        NamedOwnerLookupError::Ambiguous(uuids) => {
+            let candidates: Vec<_> = uuids.iter().map(hex_uuid).collect();
+            ambiguous_live_owner_message(pool, &candidates)
+        }
+    })?;
+    let route = LivePoolRoute {
+        command: "pool", operation: "status", pool, pool_uuid: Some(uuid), json: true, args,
+    };
+    let manifest = find_live_owner_manifest_at(&root, &route).map_err(request_error_message)?;
+    let socket = manifest_socket_endpoint(&manifest, &route).map_err(request_error_message)?;
+    let request = live_owner_request(&route).map_err(request_error_message)?;
+    let interval = Duration::from_millis(interval_ms);
+    let mut import = None;
+    let mut out = io::stdout().lock();
+    loop {
+        let started = Instant::now();
+        // Reuse discovery, not the stream. Each readout keeps the ordinary
+        // deadline and exact Pool UUID check at the owner.
+        let stream = try_connect_owner_socket(&socket)
+            .map_err(|err| format!("connect {}: {err}", socket.display()))?;
+        let reply = exchange_live_owner_readout(stream, &request, "status").map_err(request_error_message)?;
+        if let LivePoolAdminResponseBody::Error { message, .. } = reply.body {
+            return Err(message);
+        }
+        let LivePoolAdminResponseBody::MachineJson(body) = reply.body else {
+            return Err("expected a live cache activity report".into());
+        };
+        let mut sample = parse_live_owner_machine_json(&body).map_err(request_error_message)?;
+        if reply.exit_code != 0 || !reply_confirms_pool(&sample, &route)
+            || sample["cache_only"].as_bool() != Some(true)
+            || sample["activity_only"].as_bool() != Some(true)
+        {
+            return Err("live reply did not confirm the requested Pool and cache activity report".into());
+        }
+        let id = sample["mounted_read_cache"]["import_id"].as_str().filter(|id| !id.is_empty())
+            .ok_or("live cache activity report lacks an import ID")?;
+        match &import {
+            Some(first) if first != id => return Err("live Pool cache import changed; restart the watch".into()),
+            None => import = Some(id.to_owned()),
+            _ => (),
+        }
+        annotate_live_owner_status_json(&route, &mut sample);
+        match writeln!(out, "{sample}").and_then(|()| out.flush()) {
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(err) => return Err(format!("write cache activity to stdout: {err}")),
+            Ok(()) => (),
+        }
+        // Do not catch up with back-to-back samples after a slow reply.
+        std::thread::sleep(interval.checked_sub(started.elapsed()).filter(|wait| !wait.is_zero()).unwrap_or(interval));
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn request_live_snapshot_spool(pool: &str, args: LivePoolAdminArgs) -> Result<(), String> {
     let root = pool_runtime_root();
