@@ -1337,6 +1337,36 @@ validation on the current FUSE path. Evaluate a design that avoids the
 per-open userspace round trip only if it preserves authorization and
 inode lifetime guarantees under remount, unlink, and concurrent access.
 
+#### Repeat the comparison with less host contention
+
+On December 17, 2026, we repeated the same fixture twice with the same
+TideFS release binary and carrier versions. We paused the QA host's idle
+CPU burner for both runs and restored it afterward. Guest CPU steal across
+the measured batches fell from 38.7% and 38.1% in the earlier runs to 1.1%
+and 4.6%. These are aggregate tick ratios over the measured batches, not
+a measure of whether the rest of the host was idle.
+
+| Carrier | First run reopens/s | First run p95 (ms) | Repeat reopens/s | Repeat p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS | 2,309.8 | 0.515 | 642.2 | 1.413 |
+| OpenZFS | 6,787.5 | 0.151 | 847.3 | 0.924 |
+| CephFS/FUSE | 636.3 | 1.663 | 314.5 | 3.712 |
+| Kernel CephFS | 1,699.6 | 0.482 | 772.9 | 1.135 |
+
+TideFS led CephFS/FUSE on both metrics in all 16 rounds. OpenZFS led
+TideFS on both medians in both runs. Against kernel CephFS, TideFS led
+the throughput median in the first run and trailed in the repeat. Its
+p95 median was higher in both. Each run checked 4,096 timed reads and 128
+files on fresh import or remount. The FUSE request counts and measured
+cache activity matched the earlier runs.
+
+Lower steal changed the relative timings without changing the owner
+payload path: TideFS still served these reads from Linux's page cache
+without an owner payload probe, while each reopen still sent `OPEN` and
+`RELEASE`. The earlier and later batches ran at different times under
+shared host load. They do not isolate the burner's effect or establish
+stable ratios between carriers. No runtime or default changed.
+
 ### Compare sparse mapped reads across local carriers
 
 Use the [same-host CephFS setup](#compare-fixed-warm-reopens-against-openzfs-and-cephfs)
