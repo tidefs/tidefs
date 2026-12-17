@@ -52,3 +52,30 @@ Qed.
 
 Print Assumptions one_balance_covers_checks_and_seal.
 Print Assumptions short_balance_has_no_seal.
+
+(* An authenticated envelope consumes part of that same balance. Failure
+   at any debit cannot be mistaken for an issue grant. *)
+Definition admit_selected_prefix (current authenticated : bool)
+    (available envelope checks issue : nat) : option nat :=
+  if current && authenticated then
+    match debit available envelope with
+    | Some rest => admit_prefix rest checks issue
+    | None => None
+    end
+  else None.
+
+Theorem admitted_envelope_and_seal_conserve current authenticated available envelope checks issue rest :
+  admit_selected_prefix current authenticated available envelope checks issue = Some rest ->
+  current = true /\ authenticated = true /\ available = envelope + checks + issue + rest.
+Proof.
+  unfold admit_selected_prefix.
+  destruct (current && authenticated) eqn:A; try discriminate.
+  unfold debit at 1.
+  destruct (envelope <=? available) eqn:E; try discriminate.
+  intros H. apply andb_true_iff in A as [C G].
+  apply Nat.leb_le in E.
+  apply one_balance_covers_checks_and_seal in H.
+  split; [exact C|]. split; [exact G|]. lia.
+Qed.
+
+Print Assumptions admitted_envelope_and_seal_conserve.

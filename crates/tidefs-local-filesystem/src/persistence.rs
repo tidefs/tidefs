@@ -265,7 +265,17 @@ fn load_authenticated_runtime_manifest(
 ) -> Result<(AuthenticatedPredecessor, Vec<ObjectKey>)> {
     let root_bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
     let root = decode_root_commit(&root_bytes)?;
-    let authentication = validate_root_authentication_record(&root, root_authentication_key)?;
+    authenticate_runtime_manifest(&root, dataset_id, root_authentication_key,
+        |key| get_pool_transaction_metadata(runtime.pool(), key))
+}
+
+fn authenticate_runtime_manifest(
+    root: &RootCommitRecord,
+    dataset_id: DatasetId,
+    root_authentication_key: RootAuthenticationKey,
+    mut read_metadata: impl FnMut(ObjectKey) -> Result<Option<Vec<u8>>>,
+) -> Result<(AuthenticatedPredecessor, Vec<ObjectKey>)> {
+    let authentication = validate_root_authentication_record(root, root_authentication_key)?;
     if !root.has_manifest() {
         return Err(FileSystemError::CorruptState {
             reason: "canonical filesystem root has no transaction manifest",
@@ -274,7 +284,7 @@ fn load_authenticated_runtime_manifest(
 
     let keyspace = FilesystemObjectKeyspace::new(dataset_id);
     let key = keyspace.transaction_manifest(root.transaction_id);
-    let stored = get_pool_transaction_metadata(runtime.pool(), key)?.ok_or(
+    let stored = read_metadata(key)?.ok_or(
         FileSystemError::CorruptState {
             reason: "canonical filesystem transaction manifest is missing",
         },
@@ -285,7 +295,7 @@ fn load_authenticated_runtime_manifest(
         stored,
         root.transaction_id,
         Some(root.manifest_entry_count),
-        |page| get_pool_transaction_metadata(runtime.pool(), page.key(keyspace)),
+        |page| read_metadata(page.key(keyspace)),
         |page, range| {
             objects.push(page.key(keyspace));
             pages.push((page, range));

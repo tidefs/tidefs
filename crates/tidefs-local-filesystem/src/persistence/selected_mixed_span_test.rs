@@ -5,7 +5,56 @@ use crate::{LocalFileSystem, RecoveryPolicy};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use tidefs_local_object_store::{pool::{RawDependencyBirth, ReplacementCommitCredit, ReplacementDependencyReader, ReplacementReadCredit}, StoreOptions};
-use tidefs_pool_runtime::{FilesystemReplacementOutcome, ROOT_DATASET_ID};
+use tidefs_pool_runtime::{FilesystemReplacementOutcome, FilesystemRootReplacement, ROOT_DATASET_ID};
+
+// The bounded fixture admits an inline authenticated manifest only. A
+// paged envelope needs its page walk funded before it can share this path.
+fn read_inline_predecessor(
+    runtime: &PoolRuntime,
+    captured: &FilesystemRootReplacement,
+    auth: RootAuthenticationKey,
+    credit: &mut ReplacementReadCredit,
+) -> Result<Option<(RootCommitRecord, AuthenticatedPredecessor)>> {
+    use crate::root_authentication_wire::{AUTHENTICATED_COMMIT_BYTES, MANIFEST_INLINE_BYTES};
+    let Some(source) = runtime.filesystem_replacement_source(captured) else { return Ok(None); };
+    let pool = runtime.pool();
+    let mut reader = pool.replacement_dependency_reader(credit);
+    let root_quote = pool.quote_raw_dependency_read(source.object_key, AUTHENTICATED_COMMIT_BYTES as u64)
+        .filter(|quote| quote.payload_len() == AUTHENTICATED_COMMIT_BYTES as u64)
+        .ok_or(FileSystemError::CorruptState { reason: "selected filesystem root has no exact raw pair" })?;
+    let cost = root_quote.credit();
+    let available = reader.remaining();
+    if available.reads < cost.reads || available.bytes < cost.bytes { return Ok(None); }
+    let (wire, receipt) = reader.read(&root_quote)?.ok_or(FileSystemError::CorruptState {
+        reason: "could not verify the selected filesystem root",
+    })?;
+    let root = decode_root_commit(&wire)?;
+    if receipt.payload_digest != source.digest || root.generation != source.semantic_generation {
+        return Err(FileSystemError::CorruptState { reason: "selected filesystem root differs from its capture" });
+    }
+    validate_root_authentication_record(&root, auth)?;
+    if manifest_requires_pages(root.manifest_entry_count) { return Ok(None); }
+    let keys = FilesystemObjectKeyspace::new(source.dataset_id);
+    let manifest_key = keys.transaction_manifest(root.transaction_id);
+    let quote = pool.quote_raw_dependency_read(manifest_key, MANIFEST_INLINE_BYTES as u64)
+        .ok_or(FileSystemError::CorruptState { reason: "selected filesystem manifest has no bounded raw pair" })?;
+    let cost = quote.credit();
+    let available = reader.remaining();
+    if available.reads < cost.reads || available.bytes < cost.bytes { return Ok(None); }
+    let (manifest, _) = reader.read(&quote)?.ok_or(FileSystemError::CorruptState {
+        reason: "could not verify the selected filesystem manifest",
+    })?;
+    let mut manifest = Some(manifest);
+    let (prior, _) = authenticate_runtime_manifest(&root, source.dataset_id, auth, |key| {
+        // Never follow a page marker under an inline-only admission.
+        if key != manifest_key {
+            return Err(FileSystemError::CorruptState { reason: "unexpected page in inline manifest" });
+        }
+        Ok(manifest.take())
+    })?;
+    Ok(Some((root, prior)))
+}
+
 
 #[test]
 fn signed_mixed_span_selection_cold_reopens_exact_root() {
@@ -37,8 +86,40 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         let runtime = &mut fs.store;
         let captured = runtime.capture_filesystem_root_replacement(ROOT_DATASET_ID).unwrap();
         let old = runtime.filesystem_replacement_source(&captured).unwrap();
-        let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
-        let (mut candidate, selected_root) = crate::recovery::load_canonical_committed_state(runtime, auth).unwrap();
+        let initial_read = ReplacementReadCredit { reads: 1024, bytes: 8 << 20 };
+        let mut envelope_read = initial_read;
+        let (selected_root, prior) = read_inline_predecessor(runtime, &captured, auth, &mut envelope_read)
+            .unwrap().expect("funded selected filesystem envelope");
+        let envelope_cost = ReplacementReadCredit {
+            reads: initial_read.reads - envelope_read.reads,
+            bytes: initial_read.bytes - envelope_read.bytes,
+        };
+        let manifest_key = keyspace.transaction_manifest(selected_root.transaction_id);
+        let frontier = runtime.pool().raw_member_next_records();
+        for short in [
+            ReplacementReadCredit { reads: envelope_cost.reads - 1, bytes: envelope_cost.bytes },
+            ReplacementReadCredit { reads: envelope_cost.reads, bytes: envelope_cost.bytes - 1 },
+        ] {
+            let mut short = short;
+            assert!(read_inline_predecessor(runtime, &captured, auth, &mut short).unwrap().is_none());
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        }
+        for key in [old.object_key, manifest_key] {
+            let offset = runtime.pool().raw_primary_store().location_of(key).unwrap().payload_offset;
+            let file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+            let mut saved = [0];
+            file.read_exact_at(&mut saved, offset).unwrap();
+            file.write_all_at(&[saved[0] ^ 1], offset).unwrap();
+            file.sync_data().unwrap();
+            let result = read_inline_predecessor(runtime, &captured, auth, &mut { initial_read });
+            file.write_all_at(&saved, offset).unwrap();
+            file.sync_data().unwrap();
+            assert!(result.is_err());
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        }
+        assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+        let mut candidate = fs.filesystem.state.clone();
+        assert_eq!(candidate.generation, selected_root.generation);
         let before = &candidate.inodes[&inode_id];
         let reader = MountedContentReadAuthority::for_dataset(runtime.pool(), ROOT_DATASET_ID);
         let ContentLayout::Chunked(mapping) = reader.read_layout(inode_id, before).unwrap() else { panic!("expected one dense frame"); };
@@ -63,14 +144,15 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         let quoted = std::cell::Cell::new(0);
         let before_retained = std::cell::Cell::new(ReplacementReadCredit::default());
         let after_retained = std::cell::Cell::new(ReplacementReadCredit::default());
-        let checkpoint = |pool: &Pool, birth, wire: &[u8], reads: &mut ReplacementDependencyReader<'_>| -> Result<_> {
+        let plan_checkpoint = |prior: &AuthenticatedPredecessor, pool: &Pool, birth, wire: &[u8],
+                               reads: &mut ReplacementDependencyReader<'_>| -> Result<_> {
             let (_, map) = mixed_span_trial::encode_candidate(keyspace, &next, &retained, birth);
             before_retained.set(reads.remaining());
             let rows = mixed_span_trial::planned_rows(pool, keyspace, &next, wire, &map, &leaf, birth, reads);
             after_retained.set(reads.remaining());
             let Some((key, rows)) = rows? else { return Ok(None); };
             let (prepared, mut entries) = stage_state_with_planned_content(pool, &candidate,
-                TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
+                TransactionIdentity::VacantRingSuccessor(tx), auth, Some(prior), None, false,
                 &[(inode_id, &rows)])?;
             entries.push((key, map));
             let root = encode_root_commit(&prepared.signed);
@@ -81,9 +163,12 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             quoted.set(price);
             Ok(Some((prepared.signed.generation, root, entries)))
         };
+        let checkpoint = |pool: &Pool, birth, wire: &[u8], reads: &mut ReplacementDependencyReader<'_>| {
+            plan_checkpoint(&prior, pool, birth, wire, reads)
+        };
         let pointer = |birth: RawDependencyBirth| mixed_span_trial::encode_candidate(keyspace, &next, &retained, birth).0;
         let full = ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads: 1024, bytes: 8 << 20 },
+            read: envelope_read,
             writes: 1, write_bytes: 256 << 10, data_barriers: 1,
         };
         let mapping = (pointer_key, mixed_span_trial::POINTER_LEN);
@@ -154,7 +239,7 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         for key in [leaf_key, pointer_key] {
             assert!(runtime.pool().raw_primary_store().location_of(key).is_none());
         }
-        eprintln!("mixed read admission: predecessor={predecessor:?} retained={retained_cost:?} exact={:?}", exact.read);
+        eprintln!("mixed read admission: filesystem envelope={envelope_cost:?} Pool predecessor={predecessor:?} retained={retained_cost:?} prefix={:?}", exact.read);
         let mut short = ReplacementCommitCredit { write_bytes: price - 1, ..full };
         assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
             &mut short, pointer, checkpoint,
@@ -162,10 +247,18 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, price - 1, 1));
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         let mut funding = exact;
+        funding.read.reads += envelope_cost.reads;
+        funding.read.bytes += envelope_cost.bytes;
+        let combined = funding.read;
+        let (funded_root, funded_prior) = read_inline_predecessor(runtime, &captured, auth, &mut funding.read)
+            .unwrap().expect("exact combined envelope funding");
+        assert_eq!(funded_root.summary(), selected_root.summary());
+        assert_eq!(funding, exact);
         let staged = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
-            &mut funding, pointer, checkpoint,
+            &mut funding, pointer, |pool, birth, wire, reads| plan_checkpoint(&funded_prior, pool, birth, wire, reads),
         ).unwrap().expect("funded signed mixed prefix");
         assert_eq!(funding, ReplacementCommitCredit::default());
+        eprintln!("mixed envelope and stage: quoted={combined:?}");
         assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
         assert_eq!(runtime.pool().raw_primary_store().location_of(leaf_key).unwrap().payload_len, leaf.len() as u64);
         let pointer_bytes = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, pointer_key)
@@ -291,10 +384,10 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
     for (turn, unit) in [5, 1, 5].into_iter().enumerate() {
         let runtime = &mut fs.store;
         let captured = runtime.capture_filesystem_root_replacement(ROOT_DATASET_ID).unwrap();
-        let root = decode_root_commit(&runtime.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap()).unwrap();
-        let (prior, _) = load_authenticated_runtime_manifest(runtime, ROOT_DATASET_ID, auth).unwrap();
-        let mut candidate = fs.filesystem.state.clone();
         let mut funding = credit;
+        let (root, prior) = read_inline_predecessor(runtime, &captured, auth, &mut funding.read)
+            .unwrap().expect("funded predecessor of repeated edit");
+        let mut candidate = fs.filesystem.state.clone();
         let old = &candidate.inodes[&inode];
         let selected;
         let span = if turn == 0 { &dense } else {
