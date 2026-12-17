@@ -22102,6 +22102,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, charge mixed-span reads before the prefix seal.**
+Use the same bounded read credit for the selected map and retained frames
+as for staging on the existing offline singleton fixture. Check exact
+funding, short credit and damaged dependencies without a frontier change.
+Leave mounted publication and the on-media format unchanged.
+
 **Measured — drain mixed-span objects and reuse a checkpoint window.**
 The [offline reclaim test](design/bounded-metadata-publication.md#drain-released-objects-before-reopening-the-append-window)
 kept snapshot frames and drained released ones. The drain spent credit.
