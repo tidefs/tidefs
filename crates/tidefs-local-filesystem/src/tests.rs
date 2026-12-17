@@ -5101,125 +5101,160 @@ fn mounted_partial_range_rejects_receiptless_raw_chunk_after_open() {
     cleanup(&root);
 }
 
-#[test]
-fn receiptless_newer_root_falls_back_to_older_authenticated_root() {
-    let root = temp_root("receiptless-newer-root-fallback");
-    let older_generation;
-    let older_payload = b"older authenticated root".to_vec();
-    {
-        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.create_file("/stable.txt", 0o644)
-            .expect("create stable file");
-        fs.write_file("/stable.txt", 0, &older_payload)
-            .expect("write older file");
-        fs.sync_all().expect("commit older root");
-        older_generation = fs.generation();
+fn retain_canonical_reopen_predecessor(fs: &mut LocalFileSystem) -> RootCommitRecord {
+    fs.stop_background_scheduler();
+    fs.create_file("/stable.txt", 0o644)
+        .expect("create stable file");
+    fs.write_file("/stable.txt", 0, b"older authenticated root")
+        .expect("write stable file");
+    fs.sync_all().expect("select older root");
+    let bytes = fs
+        .store
+        .load_dataset_root(
+            tidefs_pool_runtime::ROOT_DATASET_ID,
+            DatasetRootKind::Filesystem,
+        )
+        .expect("read older typed root");
+    let older = decode_root_commit(&bytes).expect("decode older typed root");
+    // Pin the exact predecessor so this test rules out lack of an older
+    // readable image as the reason for the refusal.
+    let snapshot = fs.create_snapshot("older").expect("retain the older image");
+    assert_eq!(snapshot.source_generation, older.generation);
+    older
+}
 
-        fs.replace_file("/stable.txt", b"newer receiptless candidate")
-            .expect("replace file for newer root");
-        fs.sync_all().expect("commit newer root");
-        assert!(fs.generation() > older_generation);
-        let newer = fs.stat("/stable.txt").expect("stat newer file");
-        let newer_content_key = content_object_key_for_version(newer.inode_id, newer.data_version);
-        stage_receiptless_raw_object_substitute(&mut fs, newer_content_key);
-
-        fs.recovery_policy = RecoveryPolicy::ReadOnly;
-    }
-
-    let mut reopened = LocalFileSystem::open_with_options(&root, options())
-        .expect("reopen must select the older authenticated root");
-    assert_eq!(reopened.generation(), older_generation);
-    assert_eq!(
-        reopened.read_file("/stable.txt").expect("read older file"),
-        older_payload
+fn assert_canonical_reopen_refuses_without_fallback(
+    mut fs: LocalFileSystem,
+    root: &Path,
+    older: RootCommitRecord,
+    check_error: impl FnOnce(FileSystemError),
+) {
+    let dataset = tidefs_pool_runtime::ROOT_DATASET_ID;
+    let selected = fs
+        .store
+        .dataset_root(dataset)
+        .expect("selected root reference")
+        .clone();
+    let newer = fs
+        .selected_current_root_summary()
+        .expect("selected root identity");
+    assert!(newer.transaction_id > older.transaction_id);
+    let frontier = fs.store.pool().raw_member_next_records();
+    assert!(
+        !frontier.is_empty(),
+        "observe the fixture's real member frontier"
     );
-    reopened.recovery_policy = RecoveryPolicy::ReadOnly;
-    drop(reopened);
-    cleanup(&root);
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+
+    let error = LocalFileSystem::open_with_options(root, options())
+        .expect_err("ordinary reopen must not select an older filesystem root");
+    check_error(error);
+
+    let (runtime, root_dataset) = open_cold_recovery_runtime(root, &options())
+        .expect("inspect the Pool selection without mounting the damaged filesystem");
+    assert_eq!(root_dataset, Some(dataset));
+    assert_eq!(runtime.dataset_root(dataset), Some(&selected));
+    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+    let old_state = crate::recovery::load_state_from_transaction_pool_for_dataset(
+        runtime.pool(),
+        dataset,
+        &older,
+        RootAuthenticationKey::demo_key(),
+    )
+    .expect("the retained predecessor still authenticates");
+    let old_file = old_state
+        .inodes
+        .values()
+        .find(|record| record.kind() == NodeKind::File)
+        .expect("retained file");
+    let reader = MountedContentReadAuthority::for_dataset(runtime.pool(), dataset);
+    assert_eq!(
+        reader
+            .read_all(old_file.inode_id, old_file)
+            .expect("read retained predecessor"),
+        b"older authenticated root"
+    );
+}
+
+#[test]
+fn canonical_reopen_refuses_receiptless_selected_content() {
+    let root = tempfile::tempdir().expect("temporary Pool");
+    let mut fs = LocalFileSystem::open_with_options(root.path(), options()).expect("open fs");
+    let older = retain_canonical_reopen_predecessor(&mut fs);
+    fs.replace_file("/stable.txt", b"newer receiptless candidate")
+        .expect("replace file for newer root");
+    fs.sync_all().expect("select newer root");
+    let newer = fs.stat("/stable.txt").expect("stat newer file");
+    let newer_content_key = content_object_key_for_version(newer.inode_id, newer.data_version);
+    stage_receiptless_raw_object_substitute(&mut fs, newer_content_key);
+
+    assert_canonical_reopen_refuses_without_fallback(fs, root.path(), older, |error| {
+        assert!(
+            matches!(error, FileSystemError::Store(StoreError::InvalidOptions { reason })
+            if reason.contains("receiptless raw payload")),
+            "{error}"
+        );
+    });
 }
 
 #[test]
 #[cfg(feature = "data-policy")]
-fn dedup_canonical_payload_substitution_falls_back_to_older_root() {
-    let root = temp_root("dedup-canonical-content-address-fallback");
-    let older_generation;
-    {
-        let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
-        fs.set_auto_commit(false)
-            .expect("test setup mutation must be admitted");
-        fs.create_file("/stable.txt", 0o644)
-            .expect("create stable file");
-        fs.write_file("/stable.txt", 0, b"older authenticated root")
-            .expect("write stable file");
-        fs.sync_all().expect("commit older root");
-        older_generation = fs.generation();
+fn canonical_reopen_refuses_substituted_dedup_payload() {
+    let root = tempfile::tempdir().expect("temporary Pool");
+    let mut fs = LocalFileSystem::open_with_options(root.path(), options()).expect("open fs");
+    let older = retain_canonical_reopen_predecessor(&mut fs);
+    fs.set_dedup_enabled(true)
+        .expect("test setup mutation must be admitted");
+    fs.create_file("/dedup.bin", 0o644)
+        .expect("create dedup file");
+    let payload = vec![0x41; content_chunk_size() as usize];
+    fs.write_file("/dedup.bin", 0, &payload)
+        .expect("write dedup file");
+    fs.sync_all().expect("commit dedup root");
 
-        fs.set_dedup_enabled(true)
-            .expect("test setup mutation must be admitted");
-        fs.create_file("/dedup.bin", 0o644)
-            .expect("create dedup file");
-        let payload = vec![0x41; content_chunk_size() as usize];
-        fs.write_file("/dedup.bin", 0, &payload)
-            .expect("write dedup file");
-        fs.sync_all().expect("commit dedup root");
-        assert!(fs.generation() > older_generation);
-
-        let record = fs.stat("/dedup.bin").expect("stat dedup file");
-        let chunk_ref = current_content_manifest(&fs, "/dedup.bin")
-            .chunks
-            .into_iter()
-            .find(|chunk_ref| !chunk_ref.is_hole())
-            .expect("dedup file has a materialized chunk");
-        let redirect_key = content_chunk_object_key_for_version(
-            record.inode_id,
-            chunk_ref.data_version,
-            chunk_ref.chunk_index,
-        );
-        let redirect = fs
-            .store
-            .pool()
-            .get(DeviceIoClass::Data, redirect_key)
-            .expect("read dedup redirect")
-            .expect("dedup redirect exists");
-        let canonical_key = decode_dedup_redirect(&redirect).expect("decode dedup redirect");
-        let replacement_payload = vec![0x42; payload.len()];
-        let replacement = encode_content_chunk(
-            &record,
-            chunk_ref.chunk_index,
-            &replacement_payload,
-            &ContentCompressionPolicy::off(),
-        )
-        .expect("encode substituted canonical payload");
-        fs.store
-            .pool_mut()
-            .put(DeviceIoClass::Data, canonical_key, &replacement)
-            .expect("publish substituted canonical payload");
-        fs.store
-            .pool_mut()
-            .sync_all()
-            .expect("sync substituted canonical payload");
-
-        fs.recovery_policy = RecoveryPolicy::ReadOnly;
-    }
-
-    let mut reopened = LocalFileSystem::open_with_options(&root, options())
-        .expect("reopen must select the older authenticated root");
-    assert_eq!(reopened.generation(), older_generation);
-    assert_eq!(
-        reopened
-            .read_file("/stable.txt")
-            .expect("read older-root file"),
-        b"older authenticated root"
+    let record = fs.stat("/dedup.bin").expect("stat dedup file");
+    let chunk_ref = current_content_manifest(&fs, "/dedup.bin")
+        .chunks
+        .into_iter()
+        .find(|chunk_ref| !chunk_ref.is_hole())
+        .expect("dedup file has a materialized chunk");
+    let redirect_key = content_chunk_object_key_for_version(
+        record.inode_id,
+        chunk_ref.data_version,
+        chunk_ref.chunk_index,
     );
-    assert!(matches!(
-        reopened.read_file("/dedup.bin"),
-        Err(FileSystemError::NotFound { .. })
-    ));
-    reopened.recovery_policy = RecoveryPolicy::ReadOnly;
-    drop(reopened);
-    cleanup(&root);
+    let redirect = fs
+        .store
+        .pool()
+        .get(DeviceIoClass::Data, redirect_key)
+        .expect("read dedup redirect")
+        .expect("dedup redirect exists");
+    let canonical_key = decode_dedup_redirect(&redirect).expect("decode dedup redirect");
+    let replacement_payload = vec![0x42; payload.len()];
+    let replacement = encode_content_chunk(
+        &record,
+        chunk_ref.chunk_index,
+        &replacement_payload,
+        &ContentCompressionPolicy::off(),
+    )
+    .expect("encode substituted canonical payload");
+    fs.store
+        .pool_mut()
+        .put(DeviceIoClass::Data, canonical_key, &replacement)
+        .expect("publish substituted canonical payload");
+    fs.store
+        .pool_mut()
+        .sync_all()
+        .expect("sync substituted canonical payload");
+
+    assert_canonical_reopen_refuses_without_fallback(fs, root.path(), older, |error| {
+        assert!(
+            matches!(error, FileSystemError::CorruptState { reason }
+            if reason.contains("content chunk checksum or decode mismatch")),
+            "{error}"
+        );
+    });
 }
 
 #[test]
