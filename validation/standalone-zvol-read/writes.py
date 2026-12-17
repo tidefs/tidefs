@@ -239,17 +239,18 @@ def run(args):
         print(json.dumps(dict(summary=arm, medians=medians, max_deviation_pct=span)), flush=True)
 
 
-p = argparse.ArgumentParser(description=__doc__)
-p.add_argument('cli', type=Path)
-p.add_argument('sha256')
-p.add_argument('work', type=Path)
-p.add_argument('zvol_id', type=Path)
-p.add_argument('profile', choices=('strict', 'writeback'))
-p.add_argument('--samples', type=int, default=192)
-p.add_argument('--split', action='store_true',
-               help='time pwrite within each sample and count loop member I/O over the batch')
-args = p.parse_args()
-if not __debug__:
-    p.error('run without -O: assertions perform and verify block I/O')
-os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
-run(args)
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('cli', type=Path)
+    p.add_argument('sha256')
+    p.add_argument('work', type=Path)
+    p.add_argument('zvol_id', type=Path)
+    p.add_argument('profile', choices=('strict', 'writeback'))
+    p.add_argument('--samples', type=int, default=192)
+    p.add_argument('--split', action='store_true',
+                   help='time pwrite within each sample and count loop member I/O over the batch')
+    args = p.parse_args()
+    if not __debug__:
+        p.error('run without -O: assertions perform and verify block I/O')
+    os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
+    run(args)
