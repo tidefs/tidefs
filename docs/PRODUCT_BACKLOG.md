@@ -43521,10 +43521,14 @@ Linux release daemon suite reported 2,583 passed, 24 failed, and 8 ignored;
 only the old readdir and missing-xattr tests are absent from the previous
 failure list. No runtime or mounted cursor behavior changed.
 
-**Taken — snajpagent a013, preserve output mismatches in the local xfstests scoreboard.**
-The checker may print a prior duration before reporting a golden-output
-mismatch; the scoreboard can call it a pass. Verify the affected row and
-its `.out.bad` data without changing selection, guest, or mounted policy.
+**The local xfstests scoreboard preserves output mismatches.**
+The checker can print a previous duration before reporting a golden-output
+mismatch. The scoreboard now reports `diff` instead of `pass`, keeps the
+row’s `.out.bad` content, and does not report the old duration. An explicit
+run failure still reports `fail`. The Linux CLI fixture reproduced the
+false pass on stock and passed after the change, with ordinary pass,
+failure, skip, and noisy stderr controls intact. The proof suite and all
+20 scoreboard unit tests passed. No selection, guest, or mount policy changed.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
