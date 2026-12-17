@@ -612,3 +612,50 @@ independent parent attribution:
 `4cfc6d5ef53efc7d1aa886f8d9d64211ca0b7e2b20f16a62d28ff40645b8cb43`;
 exact call-site analysis:
 `39e17778162cd35f9393502d2ab6ded4621dd0ad49caf448c65c6659c43ba099`.
+
+#### Reuse the production hash prefix without changing the frame
+
+The trial uses the same diagnostic Linux kernel and packaged CLI as the
+control, changing only the native module's record digest setup. It computes
+keys for the existing fixed public domains at compile time. Within one
+record observation it forks the pending 60-byte prefix into the payload
+transcript and resumes the original prefix for the record transcript.
+Header, body, footer, checksum, selected receipt and publication rules
+stay unchanged. It retains one heap frontier; disassembly shows the
+production-digest function's local stack reservation grows from 344 to
+504 bytes, not a second frontier. No check is hoisted across publication.
+
+The extended `SharedRawRecordDigestPrefix.v` model checked prefix and
+refusal equality and the empty-frontier boundary. It assumes matching
+context keys and does not prove Rust or BLAKE3. An offline executable
+compared the exact extracted kernel functions to the old functions and
+pinned userspace BLAKE3 across 1,225 fork/resume cases and 105 framed
+comparisons, with changed-header, footer and checksum controls. The
+mounted fault check separately refused selected layout and layout-receipt
+damage with unchanged member hashes. A fault confined to an already
+checked resident body allowed the warm mutation but refused cold
+admission. After repair, cold native VFS and FUSE both read the selected
+state. These are isolated guest faults, not physical power cuts.
+
+| Paired `generic/001` run | Control (s) | Trial (s) | Time reduction |
+| --- | ---: | ---: | ---: |
+| 1 | 91.034 | 85.119 | 6.50% |
+| 2 | 91.168 | 84.936 | 6.84% |
+| 3 | 90.783 | 85.453 | 5.87% |
+| 4 | 90.926 | 85.805 | 5.63% |
+
+The order alternated between control first and trial first. All eight
+runs used fresh members, passed the pinned row and left no test mount.
+The median paired time reduction was 6.18%. These diagnostic VFS results
+clear the trial's 5% selection threshold, not the product performance
+gate. The shared code also reaches native block; this VFS result does
+not qualify that carrier. The signed package's ext4 comparison was a
+correctness comparison, not an equal-durability speed target.
+
+| Checked evidence | SHA-256 |
+| --- | --- |
+| Model run | `7c4a90c935b7de938eecd8647817acba81532ef88147cf5849191ba014536f2f` |
+| Diagnostic VFS build | `ccdf8b577cd97cd5d6e9b0a23cbaf6d489c090ad832986fc8fc06d08de07b407` |
+| Wire comparison | `05d9a54850a072c0c89c80809795d6b4fdc0f65e536ace20f4c99c05f04e47b1` |
+| Mounted faults and interop | `1704868f241244703e260b4e1635b6d07c036dd8c83cbae8a8af159f840033a4` |
+| Four workload pairs | `1c8d5fd446084c72d7caef7ae0d9c1daf60ec362a7403d33b406925a2b55549f` |
