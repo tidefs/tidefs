@@ -42601,11 +42601,19 @@ and cold writeback log SHA-256, respectively:
 `c4c81ed9245e0df3e93cee868e771371adfd94f26b65130edd81ff49924add77`,
 `abb4ef23c8f5f649c454939024bccd6924e8f2a31f2b88e2ade5f7bbbf3bf746`.
 
-**Taken — snajpagent a013, distinguish temporary files from detached named files in local VFS link.**
-Check the local VFS inode-based hard-link boundary used by FUSE. Preserve
-publication of a fresh unnamed temporary file, but refuse to give an
-ordinary file a new name after its final unlink. Leave orphan recovery,
-rename, mapped placement and native K7 unchanged.
+Local VFS hard links now refuse to give a detached named inode a new name.
+A live nonexclusive temporary file can still acquire its first name. A
+failed destination collision leaves that permission intact; a successful
+link consumes it. Existing descriptors retain access to their original
+bytes even if the old name is reused by a different inode.
+
+On Linux, the baseline let the held detached inode acquire a new name.
+The focused VFS tests now reject that sequence with `ENOENT` and check
+ordinary hard links, temporary-file publication, and exclusive opens. The
+mounted FUSE hard-link smoke also passed. On the matched full local
+library runs the same 53 tests failed in both arms; the candidate added
+three passing cases. This does not qualify the upstream `generic/084`
+race, mapped orphan recovery, or native K7.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
