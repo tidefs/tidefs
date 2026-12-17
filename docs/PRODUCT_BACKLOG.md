@@ -33564,6 +33564,10 @@ both alternating scans retained all 112 warm copies at the original
 charge. Returning scans could still take over. Each incurred 16 extra
 refills on its next pass, with fewer total fills across the trial.
 
+**Taken — session 1550, compare fixed native and FUSE read-only reopens.**
+Use a matched kernel, module, and CLI on the owned QA guest. Check
+authority and cold readback before measuring the warm workload.
+
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)
 confirmed no TideFS owner payload probes and one FUSE open and release
