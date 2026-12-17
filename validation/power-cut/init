@@ -9,22 +9,43 @@ exec </dev/console >/dev/console 2>&1
 trap 'rc=$?; echo "M2:exit=$rc"; $bb poweroff -f' EXIT
 $bb mount -t proc proc /proc
 $bb mount -t sysfs sys /sys
-mode= device= uuid=
+unset mode device uuid nvme_wwid
+set -f
 for arg in $($bb cat /proc/cmdline); do
     case "$arg" in
-        tidefs_m2=*) [ -z "$mode" ] || exit 2; mode=${arg#*=};;
-        tidefs_m2_device=*) [ -z "$device" ] || exit 2; device=${arg#*=};;
-        tidefs_m2_uuid=*) [ -z "$uuid" ] || exit 2; uuid=${arg#*=};;
+        tidefs_m2=*) [ -z "${mode+x}" ] || exit 2; mode=${arg#*=};;
+        tidefs_m2_device=*) [ -z "${device+x}" ] || exit 2; device=${arg#*=};;
+        tidefs_m2_uuid=*) [ -z "${uuid+x}" ] || exit 2; uuid=${arg#*=};;
+        tidefs_m2_nvme_wwid=*) [ -z "${nvme_wwid+x}" ] || exit 2; nvme_wwid=${arg#*=};;
     esac
 done
+set +f
+mode=${mode-}
 if [ -f /external-boot ]; then
     # This fixture never formats a device. Reject all other modes and pin
     # the ext4 identity before mounting, including before journal replay.
     case "$mode" in write|torn|verify|corrupt) ;; *) exit 2;; esac
-    refuse() { echo 'M2:scratch-refused'; exit 3; }
-    echo "$device" | $bb grep -Eq '^/dev/[a-z][a-z0-9]{0,30}$' || refuse
-    echo "$uuid" | $bb grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || refuse
+    refuse() { echo "M2:scratch-refused ${1:-device-or-filesystem}"; exit 3; }
+    [ -n "${device-}" ] && [ -n "${uuid-}" ] || refuse
+    [ -n "${nvme_wwid-}" ] || refuse missing-nvme-wwid
+    printf '%s\n' "$device" | $bb grep -Eq '^/dev/nvme[0-9]+n[1-9][0-9]*$' || refuse
+    uuid_pattern='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+    printf '%s\n' "$uuid" | $bb grep -Eq "^${uuid_pattern}\$" || refuse
     [ "$uuid" != 00000000-0000-0000-0000-000000000000 ] || refuse
+    case "$nvme_wwid" in
+        uuid.*|eui.*)
+            printf '%s\n' "$nvme_wwid" | $bb grep -Eq "^(uuid\.${uuid_pattern}|eui\.([0-9a-f]{16}|[0-9a-f]{32}))\$" || refuse invalid-nvme-wwid
+            case "${nvme_wwid#*.}" in *[1-9a-f]*) ;; *) refuse invalid-nvme-wwid;; esac
+            ;;
+        nvme.*)
+            # Linux's vendor, hex serial, hex model and namespace ID tuple.
+            printf '%s\n' "$nvme_wwid" | $bb grep -Eq '^nvme\.[0-9a-f]{4}-([0-9a-f]{2}){1,20}-([0-9a-f]{2}){1,40}-[0-9a-f]{8}$' || refuse invalid-nvme-wwid
+            serial_and_model=${nvme_wwid#*-}
+            case "${serial_and_model%%-*}" in *[1-9a-f]*) ;; *) refuse invalid-nvme-wwid;; esac
+            [ "${nvme_wwid##*-}" != 00000000 ] || refuse invalid-nvme-wwid
+            ;;
+        *) refuse invalid-nvme-wwid;;
+    esac
     # The built-in NVMe driver can enumerate after init starts.
     count=0
     until [ -b "$device" ]; do
@@ -33,14 +54,18 @@ if [ -f /external-boot ]; then
         $bb sleep 0.05
     done
     [ ! -L "$device" ] || refuse
+    # A filesystem UUID travels with a cloned image. Pin the namespace
+    # reported by the kernel before even reading the ext4 superblock.
+    observed_wwid=$($bb cat "/sys/block/${device##*/}/wwid") || refuse unreadable-nvme-wwid
+    [ "$observed_wwid" = "$nvme_wwid" ] || refuse nvme-wwid-mismatch
     # File system's on-disk magic and UUID at superblock offsets 0x38 and
     # 0x68. This works without a blkid applet in the static BusyBox build.
     hex() { $bb od -An -v -t x1 -j "$1" -N "$2" "$device" | $bb tr -d '[:space:]'; }
     [ "$(hex 1080 2)" = 53ef ] || refuse
     [ "$(hex 1128 16)" = "$(echo "$uuid" | $bb tr -d '-')" ] || refuse
-    echo "M2:scratch-selected $device $uuid"
+    echo "M2:scratch-selected $device $uuid $observed_wwid"
 else
-    [ -z "$device$uuid" ] || exit 2
+    [ -z "${device+x}${uuid+x}${nvme_wwid+x}" ] || exit 2
     [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
     device=/dev/vda
     case "$mode" in

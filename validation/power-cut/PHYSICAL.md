@@ -14,11 +14,21 @@ not a power-loss result.
   device alive. Record the test machine, device serial and firmware,
   controller and cache configuration, and how the controller witnesses
   power removal. Disconnect unrelated writable media.
-- Prepare a blank ext4 filesystem of at least 64 MiB **on the approved
-  scratch device**. Record its nonzero UUID and Linux block device path.
-  The initramfs never formats devices. The UUID check prevents accidental
-  use of a different filesystem; it does not identify a cloned device or
-  replace physical custody of the scratch media.
+- From a trusted inventory boot, identify the approved whole namespace
+  (for example, `/dev/nvme0n1`). Record its nonzero namespace WWID from
+  `/sys/block/nvme0n1/wwid` and correlate it with the recorded device
+  serial before continuing. Prefer `uuid.` or `eui.`. If Linux reports
+  the `nvme.` vendor/serial/model/namespace-ID tuple, use it only after
+  verifying the controller's serial is unique and the namespace ID is
+  pinned. If identity is missing, zero, or duplicated, stop and select
+  another scratch namespace. Do not hotplug or reconfigure the device
+  during the trial.
+- Prepare a blank ext4 filesystem of at least 64 MiB **on that approved
+  scratch namespace**. Record its nonzero filesystem UUID separately
+  from the namespace WWID. The initramfs does not format devices. It
+  checks both identities before mounting, including before ext4 journal
+  replay. The WWID detects an ordinary clone on a different namespace;
+  it cannot authenticate hardware or replace physical custody.
 - Start from the exact installed release candidate. Record its Git
   revision, locked inputs, package evidence, and exact kernel configuration.
   Use the release kernel if it has the necessary device and console drivers
@@ -37,11 +47,15 @@ ublk module or `builtin`. The staging step records the hashes in
 `boot.sha256`; it doesn't touch the scratch device. The pinned QEMU kernel
 has built-in NVMe, ext4 and 8250 console support. The bench boot method and
 console must be independently suitable for the target. For example, with
-8250 serial, select these kernel arguments (replace the device and UUID):
+8250 serial, select these kernel arguments (use the recorded values):
 
 ```text
-console=ttyS0,115200 rdinit=/init loglevel=4 panic=-1 tidefs_m2_device=/dev/nvme0n1 tidefs_m2_uuid=<uuid> tidefs_m2=<phase>
+console=ttyS0,115200 rdinit=/init loglevel=4 panic=-1 tidefs_m2_device=/dev/nvme0n1 tidefs_m2_uuid=<ext4-uuid> tidefs_m2_nvme_wwid=<namespace-wwid> tidefs_m2=<phase>
 ```
+
+Restage older boot fixtures before using these arguments. If the device
+path changes between boots, reidentify the same medium against the recorded
+WWID, filesystem UUID and serial before updating the path.
 
 Use the same kernel and initramfs for all phases. Do not mix media from
 an older fixture with this initramfs: the volume payload includes a marker
@@ -57,8 +71,8 @@ retain the images separately from the medium used for continuation.
 | `verify` | `M2:rename-recovered`, `M2:volume-recovered`, `M2:verified`, `M2:exit=0` | Verify exact replacement, absence of the staging name, both volume blocks and a hole. Keep the final console log. |
 | `corrupt` | `M2:corrupted-byte`, `M2:corrupt-read-eio`, `M2:corruption-denied`, `M2:volume-corrupted-byte`, `M2:volume-corrupt-read-eio`, `M2:volume-corruption-denied`, `M2:exit=0` | Damage only fresh copies of the recovered members. Keep the live `EIO` and fresh admission refusal for both FUSE and ublk. |
 
-Require one `M2:scratch-selected` for the expected device and UUID on each
-boot. If a cut is not witnessed, a required marker is absent, or either of
+Require one `M2:scratch-selected` with the expected device, filesystem
+UUID and namespace WWID on each boot. If a cut is not witnessed, a required marker is absent, or either of
 the cut phases exits before power removal, the run is not evidence for
 that boundary. Keep the console and controller logs with the boot and
 post-cut media hashes. Boot `verify` on the original twice-cut media; a
@@ -66,6 +80,24 @@ copy is for retention, not a replacement for the cold-device observation.
 
 To rehearse the same boot path without hardware, add `--external-boot
 rehearse` in place of `--external-boot stage`. The runner creates a private
-emulated NVMe device, checks that the wrong UUID and a missing device
-leave the image byte-identical, and runs all four phases. Label its cuts
-as VM interruptions when recording the result.
+emulated NVMe namespace and a byte-identical clone under the same device
+name with a different controller serial in its namespace WWID. Wrong
+filesystem UUID, missing
+device, missing or zero WWID, and the clone must all refuse and leave
+both images byte-identical to their preflight bytes. The approved namespace
+then runs all four phases. Label its cuts as VM interruptions.
+
+### Namespace-guard rehearsal
+
+With the QA-signed `aaf6e1b43` runtime and the updated external fixture,
+all five refusal boots left the tested images unchanged. The clone was
+refused for a WWID mismatch, not for its (matching) ext4 UUID. The four
+intended-namespace boots passed both VM cuts, cold recovery and both
+corruption checks. The ordinary virtio-blk owner-loss test also passed
+with the same runtime and updated fixture. No physical device was tested.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Namespace rehearsal and ordinary owner loss | `31bb6d2203d9201dd580db3d66a0ea2c68582e71155d93250cfe69107ba2c4e1` |
+| Staged bench fixture manifest | `7b9fa17c976431d39990f99fab14b993cc4335afe4d093df680058050009dd17` |
+| Verified initramfs | `455589b7a394e6439581bbe51683c9c83fcaedcc26d2adf758c7eb691eec11db` |

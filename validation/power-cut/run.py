@@ -187,11 +187,12 @@ def stage(opts, dst):
         run('gzip', '-1', dst / 'boot.cpio')
 
 
-def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
+def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="",
+         console=None, exit_status=0, nvme_serial=None):
     dst = opts.artifacts
     kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     argv = guest_command(opts.kernel, dst / 'boot.cpio.gz', mode, disk, members,
-                         kvm=kvm, extra_cmdline=extra_cmdline, external_rehearsal=opts.external_boot == 'rehearse')
+                         kvm=kvm, extra_cmdline=extra_cmdline, nvme_serial=nvme_serial)
     pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                 opts.mixed_resize_pressure or opts.mixed_hold_pressure)
     seconds = 420 if opts.ordinary_native_checkpoint or opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
@@ -206,7 +207,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
     return run_guest(argv, dst, mode, seconds, cut_when, expect, forbid, console, exit_status)
 
 
-def guest_command(kernel, initrd, mode, disk, members, *, kvm, extra_cmdline='', external_rehearsal=False):
+def guest_command(kernel, initrd, mode, disk, members, *, kvm, extra_cmdline='', nvme_serial=None):
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -215,9 +216,10 @@ def guest_command(kernel, initrd, mode, disk, members, *, kvm, extra_cmdline='',
             '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tidefs_m2={mode} {extra_cmdline}',
             '-drive', f'if=none,id=a,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=a,serial=tidefs-m2-test']
-    if external_rehearsal:
-        # External boot must not depend on the normal QEMU serial sentinel.
-        argv[-1] = 'nvme,drive=a,serial=tidefs-m2-external'
+    if nvme_serial is not None:
+        # Rehearse a namespace that uses the kernel's vendor, serial,
+        # model and NSID tuple rather than a UUID or EUI descriptor.
+        argv[-1] = f'nvme,drive=a,use-intel-id=off,serial={nvme_serial}'
     for name, path in zip('bcd', members):
         serial = 'tidefs-mirror-b' if name == 'b' else f'tidefs-ec-{name}'
         argv.extend(['-drive', f'if=none,id={name},format=raw,file={path},cache=none',
@@ -2733,22 +2735,48 @@ def main():
     sp.run(['mkfs.ext4', '-q', '-F', disk], check=True)
     external = ''
     selected = ()
+    nvme_serial = None
+    refusal_inputs = []
     if opts.external_boot == 'rehearse':
         scratch_uuid = uuid.UUID(sp.check_output(
             ['blkid', '-p', '-s', 'UUID', '-o', 'value', disk], text=True).strip())
-        external = f'tidefs_m2_device=/dev/nvme0n1 tidefs_m2_uuid={scratch_uuid}'
-        selected = (f'M2:scratch-selected /dev/nvme0n1 {scratch_uuid}',)
+        nvme_serial = 'tidefs-m2-scratch'
+        clone_serial = 'tidefs-m2-clone'
+        device = '/dev/nvme0n1'
+        wwid = f'nvme.1b36-{nvme_serial.encode().hex()}-{b"QEMU NVMe Ctrl".hex()}-00000001'
+        wwid_arg = f'tidefs_m2_nvme_wwid={wwid}'
+        external = f'tidefs_m2_device={device} tidefs_m2_uuid={scratch_uuid} {wwid_arg}'
+        selected = (f'M2:scratch-selected {device} {scratch_uuid} {wwid}',)
         bad_uuid = uuid.UUID(int=scratch_uuid.int ^ 1)
-        with disk.open('rb') as f:
-            before = hashlib.file_digest(f, 'sha256').digest()
-        for name, device, supplied in (('wrong-uuid', '/dev/nvme0n1', bad_uuid),
-                                       ('wrong-device', '/dev/nvme0n2', scratch_uuid)):
-            boot(opts, 'write', disk, console=name, exit_status=3,
-                 extra_cmdline=f'tidefs_m2_device={device} tidefs_m2_uuid={supplied}',
-                 expect=('M2:scratch-refused',), forbid=('M2:scratch-selected', 'M2:rename-acked'))
-            with disk.open('rb') as f:
-                if hashlib.file_digest(f, 'sha256').digest() != before:
-                    raise RuntimeError(f'{name}: scratch media changed during refusal')
+        clone = dst / 'wrong-namespace-clone.raw'
+        shutil.copyfile(disk, clone)
+
+        def digest(image):
+            with image.open('rb') as f:
+                return hashlib.file_digest(f, 'sha256').digest()
+
+        before = digest(disk)
+        if digest(clone) != before:
+            raise RuntimeError('wrong-namespace: clone does not match the scratch image')
+        cases = (
+            ('wrong-uuid', disk, nvme_serial, device, bad_uuid, wwid_arg, 'device-or-filesystem'),
+            ('wrong-device', disk, nvme_serial, '/dev/nvme0n2', scratch_uuid, wwid_arg, 'device-or-filesystem'),
+            ('missing-namespace', disk, nvme_serial, device, scratch_uuid, '', 'missing-nvme-wwid'),
+            ('zero-namespace', disk, nvme_serial, device, scratch_uuid,
+             f'tidefs_m2_nvme_wwid=uuid.{uuid.UUID(int=0)}', 'invalid-nvme-wwid'),
+            ('wrong-namespace', clone, clone_serial, device, scratch_uuid, wwid_arg, 'nvme-wwid-mismatch'),
+        )
+        for name, image, attached, path, supplied, wwid_option, reason in cases:
+            boot(opts, 'write', image, console=name, exit_status=3, nvme_serial=attached,
+                 extra_cmdline=f'tidefs_m2_device={path} tidefs_m2_uuid={supplied} {wwid_option}',
+                 expect=(f'M2:scratch-refused {reason}',),
+                 forbid=('M2:scratch-selected', 'M2:rename-acked', 'M2:flush-acked'))
+            if digest(image) != before:
+                raise RuntimeError(f'{name}: scratch media changed during refusal')
+            refusal_inputs.append(dst / f'{name}.console')
+        if digest(disk) != before or digest(clone) != before:
+            raise RuntimeError('scratch or cloned media changed during refusal controls')
+        refusal_inputs.append(clone)
     if opts.owner_loss:
         boot(opts, 'owner-loss', disk, expect=(
             'M2:owner-loss-pending fuse', 'M2:owner-loss-client fuse result=-1 ', 'M2:owner-loss-recovered fuse',
@@ -2763,19 +2791,19 @@ def main():
                     print(hashlib.file_digest(f, 'sha256').hexdigest(), image, file=out)
         return
     boot(opts, 'write', disk, cut_when=('M2:rename-acked', 'M2:flush-acked'),
-         expect=selected, extra_cmdline=external)
+         expect=selected, extra_cmdline=external, nvme_serial=nvme_serial)
     shutil.copyfile(disk, dst / 'after-ack-cut.raw')
     boot(opts, 'torn', disk, cut_when=('M2:torn-files ', 'M2:torn-volume '),
-         expect=selected, extra_cmdline=external)
+         expect=selected, extra_cmdline=external, nvme_serial=nvme_serial)
     shutil.copyfile(disk, dst / 'after-torn-cut.raw')
     boot(opts, 'verify', disk, expect=(*selected, 'M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'),
-         extra_cmdline=external)
+         extra_cmdline=external, nvme_serial=nvme_serial)
     boot(opts, 'corrupt', disk,
          expect=(*selected, 'M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied',
                  'M2:volume-corrupted-byte=', 'M2:volume-corrupt-read-eio', 'M2:volume-corruption-denied'),
-         extra_cmdline=external)
+         extra_cmdline=external, nvme_serial=nvme_serial)
     with (dst / 'sha256.txt').open('x') as out:
-        inputs = [opts.cli, opts.kernel, dst / 'after-ack-cut.raw', dst / 'after-torn-cut.raw']
+        inputs = [opts.cli, opts.kernel, dst / 'after-ack-cut.raw', dst / 'after-torn-cut.raw', *refusal_inputs]
         if isinstance(opts.ublk, Path):
             inputs.append(opts.ublk)
         for image in inputs:
