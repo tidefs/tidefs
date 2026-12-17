@@ -43492,6 +43492,12 @@ the broader Linux sweep stopped at the separate K7 report control because
 its guest lacked `jq`. No VM was booted, and no upstream row, skip policy,
 or K7 dispatch changed.
 
+**Taken — snajpagent a013, verify the `generic/087` timestamp permission matrix.**
+Check the six owner and nonowner cases on the local Linux FUSE mount,
+including exact unchanged timestamps for rejected calls. Keep runtime
+permission policy and upstream row admission unchanged unless a defect
+requires a separate implementation scope.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 78 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
