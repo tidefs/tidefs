@@ -2477,3 +2477,56 @@ identify physical SSD latency or predict the gain from prefetch.
 | --- | --- |
 | Traced pairs | `42e137952dfbe480798d8ca12d0c8829415ed3481e8c52d6387bff4cfd881e93` |
 | Pairs with QEMU tracing off | `cb2cb3f7470cbf76a4b44a5996d8613d579e411fb72df9ca43a9586b93ccf22c` |
+
+
+### Read ahead selected bodies during clean native mount
+
+A clean read-only native filesystem can hint at the next selected
+plain data chunk just before checking it. The hint covers at most
+128 KiB plus its chunk header and targets the held member. Linux can
+discard its cached pages or ignore the hint. The ordinary read still
+checks the exact frame, digests, and signed layout before publishing
+any extent. The hint does not apply to writable mounts, native block
+admission, or later demand reads.
+
+Compare the stock and candidate modules on the same sealed 32-file
+image, CLI, Linux 7.3.8 kernel, and nested `cache=none` virtio-blk
+fixture used above. Alternate build order in two eight-pair runs with
+QEMU tracing off. Reverse which build runs first in the second run.
+Use four more pairs with QEMU block events to match requests to
+completions and check the virtual-device counters.
+
+| QEMU trace | Filesystem mount, stock / read-ahead (ms) | Median paired reduction |
+| --- | ---: | ---: |
+| Off, first run | 595 / 200 | 67% |
+| Off, repeat | 587 / 222 | 62% |
+| On | 549 / 171 | 69% |
+
+Read-ahead lowered mount time in all 20 pairs. Each build read 7,936
+sectors during filesystem mount. Stock submitted 992 requests for
+eight sectors each; read-ahead submitted 32 requests for 248 sectors
+each. The traced device still had at most one read outstanding: the
+improvement came from larger requests, not higher queue depth. Outer
+CPU steal was 5.72% for stock and 0.20% for read-ahead in the first
+untraced run, and below 0.2% for both in the repeat.
+
+The 6,400 timed reads returned exact bytes. Both builds matched inode
+identity, preserved the exported member, and read no member sectors
+in either timed read pass. First-pass and warm read latency varied;
+this result is about filesystem mount latency. It does not qualify
+other device geometries, memory pressure, or performance against
+OpenZFS or CephFS.
+
+The [native admission and live damage checks](../ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission)
+exercised the mounted refusal paths with the candidate. The
+`NativeReadonlyPrefetch` model checks that the hint stays in the
+selected body and within the member. It models the checked read as
+unchanged; it does not prove Linux page-cache or I/O behavior.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock module | `242f4c002faa58ea2df1e40b9078e1b0f5821e98a01060de60cee4bd8a982c57` |
+| Read-ahead module | `4bf76663868d5f90cb4ee20bd3ff9428adeb19224da8852425d93dcee685e30c` |
+| First run | `b54e415f551e1e3e0d3581564e80a16359d069858422974af4792bb89a3bf72d` |
+| Repeat run | `e10214cc197638887ce02326f77668412299a6320a49efb439dc698e34c375b0` |
+| QEMU traced run | `02aa05ca4a2635a6c319b0a6db9ddd0c927b55b030520e6af18a1dfa14771864` |

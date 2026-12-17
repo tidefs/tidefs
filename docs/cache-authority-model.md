@@ -630,9 +630,11 @@ the existing admission checks and split reader for larger frames. The
 object digest alone accounted for 4.2% of mount time. Keep that check.
 The [virtual block comparison][native mount block comparison] observed
 one outstanding read at a time and lower mount latency with the same
-image on RAM backing. This supports a bounded prefetch trial. Prefetch
-must not authorize or publish bytes; the verified mount still depends
-on the same selected records and the held member.
+image on RAM backing. [Selected-body read-ahead][native mount prefetch]
+now lets Linux combine the block reads for one body before TideFS checks
+it. The hint supplies no authorization or verified bytes. Mount still
+depends on the same selected records and the held member, and may fall
+back to demand reads if Linux does not honor the hint.
 
 Keep the [FUSE authority check][fixed authority check] and the
 [native admission and damage checks][ordinary native validation]. The
@@ -670,6 +672,7 @@ against the native references before claiming parity.
 [native selected frame trial]: ../validation/owner-cache-scan/README.md#test-one-transfer-per-selected-content-frame
 [native mount digest profile]: ../validation/owner-cache-scan/README.md#measure-digest-cost-on-clean-native-mount
 [native mount block comparison]: ../validation/owner-cache-scan/README.md#measure-virtual-block-reads-during-clean-native-mount
+[native mount prefetch]: ../validation/owner-cache-scan/README.md#read-ahead-selected-bodies-during-clean-native-mount
 [ordinary native validation]: ../validation/ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission
 
 ### Reopen on an offline Linux snapshot export

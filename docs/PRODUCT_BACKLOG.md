@@ -34408,18 +34408,20 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
-**Taken — session 1550, prefetch one selected content frame during clean native mount.**
-Hint at the checked chunk body on the held member just before that
-body is verified. Keep record identity, integrity, publication and
-demand read checks unchanged. Compare real mount time and virtual
-reads with the existing path; refuse the same selected damage.
+**Read ahead one selected file body during clean native mount.**
+One bounded `WILLNEED` hint on the held member lets Linux combine
+smaller reads without changing the mount's verification. The
+[matched trial](../validation/owner-cache-scan/README.md#read-ahead-selected-bodies-during-clean-native-mount)
+cut the paired median mount time by 67% and 62%. Both builds read
+7,936 virtual sectors; request count fell from 992 to 32. Demand
+verification, writable mounts, and block admission keep their rules.
 
 **Measure serialized block reads during clean native mount.**
 The [matched backing comparison](../validation/owner-cache-scan/README.md#measure-virtual-block-reads-during-clean-native-mount)
 found 992 virtual reads per mount and at most one outstanding in the
 traced mounts. RAM backing cut paired median mount time by 35% with
-QEMU tracing off. Test bounded prefetch of selected ranges on the
-ordinary carrier before changing admission or integrity checks.
+QEMU tracing off. Use the bounded prefetch result above to distinguish
+fewer requests from more parallel requests.
 
 **Keep the native mount digest after profiling its cost.**
 The [mounted profile](../validation/owner-cache-scan/README.md#measure-digest-cost-on-clean-native-mount)
