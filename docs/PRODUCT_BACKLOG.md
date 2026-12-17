@@ -38629,6 +38629,13 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, check the independent rebuild receipt procedure.**
+Use the existing verifier to compare a clean builder's selected root
+paths and locally verified closure with those of a disconnected receiver.
+Rehearse comparison and mismatch refusal with signed `67ddb6080` QA
+inputs. Keep evidence separate from any independent-operator approval or
+release signature; no changes to signing, transfer format or installer.
+
 **Local named virtiofs on the installed x86-64 kernel.** The signed
 `67ddb6080` QA bundle ran the ordinary named-filesystem handback and
 held-reset checks with its own kernel and CLI. The same fixture passed
