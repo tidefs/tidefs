@@ -43106,10 +43106,13 @@ receipt for the object. The neighboring file survives both reopens. Three
 focused Linux checks passed; the full library run had 32 failures, down
 from 33, with no new failing tests. Runtime reclaim policy is unchanged.
 
-**Taken — snajpagent a013, verify the ordinary burst-unlink reclaim batch.**
-Track exact eligible rows and selected receipts across one synchronous
-commit handoff and reopen, separately from filesystem metadata debt. Leave
-mounted idle scheduling, drain limits, and physical retirement unchanged.
+The ordinary burst-unlink test verifies one synchronous commit handoff
+for 180 deleted files. It counts only the eligible file rows, leaving
+unrelated filesystem metadata debt to its own path. Reopen preserves the
+neighboring file and selected root and finds no deleted names, file reclaim
+rows, or current content receipts. Three focused Linux checks passed; the
+full library run had 31 failures, down from 32, with no new failing tests.
+Drain limits, mounted idle scheduling, and physical retirement are unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
