@@ -59009,22 +59009,26 @@ below the old first fill. It synced every discard (243,531,776 bytes),
 refilled to 244,318,208 bytes after owner loss, then converted and synced
 the file reservation. After a second owner loss the entire volume and
 file read back exactly, and read-only import did not write the member.
-With a retained volume snapshot the same VM still refused before a full
-release. Both profiles synced 3,407,872 discard bytes (previously
-2,359,296) and still recovered the exact last synced state and passed
-snapshot scrub. That variant remains open; it does not qualify as refill.
 No-reservation controls still refilled 253,231,104 bytes. This is
 process recovery for the mounted raw singleton, not a physical power-cut
 result, mapped allocation, or the equal-durability OpenZFS comparison.
 
-**Taken — session three, named discard with a retained snapshot and file reservation.**
-On a 256 MiB mounted raw singleton, keep the old volume snapshot and
-synced 4 MiB file reservation while discarding the overwritten live
-volume. Both coherency profiles must sync the full discard, refill after
-owner loss, recover the converted file and full live volume, and scrub
-the authenticated snapshot without writing on read-only import. This
-covers the retained named graph and exact append placement, not mounted
-file-write admission, native overwrite, or the OpenZFS comparison.
+**Near-full named discard with a retained snapshot and file reservation.**
+The named history scan now uses the same member-priced demand as the
+Store attempt. A short exact claim can run the authenticated scan even
+when the remaining Data credit is above the ordinary retirement hint.
+The scan still excludes retained and pinned records, and admission still
+requires a predecessor-disjoint plan and verified selector handoff.
+
+With a durable 4 MiB unwritten file, both mounted profiles first filled
+243,531,776 bytes, synced all 243,269,632 discard bytes, and refilled to
+244,056,064 bytes after owner loss. Both converted and synced the file
+reservation. After a second cut the full live volume and file read back
+exactly, the retained snapshot passed live-owner scrub, and read-only
+import left the member unchanged. Without this scheduling change the
+retained case stopped early; the no-snapshot controls still pass at
+244,318,208 bytes of refill. This verifies process recovery on the raw
+singleton, not a physical power cut or the OpenZFS performance target.
 
 **Not shipped — stage the whole discard at the failing append frontier.**
 Both profiles reached the Store placement check on the second FLUSH with

@@ -74,5 +74,11 @@ compares the entire volume and file and checks that read-only import did not
 change the member. If a discard FLUSH fails, the runner still checks the
 last synced contents and exits nonzero.
 
+Add `--with-retained-snapshot` to either grant case to keep an authenticated
+volume snapshot with mapped data that the live fill overwrites. After the
+second cut the runner scrubs the snapshot through the read-only live owner,
+then verifies that this import did not write the member. The snapshot does
+not change the first-fill, full-discard, or refill assertions.
+
 This is process-recovery evidence, not a physical power-cut or performance
-qualification. It does not cover mirrors, held snapshots, or mapped zeroout.
+qualification. It does not cover mirrors or mapped zeroout.

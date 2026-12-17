@@ -1,10 +1,11 @@
-import errno, fcntl, hashlib, mmap, os, re, secrets, struct, subprocess as sp, sys, time
+import errno, fcntl, hashlib, json, mmap, os, re, secrets, struct, subprocess as sp, sys, time
 from pathlib import Path
 # Run through the Linux block device; no object-store test hooks.
 w, cli = map(Path, sys.argv[1:3])
 mounted = sys.argv[3] == 'mounted'
 restart = '--restart-after-discard' in sys.argv[4:]
 file_grant = '--with-file-grant' in sys.argv[4:]
+retained = '--with-retained-snapshot' in sys.argv[4:]
 grant_bytes = (4 << 20) if file_grant else 0
 coherency = [arg.split('=', 1)[1] for arg in sys.argv[4:] if arg.startswith('--coherency=')]
 coherency_flags = ['--coherency', *coherency] if coherency else []
@@ -12,6 +13,7 @@ cap = 256 << 20
 unit = 256 << 10
 ceiling = cap - (2 << 20)
 pool = 'discard' + secrets.token_hex(4)
+snapshot = pool + '/vol@before-discard'
 blkdiscard = 0x1277
 
 def run(*args, **kw): return sp.run(args, check=True, timeout=30, **kw)
@@ -113,6 +115,19 @@ try:
         fd=os.open(dev,os.O_RDWR|os.O_DIRECT)
         try:
             buf[:]=payload('guard',0,unit); assert os.pwrite(fd,buf,0)==unit; os.fsync(fd)
+            if retained:
+                # Give the snapshot a mapped range that the live fill will
+                # overwrite. A snapshot of holes would miss the space hold.
+                buf[:] = payload('snapshot', unit, unit)
+                assert os.pwrite(fd,buf,unit) == unit
+                os.fsync(fd)
+                os.close(fd)
+                fd = -1
+                stop()
+                run(cli,'snapshot','create',snapshot,'--devices',loop)
+                dev = start('live-retained')
+                seq = diskseq(dev)
+                fd = os.open(dev,os.O_RDWR|os.O_DIRECT)
             first=fill(fd,buf,'first',ceiling); print('first',first, flush=True)
             cleared = unit
             for off in range(unit,first,unit):
@@ -171,6 +186,10 @@ try:
         finally: os.close(fd)
         if file_grant:
             assert grant.read_bytes() == payload('grant',0,grant_bytes)
+        if retained:
+            report = json.loads(run(cli,'snapshot','scrub',snapshot,'--json',text=True,capture_output=True).stdout)
+            assert report['pass'] and report['payloads'] > 0, report
+            print('retained snapshot scrub passed', report['payloads'], flush=True)
     stop()
     if file_grant:
         assert member_digest() == before_readonly, 'read-only reopen changed the raw member'
