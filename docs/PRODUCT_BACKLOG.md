@@ -48681,6 +48681,14 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
+**Taken — session three, resume funded volume release on writable reopen.**
+After the selected protection graph outgrows a mounted turn, test using
+an administrative protection scan on writable reopen while retaining the
+same funded deletion and cursor publication. Exercise a large surviving
+volume, a destroyed volume with pending work, and an independent file
+grant on a Linux loop member. Do not extend mounted scans, bypass grant
+funding, or change the on-media format.
+
 **Landed — funded batching for stock singleton volume release.**
 Administrative destroy and writable reopen now reuse the bounded mounted
 retirement batch. It prices the exact deletions and cursor publication
