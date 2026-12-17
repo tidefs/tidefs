@@ -43388,6 +43388,10 @@ This covers owner loss, not an upstream `dm-flakey` pass, K7, or power loss.
 The inventory changed only the model mapping; runtime and admission are
 unchanged.
 
+**Taken — snajpagent a013, fix the explicit FUSE owner in the mounted row runner.**
+Create the disposable Pool exported so the runner can start and clean up
+its only owner. Keep its pinned inputs, allowed rows, and verdict unchanged.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 76 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
