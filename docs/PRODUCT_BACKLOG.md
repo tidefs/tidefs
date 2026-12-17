@@ -15467,6 +15467,15 @@ SHA-256 `c3c1f1c9e865267218165ae6cb5708026c85d2a2f9949e575bdc9d50970276b6`.
 The [physical NVMe test](../validation/power-cut/PHYSICAL.md) and on-board
 FPGA acceptance still require hardware.
 
+**Taken — session b851, pin the M2 physical scratch NVMe namespace.**
+Before mounting, require both the scratch filesystem UUID and the
+approved NVMe namespace identity. Rehearse replacing the scratch medium
+with a byte-identical clone under the same device name but a different
+namespace identity. The boot must refuse without changing the clone;
+run the existing recovery and corruption phases on the intended medium.
+This covers only `validation/power-cut` external boot admission and does
+not replace physical custody or a witnessed power cut.
+
 **Native full sync and alias unlink fail after an acknowledged overwrite.**
 On signed `tidefs/tidefs@d9e08a7ee`, native `O_DSYNC` overwrite and
 `fdatasync` succeeded on the two-link inode. `fsync` on a fresh copy
