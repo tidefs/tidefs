@@ -74,8 +74,25 @@ Theorem omission_record_cost_unchanged member_width omissions rows :
   inventory_bytes member_width omissions rows + 64.
 Proof. unfold inventory_bytes, header_bytes. lia. Qed.
 
+(* The successful Store report supplies the written checkpoint byte count.
+   A written inventory mutates media even when every live key stays selected
+   and no segment is retired. A zero-byte report leaves the existing
+   segmented-compaction indicators in control. This models the report, not
+   how the Store chooses, installs, or recovers a checkpoint. *)
+Definition compaction_report_mutates (raw_bytes : nat) (other_changes : bool) : bool :=
+  match raw_bytes with
+  | 0 => other_changes
+  | S _ => true
+  end.
+
+Theorem no_reported_mutation_iff_no_writes_or_other_changes raw_bytes other_changes :
+  compaction_report_mutates raw_bytes other_changes = false <->
+    raw_bytes = 0 /\ other_changes = false.
+Proof. destruct raw_bytes, other_changes; simpl; intuition discriminate. Qed.
+
 Print Assumptions bounded_digits_round_trip.
 Print Assumptions same_member_relocation_preserves_charge.
 Print Assumptions charged_rows_fit.
 Print Assumptions compact_saves_space.
 Print Assumptions omission_record_cost_unchanged.
+Print Assumptions no_reported_mutation_iff_no_writes_or_other_changes.

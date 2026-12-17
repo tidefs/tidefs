@@ -2030,8 +2030,10 @@ impl SafeReclamationReport {
         self.production_fsck_required
     }
 
+    /// Whether physical storage changed, not whether capacity was released.
     pub fn mutates_storage(&self) -> bool {
-        self.store.copied_protected_objects > 0
+        self.store.raw_checkpoint_bytes > 0
+            || self.store.copied_protected_objects > 0
             || self.store.tombstoned_unprotected_keys > 0
             || !self.store.retired_segments.is_empty()
             || self.store.live_objects_before != self.store.live_objects_after
