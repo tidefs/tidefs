@@ -4047,6 +4047,7 @@ impl FuseVfsAdapter {
         drop(jobs);
         let pending = PendingFixedRead::start(Arc::clone(&self.page_cache), route == FixedReadRoute::MetadataBuffered);
         let mutable_reply = (route == FixedReadRoute::MutableBuffered).then(|| Arc::clone(&self.mutable_buffered_reply));
+        let stage_inode = if mutable_reply.is_some() { fill.as_ref().map(|(_, plan, _)| plan.fh.inode_id.get()) } else { None };
         start(Box::new(move |result| {
             drop(pending);
             match result {
@@ -4057,6 +4058,9 @@ impl FuseVfsAdapter {
                             Some(page) => ticket.install_forward(page, &data.bytes),
                             None => Self::install_read_fill(ticket, plan, window, data.visible_size, reply_bytes),
                         }
+                    }
+                    if let Some(inode) = stage_inode {
+                        tidefs_local_filesystem::qa_scan_stages::mark(inode, "worker_reply");
                     }
                     reply.data(reply_bytes);
                 }
@@ -6285,6 +6289,9 @@ impl FuseVfsAdapter {
             Some(ReadProbe::Miss { ticket, window, recent_fixed_demand }) => (ticket, window, recent_fixed_demand),
             None => (None, None, None),
         };
+        if plan.offset == 0 && plan.size == 128 * 1024 {
+            tidefs_local_filesystem::qa_scan_stages::mark(ino, "miss");
+        }
         let eligible_size = plan.size == 128 * 1024 || (256 * 1024..=1024 * 1024).contains(&plan.size);
 
         if let Some(reply) = reply.filter(|_| {
@@ -10455,6 +10462,7 @@ impl Filesystem for FuseVfsAdapter {
         for done in self.fixed_read_completion.get_mut().unwrap().iter_mut().filter_map(Option::take) {
             done.wait();
         }
+        tidefs_local_filesystem::qa_scan_stages::drain();
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
         // each worker answer EINTR instead of reacquiring against discarded
@@ -10884,7 +10892,15 @@ impl Filesystem for FuseVfsAdapter {
         );
         if let Some(reply) = reply {
             match result {
-                Ok(data) => reply.data(&data.expect("inline FUSE read data")),
+                Ok(data) => {
+                    if offset == 0 && size == 128 * 1024 {
+                        tidefs_local_filesystem::qa_scan_stages::mark(ino, "inline_reply");
+                    }
+                    reply.data(&data.expect("inline FUSE read data"));
+                    if offset == 0 && size == 128 * 1024 {
+                        tidefs_local_filesystem::qa_scan_stages::mark(ino, "done");
+                    }
+                }
                 Err(errno) => reply.reply_errno(errno),
             }
         }

@@ -317,6 +317,8 @@ mod intent_log;
 mod namespace;
 mod object_keys;
 pub mod open_dispatch;
+#[doc(hidden)]
+pub mod qa_scan_stages;
 pub mod operator_properties;
 
 mod orphan_cleanup;
@@ -3766,7 +3768,9 @@ impl SharedPoolDatasetOwner {
             OptionalWorkerRefusal::PoolCredit => FixedReadRefusal::PoolWorkerCredit,
             OptionalWorkerRefusal::HostCredit => FixedReadRefusal::HostWorkerCredit,
         })?;
+        if mutable_buffered { qa_scan_stages::mark(inode.get(), "credit"); }
         let selected = self.borrow();
+        if mutable_buffered { qa_scan_stages::mark(inode.get(), "selected"); }
         if selected.store.pool().is_read_only() != read_only || selected.store.publication_requires_reopen() {
             return Err(FixedReadRefusal::Unavailable);
         }
@@ -3793,6 +3797,7 @@ impl SharedPoolDatasetOwner {
                 OpenReadRegistration::Full | OpenReadRegistration::Unavailable => None,
             }
         }).ok_or(FixedReadRefusal::Unavailable)?;
+        if mutable_buffered { qa_scan_stages::mark(inode.get(), "pinned"); }
         if MemberReadPlan::fixed_buffered_page(offset, len, buffered)
             && view.file.size.saturating_sub(offset) < MemberReadPlan::MIN_FIXED_PAGE_REPLY as u64
         {
@@ -3808,17 +3813,21 @@ impl SharedPoolDatasetOwner {
         let owner = self.clone();
         let workers = Arc::clone(&self.member_read_workers);
         Ok(Box::new(move |reply| {
+            if mutable_buffered { qa_scan_stages::mark(inode.get(), "posted"); }
             workers.get().and_then(Option::as_ref).expect("admitted read workers").spawn(move || {
+                if mutable_buffered { qa_scan_stages::mark(inode.get(), "running"); }
                 let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(owner.dataset));
                 let plan = MemberReadPlan::prepare_for_open(
                     reader, keyspace, &view, (retained && !mutable_buffered).then_some(&owner.direct_manifest_stats),
                     offset, len, buffered, repeated_page_fill,
                 );
+                if mutable_buffered { qa_scan_stages::mark(inode.get(), if matches!(&plan, Ok(Some(_))) { "plan" } else { "refused_plan" }); }
                 let read = plan.and_then(|plan| match plan {
                     Some(plan) => plan.read(None),
                     None => Ok(None),
                 });
                 if mutable_buffered {
+                    qa_scan_stages::mark(inode.get(), "member_done");
                     owner.reply_mutable_buffered_read(&view, binding, offset, len, read, reply);
                     // The pin was consumed by the plan before the reply.
                     // The worker still owns its view charge and credit here.
@@ -3872,9 +3881,12 @@ impl SharedPoolDatasetOwner {
         read: Result<Option<Vec<u8>>>, reply: tidefs_vfs_engine::FixedReadReply,
     ) {
         use tidefs_vfs_engine::FixedReadData;
+        let inode = view.file.inode.get();
         let owner = self.borrow();
+        qa_scan_stages::mark(inode, "reply_owner");
         let current = self.open_read_is_current(&owner, view, binding);
         self.discard_open_read(binding.0);
+        qa_scan_stages::mark(inode, if current { "current" } else { "withdrawn" });
         let fallback = || owner.read_file_range_by_inode_with_size(view.file.inode, offset, len);
         let data = if current {
             read.and_then(|bytes| match bytes {
@@ -3886,8 +3898,10 @@ impl SharedPoolDatasetOwner {
         };
         // Unlike direct replies, the kernel can cache these bytes. Reply
         // before any later mutation can pass the owner and publish its result.
+        qa_scan_stages::mark(inode, "ready");
         reply(data.map(|(bytes, size)| FixedReadData::exact(bytes, Some(size)))
             .map_err(|error| vfs_engine_impl::map_errno(&error)));
+        qa_scan_stages::mark(inode, "done");
         drop(owner);
     }
 
