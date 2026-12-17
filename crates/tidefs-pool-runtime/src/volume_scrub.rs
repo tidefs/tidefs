@@ -278,6 +278,50 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn offline_rollback_rechecks_payload_after_successful_preflight() {
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        let id = crate::tests::create_volume(&mut owner, "vol", 42);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x47; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let leaf = lookup_volume_map(&owner.pool, volume.root.map_root, volume.geometry().map_level(), 0)
+            .unwrap().unwrap();
+        let key = volume_leaf_spans(&owner.pool, leaf).unwrap()[0].reference.object_key;
+        let offset = owner.pool.raw_primary_store().location_of(key).unwrap().payload_offset;
+        drop(volume);
+        owner.create_volume_snapshot("vol@saved").unwrap();
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x58; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        drop(volume);
+        owner.check_volume_snapshot_rollback("vol@saved").unwrap();
+
+        let generation = owner.generation();
+        let current = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool.raw_member_next_records();
+        let file = OpenOptions::new().read(true).write(true).open(dir.path().join("device.img")).unwrap();
+        let mut original = [0];
+        file.read_exact_at(&mut original, offset).unwrap();
+        file.write_all_at(&[original[0] ^ 1], offset).unwrap();
+        file.sync_all().unwrap();
+        let result = owner.restore_offline_volume_snapshot("vol@saved");
+        file.write_all_at(&original, offset).unwrap();
+        file.sync_all().unwrap();
+
+        assert!(result.is_err(), "offline rollback selected a damaged payload");
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.dataset_root(id), Some(&current));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert!(!owner.publication_requires_reopen());
+        owner.restore_offline_volume_snapshot("vol@saved").unwrap();
+        assert_eq!(owner.open_volume("vol").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x47; 4096]);
+    }
+
+    #[test]
     fn deleted_snapshot_scrub_finishes_the_exact_pinned_tree() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = crate::tests::runtime(dir.path());
