@@ -423,9 +423,32 @@ Qed.
 Theorem published_append_is_never_clipped head witness birth verified :
   may_clip OneNormal head witness birth verified = false.
 Proof. reflexivity. Qed.
+
+(* The writable case starts only after the old prefix and filesystem root
+   have authenticated under exclusive custody. A completed first barrier
+   makes the zero stop survive a cut independently of the witness write. *)
+Inductive Abandonment := WitnessWithSuffix | WitnessWithStop | OldWithStop.
+Inductive RepairWrite := PersistStop | RetireWitness.
+Definition repair state action : option Abandonment :=
+  match state, action with
+  | WitnessWithSuffix, PersistStop | WitnessWithStop, PersistStop => Some WitnessWithStop
+  | WitnessWithStop, RetireWitness => Some OldWithStop
+  | _, _ => None
+  end.
+
+Theorem retiring_the_witness_requires_a_durable_stop state :
+  repair state RetireWitness = Some OldWithStop -> state = WitnessWithStop.
+Proof. destruct state; simpl; congruence. Qed.
+
+Theorem a_completed_stop_can_be_repaired_again :
+  repair WitnessWithStop PersistStop = Some WitnessWithStop /\
+  repair WitnessWithStop RetireWitness = Some OldWithStop.
+Proof. now split. Qed.
 End WitnessedOverwriteCut.
 
 Print Assumptions WitnessedOverwriteCut.no_pool_mutation_while_overwrite_witness_unresolved.
 Print Assumptions WitnessedOverwriteCut.old_normals_ignore_only_the_staged_overwrite.
 Print Assumptions WitnessedOverwriteCut.clipping_requires_old_verified_head_and_older_receipt.
 Print Assumptions WitnessedOverwriteCut.published_append_is_never_clipped.
+Print Assumptions WitnessedOverwriteCut.retiring_the_witness_requires_a_durable_stop.
+Print Assumptions WitnessedOverwriteCut.a_completed_stop_can_be_repaired_again.

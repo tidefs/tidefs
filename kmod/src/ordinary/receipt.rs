@@ -255,6 +255,7 @@ pub(crate) struct VerifiedPoolRoot<'a> {
     // Exact bytes at the first header of a selected empty inventory window.
     // Used only to install a stop after authenticated filesystem admission.
     pub(crate) empty_window_header: Option<[u8; RECORD_HEADER_LEN]>,
+    pub(super) abandoned_overwrite_stop: Option<u64>,
     pub(crate) prepared: Option<PreparedRoot>,
     pub(crate) intent_repair: Option<IntentRepair>,
 }
@@ -278,6 +279,19 @@ impl VerifiedPoolRoot<'_> {
         if self.prepared.is_some() || *selector_copies(self.member, self.id)? != repair.expected() {
             return Err(dirty());
         }
+        if let Some(stop) = self.abandoned_overwrite_stop {
+            let cursor = self.write.as_ref().ok_or(code::EROFS)?;
+            if repair.rewrite_slot != raw_receipt_wire::WITNESS || cursor.stop != stop {
+                return Err(dirty());
+            }
+            // A durable zero header makes the old cursor safe to reuse.
+            // Until then a surviving witness lets the repair retry.
+            *started = true;
+            self.member.write_exact(stop, &[0; RECORD_HEADER_LEN])?;
+            self.member.sync()?;
+            self.member.evict_readback(stop, RECORD_HEADER_LEN)?;
+            super::publish::zero_tail(self.member, stop)?;
+        }
         *started = true;
         let bytes = repair.selected.encode(self.id);
         self.member.write_exact(raw_receipt_wire::OFFSETS[repair.rewrite_slot], &bytes)?;
@@ -286,6 +300,7 @@ impl VerifiedPoolRoot<'_> {
             return Err(dirty());
         }
         self.intent_repair = None;
+        self.abandoned_overwrite_stop = None;
         Ok(())
     }
 
@@ -456,7 +471,12 @@ fn classify_repair(copies: &[Option<Choice>; 3]) -> Result<Option<KBox<ReceiptSe
             .map(Some);
     }
     if let Some(repair) = IntentRepair::decode(copies) {
-        return receipt_selection(copies, &repair.selected, None, None, Some(&repair)).map(Some);
+        let mut selected = receipt_selection(copies, &repair.selected, None, None, Some(&repair))?;
+        // The same exact roster authorizes both the bounded replay and the
+        // later repair. The mounted filesystem still authenticates the old
+        // root before it may clear this witness or publish a replacement.
+        selected.discard_unselected_overwrite = raw_receipt_wire::unselected_overwrite_ends(copies);
+        return Ok(Some(selected));
     }
     Ok(None)
 }
@@ -859,6 +879,16 @@ fn verify_selected_root<'a>(
     } else {
         None
     };
+    let abandoned_overwrite_stop = selected
+        .discard_unselected_overwrite
+        .map(|(stop, _)| stop)
+        .filter(|&stop| write.is_some() && replay.stop == stop);
+    if write.is_some()
+        && selected.discard_unselected_overwrite.is_some()
+        && abandoned_overwrite_stop.is_none()
+    {
+        return Err(dirty());
+    }
     let verified = KBox::new_uninit(GFP_KERNEL)?;
     Ok(verified.write(VerifiedPoolRoot {
         member,
@@ -873,6 +903,7 @@ fn verify_selected_root<'a>(
         bytes,
         write,
         empty_window_header: replay.empty_window_header,
+        abandoned_overwrite_stop,
         prepared: pending,
         intent_repair: selected.intent_repair,
     }))

@@ -12,6 +12,7 @@ exec </dev/console >/dev/console 2>&1
 signal() {
     case "$1" in
         M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
+        M3:ordinary-overwrite-repair-fenced|\
         M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
@@ -582,7 +583,7 @@ write|cut|fault|partial)
     $bb sha256sum -c /before
     tidefsctl pool export "$p" --owner kernel
     echo M3:ordinary-named-write-verified;;
-pending|subset|pendingold|pendingselected)
+pending|subset|pendingold|pendingselected|pendingreplacement)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
@@ -590,7 +591,12 @@ pending|subset|pendingold|pendingselected)
     tidefsctl filesystem mount "$target" /native --owner kernel --read-only
     $bb grep -E ' /native ro.* - tidefs .* ro([, ]|$)' /proc/self/mountinfo
     operation=check
-    case "$phase" in subset) operation=first;; pendingold) operation=old;; pendingselected) operation=checkzero;; esac
+    case "$phase" in
+        subset) operation=first;;
+        pendingold) operation=old;;
+        pendingselected) operation=checkzero;;
+        pendingreplacement) operation=checkone;;
+    esac
     /bin/check-write "$operation" /native/subdir/ordinary
     if $bb grep -qw tidefs_reuse=1 /proc/cmdline; then check_reuse_guard /native; fi
     [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
@@ -598,6 +604,17 @@ pending|subset|pendingold|pendingselected)
     tidefsctl pool export "$p" --owner kernel
     $bb sha256sum -c /before
     echo "M3:ordinary-named-$phase-verified";;
+overwriterepairfault)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/attach.log 2>&1; then
+        exit 85
+    fi
+    $bb cat /attach.log
+    $bb grep -F 'Input/output error' /attach.log
+    ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+    signal M3:ordinary-overwrite-repair-fenced
+    while :; do $bb sleep 1; done;;
 resumezero|resumeone)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
@@ -762,9 +779,13 @@ fuseview|fuseviewbad)
     printf '%s\n' 'ordinary named filesystem' >/expected-old
     printf '%s\n' 'Ordinary frZYh FSlesystem' >/expected-new
     printf '%s\n' 'ordinary other filesystem' >/expected-first
+    printf '%s\n' 'ordinary fresh filesystem' >/expected-fresh
+    printf '%s\n' 'ordinary frUVh filesystem' >/expected-replacement
     if $bb cmp -s /observed-bytes /expected-new; then printf '%s\n' 'M3:readonly-fuse-bytes=acknowledged'
     elif $bb cmp -s /observed-bytes /expected-old; then printf '%s\n' 'M3:readonly-fuse-bytes=predecessor'
     elif $bb cmp -s /observed-bytes /expected-first; then printf '%s\n' 'M3:readonly-fuse-bytes=first-overwrite'
+    elif $bb cmp -s /observed-bytes /expected-fresh; then printf '%s\n' 'M3:readonly-fuse-bytes=first-fresh'
+    elif $bb cmp -s /observed-bytes /expected-replacement; then printf '%s\n' 'M3:readonly-fuse-bytes=replacement'
     else $bb od -An -tx1 /observed-bytes; exit 74; fi
     export_pool
     $bb sha256sum -c /before

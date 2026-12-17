@@ -298,6 +298,26 @@ The fixture inputs and native build manifests are
 `583bcee2247ce735c59143c1f6a8b3ef21292835abc8f73ed3477b59ddfdd863` and
 `deb72d9308e30d04d6d5b1a53103dc366a03f4639a718b297ae241d4381c2d1c`.
 
+## Repair a witnessed overwrite
+
+Pass `--overwrite-faults-only` to run the ordinary overwrite cuts on a
+fresh member. In the two-write cut, the first write returned; the second
+left a valid successor witness but both normals still select the first
+write. Damage the staged data header, data footer or entry header on
+separate copies. Read-only native VFS and FUSE must see the acknowledged
+first write without changing the member. The native writer must resume
+and acknowledge a distinct replacement, readable by both carriers after
+another VM cut. The same fixture checks the writable FUSE predecessor.
+
+Fail the stop write and then, on a fresh copy, fail the witness write.
+The first failure must leave the entire member unchanged. The second
+must leave exactly the 96-byte zero stop and the original witness.
+Both must permit a retry with a surviving witness. A synthetic torn
+witness after the durable stop must still permit both read-only views;
+it does not qualify writable admission with a lost witness. Damage to
+an acknowledged frame must still cause native refusal without any write.
+These are VM fault injections, not physical power-cut evidence.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh

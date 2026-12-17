@@ -16837,19 +16837,31 @@ Mounted checkset SHA-256:
 Covered-root checkset SHA-256:
 `19bd38a53cf9f70b40145541aad1066d63d8155bad88055feaa81dde77142716`.
 
-**Taken — session b851, repair the native witnessed overwrite stop before
-retiring its witness.** On the same installed QA foundation, writable native
-and FUSE both resumed with an intact witness and staged triple. With the
-staged data header, data footer or entry header damaged, native refused
-before changing any byte; FUSE authenticated and folded the old view in all
-three cases. This claim covers the native repair of this exact successor
-witness, its stop and subsequent append. It does not cover lost-witness
-recovery, other Pool publication, inventory rotation or the EOF writer.
+**Landed — session b851, repair the native witnessed overwrite stop before
+retiring its witness.** With a valid successor witness and both old normals,
+verify the selected filesystem under exclusive custody. Write, flush, and
+reread a zero stop at the acknowledged end before restoring the old witness.
+Only then can the native writer fold the selected overwrite and append again.
+Before this repair, native writable admission refused the torn data header,
+data footer and entry header without writes; FUSE recovered the first write.
 Writable control SHA-256:
 `f29edfa21018ba8550b99b9d37d6106445752d70c1043203dc6546888592340a`.
 
-The no-witness cut and writable torn-suffix recovery remain open. Do not
-relax the native scan to stop at the first invalid frame, and do not build
+The pinned Linux 7.3.8 modules passed 46 boots of the repository's
+[`--overwrite-faults-only` fixture](../validation/ordinary-native-vfs/README.md#repair-a-witnessed-overwrite)
+on the disconnected signed QA foundation. After each staged tear the native
+writer acknowledged a replacement and both cold readers verified its exact
+bytes. An injected stop write failure left the whole member unchanged. A
+witness write failure left only the zero stop changed. Both cases retried
+with the surviving witness. A synthetic torn witness after the durable
+stop preserved the first write for both read-only carriers. Damage to a
+selected row was refused without writes. Fixture checkset SHA-256:
+`e9111547ba80b18623e7dd82f134992cac89279b32e37963f5b3a54be877e057`.
+These were VM fault injections, not physical power-cut acceptance.
+
+The no-witness cut and writable recovery with a damaged witness remain
+open. Other Pool publication, inventory rotation and the EOF writer are
+outside this repair. Do not relax the native scan to stop at the first invalid frame, and do not build
 the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
 selected head. Verify the newest selection independently of damage to its

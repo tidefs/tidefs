@@ -149,6 +149,7 @@ impl WriteBase {
                 last_used_generation: self.last_used_generation,
             }),
             empty_window_header: None,
+            abandoned_overwrite_stop: None,
             prepared: None,
             intent_repair: None,
         }))

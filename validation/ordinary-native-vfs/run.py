@@ -28,11 +28,12 @@ reuse_empty_only = sys.argv[-1] == '--reuse-empty-only'
 full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
+overwrite_faults_only = sys.argv[-1] == '--overwrite-faults-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
+if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -119,6 +120,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'reuseempty': 'M3:ordinary-reuseempty-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
+              'overwriterepairfault': 'M3:ordinary-overwrite-repair-fenced',
               'fault': 'M3:ordinary-native-write-fenced',
               'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
@@ -160,7 +162,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
-        faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
+        faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
@@ -350,14 +352,14 @@ def fault_arms(disk):
             boot(resumed, 'inline', f'resume{label}')
             written = resumed.read_bytes()
             assert outside_choices(written) == outside_choices(after)
-            assert written[start:end] == after[start:end]
+            pos, sequence = (struct.unpack_from('<QQ', a, 136) if count else
+                             (end, u64(after, head + 16)))
+            assert written[start:pos] == after[start:pos]
             settled = choices(written)
             assert settled == [settled[0]] * 3 and settled[0] != witness
-            pos = end
-            sequence = u64(after, head + 16)
             if count:
-                # Writable reentry folds the acknowledged first row before
-                # selecting the replacement. The abandoned row is not folded.
+                # Writable reentry folds the acknowledged first row from its
+                # selected end. It replaces, rather than folds, the staged row.
                 assert u64(settled[0], 0) == u64(a, 0) + 3
                 birth = u64(settled[0], 8)
                 assert birth > u64(a, 8)
@@ -395,10 +397,82 @@ def fault_arms(disk):
                 f'previous-head={count} appended-data={pos} head-record={head} new-head=1\n')
             boot(resumed, 'inline', f'check{label}')
             resumed.unlink()
+        if phase == 'partial':
+            witnessed_overwrite_repair(arm, after, start, struct.unpack_from('<Q', a, 136)[0], slots)
         (evidence / f'fault-{phase}-member.sha256').write_text(
             f'{hashlib.sha256(before).hexdigest()} before\n'
             f'{hashlib.sha256(after).hexdigest()} after\n')
         boot(arm, 'inline', 'first' if phase == 'partial' else 'reopen', f'fault-{phase}-reopen')
+
+
+def witnessed_overwrite_repair(arm, pending, first, stop, slots):
+    def clone(source, label, damage=None):
+        raw = work / f'{label}.raw'
+        sp.run(['cp', '--sparse=always', source, raw], check=True)
+        if damage is not None:
+            with raw.open('r+b', buffering=0) as f:
+                value, = os.pread(f.fileno(), 1, damage)
+                assert os.pwrite(f.fileno(), bytes([value ^ 0x80]), damage) == 1
+                os.fdatasync(f.fileno())
+        return raw
+
+    def digest(raw):
+        with raw.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').hexdigest()
+
+    def check_readers(raw, label, native, expected):
+        before = digest(raw)
+        boot(raw, 'inline', native, f'{label}-native')
+        assert digest(raw) == before
+        output = boot(raw, 'inline', 'fuseview', f'{label}-fuse')
+        assert f'M3:readonly-fuse-bytes={expected}' in output.splitlines(), output[-6000:]
+        assert digest(raw) == before
+
+    data_len = u64(pending, stop + 24)
+    for tag, at in (('data-header', stop), ('data-footer', stop + 96 + data_len),
+                    ('entry-header', stop + 224 + data_len)):
+        raw = clone(arm, f'witnessed-{tag}', at)
+        check_readers(raw, f'{tag}-predecessor', 'subset', 'first-fresh')
+        # FUSE already admits the old view for writing. Do not let its fold
+        # repair the image on which the native writer is tested.
+        fuse = clone(raw, f'witnessed-{tag}-fuse')
+        boot(fuse, 'inline', 'first', f'{tag}-fuse-writable')
+        fuse.unlink()
+        boot(raw, 'inline', 'resumeone', f'{tag}-resume')
+        check_readers(raw, f'{tag}-replacement', 'pendingreplacement', 'replacement')
+        raw.unlink()
+
+    for label, sector in (('stop-write', None), ('witness-write', slots[2] // 512)):
+        raw = clone(arm, label, stop)
+        before = digest(raw)
+        rules = evidence / f'{label}.conf'
+        rule = '[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+        if sector is not None:
+            rule += f'sector = "{sector}"\n'
+        rules.write_text(rule)
+        boot(raw, 'inline', 'overwriterepairfault', label, fault=f'blkdebug:{rules}:{raw}')
+        if sector is None:
+            assert digest(raw) == before
+        else:
+            # The stop alone must be stable when retirement fails. In
+            # particular the old normals and next witness are byte-identical.
+            expected = hashlib.sha256(memoryview(pending)[:stop])
+            expected.update(bytes(96))
+            expected.update(memoryview(pending)[stop + 96:])
+            assert digest(raw) == expected.hexdigest()
+            torn = clone(raw, 'stop-torn-witness', slots[2] + RAW_CHOICE_BYTES - 1)
+            check_readers(torn, 'torn-witness', 'subset', 'first-fresh')
+            torn.unlink()
+        check_readers(raw, f'{label}-predecessor', 'subset', 'first-fresh')
+        boot(raw, 'inline', 'resumeone', f'{label}-retry')
+        check_readers(raw, f'{label}-replacement', 'pendingreplacement', 'replacement')
+        raw.unlink()
+
+    damaged = clone(arm, 'damaged-selected-overwrite', first)
+    before = digest(damaged)
+    boot(damaged, 'inline', 'pendingbad', 'selected-overwrite-refused')
+    assert digest(damaged) == before
+    damaged.unlink()
 
 
 def selected_payload_damage(disk):
@@ -2070,6 +2144,16 @@ if symlink_unlink_only:
 
 if times_only:
     explicit_file_times()
+    raise SystemExit(0)
+
+
+if overwrite_faults_only:
+    disk = work / 'overwrite-faults-seed.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    fault_arms(disk)
+    disk.unlink()
     raise SystemExit(0)
 
 
