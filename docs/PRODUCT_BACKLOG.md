@@ -33443,6 +33443,10 @@ with default advice and 64 KiB with `MADV_RANDOM`. OpenZFS led the median
 of both modes. Keep the existing defaults; this comparison does not match
 cache budgets or durability costs.
 
+**Taken — session 1550, retain complete owner copies after bounded hole punches.**
+Zero the proven in-file range on the ordinary writable local FUSE root.
+Keep fill revocation, charged bytes, EOF, and kernel invalidation exact.
+
 **Check mapped reads across an alias hole punch.**
 The [mounted mapping check](../validation/owner-cache-scan/README.md#check-a-live-mapping-after-an-alias-hole-punch)
 read exact zeros from the same mapping after a successful punch, without
