@@ -44195,7 +44195,7 @@ mod tests {
     }
 
     #[test]
-    fn writeback_cached_resident_partial_page_preserves_authoritative_tails() {
+    fn writeback_cached_partial_page_preserves_bytes_after_invalidation() {
         let fixture = adapter_fixture_with_writeback_cache();
         let ctx = root_ctx();
         let (inode, adapter_fh, engine_fh) = create_adapter_file_handle(
@@ -44238,19 +44238,19 @@ mod tests {
             .expect("writeback-cache partial overwrite");
         assert_eq!(written, payload.len() as u32);
 
-        let page = fixture
-            .adapter
-            .write_page_cache
-            .lookup(ino, 0)
-            .expect("partial writeback mirror remains resident");
-        let start = offset as usize;
-        assert_eq!(&page.data()[..start], &seed[..start]);
-        assert_eq!(&page.data()[start..start + payload.len()], payload);
-        assert_eq!(
-            &page.data()[start + payload.len()..page_size],
-            &seed[start + payload.len()..]
+        assert!(
+            fixture.adapter.write_page_cache.lookup(ino, 0).is_none(),
+            "the overlapping clean mirror must not serve stale bytes"
         );
-        assert!(!page.is_dirty());
+        let mut expected = seed;
+        let start = offset as usize;
+        expected[start..start + payload.len()].copy_from_slice(payload);
+        let read_size = u32::try_from(page_size).expect("page size fits u32");
+        let observed = fixture
+            .adapter
+            .dispatch_read(&ctx, ino, adapter_fh, 0, read_size, None)
+            .expect("read page after the daemon cache was invalidated");
+        assert_eq!(observed, expected);
     }
 
     #[test]
