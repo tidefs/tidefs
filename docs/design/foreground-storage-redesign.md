@@ -5608,6 +5608,56 @@ change that drops the retained-damage refusal or cannot finish recovery.
 | Sync-only call stacks, 54 syncs | `bcb2218fa02f21d656035c206d14217243d8b0b03ffba2ed7ff1ab4143737e6b` |
 | Repeat fixture | `e5dc5fd13d5a006cce346e1746d0960bbdff0f62675082cfa65e73bb4ddbd9b6` |
 
+#### Separate owner CPU time from elapsed sync time
+
+On the same disposable Linux carrier, a private build timed ordinary
+cache-admitted overwrites with monotonic and thread CPU clocks. Each of
+the two probes ran 54 syncs with clocks enabled and 54 with clocks
+disabled, alternating which arm went first. All 36 runs recovered the
+exact live file, peer file and snapshot after clean export and read-only
+import. The clocks-off arms used the same diagnostic binaries, with the
+spans disabled. Paired elapsed medians varied by severalfold in both
+directions. Use the thread CPU measurements to rank work in this fixture;
+do not use elapsed timings to claim a speedup or to explain the earlier
+long waits.
+
+| Phase, median owner-thread CPU in the second probe | Aligned 4 KiB | Cross-boundary 4 KiB | Contiguous 1 MiB |
+| --- | ---: | ---: | ---: |
+| Detached patch encoding on the calling thread | 1.46 ms | 2.75 ms | Not taken |
+| Pool content batch before its barrier | 1.22 ms | 2.26 ms | 11.72 ms |
+| Prepare and sign filesystem transaction | 0.22 ms | 0.26 ms | 0.22 ms |
+| Verify the selected reclaim pages | 1.40 ms | 1.77 ms | 2.35 ms |
+| Encode the successor reclaim queue | 0.03 ms | 0.03 ms | 0.04 ms |
+
+Each entry is a median of 18 samples for that shape. The spans measure
+CPU on the calling thread, not total worker CPU. The pre-barrier content
+span includes Pool admission, receipt preparation, framing and append
+submission; it does not isolate a particular checksum implementation.
+One reclaim parent span reported CPU 497 ns above elapsed wall time and
+was excluded from the parent summary. No row above uses that sample.
+The adapter and Pool lock-acquisition spans on the final sync were each
+under 0.01 ms at the median in this uncontended workload. The trace does
+not explain contention under concurrent mounts.
+
+Queue encoding is small next to reading and verifying the selected
+queue. Keep the [foreground damage refusal](#preserve-file-sync-damage-refusal)
+and the existing mapped reclaim work separate. The largest measured
+CPU phase was large-file content preparation inside the Pool batch.
+Before changing that path, account for the exact passes over submitted
+bytes and distinguish redundant work from the distinct frame and receipt
+integrity domains. A change must preserve the admitted bytes, strict
+post-barrier readback, failure and recovery behavior, and the bound on
+scratch space. Retest small writes and append-span transitions as controls.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime source pin | `e0582200110456a7fd4c6b33a5c7a5575e367eea` |
+| First diagnostic CLI | `dcdd959b276bc01dd8b87677bbf9f1833afa8c720c484588a8dffefe1d7d84b9` |
+| First paired sample | `f1ddff217f5e4f7fac6f09632b12a6b5b714fd99f1960d2991f19ff50d532f9d` |
+| Second diagnostic CLI | `697bcdf7b0028cd358fd5d6f68312b91ecc163c1c1e0e711ad5a53a22ab679e4` |
+| Second diagnostic source diff | `a63206fc6184b30f2ec0c6d2a5afcb81895871ab9e19fa8bb349ea869b8e66fd` |
+| Second paired sample | `8266e33a111dc582c2b875357d9579b52f821eee5386bccd671bc989bf7a4a31` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
