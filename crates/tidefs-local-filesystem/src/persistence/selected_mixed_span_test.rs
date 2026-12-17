@@ -638,6 +638,7 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
             mixed_span_trial::selected_for_trial(runtime.pool(), keys, old, rows, &mut funding.read).unwrap()
         };
         let prior_data = span.dependencies(keys, inode).collect::<BTreeSet<_>>();
+        let before_edit = old.clone();
         candidate.generation += 1;
         let next = std::sync::Arc::make_mut(&mut candidate.inodes).get_mut(&inode).unwrap();
         next.data_version += 1;
@@ -648,46 +649,89 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
         let leaf_key = keys.content_chunk(inode, next.data_version, 0);
         let pointer_key = keys.content(inode, next.data_version);
         let part = vec![0xb0 + turn as u8; UNIT];
-        let body = encode_content_chunk(&next, 0, &part, &ContentCompressionPolicy::off()).unwrap();
-        let edit = |birth| span.encode_edit(keys, &next, unit, birth);
+        use crate::content::ContentOverlayPatch;
+        let patch = ContentOverlayPatch { offset: (unit * UNIT) as u64, bytes: &part };
+        let frontier = runtime.pool().raw_member_next_records();
+        let predecessor = runtime.filesystem_replacement_source(&captured).unwrap();
+        let before_reads = runtime.pool().stats().total_read_ops;
+        for refused in [
+            ContentOverlayPatch { offset: patch.offset + 1, ..patch },
+            ContentOverlayPatch { bytes: &part[..UNIT - 1], ..patch },
+            ContentOverlayPatch { offset: SPAN as u64, ..patch },
+        ] {
+            assert!(span.plan_patch(&before_edit, &next, &[refused]).is_none());
+        }
+        assert!(span.plan_patch(&before_edit, &next, &[patch, patch]).is_none());
+        let plan = span.plan_patch(&before_edit, &next, &[patch]).expect("one aligned full-unit patch");
+        let removed = plan.removed_from_live(keys);
+        assert_eq!(removed, (turn == 2).then(|| leaves[0]));
+        assert_eq!(runtime.pool().stats().total_read_ops, before_reads);
+        assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        let body = plan.leaf().unwrap();
+        let edit = |birth| plan.encode(keys, birth);
         let mut prepared = None;
         let mut staged_map = None;
-        let staged = runtime.stage_filesystem_replacement_with_mapping(
+        funding.writes = 5;
+        funding.data_barriers = 3;
+        let mut checkpoint = |pool: &Pool, birth, pointer: &[u8], reads: &mut ReplacementDependencyReader<'_>| -> Result<_> {
+            let (_, map) = edit(birth);
+            let Some((map_key, rows)) = mixed_span_trial::planned_rows(pool, keys, &next, pointer, &map, &body, birth, reads)? else { return Ok(None); };
+            let mut next_data = rows[2..].iter().map(|row| row.object_key).collect::<BTreeSet<_>>();
+            assert_eq!(next_data.len(), rows.len() - 2);
+            let gone = prior_data.difference(&next_data).copied().collect::<Vec<_>>();
+            assert_eq!(gone, removed.into_iter().collect::<Vec<_>>());
+            assert!(next_data.remove(&leaf_key));
+            assert!(next_data.contains(&base));
+            // The new page at unit 1 comes first, before the retained
+            // short page at unit 5. Membership and order are separate.
+            let expected_frames = match turn {
+                0 => vec![base, leaf_key],
+                1 => vec![base, leaf_key, leaves[0]],
+                2 => vec![base, leaves[1], leaf_key],
+                _ => unreachable!(),
+            };
+            assert_eq!(rows[2..].iter().map(|row| row.object_key).collect::<Vec<_>>(), expected_frames);
+            let Some((draft, mut entries)) = stage_state_with_planned_content_inner(pool, &candidate,
+                TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
+                &[(inode, &rows)], true)? else { return Ok(None); };
+            let root = encode_root_commit(&draft.signed);
+            let generation = draft.signed.generation;
+            staged_map = Some((map_key, map.len()));
+            entries.push((map_key, map));
+            prepared = Some(draft);
+            Ok(Some((generation, root, entries)))
+        };
+        if turn == 1 {
+            let location = runtime.pool().raw_primary_store().location_of(base).unwrap();
+            let at = location.payload_offset + crate::encoding::chunk_wire_len(0) + (2 * UNIT) as u64;
+            let member = OpenOptions::new().read(true).write(true).open(&devices[0]).unwrap();
+            let mut saved = [0];
+            member.read_exact_at(&mut saved, at).unwrap();
+            member.write_all_at(&[saved[0] ^ 1], at).unwrap();
+            member.sync_data().unwrap();
+            let mut damaged = funding;
+            let rejected = runtime.select_filesystem_replacement_with_mapping(
+                &captured, (leaf_key, &body), (pointer_key, mixed_span_trial::POINTER_LEN), &mut damaged,
+                |birth| edit(birth).0, &mut checkpoint,
+            );
+            member.write_all_at(&saved, at).unwrap();
+            member.sync_data().unwrap();
+            assert!(matches!(rejected, Err(FileSystemError::Store(tidefs_local_object_store::StoreError::ChecksumMismatch { offset, .. }))
+                if offset == location.payload_offset), "expected damaged retained payload, got {rejected:?}");
+            assert_eq!((damaged.writes, damaged.write_bytes, damaged.data_barriers),
+                (funding.writes, funding.write_bytes, funding.data_barriers));
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&predecessor));
+            eprintln!("mixed patch: surviving-frame damage refused before append");
+        }
+        let selected = runtime.select_filesystem_replacement_with_mapping(
             &captured, (leaf_key, &body), (pointer_key, mixed_span_trial::POINTER_LEN), &mut funding,
-            |birth| edit(birth).0,
-            |pool, birth, pointer, reads| -> Result<_> {
-                let (_, map) = edit(birth);
-                let Some((map_key, rows)) = mixed_span_trial::planned_rows(pool, keys, &next, pointer, &map, &body, birth, reads)? else { return Ok(None); };
-                let mut next_data = rows[2..].iter().map(|row| row.object_key).collect::<BTreeSet<_>>();
-                assert_eq!(next_data.len(), rows.len() - 2);
-                let gone = prior_data.difference(&next_data).copied().collect::<Vec<_>>();
-                assert_eq!(gone, if turn == 2 { vec![leaves[0]] } else { vec![] });
-                assert!(next_data.remove(&leaf_key));
-                assert!(next_data.contains(&base));
-                // The new page at unit 1 comes first, before the retained
-                // short page at unit 5. Membership and order are separate.
-                let expected_frames = match turn {
-                    0 => vec![base, leaf_key],
-                    1 => vec![base, leaf_key, leaves[0]],
-                    2 => vec![base, leaves[1], leaf_key],
-                    _ => unreachable!(),
-                };
-                assert_eq!(rows[2..].iter().map(|row| row.object_key).collect::<Vec<_>>(), expected_frames);
-                let Some((draft, mut entries)) = stage_state_with_planned_content_inner(pool, &candidate,
-                    TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false,
-                    &[(inode, &rows)], true)? else { return Ok(None); };
-                let root = encode_root_commit(&draft.signed);
-                let generation = draft.signed.generation;
-                staged_map = Some((map_key, map.len()));
-                entries.push((map_key, map));
-                prepared = Some(draft);
-                Ok(Some((generation, root, entries)))
-            },
-        ).unwrap().expect("funded span edit");
-        let mut select_credit = ReplacementCommitCredit { writes: 8, write_bytes: 64 << 10, data_barriers: 2, ..credit };
-        assert_eq!(runtime.publish_filesystem_root_replacement_with_credit(
-            &captured, &staged, &mut { credit.read }, &mut select_credit,
-        ).unwrap(), FilesystemReplacementOutcome::Selected);
+            |birth| edit(birth).0, &mut checkpoint,
+        ).unwrap().expect("funded span edit and selection");
+        assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&selected));
+        if turn == 2 {
+            eprintln!("mixed patch: full-unit overwrite dropped one live frame without rereading it in planning");
+        }
         let (map, size) = staged_map.unwrap();
         maps.push(map);
         map_sizes.push(size);
