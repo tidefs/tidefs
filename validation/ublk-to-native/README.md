@@ -159,6 +159,38 @@ member digest. A fresh ublk boot must recover the exact acknowledged
 volume and retained clone after QEMU SIGKILL. This is not a physical
 power-loss test.
 
+### Installed ordinary native diagnostic on `67ddb6080`
+
+A fresh disconnected install used the signed QA CLI, kernel and native
+block module (Linux 7.3.8). On one disposable 64 MiB raw member,
+12,288 direct 4 KiB overwrites at queue depth one, each followed by
+`fdatasync`, completed at 1,317.272 writes/s and 0.743 ms p95. After
+`SIGKILL` of QEMU, both native block and ublk verified all 2,048 blocks;
+the raw selectors agreed at generation 7. This is one native-only
+sample on VM backing, not a paired benchmark or a power-cut result.
+
+The packaged kernel did not provide the tracefs mount required by the
+full attribution fixture. A separate diagnostic ran the same consumer
+and cold checks, retaining the 48 disk-stat windows but omitting the
+function profiler. It issued 61,511 lower writes (605,088 sectors),
+5,779 lower reads (46,232 sectors) and 24,609 lower flushes. The median
+256-write window issued 512 flushes. The result identifies the remaining
+backing traffic, not exclusive time in any publication stage.
+
+The stock Ubuntu 7.0.0-44 comparison stopped before boot. Its kernel
+headers lack `GENHD_FL_DIRECT_ONLY` and do not match several other
+module APIs. No OpenZFS arm ran and no guarantees were relaxed to make
+one run. A matched comparison still needs the same supported kernel for
+both arms with OpenZFS modules and userspace built for it. The prior
+matched failure remains the performance result.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Stock Ubuntu compiler log | `1c9d52d373b8457219cbbd87b500eb70c66425f1ad6d1b1480354c1c896a2ea7` |
+| Installed native and tracefs attempt check list | `49c36de9765661f96e50602945fd8311c175b1c983d3d8aca7ccefa4099ec816` |
+| Disk statistics check list | `3f46a5d7a31c89f2e0ae169f6a42126bdbab93b6d5495e649e9a69889a598d78` |
+| QA-disk copy manifest | `4237c75accd4a9ed30ceb48853222b1c0c5f19828ed398aa5144644e21e29308` |
+
 ## Sustain mounted ext4 on ordinary ublk
 
 Use `--profile ordinary-ublk-ext4-reuse-cut --ext4-tools /usr/sbin` with
