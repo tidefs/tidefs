@@ -23675,14 +23675,18 @@ mod orphan_index_integration_tests {
     fn dedup_reclaim_fixture(
         name: &str,
     ) -> (
-        std::path::PathBuf,
+        tempfile::TempDir,
         LocalFileSystem,
         ObjectKey,
         ObjectKey,
         ContentFingerprint,
         u64,
     ) {
-        let (root, mut fs) = make_test_fs(name).expect("open");
+        let root = tempfile::Builder::new()
+            .prefix(name)
+            .tempdir()
+            .expect("temporary Pool");
+        let mut fs = LocalFileSystem::open(root.path()).expect("open");
         fs.stop_background_scheduler();
         fs.set_auto_commit(false)
             .expect("test setup mutation must be admitted");
@@ -23735,9 +23739,15 @@ mod orphan_index_integration_tests {
         )
         .expect("read dedup refcount");
         assert!(refcount > 0, "dedup fixture must have a live refcount");
-        assert!(fs.reclaim_queue.lock().unwrap().entries().iter().all(|(_, row)| {
-            row.family == ReclaimQueueFamily::FilesystemMetadata
-        }), "setup must not enqueue unrelated content reclaim");
+        assert!(
+            fs.reclaim_queue
+                .lock()
+                .unwrap()
+                .entries()
+                .iter()
+                .all(|(_, row)| { row.family == ReclaimQueueFamily::FilesystemMetadata }),
+            "setup must not enqueue unrelated content reclaim"
+        );
 
         (root, fs, redirect_key, canonical_key, fingerprint, refcount)
     }
@@ -23824,57 +23834,96 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
-    #[cfg(feature = "data-policy")]
-    fn reclaim_refuses_substituted_redirect_before_refcount_or_delete() {
-        let (_root, mut fs, redirect_key, canonical_key, fingerprint, refcount_before) =
-            dedup_reclaim_fixture("reclaim_substituted_redirect");
+    #[cfg(all(unix, feature = "data-policy"))]
+    fn reclaim_refuses_unreadable_selected_redirect_before_refcount_or_delete() {
+        use std::os::unix::fs::FileExt;
+
+        let (root, mut fs, redirect_key, canonical_key, fingerprint, refcount_before) =
+            dedup_reclaim_fixture("reclaim_unreadable_selected_redirect");
         make_dedup_redirect_unreachable(&mut fs, redirect_key);
-        let substituted_redirect =
-            encode_dedup_redirect(ObjectKey::from_name(b"substituted-dedup-target"));
-        fs.store
-            .pool_mut()
-            .raw_primary_store_mut()
-            .put(redirect_key, &substituted_redirect)
-            .expect("substitute raw redirect without replacing its receipt");
-        fs.store
-            .pool_mut()
-            .sync_all()
-            .expect("sync substituted redirect");
-        assert!(fs
-            .store
-            .pool()
-            .get_with_current_receipt(DeviceIoClass::Data, redirect_key)
-            .is_err());
-
         let queued = enqueue_exact_reclaim_entry(&fs, redirect_key);
-        fs.drain_local_reclaim_queue_into_store()
-            .expect("drain local reclaim queue");
-
-        assert_exact_reclaim_entry_pending(&fs, queued);
-        assert_eq!(
-            crate::dedup_refcount::DedupRefCount::read(
-                fs.store.pool().raw_primary_store(),
-                &fingerprint,
-            )
-            .expect("read retained refcount"),
-            refcount_before,
-            "a receipt-mismatched redirect must not decrement canonical lifetime"
-        );
-        assert!(fs
-            .store
-            .pool()
+        fs.persist_local_reclaim_queue(true)
+            .expect("persist reclaim row before the fault");
+        let pool = fs.store.pool();
+        let redirect = pool
+            .get_with_current_receipt(DeviceIoClass::Data, redirect_key)
+            .unwrap()
+            .expect("selected redirect");
+        assert_eq!(decode_dedup_redirect(&redirect.0).unwrap(), canonical_key);
+        let canonical = pool
             .get_with_current_receipt(DeviceIoClass::Data, canonical_key)
-            .expect("strict canonical read after refusal")
-            .is_some());
-        assert_eq!(
+            .unwrap()
+            .expect("selected canonical chunk");
+        let frontier = pool.raw_member_next_records();
+        let location = pool
+            .raw_primary_store()
+            .location_of(redirect_key)
+            .expect("redirect frame");
+        let selected = fs
+            .selected_committed_root_summary()
+            .expect("selected unlink root");
+        let disk = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(LocalFileSystem::default_development_device_path(
+                root.path(),
+            ))
+            .expect("disposable Pool member");
+        let mut original = [0];
+        disk.read_exact_at(&mut original, location.payload_offset)
+            .unwrap();
+        assert_eq!(original[0], redirect.0[0]);
+        let damaged = [original[0] ^ 1];
+        disk.write_all_at(&damaged, location.payload_offset)
+            .unwrap();
+        disk.sync_data().unwrap();
+        let redirect_read = |fs: &LocalFileSystem| {
             fs.store
                 .pool()
-                .raw_primary_store()
-                .get(redirect_key)
-                .expect("read retained raw redirect"),
-            Some(substituted_redirect),
-            "reclaim must not delete a redirect whose current receipt rejects its bytes"
+                .get_with_current_receipt(DeviceIoClass::Data, redirect_key)
+        };
+        assert!(
+            redirect_read(&fs).is_err(),
+            "strict read must refuse the damaged frame"
         );
+
+        let drained = fs
+            .drain_local_reclaim_queue_into_store()
+            .expect("drain local reclaim queue");
+        assert_eq!(drained.entries_drained, 0);
+        assert_exact_reclaim_entry_pending(&fs, queued);
+        let pool = fs.store.pool();
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(
+            pool.raw_primary_store().location_of(redirect_key),
+            Some(location)
+        );
+        assert_eq!(
+            pool.placement_receipt_for_key(DeviceIoClass::Data, redirect_key)
+                .unwrap()
+                .as_ref(),
+            Some(&redirect.1)
+        );
+        assert_eq!(
+            crate::dedup_refcount::DedupRefCount::read(pool.raw_primary_store(), &fingerprint)
+                .unwrap(),
+            refcount_before
+        );
+        assert_eq!(
+            pool.get_with_current_receipt(DeviceIoClass::Data, canonical_key)
+                .unwrap(),
+            Some(canonical)
+        );
+        let mut observed = [0];
+        disk.read_exact_at(&mut observed, location.payload_offset)
+            .unwrap();
+        assert_eq!(observed, damaged);
+        disk.write_all_at(&original, location.payload_offset)
+            .unwrap();
+        disk.sync_data().unwrap();
+        assert_eq!(redirect_read(&fs).unwrap(), Some(redirect));
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
     }
 
     #[test]
