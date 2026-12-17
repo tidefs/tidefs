@@ -22361,11 +22361,12 @@ invalidated evidence on unrelated serial changes while the retained
 frame stayed put. Keep the stamp out of the mounted writer and test a
 scope that tracks the exact dependency.
 
-**Taken — snajpagent 62fe, check a bounded watch of exact retained placement.**
-Compare a singleton watch on a retained key and its receipt with fresh
-indexed pair checks. Exercise serial appends, selected-root changes,
-repair, relocation, and reopen on disposable media. Keep the mounted
-writer and allocator unchanged while evaluating withdrawal coverage.
+**Not shipped — register a watch per retained placement.**
+[One indexed view](design/foreground-storage-redesign.md#compare-an-exact-pair-before-adding-placement-watches)
+matched the useful singleton watch decisions without changing the Store's
+mutation paths. Carry exact owner-bound pairs into the range-reference
+trial before revisiting watches. Mounted cost and safe recovery of the
+selected file path remain open.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

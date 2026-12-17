@@ -6475,6 +6475,51 @@ has no mounted speed or format qualification.
 | Three focused Linux tests and withdrawal trace | `69dbdd2cda22c783ee02d5e3f90089d572f6a1bcdf1552ad44d2562331c32f97` |
 | Rocq stamp model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+#### Compare an exact pair before adding placement watches
+
+A singleton trial watched one payload key and its placement receipt.
+Unlike the whole-member stamp, the watch stayed current during a serial
+vacant append after reopen, serial root selection, and a rewrite of an
+unrelated key. An indexed comparison made the same decisions without
+registering a watch. It compared both record locations under one Store
+index read lock and checked configured checksums under the Pool owner.
+
+| Transition on disposable Linux media | Watched pair | One index view under the same owner |
+| --- | --- | --- |
+| Serial append, root selection, and unrelated rewrite | Kept | Kept |
+| Repair with the same bytes and a new receipt generation | Refused | Refused |
+| Move only the payload, then move only the receipt in a separate checkpoint | Refused each move | Refused each move |
+| Logical deletion or conflicting configured checksum | Refused | Refused |
+| Publication fenced | Refused | Refused |
+| Replace the single watch with one for another key | Refused | Kept |
+| Silent member-byte change with no index change | Kept | Kept |
+
+Both checkpoint copies changed an offset without consuming an append
+sequence. On import, the old watch refused and a strict read recovered
+the exact receipt generation and digest. The indexed pair also differed
+in that fixture; that is not a general reopen guard. A caller of the
+indexed comparison must bind evidence to its original admitted owner.
+A strict read refused the damaged body, as did a new watch capture.
+
+Start with the exact comparison. It needs no registration or mutation
+hooks and avoids an extra watch-table lifetime. It still costs two lookups
+per pair. This trial did not measure that cost under an ordinary mount,
+or show that a large retained subtree can be validated in constant time.
+The model also shows a difference that matters to future designs: a watch
+can remember a temporary mismatch even if the pair later compares equal.
+Before relying on an exact comparison, bind it to a verified retained edge
+of the selected predecessor and establish that the exact pair cannot
+regain authority through an intervening transition within that owner.
+Keep strict verification for new reachability, cold import, and unresolved
+authority. Do not extend the experiment to the allocator or reclaim path.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private test-only trial | `2e4afadae6d6ddea2f8d92681b2183c7fe037de5`, `25e95099c451cd8b1f425ce4801b780f5304a70c` |
+| Linux test executable | `801cee329a8b6a67311ae1e7402c7c1d1f0b8b388ac89e5ee7b6882caf575c8a` |
+| Three focused Linux tests, including two relocation fault controls | `78ac49d18fd9e8c825839b94ba953791b359acca8487a04b857b956feff1ed1a` |
+| Rocq pair model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
