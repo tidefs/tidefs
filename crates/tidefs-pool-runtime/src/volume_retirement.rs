@@ -33,9 +33,10 @@ pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option
         protected.nominate(canonical_pool_root_key())?;
         let mut removable_plans = BTreeSet::new();
         for cursor in &runtime.root.volume_reclaim_cursors {
-            if cursor.next_index == cursor.candidate_count
-                && !protected.keys.contains(&cursor.plan.object_key)
-            {
+            // The same scan can support successive cursor publications.
+            // Root/reader protection stays fixed, but a cursor can finish
+            // between turns. Check completion at the point of retirement.
+            if !protected.keys.contains(&cursor.plan.object_key) {
                 removable_plans.insert(cursor.plan.object_key);
             }
             protected.nominate(cursor.plan.object_key)?;
