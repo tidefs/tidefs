@@ -36,8 +36,8 @@ pub(crate) fn selected_receipt_birth(
     Ok(ReceiptBirth { sequence, digest: *hash.finalize().as_bytes() })
 }
 
-// Two passes over the exact wire transcript share one heap frontier.
-// Reserving it must succeed before producing or accepting either digest.
+// The two exact transcripts fork the unchanged, pending first block.
+// Reserving the frontier must succeed before producing either digest.
 #[inline(never)]
 pub(crate) fn production_digests(
     record: Header,
@@ -45,19 +45,24 @@ pub(crate) fn production_digests(
     payload: &[u8],
     footer: &[u8; RECORD_FOOTER_LEN],
 ) -> Result<([u8; 32], [u8; 32])> {
+    const PUT: blake3::FixedDeriveContext =
+        blake3::FixedDeriveContext::new(record_wire::DOMAIN_CONTEXT_PUT_RECORD);
+    const DELETE: blake3::FixedDeriveContext =
+        blake3::FixedDeriveContext::new(record_wire::DOMAIN_CONTEXT_DELETE_RECORD);
     let context = match record.kind {
-        RecordKind::Put => record_wire::DOMAIN_CONTEXT_PUT_RECORD,
-        RecordKind::Delete | RecordKind::Retire => record_wire::DOMAIN_CONTEXT_DELETE_RECORD,
+        RecordKind::Put => PUT,
+        RecordKind::Delete | RecordKind::Retire => DELETE,
     };
     let mut scratch = KBox::<[[u32; 8]; blake3::STREAM_FRONTIER_DEPTH]>::zeroed(GFP_KERNEL)?;
-    let body = {
-        let mut hasher = blake3::new_derive_key_with_scratch(context, &mut scratch);
-        record_wire::integrity_prefix(|bytes| hasher.update(bytes), record);
-        hasher.update(payload);
-        *hasher.finalize().as_bytes()
-    };
-    let mut hasher = blake3::new_derive_key_with_scratch(context, &mut scratch);
+    let mut hasher = context.start(&mut scratch);
     record_wire::integrity_prefix(|bytes| hasher.update(bytes), record);
+    let body = {
+        // The wire prefix is 60 bytes. Fail instead of using a fork if a
+        // future format no longer fits in the pending first block.
+        let mut fork = hasher.fork_pending_first_block().ok_or_else(unsupported)?;
+        fork.update(payload);
+        *fork.finalize().as_bytes()
+    };
     record_wire::integrity_record_suffix(|bytes| hasher.update(bytes), &body, header, payload, footer);
     Ok((body, *hasher.finalize().as_bytes()))
 }
@@ -87,7 +92,11 @@ fn verify_trailer(
     payload: &[u8],
     bytes: &[u8; INTEGRITY_TRAILER_V2_LEN],
 ) -> Result<()> {
-    if record_wire::checksum64(payload) != record.payload_checksum {
+    const CHECKSUM: blake3::FixedDeriveContext =
+        blake3::FixedDeriveContext::new(record_wire::PAYLOAD_CHECKSUM_CONTEXT);
+    let material = CHECKSUM.material(payload);
+    let checksum = u64::from_le_bytes(material[..8].try_into().map_err(|_| dirty())?);
+    if checksum != record.payload_checksum {
         return Err(corrupt(range.payload_offset, "payload checksum mismatch"));
     }
     let at = range.integrity_trailer_offset.ok_or(dirty())?;

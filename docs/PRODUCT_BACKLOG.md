@@ -17622,16 +17622,14 @@ namespace and rotation. An exact module call-site check confirms 3,246
 samples in repeated public context setup; eliminating all of that alone
 would not be a release fix. See the [CPU attribution](../validation/ordinary-native-vfs/README.md#identify-native-validation-compute).
 
-**Taken — session b851, test native production transcript setup without
-changing the observed bytes.** Own only the native record digest engine
-used in the mounted mutation, not the read-only startup, authority,
-scheduler, new format, retention, file-local copying or raw allocation.
-The [diagnostic VFS trial](../validation/ordinary-native-vfs/README.md#reuse-the-production-hash-prefix-without-changing-the-frame)
+**Closed — native digest setup on VFS and block.** Keep both record
+transcripts, selected checks and refusal ordering. The
+[diagnostic VFS trial](../validation/ordinary-native-vfs/README.md#reuse-the-production-hash-prefix-without-changing-the-frame)
 passed wire and mounted refusal checks, and improved all four pinned
-workload pairs (median 6.18% time reduction). Native block uses the same
-code; check its writes, selected faults and cold recovery before landing
-the patch. The gain does not remove whole-namespace work or meet an
-equal-durability release comparison.
+workload pairs (median 6.18% time reduction). Native block also passed
+FLUSH and guest-cut handback to ublk, and fenced a failed mixed
+checkpoint before cold recovery. The gain does not remove whole-namespace
+work or meet an equal-durability release comparison.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,

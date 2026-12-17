@@ -3494,6 +3494,36 @@ pub mod blake3 {
         hash_with_key(data, derive_key_context_key(context.as_bytes()), DERIVE_KEY_MATERIAL)
     }
 
+    /// Reusable BLAKE3 key words for a fixed, public context of one block.
+    /// No authenticated bytes or verdicts are carried between observations.
+    #[derive(Clone, Copy)]
+    pub(crate) struct FixedDeriveContext([u32; 8]);
+
+    impl FixedDeriveContext {
+        pub(crate) const fn new(context: &str) -> Self {
+            let bytes = context.as_bytes();
+            assert!(bytes.len() <= BLOCK_LEN);
+            let mut words = [0; 16];
+            let mut i = 0;
+            while i < bytes.len() {
+                words[i / 4] |= (bytes[i] as u32) << ((i % 4) * 8);
+                i += 1;
+            }
+            Self(first_8_words(compress(
+                IV, words, 0, bytes.len() as u32,
+                DERIVE_KEY_CONTEXT | CHUNK_START | CHUNK_END | ROOT,
+            )))
+        }
+
+        pub(crate) fn material(self, data: &[u8]) -> [u8; 32] {
+            hash_with_key(data, self.0, DERIVE_KEY_MATERIAL)
+        }
+
+        pub(crate) fn start(self, frontier: &mut Frontier) -> Streaming<&mut Frontier> {
+            Streaming::keyed(self.0, DERIVE_KEY_MATERIAL, frontier)
+        }
+    }
+
     /// Infallible streaming state. No allocation can silently omit a suffix
     /// of an authenticated message. Keep the final block pending until we
     /// know whether it needs CHUNK_END/ROOT, even at an exact chunk boundary.
@@ -3553,6 +3583,21 @@ pub mod blake3 {
         frontier: &'a mut Frontier,
     ) -> Streaming<&'a mut Frontier> {
         Streaming::keyed(derive_key_context_key(context.as_bytes()), DERIVE_KEY_MATERIAL, frontier)
+    }
+
+    impl Streaming<&mut Frontier> {
+        /// Fork a state that has not compressed its pending first block.
+        /// In that state the original cannot observe any scratch written
+        /// by the fork; another update will populate its own frontier.
+        pub(crate) fn fork_pending_first_block(&mut self) -> Option<Streaming<&mut Frontier>> {
+            if self.chunk != 0 || self.blocks != 0 || self.depth != 0 {
+                return None;
+            }
+            let mut fork = Streaming::keyed(self.key_words, self.flags, &mut *self.frontier);
+            fork.block = self.block;
+            fork.used = self.used;
+            Some(fork)
+        }
     }
 
     impl<F: AsRef<[[u32; 8]]> + AsMut<[[u32; 8]]>> Streaming<F> {

@@ -648,9 +648,18 @@ The order alternated between control first and trial first. All eight
 runs used fresh members, passed the pinned row and left no test mount.
 The median paired time reduction was 6.18%. These diagnostic VFS results
 clear the trial's 5% selection threshold, not the product performance
-gate. The shared code also reaches native block; this VFS result does
-not qualify that carrier. The signed package's ext4 comparison was a
-correctness comparison, not an equal-durability speed target.
+gate. The signed package's ext4 comparison was a correctness comparison,
+not an equal-durability speed target.
+
+The diagnostic native block module built from the same three-file patch.
+It refused a write while the userspace owner held authority, then
+acknowledged FLUSH under its own grant. After a QEMU process cut, ublk
+reopened and matched all 2,048 blocks. The mixed fixture injected a
+selector write error after 840 acknowledgments; native block fenced the
+failed write. Cold reopen preserved the ordinary filesystem, current
+volume, retained clone and snapshot through native and ublk handback.
+This verifies those guest histories, not electrical durability or an
+integrated package of current `master`.
 
 | Checked evidence | SHA-256 |
 | --- | --- |
@@ -659,3 +668,5 @@ correctness comparison, not an equal-durability speed target.
 | Wire comparison | `05d9a54850a072c0c89c80809795d6b4fdc0f65e536ace20f4c99c05f04e47b1` |
 | Mounted faults and interop | `1704868f241244703e260b4e1635b6d07c036dd8c83cbae8a8af159f840033a4` |
 | Four workload pairs | `1c8d5fd446084c72d7caef7ae0d9c1daf60ec362a7403d33b406925a2b55549f` |
+| Diagnostic block build | `02549a28de9e52de1ee0f6290de1ec0bb9ca971cef959724bfa7a264e5b2b8c4` |
+| Native block FLUSH, fault and cold handback | `6fd7ca7e980eb9adc7d6d5226216560e18b8f03355f23a76ba7deaef9353de72` |
