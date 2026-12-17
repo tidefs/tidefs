@@ -323,6 +323,46 @@ fn load(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord, pointe
     Ok(Some((key, span, map)))
 }
 
+/// Read the signed dense layout and plan a birth from the current receipt.
+/// The result has not authenticated the frame body. `planned_rows` must
+/// check the exact retained payload before anything enters the prefix.
+pub(super) fn plan_dense_source(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
+    signed: &[TransactionManifestEntry], credit: &mut ReplacementReadCredit,
+) -> Result<Option<ContentChunkRef>> {
+    use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
+    let [layout, frame] = signed else { return Err(invalid("dense source requires two signed rows")); };
+    let layout_key = keys.content(inode.inode_id, inode.data_version);
+    if layout.role != VersionedContent || layout.object_key != layout_key || frame.role != VersionedContentChunk {
+        return Err(invalid("signed dense layout has wrong identity"));
+    }
+    let len = crate::encoding::manifest_wire_len(1).expect("fixed single-row layout");
+    let quote = pool.quote_raw_dependency_read(layout_key, len).filter(|q| q.payload_len() == len)
+        .ok_or_else(|| invalid("dense source has no bounded layout pair"))?;
+    let mut reads = pool.replacement_dependency_reader(credit);
+    let Some((bytes, _)) = reads.read(&quote)? else { return Ok(None); };
+    if checksum64(&bytes) != layout.checksum { return Err(invalid("dense layout differs from signed row")); }
+    let decoded = crate::decode_content_layout(&bytes)?;
+    crate::validate_content_layout(inode.inode_id, inode, &decoded)?;
+    let ContentLayout::Chunked(mapping) = decoded else { return Err(invalid("expected dense chunk layout")); };
+    let [mut row]: [ContentChunkRef; 1] = mapping.chunks.try_into().map_err(|_| invalid("expected one dense frame"))?;
+    let key = keys.content_chunk(inode.inode_id, row.data_version, row.chunk_index);
+    if row.is_hole() || row.chunk_index != 0 || row.len as usize != SPAN || row.small_map_birth.is_some()
+        || frame.object_key != key || frame.checksum != row.checksum
+    {
+        return Err(invalid("dense layout differs from signed frame row"));
+    }
+    let len = chunk_wire_len(SPAN as u64);
+    let quote = pool.quote_raw_dependency_read(key, len).filter(|q| q.payload_len() == len)
+        .ok_or_else(|| invalid("dense source has no bounded frame pair"))?;
+    let Some(receipt) = reads.observe_receipt(&quote)? else { return Ok(None); };
+    if receipt.generation != row.placement_receipt_generation { return Err(invalid("dense receipt generation changed")); }
+    let (member, topology, payload_sequence, receipt_sequence) = pool.raw_receipt_identity(DeviceIoClass::Data, key)
+        .ok_or_else(|| invalid("dense source lost raw frame identity"))?.stable_coordinates();
+    row.small_map_birth = Some(SmallMapBirth { pool: pool.pool_guid(), member, topology,
+        payload_sequence, receipt_sequence, digest: receipt.payload_digest });
+    Ok(Some(row))
+}
+
 // A test writer may edit only the exact span already authorized by the
 // signed predecessor rows. Writable import and ordinary reads stay closed.
 pub(super) fn selected_for_trial(pool: &Pool, keys: FilesystemObjectKeyspace, inode: &InodeRecord,

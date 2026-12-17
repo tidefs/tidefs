@@ -120,12 +120,30 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
         let mut candidate = fs.filesystem.state.clone();
         assert_eq!(candidate.generation, selected_root.generation);
-        let before = &candidate.inodes[&inode_id];
-        let reader = MountedContentReadAuthority::for_dataset(runtime.pool(), ROOT_DATASET_ID);
-        let ContentLayout::Chunked(mapping) = reader.read_layout(inode_id, before).unwrap() else { panic!("expected one dense frame"); };
-        assert_eq!(mapping.chunks.len(), 1);
-        let mut retained = mapping.chunks[0].clone();
-        retained.small_map_birth = Some(reader.small_map_birth(inode_id, &retained, true).unwrap());
+        let before = candidate.inodes[&inode_id].clone();
+        let inode_key = candidate.committed_inode_keys[&inode_id];
+        let rows = prior.manifest.content_entries(&before, inode_key, keyspace).unwrap();
+        let start = envelope_read;
+        let ops_before = runtime.pool().stats().total_read_ops;
+        let retained = mixed_span_trial::plan_dense_source(runtime.pool(), keyspace, &before, rows, &mut envelope_read)
+            .unwrap().expect("funded signed dense source");
+        assert_eq!(runtime.pool().stats().total_read_ops - ops_before, 4,
+            "one layout pair and one receipt observation, without reading the data frame");
+        let source_cost = ReplacementReadCredit {
+            reads: start.reads - envelope_read.reads, bytes: start.bytes - envelope_read.bytes,
+        };
+        for mut short in [
+            ReplacementReadCredit { reads: source_cost.reads - 1, bytes: source_cost.bytes },
+            ReplacementReadCredit { reads: source_cost.reads, bytes: source_cost.bytes - 1 },
+        ] {
+            assert!(mixed_span_trial::plan_dense_source(runtime.pool(), keyspace, &before, rows, &mut short)
+                .unwrap().is_none());
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        }
+        let mut wrong_rows = rows.to_vec();
+        wrong_rows[1].checksum = checksum64(b"wrong signed frame checksum");
+        assert!(mixed_span_trial::plan_dense_source(runtime.pool(), keyspace, &before, &wrong_rows, &mut { start })
+            .is_err());
         let retained_key = keyspace.content_chunk(inode_id, retained.data_version, 0);
         let retained_offset = runtime.pool().raw_primary_store().location_of(retained_key).unwrap().payload_offset;
         candidate.generation += 1;
@@ -144,9 +162,9 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         let quoted = std::cell::Cell::new(0);
         let before_retained = std::cell::Cell::new(ReplacementReadCredit::default());
         let after_retained = std::cell::Cell::new(ReplacementReadCredit::default());
-        let plan_checkpoint = |prior: &AuthenticatedPredecessor, pool: &Pool, birth, wire: &[u8],
+        let plan_checkpoint = |prior: &AuthenticatedPredecessor, retained: &ContentChunkRef, pool: &Pool, birth, wire: &[u8],
                                reads: &mut ReplacementDependencyReader<'_>| -> Result<_> {
-            let (_, map) = mixed_span_trial::encode_candidate(keyspace, &next, &retained, birth);
+            let (_, map) = mixed_span_trial::encode_candidate(keyspace, &next, retained, birth);
             before_retained.set(reads.remaining());
             let rows = mixed_span_trial::planned_rows(pool, keyspace, &next, wire, &map, &leaf, birth, reads);
             after_retained.set(reads.remaining());
@@ -164,7 +182,7 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             Ok(Some((prepared.signed.generation, root, entries)))
         };
         let checkpoint = |pool: &Pool, birth, wire: &[u8], reads: &mut ReplacementDependencyReader<'_>| {
-            plan_checkpoint(&prior, pool, birth, wire, reads)
+            plan_checkpoint(&prior, &retained, pool, birth, wire, reads)
         };
         let pointer = |birth: RawDependencyBirth| mixed_span_trial::encode_candidate(keyspace, &next, &retained, birth).0;
         let full = ReplacementCommitCredit {
@@ -225,21 +243,35 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         member.read_exact_at(&mut saved, at).unwrap();
         member.write_all_at(&[saved[0] ^ 1], at).unwrap();
         member.sync_data().unwrap();
+        // Planning may observe a valid receipt for a damaged body. It
+        // must not read the body or let the observation stand in for it.
+        let plan_with_damage = mixed_span_trial::plan_dense_source(
+            runtime.pool(), keyspace, &before, rows, &mut { source_cost },
+        );
         let mut damaged = exact;
         let outcome = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
             &mut damaged, pointer, checkpoint);
         member.write_all_at(&saved, at).unwrap();
         member.sync_data().unwrap();
         drop(member);
+        assert_eq!(plan_with_damage.unwrap(), Some(retained.clone()));
         assert!(outcome.is_err(), "damaged retained frame did not fail verification");
         assert_eq!(subtract(before_retained.get(), after_retained.get()), retained_cost);
         no_write(&damaged);
+        let mut changed_source = retained.clone();
+        changed_source.small_map_birth.as_mut().unwrap().digest[0] ^= 1;
+        let mut changed = exact;
+        assert!(matches!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+            &mut changed, |birth| mixed_span_trial::encode_candidate(keyspace, &next, &changed_source, birth).0,
+            |pool, birth, wire, reads| plan_checkpoint(&prior, &changed_source, pool, birth, wire, reads),
+        ), Err(FileSystemError::CorruptState { reason: "mixed frame receipt or digest changed" })));
+        no_write(&changed);
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
         for key in [leaf_key, pointer_key] {
             assert!(runtime.pool().raw_primary_store().location_of(key).is_none());
         }
-        eprintln!("mixed read admission: filesystem envelope={envelope_cost:?} Pool predecessor={predecessor:?} retained={retained_cost:?} prefix={:?}", exact.read);
+        eprintln!("mixed read admission: filesystem envelope={envelope_cost:?} dense source={source_cost:?} Pool predecessor={predecessor:?} retained={retained_cost:?} prefix={:?}", exact.read);
         let mut short = ReplacementCommitCredit { write_bytes: price - 1, ..full };
         assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
             &mut short, pointer, checkpoint,
@@ -247,15 +279,20 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         assert_eq!((short.writes, short.write_bytes, short.data_barriers), (1, price - 1, 1));
         assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         let mut funding = exact;
-        funding.read.reads += envelope_cost.reads;
-        funding.read.bytes += envelope_cost.bytes;
+        funding.read.reads += envelope_cost.reads + source_cost.reads;
+        funding.read.bytes += envelope_cost.bytes + source_cost.bytes;
         let combined = funding.read;
         let (funded_root, funded_prior) = read_inline_predecessor(runtime, &captured, auth, &mut funding.read)
             .unwrap().expect("exact combined envelope funding");
         assert_eq!(funded_root.summary(), selected_root.summary());
+        let funded_rows = funded_prior.manifest.content_entries(&before, inode_key, keyspace).unwrap();
+        let funded_source = mixed_span_trial::plan_dense_source(runtime.pool(), keyspace, &before, funded_rows, &mut funding.read)
+            .unwrap().expect("exact combined dense-source funding");
+        assert_eq!(funded_source, retained);
         assert_eq!(funding, exact);
         let staged = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
-            &mut funding, pointer, |pool, birth, wire, reads| plan_checkpoint(&funded_prior, pool, birth, wire, reads),
+            &mut funding, |birth| mixed_span_trial::encode_candidate(keyspace, &next, &funded_source, birth).0,
+            |pool, birth, wire, reads| plan_checkpoint(&funded_prior, &funded_source, pool, birth, wire, reads),
         ).unwrap().expect("funded signed mixed prefix");
         assert_eq!(funding, ReplacementCommitCredit::default());
         eprintln!("mixed envelope and stage: quoted={combined:?}");
@@ -365,13 +402,7 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
     let keys = fs.object_keyspace();
     let inode = fs.stat("/data").unwrap().inode_id;
     let before = fs.stat("/data").unwrap();
-    let reader = MountedContentReadAuthority::for_dataset(fs.store.pool(), ROOT_DATASET_ID);
-    let ContentLayout::Chunked(mapping) = reader.read_layout(inode, &before).unwrap() else { panic!("expected dense span"); };
-    assert_eq!(mapping.chunks.len(), 1);
-    let mut dense = mapping.chunks[0].clone();
-    dense.small_map_birth = Some(reader.small_map_birth(inode, &dense, true).unwrap());
-    let base = keys.content_chunk(inode, dense.data_version, 0);
-    let dense = mixed_span_trial::Span::dense(dense);
+    let base = keys.content_chunk(inode, before.data_version, 0);
     let credit = ReplacementCommitCredit {
         read: ReplacementReadCredit { reads: 1024, bytes: 8 << 20 },
         writes: 1, write_bytes: 256 << 10, data_barriers: 1,
@@ -389,12 +420,14 @@ fn check_last_use(release: bool, maintenance: Maintenance) {
             .unwrap().expect("funded predecessor of repeated edit");
         let mut candidate = fs.filesystem.state.clone();
         let old = &candidate.inodes[&inode];
-        let selected;
-        let span = if turn == 0 { &dense } else {
-            let inode_key = candidate.committed_inode_keys[&inode];
-            let rows = prior.manifest.content_entries(old, inode_key, keys).unwrap();
-            selected = mixed_span_trial::selected_for_trial(runtime.pool(), keys, old, rows, &mut funding.read).unwrap();
-            &selected
+        let inode_key = candidate.committed_inode_keys[&inode];
+        let rows = prior.manifest.content_entries(old, inode_key, keys).unwrap();
+        let span = if turn == 0 {
+            let row = mixed_span_trial::plan_dense_source(runtime.pool(), keys, old, rows, &mut funding.read)
+                .unwrap().expect("funded first dense source");
+            mixed_span_trial::Span::dense(row)
+        } else {
+            mixed_span_trial::selected_for_trial(runtime.pool(), keys, old, rows, &mut funding.read).unwrap()
         };
         let prior_data = span.dependencies(keys, inode).collect::<BTreeSet<_>>();
         candidate.generation += 1;

@@ -79,3 +79,24 @@ Proof.
 Qed.
 
 Print Assumptions admitted_envelope_and_seal_conserve.
+
+(* Planning a pointer from a receipt cannot stand in for the one retained
+   payload verification that precedes the seal. *)
+Definition seal_with_retained_receipt (planned checked : nat)
+    (frame_ok readback_ok : bool) : bool :=
+  frame_ok && seal readback_ok planned checked.
+
+Theorem retained_receipt_alone_cannot_seal planned checked readback :
+  seal_with_retained_receipt planned checked false readback = false.
+Proof. reflexivity. Qed.
+
+Theorem retained_seal_checks_the_planned_receipt planned checked frame readback :
+  seal_with_retained_receipt planned checked frame readback = true ->
+  frame = true /\ readback = true /\ planned = checked.
+Proof.
+  unfold seal_with_retained_receipt, seal.
+  rewrite !andb_true_iff. intros [F [R B]].
+  apply Nat.eqb_eq in B. auto.
+Qed.
+
+Print Assumptions retained_seal_checks_the_planned_receipt.

@@ -1100,6 +1100,29 @@ impl ReplacementDependencyReader<'_> {
     pub fn read(&mut self, quote: &RawDependencyReadQuote) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
         self.pool.read_quoted_raw_dependency(quote, self.credit)
     }
+
+    /// Plan an exact dependency without reading its payload. The caller must
+    /// verify both the same receipt and the payload before publishing it.
+    #[doc(hidden)]
+    pub fn observe_receipt(&mut self, quote: &RawDependencyReadQuote) -> Result<Option<PlacementReceipt>> {
+        let pool = self.pool;
+        if !pool.raw_dependency_quote_is_current(quote) { return Ok(None); }
+        let [Device::Single(device)] = pool.devices.as_slice() else { return Ok(None); };
+        let store = device.store();
+        let (reads, bytes) = store.raw_frame_read_bound(quote.birth.receipt);
+        if !self.credit.charge(ReplacementReadCredit { reads, bytes }) { return Ok(None); }
+        // The canonical root uses a separate selector. Ordinary Data
+        // dependencies use the exact indexed receipt and raw frame checks.
+        let Some(wire) = device.read_accounting().observe(store.read_raw_plain_frame_once(quote.birth.receipt))? else {
+            return Ok(None);
+        };
+        replacement_pair_receipt(
+            quote.key,
+            quote.birth,
+            pool.reserved_placement_receipt_generation_through,
+            &wire,
+        )
+    }
 }
 
 /// Member I/O credit. Staging and canonical commit take separate balances.
@@ -2603,25 +2626,29 @@ fn charge_replacement_pair(
     true
 }
 
-fn read_replacement_pair(
-    key: ObjectKey, birth: RawReceiptIdentity, expected: Option<&PlacementReceipt>, reserved_through: u64,
-    read: impl Fn(ObjectLocation) -> Result<Option<Vec<u8>>>,
-) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
-    let Some(first) = read(birth.receipt)? else { return Ok(None); };
-    let receipt = decode_strict_receipt(&first, key)?;
-    if expected.is_some_and(|expected| expected != &receipt)
-        || birth.payload.payload_len != receipt.payload_len
-    {
-        return Ok(None);
-    }
+fn replacement_pair_receipt(
+    key: ObjectKey, birth: RawReceiptIdentity, reserved_through: u64, bytes: &[u8],
+) -> Result<Option<PlacementReceipt>> {
+    let receipt = decode_strict_receipt(bytes, key)?;
     let [target] = receipt.targets.as_slice() else { return Ok(None); };
-    if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+    if birth.payload.payload_len != receipt.payload_len
+        || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
         || receipt.epoch > birth.topology
         || receipt.generation > reserved_through
         || target.device_guid != birth.member
     {
         return Ok(None);
     }
+    Ok(Some(receipt))
+}
+
+fn read_replacement_pair(
+    key: ObjectKey, birth: RawReceiptIdentity, expected: Option<&PlacementReceipt>, reserved_through: u64,
+    read: impl Fn(ObjectLocation) -> Result<Option<Vec<u8>>>,
+) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
+    let Some(first) = read(birth.receipt)? else { return Ok(None); };
+    let Some(receipt) = replacement_pair_receipt(key, birth, reserved_through, &first)? else { return Ok(None); };
+    if expected.is_some_and(|expected| expected != &receipt) { return Ok(None); }
     let Some(payload) = read(birth.payload)? else { return Ok(None); };
     verify_detached_payload(&payload, &receipt)?;
     if read(birth.receipt)?.as_ref() != Some(&first) {
