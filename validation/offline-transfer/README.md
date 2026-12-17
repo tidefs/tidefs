@@ -2215,3 +2215,28 @@ binaries, source and dependencies.
 This is not M6 acceptance. It does not exercise a physical PCIe
 endpoint, on-board timing or resources, electrical links, physical
 DDR, or DMA and reset isolation on a real FPGA.
+
+### Offline-verified `aaf6e1b43`
+
+The first exact offline package after the direct replacement accounting
+and mounted mirror retirement changes used revision
+`aaf6e1b433a1950b506bb945add4eca4010e7a5e` and source tree
+`958bfd2e4cf1a845024976e0187c6e988aae807f`. Both builds used that tree
+without source overlays. The disconnected receiver started with an
+empty Nix store, refused an unsigned bundle and then the wrong selected
+revision without importing either, verified the QA signature, and
+installed all 42 paths. Both native modules matched the Linux 7.3.8
+kernel release. The receiver reconstructed the workspace export byte for
+byte before the redundant producer export was removed.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Producer plan | `88660cf38a19e6d5bd596b53e432b46a64d6f8448d083a370f17d9e89640251a` |
+| Signed bundle checks | `3750d08f3d3e9d2cee5525e640695e32ba2dc3abb4c2941b9e3e4a8abcc17ba6` |
+| Disconnected install checks | `9b571dc98f2f473dc1677bce256ebb0e51aa563acaa4aa4b60a8d8fdc5961062` |
+| Reconstructed workspace export | `899f86fd2081cdf5bfb3449495d8412e96e68828c0294ab143e0df3b59048253` |
+| Installed `tidefsctl` | `10551ce8d56716f1900358b6b5003dbd149265f4c2dfc27fc9e247e33ee478c9` |
+| Installed `bzImage` | `d6f231090263764d820d4564fadf773760132d3809f1b9f2fdd667b99329a38d` |
+
+This is a QA install, not selection of a release revision. The results
+from `c18ab8f1f` do not transfer to this package.
