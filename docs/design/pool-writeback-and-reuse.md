@@ -103,26 +103,27 @@ format or replay path. This is deliberately not a mechanism for a mostly
 live mixed tree: moving a large survivor set would spend both the old and
 new footprint and repeat the foreground capacity problem.
 
-### Recover capacity for a refused file grant conversion
+### Sync the accepted conversion of a file reservation
 
-A conversion already tries a bounded relocation of retained records. That
-quote cannot consume obsolete named-volume pairs, even if an authenticated
-history owns their retirement. On a quiescent ordinary singleton, let the
-Pool Runtime try that existing named-history transition first, then fall
-back to relocation if it cleanly refuses. Use the greater of the retry's
-exact claim including sibling file grants and the currently selected file
-grant floor including conversion workspace. The inventory may change
-placement, not the selected namespace or volume. Keep detached reads and
-pending claims protected; do not retry an uncertain transition. Neither
-quote admits a write. The ordinary claimant must still succeed.
+The failure starts after FUSE has accepted the write. It reproduces when
+the last ublk flush succeeded, so it is not a consequence of another
+writer's uncertain operation. An admission retry cannot fix it.
 
-Compare matched Strict and Writeback FUSE plus ublk carriers on the same
-loop size, with a fully funded file reservation and recent ublk writes.
-Require the same refused reserved write to complete and sync, guard and
-untouched grant bytes to survive, and the full volume to be exact after
-owner loss. Retain the stock path if neither quote can improve the real
-outcome. This is not a replacement for the shared allocator or a performance
-qualification; time the separate mixed refill and OpenZFS gates unchanged.
+The mounted owner must keep the same accepted bytes until their exact
+content and selecting root are funded. First isolate the materialization
+and selecting charges. A safe existing-inventory carry keeps the old
+selected file allocation and all live claims, and must leave room for the
+whole checked checkpoint after the switch. Treat the quoted space as a
+search demand, not authority to write. Do not retry after an uncertain
+mutation or retire objects merely because a future filesystem root would
+release them. If a separate carry cannot pay both cuts, fund the whole
+conversion in the selecting operation rather than lowering the reserve.
+
+Use the 4 KiB case with a fully successful ublk prefix to isolate the
+failed sync, then the 12 MiB case. Compare both FUSE profiles on the same
+loop geometry. Check `pwrite` and `fsync` separately, plus recovery of the
+full file, full volume, guard and xattr after owner loss. Keep the larger
+mixed refill and equal-durability OpenZFS gates separate.
 
 ## The mounted singleton refill is not bound by ancestry count
 
