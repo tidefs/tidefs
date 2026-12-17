@@ -22397,10 +22397,12 @@ second overwrite shared an unchanged page. The signer and cold recovery
 still verified every frame. Keep the trial format read-only and out of
 the product; mounted publication and allocation remain open.
 
-**Taken — snajpagent 62fe, check a bounded warm signed range successor.**
-Try one aligned replacement under the exact selected Pool owner. Separate
-strict verification at capture and cold recovery from work on the changed
-path. Keep the fixture out of product mounts and writes.
+**Measured — signed range reuse during one exclusive replacement.**
+The [exclusive replacement trial](design/foreground-storage-redesign.md#limit-successor-verification-under-an-exclusive-pool-owner)
+checked one new frame and no retained frames after verifying all 64
+predecessor frames. It refused short credit, expired proofs, and damage
+at capture. Moving the full walk out of the ordinary write requires a
+mounted lifetime for authenticated placement evidence.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

@@ -6724,6 +6724,41 @@ retention walker before qualifying writable use.
 | Signed recovery and retention test | `6044a718a0ab68b2ae5b85b47f20d78a7a861a954d29ef5d3c85317f7497d483` |
 | Rocq reachability model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+#### Limit successor verification under an exclusive Pool owner
+
+An offline Linux trial verified all 64 predecessor frames under one
+exclusive Pool owner. After that capture, the signed successor check
+requested only the replacement frame and no retained frame. The trial
+copied one page, kept the other page's exact record pair, and sealed
+vacant objects through the funded raw-singleton replacement API. The
+owner could not run reclaim, relocation, repair, or a competing write
+between the capture and selection. The fixture retained neither a cache
+across transactions nor a proof that surviving media remained healthy.
+
+Damage to the last off-path frame before capture refused the operation
+without an append or selector change. Short staging, final-read, and
+commit grants left the predecessor selected. The Pool refused the
+wrong attempt, reuse after selection, and a staged proof passed to a
+reopened owner. Cold recovery still returned the exact live file and
+original snapshot and refused damaged selected dependencies. Writable
+filesystem recovery stayed closed.
+
+The 64-frame capture is part of this operation's cost. The one-frame
+count describes the signed graph check after capture; it does not count
+Pool staging readback, metadata, or selector reads. There is no mounted
+performance result. To remove the full walk from a normal write, carry
+verified placement identities from a mounted, authenticated predecessor
+and withdraw them before any overlapping mutation. Qualify that lifetime
+with conflicting writes, reclamation and owner succession before
+changing the writable format or widening the carrier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private test-only trial | `e973170d06b47b38fd44308d2fad68f93731b6ba`, `19ba513542409bac065d241bb7b3c5cfb335e240` |
+| Linux test executable | `951157848ad4478baaf7045096cba021d7e54fc5befd65615a4d6b9f9cca1297` |
+| Signed successor and refusal test | `a7de6d4ac8cd0f11fb67c225851da4d0441d942672f7cb1391619d796be94056` |
+| Rocq reachability and append model | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
