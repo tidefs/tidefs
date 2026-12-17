@@ -3007,3 +3007,37 @@ publication. No timing-disabled performance result is claimed here.
 | Private reclaim timing source | `1b46ebccd083af4af0a05772a08935653dbc1b17` |
 | Checkpoint phase rotation | `6acc1b4944092854b95967abae407736b812554d06d011daaaf21f16ab182c97` |
 | Rotation with selected-page counts | `4715677cfdd5401b9fd1e40d3d55b8c5f20cc3ef379f819a190f1b136e371ea7` |
+
+### Reject the synchronous hosted reclaim read
+
+The shared READ workers read selected reclaim pages in bounded
+batches. For each page, a worker returned the receipt, the page, and
+the receipt again. The owner checked the raw frames, placement digest,
+and current record locations against the selected index. It still
+waited for the worker while holding the publication path.
+
+All 12 instrumented runs verified the exact files and snapshots.
+With two clients, each run sent 17 batches for six selections. The
+median per-commit verification time was 5.7–7.4 ms with the worker and
+3.5–4.2 ms with local verification. Both arms retained the write
+layout. With tracing disabled, all 16 runs verified exact contents.
+The worker trial beat the same-binary control in one of four rounds
+and lost all four paired OpenZFS rounds.
+
+In a mounted fault test, the worker damaged one returned page frame
+without changing the member. `fsync()` returned `EIO` and left the
+selectors and witness unchanged. After the owner was killed, a
+read-only import returned the old file contents and original snapshot.
+This tests returned bytes, not on-media damage or worker loss.
+
+Keep the synchronous trial private. A further worker trial must let
+the owner do independent work while the read is pending, then recheck
+the exact selected predecessor before publication. Keep the existing
+damage checks and measure ordinary read latency under that load.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private synchronous READ trial | `d5dd90f647708dee60b4eddb891bf3f8dbe82640` |
+| Matched instrumented rotation | `ecc9cc7416957c558b5976833600132eea11aaf016b827d0c3090d277f14f527` |
+| Timing-disabled rotation | `a15b637cf4a1d3f2c097fd0fb09ca845abe6a67547ef40e86aa747fca1c5fec6` |
+| Mounted returned-page fault and reopen | `006126bfb92679b131a4c93d638a49caab9c34e080a8961a31cba2e33f684883` |
