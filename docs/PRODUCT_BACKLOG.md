@@ -22158,9 +22158,11 @@ Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
 **Measured — reuse the allocation keys for ordinary rewrite retirement.**
 The candidate passed mounted refusal, retry and cold reopen. The
-[paired write test](design/foreground-storage-redesign.md#keep-the-rewrite-index-off-the-normal-write-path)
-found no repeatable win; the 1 MiB median rose from 234 to 268 ms.
-Keep the candidate off `master` and the legacy writer unchanged.
+[corrected paired test](design/foreground-storage-redesign.md#keep-the-cache-policy-on-the-same-mount-during-comparison)
+found that the first runner disabled cache retention. With retention on,
+the extra capacity reads disappeared on unchanged code. The candidate's
+1 MiB median improved in the corrected run, but its aligned 4 KiB tail
+worsened. Keep it off `master`; allocation and copy costs remain unmeasured.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

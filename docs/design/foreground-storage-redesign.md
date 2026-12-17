@@ -5450,6 +5450,10 @@ The legacy format and mixed-span writable-open guard stay unchanged.
 
 #### Keep the rewrite index off the normal write path
 
+This run measured **cache-disabled fallback**. The private mount layout
+inadvertently disabled cache retention. Use the corrected comparison below
+to assess the ordinary cache-admitted path.
+
 The candidate did not establish a repeatable mounted write improvement.
 Three runs per shape and carrier used fresh 128 MiB regular-file members
 on the same disposable Linux guest. Each run seeded a dense 2 MiB file and
@@ -5486,6 +5490,60 @@ Require no 1 MiB regression as well as a repeatable small-write benefit.
 | Mounted samples | `caf9d6328c405dc7eb31014c094ac5ae5a5eb61e23b7921c3c3123c84792c9bb` |
 | Fixture | `ea58d7716d3b76d3bf733ac8fc9ff27087f6aaa63ebfcba1eebe5ec423dd6e0e` |
 | Disposable runner | `ee05e0333d7f4d2409b2317fc8020354105f73b9e64561535830146ed408b087` |
+
+#### Keep the cache policy on the same mount during comparison
+
+The earlier runner placed `/run/tidefs` on a separate tmpfs from `/run`.
+The cache governor rejects that mount crossing and disables retention.
+The two TideFS binaries therefore compared the cache-disabled fallback.
+The fallback is valid, but its results do not describe the ordinary
+cache-admitted path.
+
+A trace of the unchanged writer at `b5f5038710` isolated the effect on
+fresh disposable members. The fallback's capacity admission issued 67
+positioned reads requesting 2,119,118 bytes per sync in each of nine
+samples. Those requests included all sixteen 128 KiB predecessor frames.
+With `/run/tidefs` as a directory on the same private `/run` tmpfs, the
+cache warning and all 67 reads from that call path disappeared. Both arms
+reopened with exact live, peer and snapshot bytes. Keep the existing
+cache refusal and strict fallback; do not remove integrity checks to
+fix a benchmark setup.
+
+In the cache-admitted trace, the aligned and cross-boundary overwrites
+still had one and two large predecessor reads in patch preparation,
+respectively. The full 1 MiB overwrite needed no predecessor payload in
+that phase. All shapes retained the staged-batch readback and the
+dirty-file manifest check. The trace identifies issued syscalls and
+callers; it does not measure storage-device reads or prove any remaining
+barrier redundant.
+
+With the corrected runner, the same pinned binaries completed 27 more
+runs. Each run checked the live and peer files and retained snapshot
+across reopen. The runner also checked for the cache admission warning.
+The workload, rotation, and sample sizes match the previous comparison.
+
+| Overwrite + `fsync` | TideFS baseline median / sample p95 | TideFS candidate median / sample p95 | OpenZFS median / sample p95 |
+| --- | ---: | ---: | ---: |
+| Aligned 4 KiB | 47.54 / 98.16 ms | 38.96 / 210.47 ms | 5.40 / 57.74 ms |
+| 4 KiB across a 128 KiB boundary | 36.17 / 250.26 ms | 33.93 / 130.15 ms | 5.77 / 143.70 ms |
+| Contiguous 1 MiB | 148.39 / 373.63 ms | 88.87 / 283.26 ms | 22.83 / 87.16 ms |
+
+The 1 MiB direction reversed with the corrected setup. The candidate
+lost two of three aligned 4 KiB pairs by run median and had a higher
+aligned sample tail. Neither this run nor the fallback run isolates the
+cost of the index or measures heap allocations and copies. Keep the
+candidate off `master`. Price the remaining patch preparation, staged
+readback and ordered publication separately on a cache-admitted run.
+Retain a labeled cache-disabled control for correctness and bounded work.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Unchanged CLI used for member traces | `39b3027f34ba96b9b779016c7861e4bf114210deaeaa94f90b9197ff07487187` |
+| Cache-disabled trace | `fdedacf4bb4797baa2e1b9c892fe25a2caad812408425628ccaca16899dbe493` |
+| Cache-admitted trace | `3868d87d5a7de9605d8f850c83cfe7e073ed21d23331d9b38861fe57981e3646` |
+| Corrected mounted comparison | `427028dfc75d8d45dd120ff6cb296485ca7259c7264083b7d540ab88f858a866` |
+| Corrected fixture | `c431fdfb1d20326cf198225943c1e240eb35f86c516fa001f5c801986ff8c7f1` |
+| Corrected runner | `373054f4756caefab3888383b27adc2eeae2d43350c3979cefc560f998bc8d20` |
 
 #### A granted file that still cannot finish
 
