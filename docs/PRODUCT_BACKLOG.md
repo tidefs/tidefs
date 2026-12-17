@@ -33888,6 +33888,12 @@ cut median idle `--cache-activity-only` CLI time from 33–34 ms to
 4.2–4.5 ms. The listener still checks for shutdown after an idle tick.
 Export, detached drain, and reimport kept the same status contract.
 
+**Taken — session 1550, measure foreground cost of cache polling.**
+Compare no polling, activity-only polling and full cache polling at
+a matched rate after socket readiness. Sample the reading Pool and
+an equally warm idle Pool to separate foreground cost from local
+cache contention. Keep sampling and admission unchanged.
+
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
 `mounted_getattr_cache.activity` and its own `sampling` coverage. A
