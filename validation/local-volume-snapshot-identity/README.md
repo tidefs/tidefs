@@ -816,6 +816,33 @@ OpenZFS parity.
 | Trial tree `f4bcef4d6f4806e46c8b930b6f7e50c0f9a7d238` | `423cf752246458effbbed959edcacb81bc28f645fa5feb1776554faf25937d9a` |
 | `4a14890e5` | `35e4d13da221ff41703624da8cd9f63eb619175adf394bd9823bb9c1c1bd29b6` |
 
+### Queue pressure before a named FLUSH
+
+Keep the file's selected 1 MiB grant and leave the accepted 4 KiB direct
+volume write unflushed. On unequal 32/48 MiB members, a private QA hook
+filled the raw append tail under the mounted owner immediately before the
+named ublk FLUSH. The owner encoded three reclaim pages with the real
+filesystem codec and tried to select them without changing the grant. The
+hook supplied pressure and queue rows, not a result; it is not in the stock
+binary. Compare the same path with and without the workspace term and one
+nearby funded update:
+
+| Accounting and starting credit | Queue selection | ublk FLUSH | Cold reopen |
+| --- | --- | --- | --- |
+| Old charge, 2,359,266 bytes | Root 7 → 8; 2,224,108 bytes left | `ENOSPC` | `ACTIVE`, old page |
+| Fixed charge, 2,359,266 bytes | `NoSpace`; root and both frontiers unchanged | Completed | `EXPORTED`, new page |
+| Fixed charge, 2,572,258 bytes | Root 7 → 8; 2,437,100 bytes left | Completed | `EXPORTED`, new page |
+
+The protected floor was 2,310,139 bytes, of which 1,048,576 bytes were
+shared conversion workspace. The file stayed all zero with its full grant,
+and the clone retained the original page. The ordinary 20 MiB
+`mirror-first` and `mirror-last` runs passed on both the unmodified baseline
+and the candidate, so neither ordinary run alone distinguishes the fix.
+This test does not show that the scheduler can reach the same pressure
+without the hook, that earlier serial deletion is funded, or that the
+allocator can sustain refill. `ReclaimRunway.UnchangedGrant` verifies the
+accounting rule, not the implementation, member prices or physical I/O.
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file

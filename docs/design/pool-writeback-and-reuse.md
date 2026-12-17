@@ -2512,6 +2512,12 @@ plan may lower the price only if it can still finish those obligations.
 Use the [shared conversion calculation](#share-one-conversion-window-across-file-grants)
 when the remaining grants can change before the sync.
 
+The unchanged-grant queue publisher now includes that workspace while any
+volume root claim is held. [UnchangedGrant.keeps_pending_volume](../../proofs/local-root/ReclaimRunway.v)
+checks the no-return case on each member. The [mounted pressure replay](../../validation/local-volume-snapshot-identity/README.md#queue-pressure-before-a-named-flush)
+checks the queue selection and subsequent ublk FLUSH. Neither covers a
+serial deletion that runs before the protected queue publication.
+
 Take each [ordered step](#fund-reclaim-to-the-next-safe-stop) and its
 surviving budget `floor`. Before the first effect replace the step's
 peak with `max(peak, debit, debit + floor - give)`, subtracting down to
