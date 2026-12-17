@@ -2693,3 +2693,45 @@ earlier `pread()` error or establish a speedup. Keep the runtime private.
 | Mounted transition and regressions | `d3a440d1a64d3174379c384d22f29a9ac8d2911ef85bde3fd7a894718211a8ea` |
 | Hosted-only mixed runs | `995b054fd938d11dccc47ddb65a9820fe9ea14f39aa1eb3d482f7e447a1308e4` |
 | Rotated mixed runs | `b9b847524a931d45d7697c65f61f77fdf6fe3788fdd178ec80417a2da76d0733` |
+
+### Ingest a first buffered overwrite during a READ pin
+
+The trial admits a first bounded overwrite to another clean inode on
+the same mount while the READ worker holds a raw member pin. The Pool
+owner reserves the same dirty bytes, operations, and physical claim as
+for an ordinary buffered write. It refuses to ingest if that turn
+needs a selecting credit retry, an unwritten-grant conversion, or a
+threshold flush. The scope excludes append, extension, synchronous
+writes, and kernel page writeback. It does not run WRITE preparation
+on a new executor.
+
+The predecessor returned `EBUSY` to a mounted 4 KiB `pwrite()`. The
+trial returned the full byte count before release, with both normal
+selectors and the witness unchanged. A write to the pinned inode and a
+second write to the now-dirty inode did not enter this path. After release,
+the original handle synced the new bytes; a cold reopen found those
+bytes and the snapshot retained the predecessor. In a separate run,
+killing the owner after `pwrite()` and before `fsync()` recovered the
+exact predecessor. READ interruption, expiry, and the four-sync hold
+also passed.
+
+This path still admits bytes under the Pool owner. A cold write can
+read the committed layout there to price its claim. The mounted test
+shows that acceptance need not move the durable selector; it does not
+remove the synchronous layout read or prove that normal WRITE runs
+through the host pool. Measure that read and move preparation away from
+the receiver before promoting the runtime.
+
+All sixteen runs in the rotated four-client comparison verified exact
+contents. Hosted TideFS completed 6.1–15.6 edits/s. OpenZFS completed
+26.2–108.8 edits/s and led each paired round. The stock and same-binary
+local controls each won two rounds against the hosted path. The earlier
+intermittent read error remains unexplained. Keep this runtime private.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial runtime | `626a014b3b2e407e26c9b0b632f0ffc1c2d43fe0` |
+| Checked model | `1632f8fa7fdd4ecd584ff32542d5e3d15e3e0039b7c702d6ac72d091066cc021` |
+| Predecessor mounted refusal | `5938eae25ba23c6e681d7f9824e7fd71716d26e764701bd25994fde298690868` |
+| Mounted transition, kill before fsync, and regressions | `f5a227fd57e4968944bdf0d6153f2e188e852c855c0dfae8ad93eab5ad2df327` |
+| Rotated mixed runs | `f86cbe25edae6dae08f78b64a016e47d0b73148e6888776680975b0ef77058d3` |
