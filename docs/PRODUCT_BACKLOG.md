@@ -22102,6 +22102,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, check last use across selected mixed-span edits.**
+Use private Linux singleton fixtures to overwrite the same and a different
+unit. Compare the live signed dependencies with snapshot protection. Do not
+change mounted publication, the allocator, or physical reuse policy.
+
 **Measured — cold reopen selects one digest-bound mixed span.**
 The [offline selection test](design/bounded-metadata-publication.md#select-one-digest-bound-mixed-span-offline)
 kept the predecessor when the existing publisher only sealed the successor.
