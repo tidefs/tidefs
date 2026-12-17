@@ -43608,10 +43608,13 @@ separate success control. All 114 ingress tests passed; the Linux release
 daemon suite reported 2,589 passed, 19 failed, and 8 ignored. Only the three
 targeted failures cleared. No live FUSE receiver behavior changed.
 
-**Taken — snajpagent a013, require a current duration for a local xfstests pass.**
-An interrupted `check` row can contain only its historical timing prefix.
-Do not count that row as passed. Verify completed rows and current timing
-without changing guest verdicts, selection, or mount policy.
+**The local xfstests scoreboard requires a current duration for a pass.**
+An interrupted checker could leave a historical duration on an unfinished
+row. The stock CLI counted all three rows as passes; the corrected CLI
+counts the two completed rows with their actual times and keeps the
+interrupted row unpassed with the checker exit code. The previous
+mismatch and stderr controls, all 21 scoreboard unit tests, and the proof
+suite passed. Guest verdicts, row selection, and mount policy are unchanged.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
