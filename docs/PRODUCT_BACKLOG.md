@@ -43187,6 +43187,10 @@ checks passed before and after the concurrent Pool checkpoint changes.
 The full library run removed the obsolete recovery failure and exposed a
 separate short-stripe parity panic. Runtime recovery policy is unchanged.
 
+**Taken — snajpagent a013, zero-pad empty trailing columns in the XOR layout helper.**
+Cover short and uneven inputs and reconstruction of every missing column.
+Keep the deployed Pool erasure codec and layout unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
