@@ -1190,16 +1190,12 @@ evidence that it used combined file preparation.
     also rejects keeping the same observed member waits and making all
     surrounding work free. Price a cheaper durable member path together
     with bounded admission, exact readback and fold before selecting a trial.
-    **Taken — session b851, check scoped raw member durability.**
-    Isolate the actual Linux request shape for two ordered stages on two
-    freshly provisioned QA raw members. Ask whether asynchronous DIO with
-    per-write durability on FUA-capable NVMe can eliminate a separate
-    device flush compared with the current write-and-sync primitive.
-    Compare against virtio-blk as a negative control and the same NVMe
-    backing with explicit sync. Do not change the Store or any selector.
-    Reject the candidate primitive if the issued requests still flush,
-    if returned stages cannot be joined exactly, or if both stages leave
-    no budget for the complete standalone transaction.
+    The [scoped raw member diagnostic](../validation/raw-mirror-durability/README.md#december-17-2026-the-emulated-stack-does-not-qualify)
+    ruled out this QA backing for a scoped timing comparison. Virtio-blk
+    issued 96 instead of 64 flushes per member. The NVMe guest issued
+    FUA on all writes, but QEMU forwarded none and made no backing syncs.
+    Exact VM reopen is not equivalent to power-loss durability. Keep both
+    publisher barriers; native FUA still needs end-to-end evidence.
   - **Foreground fold budget:** compare earlier cuts with a full prefix
     in the Pool publisher. The [scheduled sync model](design/adaptive-storage.md#how-long-can-a-foreground-fold-stop-both-writers)
     rules out sizes that miss file deadlines or leave too little time for

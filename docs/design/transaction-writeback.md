@@ -1388,6 +1388,13 @@ settings within each comparison. Measure time for the joined stages
 with tracing off as well; do not treat a change in issued request count
 as saved wall time or claim physical persistence from the VM.
 
+The [installed-kernel raw diagnostic](../../validation/raw-mirror-durability/README.md#december-17-2026-the-emulated-stack-does-not-qualify)
+found two different reasons not to proceed on this QA backing: virtio-blk
+issued extra flushes, while the NVMe emulator dropped FUA on its path to
+the backing writes. Do not time the unequal NVMe arms or use exact VM
+reopen as a physical durability result. A future backing must preserve
+scope through the controller and media, not just at guest submission.
+
 There is no use for this primitive if it cannot avoid separate flushes
 on the target backing, or if both stages already exhaust the whole-write
 budget. A positive diagnostic only says to price a complete trial.
