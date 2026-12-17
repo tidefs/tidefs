@@ -16403,6 +16403,12 @@ physical host; that does not qualify independent physical fencing.
 Clustered FUSE is not native VFS. These runs do not establish clustered
 native VFS, the full clustered interface matrix, or release acceptance.
 
+**Taken — session b851, installed clustered native block handback.**
+Use the exact signed `67ddb6080` QA bundle for native block handback
+through ublk, direct-only native origin, minority read/write refusal,
+controller loss and recall. Excludes lost-write-reply election timing,
+standalone cold ublk recovery, RDMA, and physical fencing.
+
 **Verified on an installed package — eight clustered native VFS rows.**
 The exact signed `67ddb6080` QA package passed native mount and cold
 handback, minority refusal, owner loss, staged STOP, directory cursor,
