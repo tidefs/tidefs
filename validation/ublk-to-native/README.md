@@ -191,6 +191,30 @@ matched failure remains the performance result.
 | Disk statistics check list | `3f46a5d7a31c89f2e0ae169f6a42126bdbab93b6d5495e649e9a69889a598d78` |
 | QA-disk copy manifest | `4237c75accd4a9ed30ceb48853222b1c0c5f19828ed398aa5144644e21e29308` |
 
+### Installed ordinary native publication faults on `67ddb6080`
+
+A fresh disconnected install used the signed QA CLI, kernel and native
+block module. The unmodified source fixture booted 11 times on a single
+VM host. QEMU injected `EIO` on the specified lower writes and was killed
+after each expected native writer failure. Native did not acknowledge the
+failed write and fenced the attachment.
+
+| Injected error | Cold named ublk result |
+| --- | --- |
+| Generation reservation refill | Exact predecessor; the failed refill left the whole member unchanged. |
+| Receipt witness sector | Exact predecessor; the staged suffix changed but the three selector copies did not. |
+| First span selector sector at rollover | Exactly 896 acknowledged writes and exact retained clone and snapshot. |
+| Second span selector sector at rollover | Exactly 896 acknowledged writes and exact retained clone and snapshot. |
+
+Each named volume check read all 2,048 blocks, including holes. These
+are virtual lower-device failure and reopen checks, not physical power
+cuts or independent cluster fencing.
+
+Check list SHA-256:
+`d4b3d636a7c4f63b0fbfe2e14e490fa14f514ba8095e774aa2a860a570c2ba45`.
+QA-disk copy manifest SHA-256:
+`826309eb280c693b57ccf056a55ca7954e4db433f66507643016346709980de7`.
+
 ## Sustain mounted ext4 on ordinary ublk
 
 Use `--profile ordinary-ublk-ext4-reuse-cut --ext4-tools /usr/sbin` with
