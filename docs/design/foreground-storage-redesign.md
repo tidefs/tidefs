@@ -8662,10 +8662,12 @@ only at inode and directory records leaves the larger post-check span
 untouched. Price layouts and body placement together: a warm cached
 body is bound to the exact selected record and does not eliminate the
 fresh layout and receipt observations. The prior adjacent-read trial
-covers small metadata pairs, not this whole namespace route. Before
-reusing any layout verdict, test damage to an untouched selected layout
-and its placement receipt with its body already warm; distinguish this
-from damage to the resident file body itself. A no-format-change
+covers small metadata pairs, not this whole namespace route. The
+[exact-package fault row](../../validation/ordinary-native-vfs/README.md#warm-body-does-not-authorize-stale-file-layout-or-placement)
+now excludes reusing a layout or receipt verdict based on a warm body:
+damage to either rejected the unrelated rename even when the file's
+contents were resident. Damage to the resident body alone did not
+reject that warm rename but rejected cold admission. A no-format-change
 alternative may schedule the same required reads in bounded windows
 under the held root. Such a schedule must parse only checked ranges,
 keep work and buffers bounded, and preserve the selected error before

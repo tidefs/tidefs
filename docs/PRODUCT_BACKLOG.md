@@ -17597,14 +17597,14 @@ are diagnostic timings, not evidence that the checked namespace or
 rotation can be skipped. Price inode/directory reads separately from
 file-content admission before choosing a storage representation.
 
-**Taken — session b851, check unchanged native file layout and receipt
-before reusing a warm body.** Use the exact QA package and the existing
-off-path-damage fixture to distinguish a signed layout and its own
-placement from the cached body. Test refusal in a whole native mutation
-and verify the cold view and medium after restoring only the fault.
-The [namespace phase split](../validation/ordinary-native-vfs/README.md#separate-the-envelope-namespace-and-rotation-costs)
-puts 36.219 s after the final graph check, making this path necessary
-for a full-row improvement. Do not change the format or fault policy.
+**A warm native file body does not replace checking its selected layout
+or receipt.** On the exact `aaf6e1b43` install, an unrelated rename
+refused with `EUCLEAN` after either layout or receipt damage and left
+the entire member unchanged. The warm body-only control acknowledged
+the rename but cold native mount refused the damaged body. After
+restoring that byte, native and FUSE recovered the acknowledged view.
+Keep all three cases when pricing any observation schedule or packed
+representation. See the [fault row](../validation/ordinary-native-vfs/README.md#warm-body-does-not-authorize-stale-file-layout-or-placement).
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,

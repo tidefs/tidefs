@@ -486,3 +486,36 @@ actual body reads or reuse of checked resident content from each other.
 | Expanded probe plan | `e9fe4b842d410e4e96a3f1b8ca7dd0949350649e9fb7c16f82c293b629bb43d5` |
 | Expanded row checks | `a7cb3bdf04edb8c1825845a385ec6271aca86d6f4a7fd7eb7c88567b6046f093` |
 | Uncompressed paired probe trace | `df65052bedce7ccafaa4eeba9f96babe7b5677062a3c85e81261e7338664afbb` |
+
+#### Warm body does not authorize stale file layout or placement
+
+The exact signed `aaf6e1b43` CLI, kernel and VFS module ran this check
+on an isolated 128 MiB scratch member. The fixture read `other/guard`
+before each mutation and changed one byte in the selected sparse layout,
+its own placement receipt, or the guard's file body, in separate arms.
+The layout and chunk identities came from the selected root's manifest;
+the receipt names the same layout key. The source of the rename was a
+different file in the root directory. These were injected member faults,
+not physical media failures or a benchmark.
+
+| Fault | Warm native rename | Cold native admission before repair |
+| --- | --- | --- |
+| Selected `VFSCMAN2` layout | `EUCLEAN`; no media change | `EUCLEAN` |
+| That layout's `TFSPRC3` placement receipt | `EUCLEAN`; no media change | `EUCLEAN` |
+| Selected `VFSCHNK1` body, with exact bytes already resident | Acknowledged rename; source inode preserved | `EUCLEAN` |
+
+The first two arms kept the source name and open inode, with destination
+absent. Their whole-member hashes matched the damaged images after the
+refusal and matched the original image after restoring only the bad
+byte. All three cold refusal boots left the member unchanged. Restoring
+only the body byte after the acknowledged rename left the new name and
+both exact payloads recoverable through cold native and FUSE read-only
+mounts without modifying the member. This does not admit a cached layout
+or receipt as a substitute for checking those selected bytes. It also
+does not show that a warm body would be usable through a fresh mount.
+
+Checked guest evidence SHA-256:
+`87146e9fe8015c08285adad174c718c2cdb626eb56da512ea05e87d60bcc7ab5`.
+The first attempt stopped while unpacking the fixture, before any boot;
+the successful run appended a new initrd layer and verified the exact
+CLI and module in each guest.
