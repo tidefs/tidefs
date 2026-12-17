@@ -17562,16 +17562,18 @@ copy-and-check iterations and cleanup on packaged Linux 7.3.8. The
 corrected single pair took 90.36 s on TideFS and 3.46 s on ext4. An earlier
 three-pair run saw the same gap but its wrapper misreported the test
 runner's unmount as a failure. See the [native row record](../validation/ordinary-native-vfs/README.md#installed-native-xfstests-generic001-on-aaf6e1b43).
-Do not treat this as the full POSIX or performance gate. The full row
-still needs profile evidence on the installed path before choosing a
-performance change; fixing rename alone is not demonstrated to make
-this broader workload pass.
+Do not treat this as the full POSIX or performance gate.
 
-**Taken — session b851, price the full native `generic/001` workload.**
-Use the exact installed `aaf6e1b43` carrier and pinned row. Separate
-elapsed time and traced syscall time from lower-device accounting.
-Check whether copy, namespace changes or cleanup are the first costs
-worth addressing. No format or durability changes in this slice.
+**The full native row is not primarily a rename workload.** On the same
+package and pinned row, the traced TideFS arm passed in 109.43 s. Write
+calls accounted for 44.01 s of summed syscall time, opens for 21.58 s and
+removals for 20.53 s. Rename and other namespace calls accounted for
+4.14 s; the guest member completed 8,929 flush requests. Keep the
+[full-row trace](../validation/ordinary-native-vfs/README.md#attribute-the-full-native-row)
+separate from untraced timing and isolated durable rename. Trace which
+native publications the slow writes, creates and removals share before
+choosing a new unit of work. Do not remove a barrier, hide settlement
+work or trade successful calls for earlier no-space refusals.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,

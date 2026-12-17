@@ -357,3 +357,36 @@ performance qualification or a test of cold recovery after the row.
 | Initial pair, wrapper failure | `534561bc771b62e3b70a44c6abda61cffe3ac5150a55e427df460439e323b7a2` |
 | Three pairs, wrapper failure | `737ad08222b27604608517a6cae841bfc54d855be49f256039ae5bfa809fc845` |
 | Corrected pair, with mountinfo check | `ae30c82677860bbe76e1cb9fa3105a5e2392551801d6f13fa1f10aae067313db` |
+
+#### Attribute the full native row
+
+A separate pair on the same installed package traced syscall residence
+while running the identical row to completion. Both arms passed the
+row and the final mountinfo check. The traced wall times were 109.43 s
+for TideFS and 19.70 s for ext4. Do not compare this ratio with the
+untraced run: tracing changes the cost of the workload.
+
+| Traced calls | TideFS count / summed seconds | ext4 count / summed seconds |
+| --- | ---: | ---: |
+| Write family | 2,935 / 44.005 | 1,419 / 0.063 |
+| Open family | 22,941 / 21.581 | 23,075 / 0.889 |
+| Remove family | 975 / 20.525 | 985 / 0.069 |
+| Rename, link and mkdir | 337 / 4.138 | 341 / 0.033 |
+| Copy, sendfile and splice | 1,013 / 0.040 | 2,004 / 0.257 |
+
+These are syscall residence sums, not exclusive stages or a breakdown
+of wall time. The write group includes output outside the tested mount;
+copy may fall back to reads and writes. This trace did not label file
+paths, publication types or lower requests per syscall. The paired
+guest `/sys/block/vda/stat` deltas, measured across the row, were 22,303
+completed writes and 8,929 completed flush requests for TideFS, and
+204 and 39 for ext4. The flush-time counters advanced 693 ms and 4 ms;
+those are guest-device accounting, not host or physical-media latency.
+The run neither attributes the gap to the device alone nor establishes
+equivalent acknowledged durability under ext4. It does show why
+optimizing isolated rename or `copy_file_range` alone is not a plan for
+this row. Attribute the write, create and removal paths to their shared
+verification, publication and retirement work before choosing a change.
+
+Profile evidence SHA-256:
+`e37714a8c13c858cf52e4d072af60e1d993a82c255315a9b04e358d31dd50d0d`.
