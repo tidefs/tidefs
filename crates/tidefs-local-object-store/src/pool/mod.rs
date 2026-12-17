@@ -20334,10 +20334,12 @@ impl Pool {
 
     /// Reopen a pressured singleton append window by omitting exact pairs
     /// nominated by the selected volume release plan. The owner must have
-    /// excluded live roots and held reads. The plan and cursor stay selected;
-    /// the caller must still publish any acknowledgement separately.
+    /// excluded live roots and held reads. A selected completed cursor may
+    /// nominate its own exact plan as it no longer reads the plan body.
+    /// The caller must publish any cursor acknowledgement separately.
     pub fn checkpoint_released_volume_pairs(
         &mut self, keys: &[ObjectKey], current_digest: [u8; 32], protected_data: u64,
+        mut permits_payload: impl FnMut(&[u8]) -> bool,
     ) -> Result<bool> {
         if keys.is_empty() || keys.len() > 1024 || !self.has_single_raw_checkpoint_inventory()
             || !self.raw_checkpoint_roster_ready() || self.mutation_requires_reopen()
@@ -20370,7 +20372,9 @@ impl Pool {
                     return Ok(None);
                 }
                 if self.raw_retirement_slots_empty(key) { continue; }
-                if self.plan_raw_pool_checkpoint_projection(key)?.is_none() { return Ok(None); }
+                if self.check_raw_pool_checkpoint_projection(key, &mut permits_payload)?.is_none() {
+                    return Ok(None);
+                }
                 candidates.push((key, placement_receipt_object_key(key)));
             }
             if candidates.is_empty() { return Ok(None); }

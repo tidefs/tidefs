@@ -17,6 +17,7 @@ pub(super) const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
 pub(super) struct ReleaseProtection {
     selected: BTreeSet<ObjectKey>,
     held: BTreeSet<ObjectKey>,
+    removable_plans: BTreeSet<ObjectKey>,
 }
 
 pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option<ReleaseProtection>> {
@@ -30,7 +31,13 @@ pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option
         let mut protected = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
         protected.add_roots(&runtime.pool, &runtime.root, false)?;
         protected.nominate(canonical_pool_root_key())?;
+        let mut removable_plans = BTreeSet::new();
         for cursor in &runtime.root.volume_reclaim_cursors {
+            if cursor.next_index == cursor.candidate_count
+                && !protected.keys.contains(&cursor.plan.object_key)
+            {
+                removable_plans.insert(cursor.plan.object_key);
+            }
             protected.nominate(cursor.plan.object_key)?;
         }
         let mut held = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
@@ -41,7 +48,8 @@ pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option
         }
         protected.verify_pack_ranges(&runtime.pool)?;
         held.verify_pack_ranges(&runtime.pool)?;
-        Ok(ReleaseProtection { selected: protected.keys, held: held.keys })
+        removable_plans.retain(|key| !held.keys.contains(key));
+        Ok(ReleaseProtection { selected: protected.keys, held: held.keys, removable_plans })
     };
     match scan() {
         Ok(protection) => Ok(Some(protection)),
@@ -75,6 +83,9 @@ pub(super) fn resume_protected_release(
     let mut budget = MOUNTED_RELEASE_SCAN_LIMIT as u64;
     for (index, cursor) in runtime.root.volume_reclaim_cursors.iter().copied().enumerate() {
         let complete = cursor.next_index == cursor.candidate_count;
+        if complete && !protection.removable_plans.contains(&cursor.plan.object_key) {
+            continue;
+        }
         let mut keys = Vec::new();
         let mut release_plan = None;
         let advanced = if complete {
@@ -118,18 +129,24 @@ pub(super) fn resume_protected_release(
         let credit = runtime.held_administrative_payload_bytes()?;
         next.member_next_records = runtime.pool.raw_member_next_records();
         let root_len = encode_pool_root(&next).len();
+        let plan_matches = |bytes: &[u8]| !complete || blake3::hash(bytes).as_bytes() == &cursor.plan.digest;
         if !keys.is_empty()
-            && !runtime.pool.try_retire_before_checkpoint(&keys, |_| true, &[], root_len, credit)?
+            && !runtime.pool.try_retire_before_checkpoint(&keys, plan_matches, &[], root_len, credit)?
         {
-            let Some(plan) = release_plan else { return Ok(0); };
-            let candidates: Vec<_> = plan.into_iter().skip(cursor.next_index as usize)
-                .take_while(|key| protection.selected.contains(key) || !protection.held.contains(key))
-                .filter(|key| !protection.selected.contains(key)).collect();
+            let candidates: Vec<_> = if let Some(plan) = release_plan {
+                plan.into_iter().skip(cursor.next_index as usize)
+                    .take_while(|key| protection.selected.contains(key) || !protection.held.contains(key))
+                    .filter(|key| !protection.selected.contains(key)).collect()
+            } else {
+                // The selected cursor is complete. Its plan is no longer a
+                // dependency; an interrupted removal can retry from absence.
+                keys.clone()
+            };
             let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
             let demand = credit.checked_add(runtime.pool.data_object_append_cost(root_len as u64)?)
                 .ok_or(StoreError::NoSpace)?;
-            if !runtime.pool.checkpoint_released_volume_pairs(&candidates, expected, demand)?
-                || !runtime.pool.try_retire_before_checkpoint(&keys, |_| true, &[], root_len, credit)?
+            if !runtime.pool.checkpoint_released_volume_pairs(&candidates, expected, demand, plan_matches)?
+                || !runtime.pool.try_retire_before_checkpoint(&keys, plan_matches, &[], root_len, credit)?
             {
                 return Ok(0);
             }
