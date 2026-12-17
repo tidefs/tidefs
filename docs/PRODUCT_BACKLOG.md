@@ -42913,11 +42913,13 @@ Linux after rebasing across the volume retirement changes. The full library
 run had 39 failures, down from 40, with no new failing tests. Runtime
 selection and repair policy are unchanged.
 
-**Taken — snajpagent a013, verify refusal of a missing mirror metadata copy.**
-Keep both members present and verify that the receipt still names a missing
-copy and an exact surviving copy. Exercise ordinary reopen and check that
-refusal preserves the selection. Leave missing-member admission, repair,
-and foreground read policy unchanged.
+The mirror metadata test now verifies that both read-only and writable
+reopen refuse a missing manifest copy on a present member. The exact
+surviving copy, placement receipt, selected Pool root, and both member
+append positions remain unchanged. The missing-receipt companion test
+also passed. The Linux library run had 38 failures, down from 39, with
+no new failing tests. Missing-member admission, repair, and foreground
+read policy did not change.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
