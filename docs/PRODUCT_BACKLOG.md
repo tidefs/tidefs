@@ -22231,10 +22231,12 @@ matched ordinary raw framing without an encoded heap buffer or a member
 handle in the worker. Keep the trial off `master`. Mounted dispatch,
 bounded shared worker custody, and performance remain open.
 
-**Taken — foreground redesign, share sealed framing capacity across Pool processes.**
-Exercise one bounded frame service with the sealed-leaf trial and separate
-Pool owners. Check credit retention after owner loss and terminal service
-completion before attaching the service to native FUSE.
+**Tested with a fixture — share sealed framing capacity across Pool processes.**
+The [Linux trial](design/foreground-storage-redesign.md#keep-shared-framing-credit-until-the-provider-releases-it)
+showed two raw Pool processes sharing the same workers. A lost requester
+could not free its slot while the provider or kernel queue retained it.
+The service remains off `master`; connect a real ordinary FUSE request
+and validate its dirty-image and publication boundaries next.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

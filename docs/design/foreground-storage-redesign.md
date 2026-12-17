@@ -5941,6 +5941,45 @@ normal mount.
 | Encoding test log | `17aef393215e92dbdf21b9af5f07c583f939ca5540baac10f40adff391a8c2c5` |
 | Rocq log | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Keep shared framing credit until the provider releases it
+
+Two independent raw Pool fixture processes used one persistent Linux
+frame service. Each request sent 64 bytes of identity and geometry and
+two descriptors: one sealed leaf and one credit file. It sent no payload
+bytes or member handle. The service returned one 288-byte packet with
+the request identity and 224 framing bytes. The requesting process could
+poll the socket and collect without blocking.
+
+With the sole worker held, a posted request from the second Pool waited.
+With two workers, the second Pool finished its exact frame comparisons
+and read-only reopens before release. Killing the first requester left
+its slot charged while the worker still mapped the leaf. Killing a
+requester before a worker dequeued its job also left its slot charged.
+The kernel queue retained the transferred open file description, and a
+fresh request could not claim the slot until the service drained it.
+Killing the provider produced no success for the held frame. The peer
+had already finished and reopened its exact data and receipts. Both
+repetitions passed in all five cases.
+
+The fixture used ordinary serial appends as the byte oracle; it never
+installed the worker's output. The same-user endpoint and two fixed slots
+are test controls, not the production admission policy. No ordinary
+mount, `fsync` acknowledgement, demand scaling, or performance claim
+is covered by these rows. The next test must replace the parked FUSE
+reply's fixture wake with this kind of nonblocking completion. Bind it
+to the original dirty image and let the Pool revalidate the append quote
+before consuming the frame. Repeat the same-mount progress test while a
+real worker holds the request, and keep the independent member readback.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source base | `9df2e2ccaadefeecba3200a6fc2f3b44d3e0b7ca` |
+| Service, model and fixture | `75273c4d7d2a7c6a9b5f6e53ea324d8cd7a2bcd3` |
+| Linux executable | `4b66693065784a8a8872c8b41ae3d2a15be47921a07b0784cd1155768f06caeb` |
+| Linux runner | `90bdc1f65a858c1bafbddc0bb58573573c6458e30a70d134d93ca5b332c720fb` |
+| Ten Linux results | `f136a912f2850a5007d66293e91bca09f0663a7768e51e1b40564ddfa486388f` |
+| Rocq log | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
