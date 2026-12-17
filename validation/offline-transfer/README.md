@@ -2434,3 +2434,33 @@ This is a QA install, not a release freeze or an independent rebuild.
 Guest, physical, and performance results from other revisions do not
 qualify this package; these results in turn do not qualify later code on
 `master`.
+
+#### M2 guest recovery on `ba575dbdb`
+
+Using the signed QA install above, the grant-cut cases recovered the
+original member roster and replacement binding before and after the
+first selector was durable. The canonical selector cut and the second cut
+in each repair slot also passed. The NVMe rehearsal accepted only the
+intended scratch namespace; the wrong ext4 UUID, wrong device and missing,
+zero or mismatched namespace identities were refused. After QEMU was
+killed at the observed acknowledgement and tear markers, cold recovery
+returned the acknowledged rename and volume bytes. Selected corruption
+returned `EIO` through FUSE and ublk and was refused on fresh writable
+admission. The host backing remained powered throughout.
+
+The pinned correspondence run checked the selected root, frame and receipt
+models, software Join, extracted Kôika, and clocked fixtures. It passed
+186 frame-check cases across 3,424 sampled beats, 29 LiteDRAM transactions
+and the scheduled replay against file-backed receipts. This is checked
+correspondence for those paths, not proof of the complete mounted product
+or a physical FPGA test.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Grant cut after selector | `fd6dacec8b0c04ec3e017b4a1caa4860e0c5cc26d475814150ef68b8e97b462e` |
+| Grant cut before selector | `8db27ea0ee01f68471b4e2d70fc437cad7d19e4b736a144261106797b30ead1e` |
+| Canonical selector cut | `f1c4b267fcd43d1d88a8b00eca68721f763a88250fa42c0df38c5a33c26b4098` |
+| Second cut, repair of slot 1 | `a03b0002a5d3df695f20645102ab706cabca70b609053763af24df25d2414b3a` |
+| Second cut, repair of slot 0 | `4ad4034253413cd88fcdafed2df3be27a31cb879a69b780e8dc3c5205e0249ec` |
+| Emulated NVMe run | `5a891115388b577446de708f624b5067903ab5fd364104ce5d45325c7f00b833` |
+| Proof and circuit correspondence | `909c8cdc840bdb90b8d9dbf49c099bc45194e6386a8d5c3bc043a55106fdd280` |
