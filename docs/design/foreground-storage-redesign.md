@@ -6167,6 +6167,64 @@ check and independent post-selection verification in any replacement.
 | Five focused Linux tests | `d6d1b001a4890235998e27ec1a89832be8da222656a76b95cbea7ebdd6cce1a7` |
 | Rocq checked-root model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+#### Measure allocation work against retained file size
+
+A fixed 128 KiB buffered overwrite on the ordinary raw singleton mount
+built a prospective allocation map for the entire file. When the Pool
+owns the capacity boundary and no policy observer needs the projection,
+the capacity check discards that map. The trial skipped it for one
+complete aligned non-growing overwrite. Finite content ceilings, policy
+observation, and unqualified writes kept the original planner.
+
+| Retained file | Prospective rows, control / trial | Prospective-map step, traced median | Median untraced run span, control / trial / OpenZFS |
+| --- | ---: | ---: | ---: |
+| 2 MiB | 16 / 0 | 17.2 / 1.1 µs | 127.3 / 128.2 / 32.0 ms |
+| 32 MiB | 256 / 0 | 247.7 / 1.5 µs | 162.4 / 182.9 / 32.7 ms |
+
+The traced columns summarize eight overwrites on each file size and arm.
+The span covers only building the projection or substituting an empty
+map. It excludes later destruction, predecessor validation, and physical
+admission. The untraced columns summarize three rotated runs of 12
+aligned overwrites, each followed by `fsync`. Both TideFS arms ran the
+same executable. Each run used a fresh 512 MiB file member, a retained
+snapshot, and no compression or atime updates. TideFS used ordinary
+FUSE writeback with 128 KiB leaves. OpenZFS used a 128 KiB record size,
+`ashift=12`, and `sync=standard`. All 18 timing runs verified the live
+file, guard, and retained file version after export and read-only reopen
+or exported snapshot extraction.
+
+Both TideFS arms also refused a byte-damaged retained leaf on a fresh
+writable mount. The application overwrote a different leaf. `fsync`
+returned `EIO` and left the selector records unchanged. After the owner
+cut and restoration of the damaged byte, a read-only mount recovered the
+exact predecessor file and guard. This tests live refusal and process
+loss on disposable media, not physical power loss.
+
+The prospective map scales with file rows, but removing it did not
+improve the full run at either size. Keep the trial off `master`.
+The legacy writer still reads and validates the predecessor manifest,
+constructs the successor's flat manifest, and builds whole-file
+allocation and retirement views after receipt. The planning trace
+cannot divide the remaining size-dependent cost among those stages.
+The next useful change must reduce the retained rows an ordinary edit
+walks or copies, not just remove an unused temporary. Keep the exact
+legacy output as a control. Check retained data before selection and
+keep physical retirement tied to exact frame identity and snapshot
+protection. The [range contract](#use-one-range-contract-in-the-ordinary-writer)
+sets that boundary without opening mixed-layout roots for writes.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base | `025b4fba90a33fc704392be65c7f9e180490282b` |
+| Runtime trial | `b6535b3f7e96ad8b65db36e965db14f23adb3bbf` |
+| Model and fixtures | `e9edeb249596b624b5617f18cb072933712be8ba` |
+| Linux executable | `f934d9b23335736073e90ab8d96e2bdac2ba659810714f926bd314a962901b12` |
+| QA guest | Linux `7.0.0-44-generic`; OpenZFS module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5` |
+| Mounted planning trace | `00d4bcebc9562c6d5726a2dfd4c90126af0d5c7604e9ab73d9f8c9bb266065a4` |
+| Untraced matched samples | `7194ebc70458501a02c26e1ea97a0ecebc92dba2f6bb50eedc1a2113610fc8a5` |
+| Retained-leaf refusal | `bdbf4b23d33c2b595268f51f98085709032556bf340c43acada5c37f3f32ec0a` |
+| Five focused Linux tests | `90a13332e34e3844f63693e74f45214fdfc1a92b54d8987b55e73615d174d32c` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

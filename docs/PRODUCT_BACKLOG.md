@@ -22308,13 +22308,12 @@ removed one selected-root read and kept damage refusal and exact reopen.
 The matched run did not show a median gain. Keep the trial off `master`
 and preserve the fresh root and post-selection checks in later work.
 
-**Taken — snajpagent 62fe, bound prospective allocation work in ordinary buffered overwrite.**
-Vary the retained file size with a fixed aligned overwrite on the raw
-singleton FUSE path. Test bypassing the prospective allocation map only
-when no filesystem content ceiling uses it. Keep predecessor validation,
-actual allocation and retirement, selected-root checks, and replay
-unchanged. This does not claim generic manifest construction or mixed
-layout writing.
+**Not shipped — skip the prospective map for a buffered overwrite.**
+The [file-size trial](design/foreground-storage-redesign.md#measure-allocation-work-against-retained-file-size)
+removed 256 prospective rows from a fixed overwrite of a 32 MiB file.
+Mounted damage refusal and exact reopen held, but the matched workload
+did not improve. Keep the trial off `master` and address the retained
+rows the writer still reads, copies, and accounts for.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
