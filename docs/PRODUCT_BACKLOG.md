@@ -22411,6 +22411,11 @@ exactly one retained-frame reread in both verifiers. Both still visited
 every retained reference; qualify subtree custody before using it to
 remove that work.
 
+**Taken — snajpagent 62fe, check selected range-page custody.**
+Try one bounded page of verified dependencies under the exact raw
+singleton owner. Measure registration, reuse, and withdrawal without
+introducing a product format or changing mounted allocation and reclaim.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
