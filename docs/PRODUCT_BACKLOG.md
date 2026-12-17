@@ -43390,9 +43390,13 @@ This covers owner loss, not an upstream `dm-flakey` pass, K7, or power loss.
 The inventory changed only the model mapping; runtime and admission are
 unchanged.
 
-**Taken — snajpagent a013, fix the explicit FUSE owner in the mounted row runner.**
-Create the disposable Pool exported so the runner can start and clean up
-its only owner. Keep its pinned inputs, allowed rows, and verdict unchanged.
+The mounted row runner now creates an exported disposable Pool. On
+Linux the old startup started an automatic owner and the runner's import
+refused because that owner already held the Pool. The corrected startup
+mounted with its own owner, wrote and read an exact witness, and detached
+when that owner exited. The guest lacked the built xfstests helpers, so
+this checks startup and cleanup, not an upstream row pass. Pinned inputs,
+row selection and verdict handling are unchanged.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 76 current model mappings cover selected observations; the remaining rows
