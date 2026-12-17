@@ -58794,7 +58794,10 @@ after owner loss. Keep the reservation, peer claims, existing error
 boundaries and recovery reserve intact; make accepted discard
 publishable and retest refill and reservation conversion across cuts.
 This covers named release, not mounted file admission, the private
-mapped allocator or the zvol performance claim.
+mapped allocator or the zvol performance claim. Run the
+[grant case](../validation/named-ublk-geometry/README.md#discard-and-refill-a-nearly-full-raw-singleton)
+to reproduce it on either coherency profile. Both no-grant controls pass;
+a clean cold read after a failed discard does not pass the grant case.
 
 **Recover a fully synced discard beyond the mounted history limit.**
 On a 256 MiB raw singleton with a durable 4 MiB unwritten file,

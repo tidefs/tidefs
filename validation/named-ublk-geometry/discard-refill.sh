@@ -2,10 +2,21 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/root
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '37%.0s' {1..32})
-if [[ $# -lt 3 || $# -gt 4 || ($3 != standalone && $3 != mounted) || (${4:-} != '' && $4 != --restart-after-discard) ]]; then
-  echo 'usage: discard-refill.sh INSTALLED_TIDEFSCTL PRIVATE_SCRATCH standalone|mounted [--restart-after-discard]' >&2
+usage() {
+  echo 'usage: discard-refill.sh INSTALLED_TIDEFSCTL PRIVATE_SCRATCH standalone|mounted [--restart-after-discard] [--with-file-grant] [--coherency=strict|--coherency=writeback]' >&2
   exit 2
-fi
+}
+[[ $# -ge 3 && $# -le 6 && ($3 == standalone || $3 == mounted) ]] || usage
+restart=0 grant=0 coherency=0
+for option in "${@:4}"; do
+  case "$option" in
+    --restart-after-discard) [[ $restart == 0 ]] || usage; restart=1 ;;
+    --with-file-grant) [[ $grant == 0 ]] || usage; grant=1 ;;
+    --coherency=strict|--coherency=writeback) [[ $3 == mounted && $coherency == 0 ]] || usage; coherency=1 ;;
+    *) usage ;;
+  esac
+done
+[[ $grant == 0 || ($3 == mounted && $restart == 1) ]] || usage
 cli=$(realpath -e -- "$1"); test -f "$cli" && test -x "$cli"
 [[ $(id -u) == 0 && $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]]
 test -c /dev/ublk-control; test -c /dev/fuse; test -d /run/tidefs

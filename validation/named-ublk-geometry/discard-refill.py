@@ -3,7 +3,11 @@ from pathlib import Path
 # Run through the Linux block device; no object-store test hooks.
 w, cli = map(Path, sys.argv[1:3])
 mounted = sys.argv[3] == 'mounted'
-restart = len(sys.argv) == 5 and sys.argv[4] == '--restart-after-discard'
+restart = '--restart-after-discard' in sys.argv[4:]
+file_grant = '--with-file-grant' in sys.argv[4:]
+grant_bytes = (4 << 20) if file_grant else 0
+coherency = [arg.split('=', 1)[1] for arg in sys.argv[4:] if arg.startswith('--coherency=')]
+coherency_flags = ['--coherency', *coherency] if coherency else []
 cap = 256 << 20
 unit = 256 << 10
 ceiling = cap - (2 << 20)
@@ -15,13 +19,15 @@ img=w/'member'; img.touch(exist_ok=False); os.truncate(img,cap)
 loop=run('losetup','--show','--find',img,text=True,capture_output=True).stdout.strip()
 owner=client=None
 m=w/'mnt'; m.mkdir()
+grant = m / 'file-grant'
+
 def payload(tag, off, count): return hashlib.shake_256(f'{tag}:{off}'.encode()).digest(count)
 def start(label, readonly=False):
     global owner, client
     logfile=w/(label+'.log'); attachlog=w/(label+'-attach.log')
     flags=['--read-only'] if readonly else []
     with logfile.open('xb') as f:
-        owner=sp.Popen([cli,'pool','import',pool,'--foreground','--mountpoint',m,'--devices',loop,*flags] if mounted else [cli,'block','attach',pool+'/vol','--devices',loop,*flags], stdout=f,stderr=sp.STDOUT,stdin=sp.DEVNULL)
+        owner=sp.Popen([cli,'pool','import',pool,'--foreground','--mountpoint',m,*coherency_flags,'--devices',loop,*flags] if mounted else [cli,'block','attach',pool+'/vol','--devices',loop,*flags], stdout=f,stderr=sp.STDOUT,stdin=sp.DEVNULL)
     if mounted:
         end=time.monotonic()+15
         while time.monotonic()<end:
@@ -54,6 +60,11 @@ def stop(crash=False):
         client.wait(15); client=None
     if mounted and sp.run(['findmnt','-rn','-M',m],stdout=sp.DEVNULL).returncode==0: run('umount','-l',m)
     owner=None
+
+def member_digest():
+    with img.open('rb') as member:
+        return hashlib.file_digest(member, 'sha256').hexdigest()
+
 
 def diskseq(dev):
     return (Path('/sys/class/block') / dev.name / 'diskseq').read_text()
@@ -88,6 +99,16 @@ try:
     run(cli,'volume','create',pool+'/vol','--size',str(cap),'--devices',loop)
     dev = start('live')
     seq = diskseq(dev)
+    if file_grant:
+        with grant.open('xb') as f:
+            os.posix_fallocate(f.fileno(), 0, grant_bytes)
+            os.fsync(f.fileno())
+        dirfd = os.open(m, os.O_RDONLY | os.O_DIRECTORY)
+        try: os.fsync(dirfd)
+        finally: os.close(dirfd)
+        grant_blocks = grant.stat().st_blocks
+        assert grant_blocks * 512 >= grant_bytes, grant.stat()
+        print('durable file grant', grant_bytes, grant_blocks, flush=True)
     with mmap.mmap(-1,unit) as buf:
         fd=os.open(dev,os.O_RDWR|os.O_DIRECT)
         try:
@@ -101,7 +122,12 @@ try:
                     print('discard refused',off,unit,error.errno,flush=True)
                     if error.errno != errno.ENOSPC: raise
                     break
-                os.fsync(fd)
+                try:
+                    os.fsync(fd)
+                except OSError as error:
+                    print('discard flush refused',off,unit,error.errno,flush=True)
+                    if error.errno != errno.ENOSPC: raise
+                    break
                 cleared = off + unit
             print('discarded',cleared-unit,flush=True)
             assert diskseq(dev) == seq
@@ -113,6 +139,9 @@ try:
                 assert_recovered(dev, seq, recovered, 'restart')
                 dev, seq = recovered, diskseq(recovered)
                 fd = os.open(dev, os.O_RDWR | os.O_DIRECT)
+                if file_grant:
+                    assert grant.stat().st_blocks == grant_blocks
+                    assert grant.read_bytes() == bytes(grant_bytes)
                 print('restarted before idle', flush=True)
             time.sleep(10)  # Existing idle services must do the reclamation.
             assert os.preadv(fd, [buf], 0) == unit and buf[:] == payload('guard', 0, unit)
@@ -120,10 +149,17 @@ try:
                 assert os.preadv(fd, [buf], off) == unit and buf[:] == bytes(unit), off
             second=fill(fd,buf,'second',ceiling) if cleared==first else unit
             print('second',second,flush=True)
+            if file_grant:
+                with grant.open('r+b') as f:
+                    assert f.write(payload('grant',0,grant_bytes)) == grant_bytes
+                    f.flush()
+                    os.fsync(f.fileno())
+                print('file grant converted and synced', flush=True)
         finally:
             if fd >= 0:
                 os.close(fd)
         stop(crash=True)
+        before_readonly = member_digest() if file_grant else None
         cold = start('cold', readonly=mounted)
         assert_recovered(dev, seq, cold, 'cold')
         fd=os.open(cold,os.O_RDONLY|os.O_DIRECT)
@@ -133,11 +169,17 @@ try:
                 want=payload('guard',0,unit) if off==0 else payload('second',off,unit) if off<second else payload('first',off,unit) if cleared<=off<first else b'\0'*unit
                 assert buf[:]==want,off
         finally: os.close(fd)
+        if file_grant:
+            assert grant.read_bytes() == payload('grant',0,grant_bytes)
     stop()
+    if file_grant:
+        assert member_digest() == before_readonly, 'read-only reopen changed the raw member'
     assert not (Path('/sys/class/block') / cold.name).exists()
     print('cold exact', first, second, flush=True)
     # Do not let an early space-admission regression pass trivially.
-    assert first >= 240 << 20, first
+    # The current grant withholds its framed payload backing and one
+    # conversion workspace, not just its four logical MiB.
+    assert first >= (232 if file_grant else 240) << 20, first
     assert cleared == first and second >= first, (cleared, first, second)
     print('NAMED-UBLK-DISCARD-REFILL-PASS')
 finally:

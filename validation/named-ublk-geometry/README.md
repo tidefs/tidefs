@@ -55,5 +55,24 @@ read-only Pool owner and block-device incarnation. Look for
 The restart mode also kills the first owner after the final discard sync,
 without an idle delay. It checks the zeros and refills through a recovered
 writable owner, then performs the same second cut and cold readback.
+To reproduce the near-full mounted failure with a durable file reservation,
+run the grant case serially for both coherency profiles:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private bash \
+    validation/named-ublk-geometry/discard-refill.sh "$CLI" "$SCRATCH" mounted \
+    --restart-after-discard --with-file-grant "--coherency=$profile"
+done
+```
+
+This mode syncs a 4 MiB unwritten file before filling the volume. It requires
+at least 232 MiB on the first fill, every discard FLUSH, and a refill to at
+least the same offset after owner loss. It checks the reservation and its
+zero bytes before refill, converts and syncs it before the second cut, then
+compares the entire volume and file and checks that read-only import did not
+change the member. On the affected path the second discard FLUSH returns
+`ENOSPC`. The runner checks the last synced contents but still exits nonzero.
+
 This is process-recovery evidence, not a physical power-cut or performance
 qualification. It does not cover mirrors, held snapshots, or mapped zeroout.
