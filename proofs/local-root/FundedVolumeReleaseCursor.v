@@ -133,3 +133,34 @@ Print Assumptions no_omission_of_a_held_or_selected_row.
 Print Assumptions no_omission_on_inventory_refusal.
 Print Assumptions inventory_alone_does_not_acknowledge.
 Print Assumptions exact_absent_replay_after_inventory_selection.
+
+(* On writable reopen only, exceeding the foreground scan may select a
+   larger complete scan. None is exhaustion, not a proof of absence. *)
+Definition protection_view (may_retry : bool) (foreground administrative : option (list reachability)) :=
+  match foreground with
+  | Some rows => Some rows
+  | None => if may_retry then administrative else None
+  end.
+
+Definition resumed_prefix may_retry small large limit :=
+  match protection_view may_retry small large with
+  | Some rows => prefix limit rows
+  | None => []
+  end.
+
+Theorem no_retirement_without_complete_scan retry large limit :
+  protection_view retry None large = None -> resumed_prefix retry None large limit = [].
+Proof. unfold resumed_prefix. intros ->. reflexivity. Qed.
+
+Theorem large_scan_uses_same_funded_retirement rows limit i old funded exact selected :
+  nth_error (resumed_prefix true None (Some rows) limit) i = Some Retire ->
+  nth_error rows i = Some Unreachable /\
+  (funded = false ->
+   published_cursor old (resumed_prefix true None (Some rows) limit) funded exact selected = old).
+Proof. unfold resumed_prefix, protection_view. intros H. split.
+  - exact (retires_only_unreachable limit rows i H).
+  - now intros ->.
+Qed.
+
+Print Assumptions no_retirement_without_complete_scan.
+Print Assumptions large_scan_uses_same_funded_retirement.
