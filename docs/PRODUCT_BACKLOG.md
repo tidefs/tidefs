@@ -47278,6 +47278,17 @@ an OpenZFS timing comparison. CLI SHA-256 `9b2bb5e66575531bcc3d6c96d5c3404a5d3d9
 Strict and Writeback log SHA-256 `6c7d5e0649d29abb25d28a89dd9c2dca17d49e39a97a91354ec37719ad5af86f`
 and `080e7a27b6975e70def84c74ce31c563b9a8b7071b89550758401bb1f9cfd3de`.
 
+**Rechecked after `c9bd0a8e85` — mixed refill still fails.** The reserved
+conversion correction did not change first fill: both profiles still
+stopped at 253,231,104 bytes, below 257,687,552. Both refused the first
+named `pwrite` before accepting data, had no overlapping named flushes,
+and copied zero bytes on each of the last two passes. Both recovered the
+exact accepted files, retained metadata and named volume. Keep the
+capacity and turnover gate separate from the reserved conversion pass.
+Strict and Writeback driver logs, SHA-256:
+`43a7416817f32d9f249e6c35c5628f97e2643a7e08b658bb3311c2a6ce19ff13` /
+`5a725b8f1f39ada7bfbad845c43da6d780d446e2cfdebf4e3985ea6190468a46`.
+
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
 for the raw singleton. Pool/Store owns the exact body/receipt release and
