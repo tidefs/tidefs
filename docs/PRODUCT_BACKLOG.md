@@ -34515,18 +34515,13 @@ All warm reads hit the owner with no evictions. Test moving eligible
 cold work off the dispatcher without weakening mutable read authority
 or sacrificing scan throughput.
 
-**Taken — session 1550, repeat the four-carrier scan on one kernel.**
-Pin the shipped TideFS build and repeat the existing workload on the
-same guest for all four mounts. Record installed versions, cache
-activity and the limits of the loopback comparison.
-
-**OpenZFS still leads warm reads during a simultaneous cold scan.**
-In the [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-foreground-reads-during-a-scan),
-TideFS served every warm read from the owner cache without an eviction.
-OpenZFS led foreground throughput and p95 in both runs. TideFS led both
-CephFS clients on those measures in this loopback setup. The cache
-budgets differ. Investigate delivery and scheduling before changing
-admission to address this latency gap.
+**OpenZFS led foreground reads in the Linux 7.0 scan repeat.**
+The [counterbalanced comparison](../validation/owner-cache-scan/README.md#repeat-the-four-carrier-scan-on-linux-70)
+kept every TideFS warm byte in the owner cache, with no eviction.
+OpenZFS led mixed warm throughput and overlap p95 in both runs.
+CephFS/FUSE also had lower overlap p95 than TideFS, but scanned more
+slowly. The cache budgets and backing topology differ. Reduce inline
+cold-read service time before changing warm admission again.
 
 **OpenZFS still led warm return in the rotated scan comparison.**
 TideFS served all 1,016 return reads from its owner cache at the same
