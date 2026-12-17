@@ -12335,48 +12335,65 @@ fn flushed_sparse_strided_writes_keep_unwritten_holes_sparse() {
 }
 
 #[test]
-fn explicit_threshold_compaction_after_repeated_unlinks() {
-    let root = temp_root("explicit-threshold-compaction-unlinks");
-    let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");
+fn explicit_compaction_requires_waste_above_the_threshold() {
+    let root = tempfile::tempdir().expect("temporary Pool");
+    let image = LocalFileSystem::default_development_device_path(root.path());
+    let open =
+        || LocalFileSystem::open_with_options(root.path(), options()).expect("open filesystem");
+    let mut fs = open();
+    fs.stop_background_scheduler();
+    fs.create_file("/keep", 0o644).unwrap();
+    fs.write_file("/keep", 0, b"retained through compaction")
+        .unwrap();
+    fs.sync_all().unwrap();
+    let selected = fs.selected_current_root_summary().unwrap();
 
-    // Lower the threshold to trigger explicit compaction quickly.
-    fs.set_auto_compaction_waste_threshold(0.1)
-        .expect("test setup mutation must be admitted");
+    // Seed a real tombstone without relying on the filesystem's unlink
+    // policy or on an arbitrary number of unlink operations.
+    let key = ObjectKey::from_name(b"explicit-compaction-disposable-object");
+    let raw = fs.store.pool_mut().raw_primary_store_mut();
+    let before_tombstones = raw.stats().tombstone_count;
+    raw.put(key, b"unreferenced data").unwrap();
+    assert!(raw.delete(key).unwrap());
+    raw.sync_all().unwrap();
+    assert_eq!(raw.stats().tombstone_count, before_tombstones + 1);
+    let waste = raw.waste_ratio();
+    assert!(waste > 0.0);
 
-    // Create and unlink files in a loop, then run the explicit maintenance
-    // reclaim path. Foreground commits must not perform this full-store scan.
-    for i in 0..20 {
-        let path = format!("/file-{i}.txt");
-        fs.create_file(&path, 0o644).expect("create");
-        fs.write_file(&path, 0, b"some content for file")
-            .expect("write");
-        fs.unlink(&path).expect("unlink");
-    }
+    let before = std::fs::read(&image).unwrap();
+    fs.set_auto_compaction_waste_threshold(waste).unwrap();
+    assert!(fs.compact_if_waste_exceeds_threshold().unwrap().is_none());
+    assert!(
+        std::fs::read(&image).unwrap() == before,
+        "equal threshold changed the member"
+    );
+
+    fs.set_auto_compaction_waste_threshold(waste / 2.0).unwrap();
     let report = fs
         .compact_if_waste_exceeds_threshold()
-        .expect("explicit threshold compaction");
+        .unwrap()
+        .expect("above-threshold checkpoint");
+    assert!(report.store.raw_checkpoint_bytes > 0);
+    assert!(report.mutates_storage());
+    assert_eq!(report.store.tombstoned_unprotected_keys, 0);
     assert!(
-        report.is_some(),
-        "lowered threshold should trigger explicit compaction"
+        std::fs::read(&image).unwrap() != before,
+        "checkpoint did not change the member"
     );
-
-    // After creating and unlinking, the store should still be sane
-    let stats = fs.stats();
-    assert!(
-        stats.object_store.live_objects > 0,
-        "some live objects (roots, etc.) should exist"
-    );
-    let root_str = root.to_str().unwrap().to_string();
+    assert_eq!(fs.selected_current_root_summary().unwrap(), selected);
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
     drop(fs);
 
-    let fs2 = LocalFileSystem::open_with_options(&root_str, options()).expect("reopen");
-    assert!(
-        fs2.list_dir("/").is_ok(),
-        "root should be listable after auto-compaction"
+    let mut reopened = open();
+    assert_eq!(reopened.selected_current_root_summary().unwrap(), selected);
+    assert_eq!(
+        reopened.read_file("/keep").unwrap(),
+        b"retained through compaction"
     );
-    drop(fs2);
-
-    cleanup(&root);
+    assert_eq!(
+        reopened.store.pool().raw_primary_store().get(key).unwrap(),
+        None
+    );
 }
 
 // ── Reflink (zero-copy clone) tests ──
