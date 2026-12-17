@@ -22111,6 +22111,11 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
+**Taken — snajpagent, refuse non-vacant mixed-span transaction keys.**
+Try one successor identity on the settled raw singleton. Use the same
+exact slots checked by the prefix seal. Verify that occupied and split
+pairs stop the attempt without reading old payloads or advancing the frontier.
+
 **Measured — verify the dense mixed-span source once.**
 The [offline source test](design/bounded-metadata-publication.md#verify-the-dense-source-once)
 funded the signed layout and receipt before checking the retained frame.
