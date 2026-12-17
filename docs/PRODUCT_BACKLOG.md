@@ -43840,10 +43840,13 @@ passed. The full daemon run had 2,603 passes, six failures and eight
 ignored; only this fixture dropped from the prior failure list. Runtime
 permission checks are unchanged.
 
-**Taken — snajpagent a013, check the deferred sparse-file accounting fixture.**
-Keep the immediate size and extent checks. Verify the small dataset's
-`statfs` after committing the truncate before interpreting the earlier
-mismatch. No changes to mounted physical reclaim or raw-window policy.
+**The deferred sparse-file fixture checks both accounting boundaries.**
+Truncate immediately reported a zero file size and no allocated blocks.
+The dataset's available-block count stayed at its committed value until
+`syncfs`, then returned to its original count. All 19 focused Linux tests
+passed. The full daemon run had 2,604 passes, five failures and eight
+ignored, with only this fixture dropping from the prior failure list.
+No runtime accounting or physical reclaim policy changed.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
