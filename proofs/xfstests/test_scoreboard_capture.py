@@ -20,6 +20,17 @@ printf 'generic/102 2s\\n'
 '''
 
 
+INTERRUPTED_CHECKER = r'''#!/bin/sh
+set -eu
+[ "$*" = '-fuse generic/101 generic/102 generic/103' ]
+printf 'generic/101 7s ... 1s\n'
+printf 'generic/102 8s ... [18:00:00] [18:00:02] 2s\n'
+printf 'generic/103 9s ... [18:00:02]Ran: generic/101 generic/102 generic/103\n'
+printf 'Interrupted!\n'
+exit 7
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('daemon', type=Path)
@@ -49,7 +60,19 @@ def main():
                 assert second['status'] == 'pass' and second['duration_secs'] == 2, second
             assert (out / 'scoreboard.valid').read_text() == 'true\n'
             assert (out / 'scoreboard.md').is_file()
-    print('POSIX scoreboard: drained 2 MiB of stderr without using it as row evidence; child status preserved')
+        checker.write_text(INTERRUPTED_CHECKER)
+        out = work / 'interrupted'
+        result = sp.run([daemon, 'xfstests-harness', '--tests', 'generic/101', 'generic/102',
+                         'generic/103', '--no-exclude', '--out', out],
+                        env=dict(PATH=f'{work}:/usr/bin:/bin'), text=True, capture_output=True,
+                        timeout=5)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        report = json.loads((out / 'scoreboard.json').read_text())
+        assert report['summary'] == dict(total=3, passed=2, failed=0, skipped=1, diff=0), report
+        assert [(row['test'], row['status'], row.get('duration_secs')) for row in report['results']] == [
+            ('generic/101', 'pass', 1), ('generic/102', 'pass', 2), ('generic/103', 'skip', None)]
+        assert report['results'][2]['reason'] == 'xfstests exited with code 7', report
+    print('POSIX scoreboard: noisy stderr cannot block; prior time alone is not a pass')
 
 
 if __name__ == '__main__':

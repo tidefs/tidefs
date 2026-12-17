@@ -224,3 +224,23 @@ Proof. reflexivity. Qed.
 
 Print Assumptions local_mismatch_never_passes.
 Print Assumptions local_unfailed_mismatch_is_diff.
+
+(* Remove the optional prior duration and the leading wall-clock stamps
+   before examining the current run's tokens. Only a sole current duration
+   can certify a successful row. The option abstracts token recognition. *)
+Definition completed_time (current : list (option nat)) : option nat :=
+  match current with [Some n] => Some n | _ => None end.
+
+Theorem completed_time_exact current n :
+  completed_time current = Some n <-> current = [Some n].
+Proof.
+  destruct current as [|[t|] [|a rest]]; cbn; intuition congruence.
+Qed.
+
+Theorem historical_time_cannot_pass :
+  local_row false false false
+    (match completed_time [] with Some _ => true | None => false end) = LocalSkip.
+Proof. reflexivity. Qed.
+
+Print Assumptions completed_time_exact.
+Print Assumptions historical_time_cannot_pass.

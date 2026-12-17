@@ -241,10 +241,39 @@ pub fn expand_xfstests_group_aliases(tokens: &[String]) -> Vec<String> {
 
 // -- Result parsing -----------------------------------------------------
 
+fn parse_xfstests_seconds(token: &str) -> Option<f64> {
+    let secs: f64 = token.strip_suffix('s')?.parse().ok()?;
+    (secs.is_finite() && secs >= 0.0).then_some(secs)
+}
+
+fn xfstests_timestamp(token: &str) -> bool {
+    match token.as_bytes() {
+        [b'[', h1, h2, b':', m1, m2, b':', s1, s2, b']'] => {
+            [h1, h2, m1, m2, s1, s2].into_iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    }
+}
+
+fn current_xfstests_duration(rest: &str) -> Option<f64> {
+    // `check.time` contributes an optional historical prefix before the test runs.
+    let current = if let Some((prior, current)) = rest.split_once("...") {
+        parse_xfstests_seconds(prior.trim())?;
+        current
+    } else {
+        rest
+    };
+    let mut fields = current
+        .split_whitespace()
+        .skip_while(|field| xfstests_timestamp(field));
+    let secs = parse_xfstests_seconds(fields.next()?)?;
+    fields.next().is_none().then_some(secs)
+}
+
 /// Parse the output of xfstests `check` and build per-test entries.
 ///
 /// Recognises these line patterns:
-///   generic/101 1s ...
+///   generic/101 1s ... 2s
 ///   generic/101  1s
 ///   generic/101       [not run] ...
 ///   generic/101  [not run]
@@ -311,22 +340,10 @@ fn parse_xfstests_output(raw: &str, test_list: &[String]) -> Vec<ScoreboardEntry
             entry.status = TestStatus::Diff;
             entry.duration_secs = None;
             entry.reason = Some(format!("xfstests reported: {rest}"));
-        } else {
-            let mut found_duration = false;
-            if let Some(dur_str) = rest
-                .split_whitespace()
-                .find(|w| w.ends_with('s') && w[..w.len() - 1].parse::<f64>().is_ok())
-            {
-                if let Ok(secs) = dur_str[..dur_str.len() - 1].parse::<f64>() {
-                    entry.duration_secs = Some(secs);
-                    found_duration = true;
-                }
-            }
-
-            if found_duration {
-                entry.status = TestStatus::Pass;
-                entry.reason = None;
-            }
+        } else if let Some(secs) = current_xfstests_duration(&rest) {
+            entry.duration_secs = Some(secs);
+            entry.status = TestStatus::Pass;
+            entry.reason = None;
         }
 
         entries.insert(test_name, entry);
@@ -845,14 +862,32 @@ mod tests {
 
     #[test]
     fn parse_xfstests_output_pass_line() {
-        let raw = "generic/101 1s ...\ngeneric/102 2s ...";
+        let raw = "generic/101 1s ... 0s\ngeneric/102 [18:00:00] [18:00:02] 2s";
         let list: Vec<String> = vec!["generic/101".into(), "generic/102".into()];
         let results = parse_xfstests_output(raw, &list);
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].status, TestStatus::Pass);
-        assert_eq!(results[0].duration_secs, Some(1.0));
+        assert_eq!(results[0].duration_secs, Some(0.0));
         assert_eq!(results[1].status, TestStatus::Pass);
         assert_eq!(results[1].duration_secs, Some(2.0));
+    }
+
+    #[test]
+    fn parse_xfstests_output_incomplete_rows_do_not_pass() {
+        let tests = (101..=105).map(|id| format!("generic/{id}")).collect::<Vec<_>>();
+        let raw = concat!(
+            "generic/101 1s ...\n",
+            "generic/102 2s ... [18:00:00]Ran: generic/101 generic/102\n",
+            "generic/103 3s ... [18:00:00]\n",
+            "generic/104 NaNs\n",
+            "generic/105 diagnostic mentions 5s\n",
+        );
+        let rows = parse_xfstests_output(raw, &tests);
+        assert_eq!(rows.len(), tests.len());
+        for row in rows {
+            assert_eq!(row.status, TestStatus::Skip);
+            assert_eq!(row.duration_secs, None);
+        }
     }
 
     #[test]
