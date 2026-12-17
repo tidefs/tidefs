@@ -601,6 +601,36 @@ existing path.
 | Store failed-readback control | `ac937ca447a856b32ab50cb1d2f9fdad921265878d7937886a61cd6d0dff91eb` |
 | Rocq retained-space check | `6f94f0e5a3d7e21d244d5677c8ec14419723413187e24642ba1939edefa2d2d4` |
 
+#### Reopen after owner loss during mixed-span selection
+
+On a disposable Linux raw singleton, the parent stopped the publisher with
+`SIGKILL` at three verified boundaries of the combined mixed-span path. A
+fresh read-only open checked the exact signed root, both files, and their
+snapshot bytes. The parent hashed the full member before and after each
+reopen and found no changes.
+
+| Owner stopped at | Normal generations | Witness generation | Root selected on reopen |
+| --- | --- | --- | --- |
+| After the prefix was durable and verified | 5 / 5 | 5 | Predecessor |
+| Before the first normal selector write, after the prepare barrier | 5 / 5 | 6 | Predecessor |
+| Before the second normal selector write | 6 / 5 | 6 | Successor |
+
+A newer witness alone did not replace the two predecessor choices. The
+first successor copy was visible after process death. Its write had not
+passed the final selector barrier, and the owner had not acknowledged the
+edit. This test does not establish what survives hardware power loss, or
+qualify writable reopen, selector repair, or mounted writes.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Owner-loss fixture | `0f3bec195cc0f5fc933788b38d439b1ef7682a22` |
+| Linux test executable | `196e0b5b5173c3cf0dd60b863acefbb16893357af2be0056700f415e6eb1057e` |
+| Isolated process-cut run | `f0a5c5881d5bf285da005f068d85aa3c501d28c02ec3587b61efb2398925fe46` |
+| Six mixed-span Linux tests | `5043818fa84842b669778109059f62c4398f1ca9701270858ca83c2e814e40d1` |
+| Ordinary transaction retry control | `5b6305081790251f6a42f36acb89260fa0c01d0e641b2482349319a8d3106804` |
+| Whole-frame checkpoint control | `baf0f5bf59143880e4c9f9d0062c17a47336272e804b2f5dd175ca54f989f604` |
+| Rocq choice model | `ffed7261f29ceb556e5f9c2d0c767b1124aabc8be283f0ced9de4a42e8290611` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`

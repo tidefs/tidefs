@@ -22111,11 +22111,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, check owner loss during mixed-span selection.**
-Cut the combined offline carrier after the prefix and at the two normal
-selector writes. Verify the exact selected root, file and snapshot bytes
-through fresh read-only Linux reopen. This does not take mounted custody,
-writable recovery, or physical power-cut qualification.
+**Measured — process loss during mixed-span selection.**
+The [offline owner-loss test](design/bounded-metadata-publication.md#reopen-after-owner-loss-during-mixed-span-selection)
+reopened the predecessor after staging and after the prepare witness. With
+one new normal selector it reopened the exact successor. The read-only
+opens left the images unchanged. Writable recovery and physical power-cut
+qualification remain open.
 
 **Measured — admit one mixed-span prefix and its selection together.**
 The [offline selection test](design/bounded-metadata-publication.md#admit-the-mixed-span-prefix-and-selection-together)
