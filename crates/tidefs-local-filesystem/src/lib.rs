@@ -9031,7 +9031,7 @@ impl PoolDatasetOwner {
 
     fn pending_reclaim_queue(&self, queue: &BPlusTreeReclaimQueue) -> Result<Option<reclaim_persistence::PendingQueue>> {
         let keyspace = self.object_keyspace();
-        if self.store.raw_mirror_checkpoint_waits_for_payload_claims() {
+        if self.store.raw_reclaim_protects_payload_claims() {
             // Legacy mutable inline publication has no held-writer budget.
             // Convert on the same protected path used by indexed queues.
             reclaim_persistence::pending_checkpoint(&self.store, keyspace, queue)
@@ -9975,7 +9975,7 @@ impl PoolDatasetOwner {
             && self.filesystem.reclaim_queue.lock().unwrap().encoded_len() <= 64 * 1024
             && self.pending_reclaim_queue_publication()?.is_none();
         if !close_batch {
-            if self.store.raw_mirror_checkpoint_waits_for_payload_claims() {
+            if self.store.raw_reclaim_protects_payload_claims() {
                 if !self.sync_reclaim_before_handoff()? {
                     return Ok(ReclaimDrainStats { entries_drained: 0 });
                 }
@@ -10127,9 +10127,9 @@ impl PoolDatasetOwner {
         // retirement slice or raw checkpoint. Do not start a serial deletion
         // that cannot reserve its cleanup before it changes the member.
         let checkpoint_retirement = rotate && checkpoint_retirement_enabled(self.store.pool());
-        let defer_mirror_serial = self.store.raw_mirror_checkpoint_waits_for_payload_claims();
+        let defer_serial = self.store.raw_reclaim_protects_payload_claims();
         let mut batched = BTreeSet::new();
-        if (rotate || defer_mirror_serial) && canonical_reclaim_evidence_enabled(self.store.pool()) {
+        if (rotate || defer_serial) && canonical_reclaim_evidence_enabled(self.store.pool()) {
             let candidates: Vec<_> = batch
                 .iter()
                 .map(|(key, _)| ObjectKey::from_bytes(key.0))
@@ -10185,8 +10185,8 @@ impl PoolDatasetOwner {
             };
 
             // Serial deletion (including redirect refcount maintenance) has
-            // no funded prefix. A live mirror claim must not be bypassed.
-            if defer_mirror_serial {
+            // no funded prefix. Do not bypass a held claim.
+            if defer_serial {
                 continue;
             }
 
@@ -10304,7 +10304,7 @@ impl PoolDatasetOwner {
             // entries already retain their exact obligations; don't rewrite
             // them. Remove only the originals whose handoff completed.
             if !completed_keys.is_empty()
-                && !self.forget_completed_reclaim_entries(&completed_keys, rotate || defer_mirror_serial)?
+                && !self.forget_completed_reclaim_entries(&completed_keys, rotate || defer_serial)?
             {
                 // The old exact entries are still selected and replayable.
                 // No queue progress is reported for a refused forget.

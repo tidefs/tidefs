@@ -3749,7 +3749,7 @@ impl PoolRuntime {
         keys: &[ObjectKey],
         permits_payload: impl FnMut(&[u8]) -> bool,
     ) -> Result<Vec<ObjectKey>> {
-        let max_append_bytes = if self.raw_mirror_checkpoint_waits_for_payload_claims() {
+        let max_append_bytes = if self.raw_reclaim_protects_payload_claims() {
             let unwritten = self.root.file_reservations.total;
             let backing = self.file_append_floor(unwritten)?;
             let (turns, held) = self.pending_payload
@@ -3761,6 +3761,14 @@ impl PoolRuntime {
             None
         };
         Ok(self.pool.try_delete_unreachable_raw_batch(keys, permits_payload, max_append_bytes)?)
+    }
+
+    /// Optional queue and deletion writes on an exact raw roster must use
+    /// a funded prefix while a writer holds its publication credit.
+    pub fn raw_reclaim_protects_payload_claims(&self) -> bool {
+        self.pending_payload.total() != 0
+            && (self.pool.has_single_raw_checkpoint_inventory()
+                || self.pool.has_complete_raw_protection_mirror())
     }
 
     /// Admit cursor work on a raw singleton or a complete direct mirror.
