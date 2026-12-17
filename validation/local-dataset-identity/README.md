@@ -667,6 +667,13 @@ Final reopen verified the pairs, retained root and queue index, refill,
 and sibling file. This library test did not mount FUSE or measure
 concurrent foreground latency.
 
+The private `c748b8369b` diagnostic reproduced the same refill results.
+In both orders the completed offer passed admission and reached window
+planning. The candidate window was 14,082,048 bytes with no relocation,
+below the current 14,229,906-byte window. The planner refused to shrink
+it and did not select a new inventory. Retiring the exact pairs did not
+make an equivalent amount of append space available on this member.
+
 The private `78888d5a74` CLI ran the same owner-loss fixture on Linux
 `6.8.0-147-generic`, with a fresh 128 MiB regular-file member in each arm.
 The root control, the new dataset's witness, and all paced files matched
