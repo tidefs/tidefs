@@ -10393,7 +10393,9 @@ impl Filesystem for FuseVfsAdapter {
         let kernel_locks = self.can_use_kernel_reader_locks(config.supports_no_flush());
         #[cfg(not(target_os = "linux"))]
         let kernel_locks = false;
-        let required = if kernel_locks {
+        // A local Linux inode needs no remote lock authority. Let Linux
+        // keep flock and POSIX locks independent, without changing FLUSH.
+        let required = if self.local_linux_request_flags || kernel_locks {
             required
         } else {
             required | CAP_POSIX_LOCKS | CAP_FLOCK_LOCKS

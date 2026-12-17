@@ -592,10 +592,13 @@ pages must fetch it again.
 
 On an explicit read-only local import, Linux can keep clean pages across
 buffered reopens. With `noatime`, writeback off and FUSE 7.35 or later,
-Linux can also skip the per-close flush for those readers. The kernel
-manages advisory locks for the mount, including direct readers. Direct
-I/O still sends flushes. The owner releases each handle on final close.
+Linux can also skip the per-close flush for those readers. Direct I/O
+still sends flushes. The owner releases each handle on final close.
 Strict mode and writable imports keep the existing close policy.
+
+On ordinary local Linux FUSE mounts, the kernel manages advisory locks.
+BSD `flock` and POSIX record locks on the same inode do not conflict with
+each other. This does not provide advisory locking across clients.
 
 On a child filesystem attached to a local Pool, the daemon can serve a
 short final page from a complete file. It checks the whole inode for
