@@ -43815,10 +43815,13 @@ ignored. The nine repaired fixtures were the only entries dropped from
 the prior failure list. Runtime permission and duplicate-create behavior
 are unchanged.
 
-**Taken — snajpagent a013, distinguish ordinary and exclusive duplicate creates.**
-Repair the two failing FUSE dispatcher tests. Verify an ordinary create
-opens the original inode, and an exclusive duplicate neither opens it
-nor consumes inode capacity. No runtime permission or open-policy change.
+**Duplicate-create tests distinguish reopening from exclusive refusal.**
+An ordinary create reopened the original inode with its mode and bytes
+unchanged. An exclusive duplicate returned `EEXIST` without adding an
+open reference or reducing the free inode count. All 11 focused Linux
+tests passed. The full daemon run had 2,602 passes, seven failures and
+eight ignored, with just these two fixtures removed from the previous
+failure list. No runtime open policy changed.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
