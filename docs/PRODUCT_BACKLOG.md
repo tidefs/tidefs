@@ -33719,6 +33719,11 @@ put 76–77% of native startup in the filesystem mount call. Profile that
 call before changing read-only admission. The timings do not establish
 how much of the cost comes from the repeated Pool check.
 
+**Taken — session 1550, profile the clean read-only native mount.**
+Attribute Pool re-admission, dataset selection, and filesystem envelope
+verification on the matched read-only singleton. Use a diagnostic module
+without changing the installed kernel, authorities, or write paths.
+
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)
 confirmed no TideFS owner payload probes and one FUSE open and release
