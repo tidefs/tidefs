@@ -86,6 +86,14 @@ use tidefs_types_reclaim_queue_core::{
 use tidefs_reserve_ledger::{ReserveLedger, WritePriority};
 use tidefs_types_pool_label_core::POOL_LABEL_SIZE;
 
+/// Absolute Data floor on the selected successor; only verified first
+/// named retirement can also expense that inventory's staging footprint.
+#[derive(Clone, Copy)]
+pub(crate) struct RawCheckpointFloor {
+    pub(crate) data: u64,
+    pub(crate) allow_first_inventory_debit: bool,
+}
+
 /// Verified from the exact current Pool receipt and indexed payload under
 /// the sole writer borrow. This authority never applies to another key.
 pub(crate) struct RawPoolCheckpointProjection {
@@ -11198,6 +11206,10 @@ impl LocalObjectStore {
             && self.supports_raw_retirement()
     }
 
+    pub(crate) fn raw_has_serial_inventory_predecessor(&self) -> bool {
+        self.raw_span.is_some_and(|active| active.epoch() == 0 && active.held_workspace().is_none())
+    }
+
     pub(crate) fn raw_birth_checkpoint_epoch(&self) -> Option<u64> {
         let active = self.raw_span?;
         (self.raw_checkpoint_authority_ready() && !self.raw_read_pins_active()
@@ -11245,7 +11257,7 @@ impl LocalObjectStore {
         let key = blake3::derive_key("TideFS missing mirror grant window v1", &demand.to_le_bytes());
         let Some(attempt) = self.begin_raw_grant_checkpoint(key, demand) else { return Ok(false) };
         let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(demand), &[], None, true)? else {
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false }), &[], None, true)? else {
             return Ok(false);
         };
         Ok(self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 != 0)
@@ -11419,7 +11431,7 @@ impl LocalObjectStore {
             return Ok(None);
         }
         self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(held_and_retry), prepares, None, false)
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: held_and_retry, allow_first_inventory_debit: false }), prepares, None, false)
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -11467,11 +11479,13 @@ impl LocalObjectStore {
     ) -> Result<Option<RawCheckpointPlan>> {
         self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
             unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
-            verified_rebuild_receipts, grant_demand, &[], None, false)
+            verified_rebuild_receipts, grant_demand.map(|data| RawCheckpointFloor {
+                data, allow_first_inventory_debit: false,
+            }), &[], None, false)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn plan_raw_checkpoint_projection(
+    pub(crate) fn plan_raw_checkpoint_projection(
         &self,
         protected_exact_locations: &[ObjectLocation],
         online: bool,
@@ -11481,7 +11495,7 @@ impl LocalObjectStore {
         retire_store_usage: bool,
         mut mirror_omissions: RawMirrorOmissions,
         verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
-        grant_demand: Option<u64>,
+        grant_demand: Option<RawCheckpointFloor>,
         unpublished: &[(ObjectLocation, Option<ObjectLocation>)],
         repack: Option<RawRepack>,
         retain_history: bool,
@@ -11652,7 +11666,17 @@ impl LocalObjectStore {
         let replay_unselected_tail = !unpublished.is_empty();
         // Unlike proactive reclamation, replay can spend free window bytes to
         // clear a blocked retry, but never below that retry's funded floor.
-        let minimum = if replay_unselected_tail { 0 } else { active.end.saturating_sub(self.current_offset) };
+        let first_debit = grant_demand.is_some_and(|floor| floor.allow_first_inventory_debit)
+            && active.epoch() == 0 && retired_live_pair;
+        let old_width = active.end.saturating_sub(self.current_offset);
+        let minimum = if replay_unselected_tail {
+            0
+        } else if first_debit {
+            old_width.saturating_sub(raw_span::Active::checkpoint_metadata_bytes(payload_len)
+                .ok_or(StoreError::NoSpace)?)
+        } else {
+            old_width
+        };
         let retained_locations = |history: &StoreHistory| -> Result<Vec<_>> {
             let mut locations = self.raw_checkpoint_locations(history)?;
             locations.extend(hold.clone());
@@ -11665,10 +11689,10 @@ impl LocalObjectStore {
             retained_locations(&projected)?,
         );
         let direct = placement.as_ref().map_or(0, |(_, window)| window.end - window.start);
-        let required = grant_demand.map(|bytes| {
+        let required = grant_demand.map(|floor| {
             let capacity = limit.saturating_sub(Self::block_device_data_start());
             (limit - data_append_credit(capacity, limit))
-                .saturating_add(RECORD_HEADER_LEN_U64).saturating_add(bytes)
+                .saturating_add(RECORD_HEADER_LEN_U64).saturating_add(floor.data)
         });
         let mut copies = Vec::new();
         // A direct successor that pays this write needs no live record copies.
@@ -11747,7 +11771,7 @@ impl LocalObjectStore {
         };
         let successor = window.end - window.start;
         if consolidation_floor.is_some_and(|width| successor < width)
-            || required.is_some_and(|width| successor < width || successor <= minimum)
+            || required.is_some_and(|width| successor < width || (!first_debit && successor <= minimum))
         {
             return Ok(None);
         }

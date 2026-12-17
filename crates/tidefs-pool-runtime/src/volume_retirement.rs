@@ -273,24 +273,48 @@ pub(super) fn checkpoint(
     }
 }
 
-/// Retire an over-cap history once during exclusive writable open. Even
-/// the first raw span can accumulate more births than the mounted scan.
-/// The online planner preserves the existing append tail and Data reserve.
-pub(super) fn retire_overflow_on_writable_reopen(runtime: &mut PoolRuntime) -> Result<()> {
-    if !runtime.pool.raw_singleton_has_named_history_overflow(MAX_ROOT_BIRTHS, MAX_EXCLUSIVE_ROOT_BIRTHS) {
+/// Retire a bounded history during exclusive writable open. A fragmented
+/// inventory can strand released bytes even with few root births. Only
+/// after its retirement settles may a small repack use the freed ranges.
+pub(super) fn retire_named_on_writable_reopen(runtime: &mut PoolRuntime) -> Result<()> {
+    let fragmented = runtime.pool.has_fragmented_raw_idle_window();
+    let overflow = runtime.pool.raw_singleton_has_named_history_overflow(MAX_ROOT_BIRTHS, MAX_EXCLUSIVE_ROOT_BIRTHS);
+    if !(fragmented || overflow) {
         return Ok(());
     }
     match select(runtime, false, RawNamedHistoryPressure::SingletonIdleNamedVolume,
         MAX_EXCLUSIVE_ROOT_BIRTHS, None, None, &[], &mut |_, _| false,
     ) {
-        Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(()),
-        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+        Ok(_) | Err(VolumeRetirementScanError::Deferred) => {},
+        Err(VolumeRetirementScanError::Untrusted(error)) => return Err(error),
     }
+    if runtime.pool.raw_idle_consolidation_due(RawRepack::Idle) {
+        let floor = runtime.volume_write_file_floor()?;
+        if runtime.pool.raw_data_append_credit()?.is_some_and(|credit| credit >= floor) {
+            let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+            runtime.pool.consolidate_idle_raw_window(expected, RawRepack::Idle)?;
+        }
+    }
+    Ok(())
 }
 
 /// Spend named nomination history only after the same complete semantic
 /// scan as the idle worker. This ingress has no file retirement authority
 /// and a detached pin parks the attempt.
+pub(super) fn funded_named_turn(runtime: &mut PoolRuntime, file_floor: u64) -> Result<bool> {
+    let pressure = RawNamedHistoryPressure::FundedNamedTurn {
+        file_floor, selected_discard: runtime.named_volume_retirement_pending,
+    };
+    match select(runtime, false, pressure, MAX_ROOT_BIRTHS, None, None, &[], &mut |_, _| false) {
+        Ok(Some((bytes, _))) if bytes > 0 => {
+            runtime.named_volume_retirement_pending = false;
+            Ok(true)
+        }
+        Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(false),
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+    }
+}
+
 pub(super) fn checkpoint_for_volume_claim(runtime: &mut PoolRuntime, demand: u64) -> Result<bool> {
     match select(runtime, false, RawNamedHistoryPressure::Bytes, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
         Ok(Some((bytes, _))) if bytes != 0 => Ok(true),

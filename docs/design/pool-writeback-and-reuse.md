@@ -2830,6 +2830,56 @@ anything: authenticated ancestry, selected/held graphs, disjoint funded
 staging, and durable selection. An early hint is not a space grant or a
 promise of progress when an owner cannot settle.
 
+#### Retire named history while staging remains funded
+
+A whole successor staged at the failing near-full frontier cannot fit:
+after excluding the old replay prefix and its stop, only 17,526,784
+aligned bytes remain. The next append requires 17,547,883 bytes
+**before** placing the inventory. Earlier selection that retains the entire serial
+history only postpones exhaustion. A fixed per-volume reduction in usable
+capacity neither reuses discard bytes nor generalizes to a shared Pool.
+
+Try the existing authenticated named-retirement inventory before the
+serial member uses its last staging space. Do not select an inventory
+that only keeps history. A first handoff that removes old births may
+charge the size of its actual aligned descriptor and inventory against
+the old append window, but must keep the entire grant, recovery reserve,
+and a complete bounded next selecting publication. The debit is allowed
+only at the first serial-to-inventory switch; later turns must not shrink
+the old append window. Already released old records cannot pay for writes
+before that switch. Price the whole forward window before moving any bytes.
+
+The runtime chooses the quiesced named turn and supplies the backing
+floor. The Pool uses its verified predecessor and complete reachability
+scan, including snapshots and pins. Store makes the exact disjoint
+placement and applies both the maximum setup debit and absolute floor.
+Keep the existing wire and selector order. No claim may be resized using
+an unselected window. A no-fit changes neither selector and must not
+activate a retaining fallback. Reuse the same bounded scan after selected
+discards while the successor still has placement room; space carried
+through a single transition is not evidence that it can turn over.
+
+The complete discard can leave a selected fragmented window even when
+its remaining history never overflows the mounted scan. On exclusive
+writable reopen, that geometry may schedule the same verified scan.
+Then try one existing small-survivor repack, after the retirement
+selection is settled. Both moves preserve the backed floor; an unplaced
+repack leaves the selected retirement intact. That sequencing lets it
+stage in the space that has actually been released, never in space a
+planned first move might release. Neither scan nor repack is interposed
+on every refill command. Read-only and ingest inspection do not do this
+work. Measure writable reopen as well as ordinary FLUSH; a longer reopen
+alone is not evidence that the volume refills.
+
+Compare both coherency profiles with the unchanged 256 MiB first-fill,
+whole discard and refill fixture. Count checkpoints, live bytes copied,
+FLUSH time and complete cold readback (including the file conversion).
+Reject if first-fill capacity drops materially, metadata copies dominate
+ordinary FLUSH, any held root is lost, or the real case stops early. A
+noncontiguous free-byte sum is not admission. If early semantic retirement
+cannot sustain a contiguous window, move control authority off the Data
+tail rather than increasing the setup debit or retry count.
+
 #### What survives a volume flush
 
 At `81e5c0ad2`, [the filesystem owner](../../crates/tidefs-local-filesystem/src/lib.rs)

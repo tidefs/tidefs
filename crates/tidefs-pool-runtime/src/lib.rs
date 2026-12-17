@@ -846,7 +846,7 @@ impl PoolRuntime {
             if may_resume_named_retirement && has_file_grants && runtime.volume_claim_checkpoint_eligible()
                 && !runtime.root.volume_reclaim_cursors.iter().any(|cursor| cursor.next_index < cursor.candidate_count)
             {
-                volume_retirement::retire_overflow_on_writable_reopen(&mut runtime)?;
+                volume_retirement::retire_named_on_writable_reopen(&mut runtime)?;
             }
         }
         Ok(runtime)
@@ -4031,6 +4031,25 @@ impl PoolRuntime {
         self.standalone_checkpoint_turn_needed()
             && self.root.file_reservations.total == 0
             && !self.pool.raw_singleton_read_pins_active()
+    }
+
+    /// A quiesced mounted turn can prune authenticated named history before
+    /// the first inventory or a later discard exhausts its staging room.
+    pub fn funded_mounted_named_turn_due(&self) -> Result<bool> {
+        Ok(self.mounted_volume_grant_checkpoint_eligible()
+            && self.pool.raw_funded_named_turn_due(volume_retirement::MAX_ROOT_BIRTHS,
+                self.volume_write_file_floor()?, self.named_volume_retirement_pending))
+    }
+
+    pub fn funded_mounted_named_turn(&mut self) -> Result<bool> {
+        if !self.funded_mounted_named_turn_due()? { return Ok(false); }
+        let floor = self.volume_write_file_floor()?;
+        match volume_retirement::funded_named_turn(self, floor) {
+            Err(PoolRuntimeError::Store(error)) if self.publication_requires_reopen() => {
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            result => result,
+        }
     }
 
     /// A grant-preserving checkpoint may only run without dirty claims.

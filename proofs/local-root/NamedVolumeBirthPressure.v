@@ -128,3 +128,15 @@ Proof. lia. Qed.
 Print Assumptions reopen_overflow_covers_both_histories.
 Print Assumptions no_readonly_reopen_overflow.
 Print Assumptions reopen_nongrowing_charge_preserves_floor.
+
+(* Reopen can make two independent checked selections: retire the named
+   history, then repack the retained records. A deferred repack leaves the
+   first selected layout alone. Both preserve the old backed promise. *)
+Theorem reopen_retirement_then_repack_preserves_floor old retired repacked stop reserve held repack_selected :
+  old <= retired ->
+  (repack_selected = true -> retired <= repacked) ->
+  held <= old - stop - reserve ->
+  held <= (if repack_selected then repacked else retired) - stop - reserve.
+Proof. destruct repack_selected; simpl; intros A B C; [specialize (B eq_refl)|]; lia. Qed.
+
+Print Assumptions reopen_retirement_then_repack_preserves_floor.

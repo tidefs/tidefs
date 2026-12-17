@@ -3178,6 +3178,16 @@ impl SharedPoolOwnerGuard<'_> {
     ) -> Result<()> {
         let owner = &mut self.owner;
         let open_reads = self.open_reads;
+        if owner.store.funded_mounted_named_turn_due()?
+            && owner.mounted_mutation_quiescence_failure().is_none()
+        {
+            open_reads.lock().unwrap().fill(None);
+            let result = owner.store.funded_mounted_named_turn();
+            if owner.store.publication_requires_reopen() {
+                owner.arm_mutation_reopen_fence();
+            }
+            if result? { return Ok(()); }
+        }
         if owner.store.pool().has_complete_raw_protection_mirror() {
             if let Some(prefix) = edit.mounted_prefix_for_writeback(&owner.store) {
                 let retire = owner.mounted_mirror_owns_predecessors();

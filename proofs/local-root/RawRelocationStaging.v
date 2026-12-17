@@ -427,3 +427,18 @@ Proof.
 Qed.
 
 Print Assumptions short_disjoint_copy_preserves_predecessor.
+
+(* The first inventory may expense its actual aligned footprint once. The
+   same debit must not be used by a successor that already has an inventory.
+   A separate absolute bound carries the existing release floor and stop. *)
+Definition funded_window_minimum first_inventory previous metadata :=
+  if first_inventory : bool then previous - metadata else previous.
+
+Theorem first_inventory_funded_debit first_inventory previous metadata width reserve stop grant work :
+  funded_window_minimum first_inventory previous metadata <= width ->
+  reserve + stop + grant + work <= width ->
+  grant + work <= width - reserve - stop /\
+  (if first_inventory then previous <= width + metadata else previous <= width).
+Proof. unfold funded_window_minimum; destruct first_inventory; simpl; lia. Qed.
+
+Print Assumptions first_inventory_funded_debit.

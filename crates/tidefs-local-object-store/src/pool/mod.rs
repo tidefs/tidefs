@@ -56,7 +56,7 @@ use crate::device_layout::{
 use crate::device_manager::{DeviceManager, SparePolicy};
 use crate::io_scheduler::IoClass as SchedClass;
 use crate::log_device::{LogDeviceWriter, LOG_DEVICE_HEADER_SIZE};
-use crate::store::{data_append_credit, RawMutationGate, RawRepack};
+use crate::store::{data_append_credit, RawCheckpointFloor, RawMutationGate, RawRepack};
 use crate::{
     BlockStoreBootstrapInspection, BlockStoreIdentity, IntegrityDigest64, LocalObjectStore,
     ObjectKey, ObjectLocation, Result, ScrubStats, StoreError, StoreOptions,
@@ -5431,13 +5431,14 @@ pub enum RawNamedHistoryPressure {
     MountedMirror,
     CompleteRoster,
     SingletonIdleNamedVolume,
+    FundedNamedTurn { file_floor: u64, selected_discard: bool },
 }
 
 /// An authenticated canonical retirement scan, tied to the Pool that supplied it.
 pub struct RawNamedRetirement<'pool> {
     pool: &'pool mut Pool,
     canonical: crate::store::RawPoolCheckpointProjection,
-    append_demand: Option<u64>,
+    append_demand: Option<RawCheckpointFloor>,
     birth_pressure: bool,
     older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
 }
@@ -19964,9 +19965,16 @@ impl Pool {
             .is_some_and(|attempt| attempt.births > mounted)
     }
 
+    pub fn raw_funded_named_turn_due(&self, limit: usize, file_floor: u64, selected_discard: bool) -> bool {
+        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::FundedNamedTurn {
+            file_floor, selected_discard,
+        }).is_some()
+    }
+
     fn raw_birth_checkpoint_attempt(&self, limit: usize, pressure: RawNamedHistoryPressure) -> Option<RawBirthCheckpointAttempt> {
         let members = match pressure {
             RawNamedHistoryPressure::CompleteRoster | RawNamedHistoryPressure::SingletonIdleNamedVolume
+            | RawNamedHistoryPressure::FundedNamedTurn { .. }
                 if self.has_single_raw_checkpoint_inventory() => 1,
             RawNamedHistoryPressure::MountedMirror | RawNamedHistoryPressure::CompleteRoster
                 if self.has_complete_raw_protection_mirror() => 2,
@@ -19991,6 +19999,20 @@ impl Pool {
                 && self.raw_birth_checkpoint_attempt.is_none_or(|last| {
                     last.inventory != attempt.inventory || last.births < births
                 }),
+            RawNamedHistoryPressure::FundedNamedTurn { file_floor, selected_discard } => {
+                let born = (2..=limit).contains(&births)
+                    && self.raw_birth_checkpoint_attempt.is_none_or(|last| {
+                        last.inventory != attempt.inventory || births >= last.births.saturating_add(RAW_BIRTH_CHECKPOINT_RETRY)
+                    });
+                let store = self.devices[0].store();
+                let first = store.raw_has_serial_inventory_predecessor();
+                let lead = if first { 2 * 1024 * 1024 } else { 1024 * 1024 };
+                born && (first || selected_discard)
+                    && self.pending_deletions.is_empty() && self.properties.low_watermark_bytes == 0
+                    && self.persisted_label_epoch == Some(self.placement_epoch)
+                    && self.raw_data_append_credit().ok().flatten()
+                        .is_some_and(|credit| credit <= file_floor.saturating_add(lead))
+            }
             _ => attempt.due(limit, self.raw_birth_checkpoint_attempt),
         };
         due.then_some(attempt)
@@ -20528,7 +20550,12 @@ impl Pool {
             }
             let Some(demand) = self.raw_member_checkpoint_demand(0, demand)? else { return Ok(None); };
             if !self.devices[0].store().raw_retirement_checkpoint_due() { return Ok(None); }
-            Some(demand)
+            Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false })
+        } else if let RawNamedHistoryPressure::FundedNamedTurn { file_floor, .. } = pressure {
+            if birth_attempt.is_none() { return Ok(None); }
+            let Some(turn) = file_floor.checked_add(MAX_SHARED_PREPARE_BYTES) else { return Ok(None); };
+            let Some(data) = self.raw_member_checkpoint_demand(0, turn)? else { return Ok(None); };
+            Some(RawCheckpointFloor { data, allow_first_inventory_debit: true })
         } else {
             if !self.has_raw_online_checkpoint_work() && birth_attempt.is_none() { return Ok(None); }
             None
@@ -21324,7 +21351,7 @@ impl Pool {
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
         verify_pack_ranges: impl FnOnce(&Pool) -> std::result::Result<(), E>,
-        demand: Option<u64>,
+        demand: Option<RawCheckpointFloor>,
         birth_pressure: bool,
     ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         let retirement = if files.is_empty() && demand.is_none() {
@@ -21336,7 +21363,8 @@ impl Pool {
             let mut request = blake3::Hasher::new_derive_key("TideFS raw checkpoint request v1");
             request.update(&[u8::from(canonical.is_some()), u8::from(latest.is_some()), u8::from(demand.is_some())]);
             if let Some(bytes) = demand {
-                request.update(&bytes.to_le_bytes());
+                request.update(&bytes.data.to_le_bytes());
+                request.update(&[u8::from(bytes.allow_first_inventory_debit)]);
             }
             if let Some(key) = latest {
                 request.update(key.as_bytes());
@@ -21356,7 +21384,7 @@ impl Pool {
         let attempt = if birth_pressure {
             store.begin_raw_birth_checkpoint()
         } else if let (Some(identity), Some(bytes)) = (retirement, demand) {
-            store.begin_raw_grant_checkpoint(identity, bytes)
+            store.begin_raw_grant_checkpoint(identity, bytes.data)
         } else {
             store.begin_raw_online_checkpoint(retirement)
         };
@@ -21417,7 +21445,7 @@ impl Pool {
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-        demand: Option<u64>,
+        demand: Option<RawCheckpointFloor>,
     ) -> Result<Option<(crate::store::RawCheckpointPlan, bool)>> {
         let root = Self::canonical_root_key();
         let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
@@ -21448,8 +21476,8 @@ impl Pool {
         authorities.extend(canonical);
         let store = self.devices[0].store();
         let quote = |authorities: &[crate::store::RawPoolCheckpointProjection], candidates: &[(ObjectKey,ObjectKey)]| {
-            store.plan_raw_checkpoint_with_omissions(&[], true, authorities, candidates,
-                verified_ceiling, retire_store_usage, store.raw_mirror_omissions().clone(), &BTreeMap::new(), demand)
+            store.plan_raw_checkpoint_projection(&[], true, authorities, candidates, verified_ceiling,
+                retire_store_usage, store.raw_mirror_omissions().clone(), &BTreeMap::new(), demand, &[], None, false)
         };
         let mut verified = Vec::new();
         if let Some(plan) = quote(&authorities, &candidates)? {
@@ -21471,6 +21499,11 @@ impl Pool {
                 return Ok(Some((plan, true)));
             }
         } else if named.is_empty() {
+            return Ok(None);
+        }
+        // This proactive turn carries named retirement only. A no-fit or
+        // incomplete verification must not turn it into a retaining move.
+        if demand.is_some_and(|floor| floor.allow_first_inventory_debit) {
             return Ok(None);
         }
         // If a named batch is incomplete, it cannot spend its nomination
