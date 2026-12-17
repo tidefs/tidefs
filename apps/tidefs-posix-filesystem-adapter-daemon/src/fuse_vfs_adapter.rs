@@ -8451,11 +8451,26 @@ impl FuseVfsAdapter {
                 }
             } else if op == Op::Allocate {
                 if end > old_size {
-                    self.invalidate_caches_after_engine_data_mutation(
-                        ino,
-                        old_size,
-                        end - old_size,
-                    );
+                    // Linux completes the size transition after the FALLOCATE reply.
+                    // A page notification here can wait on kernel writeback that
+                    // cannot finish until this callback returns.
+                    if cfg!(target_os = "linux")
+                        && host_callback
+                        && !self.guest_transport
+                        && self.writeback_cache_enabled
+                    {
+                        self.invalidate_daemon_caches_after_engine_data_mutation(
+                            ino,
+                            old_size,
+                            end - old_size,
+                        );
+                    } else {
+                        self.invalidate_caches_after_engine_data_mutation(
+                            ino,
+                            old_size,
+                            end - old_size,
+                        );
+                    }
                 } else {
                     self.invalidate_inode_metadata_after_engine_write(ino);
                 }
