@@ -33430,9 +33430,11 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
-**Taken — session 1550, test a smaller FUSE readahead window.**
-Compare sparse and sequential mapped reads on the same disposable
-read-only owner before considering a mount default.
+**Keep the default FUSE readahead window.**
+The [mounted readahead trial](../validation/owner-cache-scan/README.md#test-a-smaller-fuse-readahead-window)
+cut sparse reply payload to 256 KiB with a 16 KiB window. Sequential reads
+required eight times as many requests for the same payload. The test
+restored the per-mount setting and changed no default.
 
 **Compare sparse mapped reads across local carriers.**
 The [matched read-only check](../validation/owner-cache-scan/README.md#compare-sparse-mapped-reads-across-local-carriers)

@@ -1387,6 +1387,46 @@ modes; TideFS and CephFS/FUSE traded the lead on the `MADV_RANDOM` first pass.
 Use the byte counts to identify excess FUSE readahead in this workload, not
 to infer storage traffic or select a mount-wide readahead policy.
 
+### Test a smaller FUSE readahead window
+
+Run this test as root in the [private mount namespace](#run-the-workload)
+on a disposable Linux guest with tracefs and writable BDI sysfs. Start
+without other FUSE mounts. The test changes `read_ahead_kb` for only the new
+read-only FUSE mount. It identifies the backing device from the mount and
+matches it to the sole active FUSE connection. It restores the value after
+each trial, checks that the device disappears after export, and verifies the
+128 KiB default on reimport. It does not change FUSE negotiation or product
+configuration.
+
+```sh
+python3 -B validation/owner-cache-scan/mapped_readahead_cap.py TIDEFSCTL SCRATCH
+```
+
+Both arms use default mapping advice on the same 16 files of 128 KiB.
+Each compares the first pass after dropping clean Linux pages with a warm
+pass. The sparse pattern touches one matching interior 4 KiB page per file.
+The sequential pattern touches every page. The fixture alternates pattern
+order and window order, joins FUSE requests to replies, and checks that
+owner-cache hits account for the reply payload without changing residency.
+
+Two four-round runs on Linux `7.0.0-44-generic` used the release runtime
+from `tidefs/tidefs@cfaf67d613`. They checked 16,896 mapped page reads
+and 32 full files after reimport. First-pass timings cover traced mapped
+access and byte checks, and give the median of four rounds in each run.
+
+| Pattern | FUSE replies, 128 → 16 KiB | Payload, 128 → 16 KiB | First-pass median time, 128 → 16 KiB (ms) |
+| --- | ---: | ---: | ---: |
+| Sparse | 16 → 16 | 1,716–1,872 KiB → 256 KiB | 307.48 → 32.41 / 172.02 → 81.95 |
+| Sequential | 16 → 128 | 2,048 KiB → 2,048 KiB | 150.90 → 1,060.10 / 304.59 → 523.46 |
+
+The warm passes sent no FUSE payload at either setting. The smaller window
+made the sparse first pass faster in six of eight paired rounds. It made
+the sequential first pass slower in six of eight. Guest CPU steal was
+37.7% and 37.8%, so the timings do not establish a portable speed ratio.
+The smaller window reduced sparse reply bytes at the cost of eight times
+as many sequential requests. Keep the existing default. Per-mapping advice
+can target sparse readers without changing the window for every reader.
+
 ### Check fixed reopen authority
 
 Run `python3 -B validation/owner-cache-scan/fixed_open_authority.py TIDEFSCTL SCRATCH`
