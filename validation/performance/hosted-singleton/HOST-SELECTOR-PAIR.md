@@ -3041,3 +3041,35 @@ damage checks and measure ordinary read latency under that load.
 | Matched instrumented rotation | `ecc9cc7416957c558b5976833600132eea11aaf016b827d0c3090d277f14f527` |
 | Timing-disabled rotation | `a15b637cf4a1d3f2c097fd0fb09ca845abe6a67547ef40e86aa747fca1c5fec6` |
 | Mounted returned-page fault and reopen | `006126bfb92679b131a4c93d638a49caab9c34e080a8961a31cba2e33f684883` |
+
+### Seal two ready overwrites in one content batch
+
+When two complete overwrites are already dirty, the first `fsync()`
+can seal both compressed chunks and their manifests in one Pool
+batch. Each manifest uses only its own chunk's checksum and receipt.
+The Pool owner still verifies the batch, updates allocation and
+reclaim state, and selects one root. A lone `fsync()` never waits for
+a peer to arrive.
+
+All 12 instrumented runs verified exact file and snapshot contents.
+The two-client trial made six content batches for 12 edits; the
+control made 12. Both selected six roots. With tracing disabled, all
+16 runs verified exact contents. Trial median `fsync()` ranged from
+27.1 to 28.6 ms, versus 30.4 to 31.9 ms for the same-binary control.
+The trial beat that control in two of four throughput rounds and lost
+to OpenZFS in all four. Keep the runtime private.
+
+A mounted process-kill test stopped the owner after strict content
+readback and before root selection. The original `fsync()` had not
+replied, the selectors and witness were unchanged, and a read-only
+import recovered both previous files and their snapshot. This cut
+checks that content durability alone cannot publish either file. It
+does not model a power-loss cut or test near-full admission.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private paired overwrite trial | `b4cdf7fb6e63135bde9a367e23862de0b475d9c3` |
+| Mounted instrumented runs | `236ad49957a091ce030549d124c76d30e65af6ff4fb896beb787dbc6198a425e` |
+| Timing-disabled rotation | `593b3ea0108925a6f13419c4d56b6f8322396debfb03e14df8f4e5d72d3ef3c5` |
+| Mounted cut after content readback | `ef291019504f50dad5c7d660ea2660347ebd36a7ef108dbb7273402b5b3b15ad` |
+| Checked model of content and root boundaries | `a410e1292bbf53547320abdf53d63c65fa847ec0d25c45d36a3bc0308278740f` |
