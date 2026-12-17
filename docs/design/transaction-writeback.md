@@ -1360,6 +1360,49 @@ transport, readback and fold work at both thresholds, keep the current
 publisher and revisit the durability mechanism rather than shipping a
 compact-body patch on its own.
 
+#### Check scoped durability on the raw backing
+
+Test an aligned direct write with asynchronous durable completion as a
+candidate *member primitive*, not an alternative to the joint decision.
+On the pinned [upstream Linux v7.0 block path](https://github.com/torvalds/linux/blob/v7.0/block/fops.c#L28-L35),
+DIO with data-sync intent can put `REQ_FUA` on each write bio. Do not
+infer scope from the syscall: a synchronously returned raw write can
+also go through `generic_write_sync` and the block device's `fsync`.
+The [v7.0 virtio-blk driver](https://github.com/torvalds/linux/blob/v7.0/drivers/block/virtio_blk.c#L1407-L1416)
+can expose a volatile write cache without native FUA. Linux can then
+[implement FUA with a post-write flush](https://github.com/torvalds/linux/blob/v7.0/Documentation/block/writeback_cache_control.rst).
+The [v7.0 NVMe driver](https://github.com/torvalds/linux/blob/v7.0/drivers/nvme/host/core.c#L925-L935)
+can encode FUA in the write itself. Verify what actually issues on the
+pinned guest; neither an `RWF_DSYNC` flag nor a shorter syscall trace is
+evidence that a separate flush went away.
+
+Use a cold-verified 8 KiB body and a disjoint 4 KiB witness on each
+member, followed by two disjoint 4 KiB choice writes. Keep separate
+addresses and data patterns. Join and check full completions from both
+members after the first stage before submitting any choice. Run the
+same shape with explicit `fdatasync` at both boundaries on the same
+scratch NVMe backing and repeat on virtio-blk as a transport control.
+Record top-level completions and block issue/completion flags, and
+verify the exact ranges after VM death. Use equal backing and cache
+settings within each comparison. Measure time for the joined stages
+with tracing off as well; do not treat a change in issued request count
+as saved wall time or claim physical persistence from the VM.
+
+There is no use for this primitive if it cannot avoid separate flushes
+on the target backing, or if both stages already exhaust the whole-write
+budget. A positive diagnostic only says to price a complete trial.
+A real Pool candidate must stage every required range with the same
+durability, check exact preparation before selection, keep the current
+per-member choice ordering where recovery requires it, and verify
+again before acknowledging. It cannot cover other dirty bytes with a
+write that names only its own range. Admission must refuse the scoped
+path if it cannot prove such coverage; file, loop or unqualified raw
+members keep the existing barriers. Require the existing one-survivor,
+second-repair-cut, bounded-fold and matched ublk gates before enabling
+anything. On cheap devices with no qualified FUA the existing software
+path stays necessary. At scale, limit in-flight bytes per Pool and do
+not let scoped writes displace repair or fold service indefinitely.
+
 ### Cover synchronous metadata
 
 Audit the installed callback policies for file and directory `fsync`,
