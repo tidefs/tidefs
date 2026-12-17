@@ -33902,6 +33902,11 @@ when polling the idle Pool. Activity-only replies were smaller, but
 the test did not isolate a same-Pool cache-lock cost. Leave sampling
 and admission unchanged.
 
+**Taken — session 1550, sample one cache import in a reusable CLI process.**
+Add an opt-in JSON-lines interval for live activity-only status. Reuse
+one client process, keep the same owner request, and stop rather than
+join data from a new import. Compare with repeated CLI invocations.
+
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
 `mounted_getattr_cache.activity` and its own `sampling` coverage. A
