@@ -3147,3 +3147,33 @@ both dirty files and keep their claims until selection and view install.
 | Linux test source | `96544e957b5926606d56520d104a10a66c2ae9ef` |
 | Linux test log | `e358ac06fceb321e3b7005b32c44d82e87ab9cd9ddc1788f4ad621628cc4abbe` |
 | Checked model of receipt order and stale quotes | `c4504b1d14bd4bea2c4684cdcf6abe22ff3993ecd3a498e8b1bf15565d1a96d8` |
+
+### Recover a signed checkpoint for two admitted overwrites
+
+A private filesystem fixture combined two buffered 128 KiB overwrites
+into one signed checkpoint on a disposable Linux file-backed singleton.
+It encoded both replacement chunks with LZ4 and bound each manifest to
+its quoted leaf receipt. The ordinary signer checked the inherited
+chunks through current Pool receipts. The draft projected two edited
+extent maps, the space counters, and the reclaim queue without
+installing those changes in the live filesystem.
+
+A stale receipt quote and a batch over the framed byte cap both left
+the selected root, append frontier, and dirty buffers unchanged. Both
+write reservations remained live at selection. The fixture then
+installed the selected view and ran the existing final sync. A cold
+read-only reopen verified the exact signed root, both files and their
+previous snapshot, extent maps, space counters, and reclaim index.
+The existing refusal test for an unplaced content change also passed.
+
+The fixture calls the filesystem and PoolRuntime directly. It does not
+route a mounted `fsync()` or use the shared WRITE workers. Next, connect
+the draft to the existing mounted sync path and test declined drafts,
+owner loss before and after selection, and matched throughput before
+promoting the runtime.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private typed-root integration | `c48a597188b25fff57af2b21ce0a3c007179b708` |
+| Private filesystem fixture | `007532bf3eaaf7a82ce93fc5d6876cfef1ce1a4f` |
+| Linux test log | `0942494ddc0af6a8d64a2fdf2c4906e8d0e56a5d44b3a79657ab808c152ad031` |
