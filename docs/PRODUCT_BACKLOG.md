@@ -22206,6 +22206,12 @@ rejected stale framing after a competing append and caught damaged
 member bytes on readback. The trial stays off `master`. Ordinary mounted
 admission, shared worker routing, and matched performance remain open.
 
+**Taken — foreground redesign, try prepared framing on ordinary buffered writes.**
+Wire the existing raw record preparation trial into the bounded detached
+file image and normal singleton dependency append. Measure actual Store
+acceptance and fallback. Keep buffered-close batching, mapped checkpoint
+preparation, and host worker routing outside this trial.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
