@@ -43459,10 +43459,14 @@ passed three times; the full run returned to 1,954 passed, 25 failed, and
 13 ignored, with exactly the prior 25 failures. This verifies test isolation,
 not mounted snapshot behavior or the remaining refill gate.
 
-**Taken — snajpagent a013, prevent the local xfstests scoreboard pipe stall.**
-Drain a checker's stdout and stderr together so diagnostic output cannot
-prevent a result. Verify the actual host command with a bounded checker
-fixture. Leave result parsing, row selection and guest runners unchanged.
+**The local xfstests scoreboard no longer stalls on checker stderr.**
+The Linux `xfstests-harness` command previously blocked if a checker filled
+its stderr pipe before closing stdout. It now discards the unused diagnostic
+stream and collects stdout and exit status. A 2 MiB stderr fixture timed out
+on stock; the fixed command completed both successful and nonzero checker
+exits without treating stderr as row evidence. The proof suite and 19
+scoreboard tests passed. The wider daemon comparison had the same 26 failures
+on both builds. Row selection, parsing, and guest runners are unchanged.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
