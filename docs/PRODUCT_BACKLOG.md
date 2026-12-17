@@ -1692,6 +1692,13 @@ evidence that it used combined file preparation.
      See [queue pressure replay](../validation/local-volume-snapshot-identity/README.md#queue-pressure-before-a-named-flush).
      Changing grants, earlier serial deletion, recurring mirror-page recovery
      and allocator turnover remain separate.
+     **Taken — session three, mounted raw mirror deletion with a pending volume.**
+     Fund the optional filesystem object handoff before its first deletion
+     record, with no credit for a later queue update or eventual reuse.
+     A refused batch must not bypass the check through serial deletion.
+     Compare short-member refusal and a funded handoff before a named ublk
+     FLUSH on the same mounted mirror, including cold replay. This does not
+     take recurring page recovery, grant changes or allocator turnover.
      Runtime: reproduce the [one-entry removal at root 2,266](../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt).
      Require the queue plan to leave the pending volume's full publication
      and file conversion budget on both members. Test one short member
