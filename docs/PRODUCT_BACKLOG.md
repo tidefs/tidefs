@@ -43536,10 +43536,14 @@ false pass on stock and passed after the change, with ordinary pass,
 failure, skip, and noisy stderr controls intact. The proof suite and all
 20 scoreboard unit tests passed. No selection, guest, or mount policy changed.
 
-**Taken — snajpagent a013, trace short readback in the FUSE fsync block-volume fixture.**
-Two in-process writeback tests miss the final byte. Trace the engine bytes,
-extent mapping and mock volume reads before changing the test or runtime.
-This does not cover named or mapped volume FLUSH funding.
+**The FUSE fsync fixtures read back the mapped volume extents.**
+The engine and mock both held the full payload, but the two tests read
+from physical offset zero, one byte before the first extent. The tests
+now verify the complete logical payload at its mapped locations and
+check that fsync clears dirty state. All three focused round-trip tests
+passed. The Linux release daemon suite reported 2,586 passed, 22 failed,
+and 8 ignored; only the two targeted failures cleared. No production
+writeback code or mounted policy changed.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
