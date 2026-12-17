@@ -3157,6 +3157,18 @@ loan out of the allocator. A usable continuation must reduce what remains
 live across selections or combine the exact body and closure in a single
 selection; making more control addresses eligible is not enough on its own.
 
+**Trial: colocate the exact named replacement before editing its routes.**
+A short-lived named overwrite should not leave separate small objects in
+ranges needed to hold the next file. For a selected mapped member only,
+try a single whole-sector aligned free range above the existing control
+boundary for all bodies of an exact named replacement, including the
+canonical pair. Price the real encoded widths before reserving addresses.
+Leave volume and filesystem content, fallback placement, and COW page
+width rules unchanged. Do not book the old cohort or use this as a future
+claim. The selected successor must still restore the same floor. Compare
+default-grain first fill, complete refills and successful named overlap in
+both profiles before keeping the placement rule.
+
 **Trial: right-size small placement pages.** Allow a nonroot page whose
 complete frame fits in 1 KiB to take a 1 KiB slot within a predecessor-free
 sector. Authenticate that spelling in the existing page header. Check the

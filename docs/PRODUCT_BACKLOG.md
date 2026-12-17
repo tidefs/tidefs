@@ -46215,6 +46215,17 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Taken — session three, keep small named replacement births out of file gaps.**
+On the private mapped singleton, place the complete exact named-block
+replacement's new objects, including its canonical pair, together in
+currently free control space when they fit. This owns Store placement
+only, not mounted file admission, native write ownership, or a new format.
+Retain the same protected promises, fallback addresses, and verified
+successor recovery floor. Run the unchanged mixed refill on both profiles;
+require the same initial capacity, complete files and overlapping named
+flushes, and exact cold recovery. Reject a first-fill tax or a relocation
+that only moves the refusal.
+
 **Measured — a named quote at every private mapped selection blocks file completion.**
 On the 256 MiB Linux loop, the bounded one-block named shape with the full
 existing recovery allowance rejected metadata before the first normal copy
