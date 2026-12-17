@@ -1634,6 +1634,54 @@ fills once. Four warm reopens then report no payload hits, misses, or
 fills. A fresh read-only import returns the exact contents and ACL. This
 is the FUSE correctness reference, not a native carrier or timing test.
 
+### Compare decoded ACL projection on warm opens
+
+On Linux `7.0.0-44-generic`, compare the normal engine projection with
+one that hands the decoded ACL to the FUSE adapter. The candidate
+removes an encode and a second decode from local `OPEN` permission
+checks. It keeps the same caller credentials, inode metadata, permission
+decision, handle lifetime, and syscall-facing xattr bytes.
+
+Each build mounts a sealed read-only Pool with 32 plain files and 32
+files with named-user ACLs. The same unprivileged user reopens both sets.
+Each timed batch makes 768 exact 8 KiB reads through fresh opens. Warm
+payload reads stay in Linux: the owner records no hit, miss, or fill.
+Alternate the builds and file classes over six matched rounds, then
+reverse their starting order for the repeat.
+
+The table gives medians of batch percentiles and batch times. Batch time
+includes open, read, close, and byte verification. The `open` columns
+time only the caller's `open(2)`.
+
+| Files | Build | `open` p50 (µs), first / repeat | `open` p95 (µs), first / repeat | Batch (ms), first / repeat |
+| --- | --- | ---: | ---: | ---: |
+| Plain | Reference | 214 / 210 | 255 / 267 | 183.4 / 183.1 |
+| Plain | Decoded ACL | 206 / 210 | 273 / 243 | 181.8 / 180.1 |
+| Named ACL | Reference | 207 / 208 | 241 / 242 | 177.7 / 177.6 |
+| Named ACL | Decoded ACL | 205 / 209 | 240 / 246 | 174.4 / 180.5 |
+
+For named ACLs, the candidate-to-reference paired median batch ratio
+was 0.978 in the first run and 1.007 in the repeat. Guest CPU steal
+was at most 0.21% aggregated within each build and file class. These
+measurements do not show a repeatable gain. Keep the existing engine
+interface. The OpenZFS and CephFS comparisons above use other builds;
+this trial does not measure a change in that gap.
+
+All 36,864 timed reads matched. Fresh imports verified 256 files and
+preserved the ACL xattrs and exported image digests. Both builds also
+passed the [fixed reopen authority check](#check-fixed-reopen-authority):
+the named user could reopen, an unrelated user was denied, and the
+managed remount still refilled on the first cold read. The checked
+`OpenAccessAcl` model preserves the permission decision given an ACL
+codec round trip. It does not substitute for the mounted checks.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Reference CLI | `d17294178c1eeae86dddf2cbe7ef23bd6f68ffbd8d8d3489fa5bd6cdc68c603d` |
+| Candidate CLI | `d7485aaf321e4d43c0652c1740a820aace14f0c99fab0da1cb5197c772b15e1e` |
+| First run | `d2072c3f25447a179b57b88e18b2eded6820c9bcd812cffe85b5454f4a6185bb` |
+| Repeat run | `e202ca3f1267ffa5e0d386c7e893f1e9d543c3a9c489c50444807ce232faa563` |
+
 ### Check fixed reopens after clean Linux page discard
 
 Run `python3 -B validation/owner-cache-scan/fixed_page_drop.py TIDEFSCTL SCRATCH`
