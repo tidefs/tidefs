@@ -25291,7 +25291,10 @@ revisiting it. [Paired overwrite sealing](../validation/performance/hosted-singl
 reduced content batches and median sync latency, but did not meet the
 OpenZFS throughput gate. [Member sync counts and fault tests](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#count-the-paired-member-syncs-and-fail-the-content-barrier)
 confirm the saved content calls and the unchanged selection boundary.
-Keep the trial private. Test stale rejoin and attribute the earlier READ error.
+A [private Pool receipt quote](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#reject-a-stale-ordered-overwrite-quote-before-append)
+rejects stale drafts before append; the real filesystem claims and
+mounted combined prepare remain untested. Keep the trial private.
+Test stale rejoin and attribute the earlier READ error.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)

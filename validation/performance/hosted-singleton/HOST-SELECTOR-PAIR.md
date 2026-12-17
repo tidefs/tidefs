@@ -3116,3 +3116,34 @@ current path.
 | Private member sync probe | `1b7b736cad2cee748bd9e7dcdb59cf6838b13aeb` |
 | Matched instrumented rotation | `719237bf35eeb4afcc78bd0948b55ee63502f15cbec9f9de9de9c2d04c3010aa` |
 | Mounted failed content sync and reopen | `a6662caabffc993f2f32c686161506f0ccf236da5194bf53dbd33dc3ae8dd49a` |
+
+### Reject a stale ordered overwrite quote before append
+
+A receipt quote gives the two leaf/manifest pairs an exact order for
+building a private draft. It does not allocate a generation or certify
+that any bytes are durable. The Pool checks the live owner, selected root,
+append frontier, and receipt ceiling before accepting the draft. It also
+requires vacant keys and checks the framed price of the complete batch,
+including the root, without spending protected Data credit.
+
+Three Linux Pool tests on disposable file-backed singletons checked the
+boundary. An unrelated append spent a receipt while leaving the selected
+root unchanged. The old quote could not start an append or call the root
+encoder. Reopening the same root under a new owner also invalidated its
+quote. Reordered, duplicate, occupied, oversized, and unfunded inputs
+left the frontier unchanged. A valid batch reopened with the exact
+receipt order and unchanged guard data. An injected readback failure
+after prepare fenced retry and kept the previous root selected. The
+existing unquoted shared-prefix test passed as well.
+
+These tests used placeholder content and Pool root bytes. They did not
+exercise filesystem claims, a mounted reply, or throughput. Before a
+mounted trial, build and verify the actual authenticated successor from
+both dirty files and keep their claims until selection and view install.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private Pool receipt quote | `768d49f18b8c9fa2e18480345bafa14f2b237d41` |
+| Linux test source | `96544e957b5926606d56520d104a10a66c2ae9ef` |
+| Linux test log | `e358ac06fceb321e3b7005b32c44d82e87ab9cd9ddc1788f4ad621628cc4abbe` |
+| Checked model of receipt order and stale quotes | `c4504b1d14bd4bea2c4684cdcf6abe22ff3993ecd3a498e8b1bf15565d1a96d8` |
