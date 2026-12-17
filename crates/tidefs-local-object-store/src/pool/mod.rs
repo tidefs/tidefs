@@ -40474,9 +40474,11 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[cfg(target_os = "linux")]
     #[test]
     fn funded_replacement_refuses_one_short_and_reopens_exact_successor() {
+        use crate::record_wire::RECORD_HEADER_LEN_U64;
+        use crate::store::RAW_RECEIPT_SELECTOR_LEN;
+
         let dir = tempfile::tempdir().unwrap();
         let config = match std::env::var_os("TIDEFS_TEST_FUNDED_REBAKE_MEMBER") {
             Some(path) => {
@@ -40528,11 +40530,18 @@ mod tests {
         let root_frame = frame(next.len() as u64);
         let receipt_frame = frame(receipt_wire.len() as u64);
         let marker_frame = frame(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64);
+        // Price the protocol independently of the admission helper. The
+        // three selector strides contain variable-format choices, not 80-byte
+        // records: the current choice also carries the intent boundary.
+        let selector_bytes = RAW_RECEIPT_SELECTOR_LEN as u64;
+        let control_reads = 10 * selector_bytes + 2 * RECORD_HEADER_LEN_U64;
+        let control_writes = 3 * selector_bytes + RECORD_HEADER_LEN_U64;
         let exact = ReplacementCommitCredit {
             read: ReplacementReadCredit {
-                reads: 21, bytes: 992 + frame(old.len() as u64) + root_frame + 3 * receipt_frame + 2 * marker_frame,
+                reads: 21,
+                bytes: control_reads + frame(old.len() as u64) + root_frame + 3 * receipt_frame + 2 * marker_frame,
             },
-            writes: 4, write_bytes: 336 + root_frame + receipt_frame, data_barriers: 2,
+            writes: 4, write_bytes: control_writes + root_frame + receipt_frame, data_barriers: 2,
         };
         eprintln!("funded-rebake: refusals begin");
         for (mut credit, protected) in [
