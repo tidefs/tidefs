@@ -5901,6 +5901,46 @@ interruption and export. The fixture establishes no performance claim.
 | Owner-cut results | `e21af17821975d162b4ecd07d6185228ec96611d97791e46b2cabd163fe79709` |
 | Receiver tests | `f781b7c50d71066eece107754ed4682342663673eb85c44830161fbbe613fd8e` |
 
+#### Encode the leaf directly into sealed memory
+
+The Linux trial used the filesystem's existing chunk encoder with a
+caller-supplied destination. It wrote one plain leaf directly into a
+memory-backed file without an intermediate encoded `Vec`. The producer
+unmapped its writable view and sealed the file. A separate process mapped
+it read-only and ran the existing Store encoder for the header, footer,
+and integrity trailer. It received a sequence and epoch but no member
+handle or offset. It returned 224 bytes of framing fields and no payload.
+
+For plain inputs of 4,096, 131,053 and 131,072 bytes, all 224 fields
+matched the bytes from the ordinary serial append on a disposable raw
+singleton. The Pool's own append took the same sealed slice and did its
+normal independent verification. A fresh read-only Pool recovered the
+exact payload and placement receipt in each case. The worker refused
+unsealed or wrong-length input, and changing the quoted sequence changed
+its result. Four Linux encoding tests passed, including transformed wire
+format controls.
+
+The fixture used one allocation and a new process per probe. It does not
+establish reusable slots, shared execution limits, mounted progress, or
+allocation and copy totals for the mounted path. It leaves the existing
+Store staging copy in place. The next trial should take the exact sealed
+allocation from ordinary file preparation through bounded worker custody
+to the parked FUSE reply. Revalidate the dirty image and live record
+header before spending returned fields. Keep independent readback and one
+Pool publisher. Do not retain both a heap-encoded leaf and a mapped copy.
+Measure the end-to-end allocation and copy costs before opting in a
+normal mount.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source base | `d7b38b6a6c938fbed1402231e88be832791b9647` |
+| Encoding experiment and model | `c439d67f805b43d3f8f059188294a2a1221b152e` |
+| Linux fixture | `20d597da939bf2ebe3c7304580d5bf1d655772cb` |
+| Linux executable | `2f1b233f899d3e3bc0908ea740e0edc0ed94facd3ba586e0cb7fbbd52ec7fab1` |
+| Raw singleton results | `c90971fb04f2c492299852f4ad5bd7bf86bb2e384f3402cd3eb92561eef09745` |
+| Encoding test log | `17aef393215e92dbdf21b9af5f07c583f939ca5540baac10f40adff391a8c2c5` |
+| Rocq log | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
