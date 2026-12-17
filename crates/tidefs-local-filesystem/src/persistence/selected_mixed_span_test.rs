@@ -82,6 +82,19 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         fs.create_file("/other", 0o640).unwrap();
         fs.write_file("/other", 0, &unrelated).unwrap();
         fs.sync_all().unwrap();
+        if select {
+            // Reach the object quote with real empty files. Fabricated
+            // snapshot rows would disagree with the canonical Pool catalog.
+            loop {
+                let state = &fs.filesystem.state;
+                let quote_after_snapshot = state.inodes.len() + state.directories.len()
+                    + state.extent_maps.lock().unwrap().len() + 3;
+                if quote_after_snapshot == INLINE_DRAFT_OBJECTS { break; }
+                assert!(quote_after_snapshot < INLINE_DRAFT_OBJECTS);
+                fs.create_file(format!("/bound-{:02}", quote_after_snapshot), 0o640).unwrap();
+            }
+            fs.sync_all().unwrap();
+        }
         fs.create_snapshot("before").unwrap();
         fs.sync_all().unwrap();
         let keyspace = fs.object_keyspace();
@@ -124,6 +137,13 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
         let mut candidate = fs.filesystem.state.clone();
         assert_eq!(candidate.generation, selected_root.generation);
+        if select {
+            assert_eq!(candidate.inodes.len() + candidate.directories.len()
+                + candidate.extent_maps.lock().unwrap().len() + candidate.snapshots.len() + 2,
+                INLINE_DRAFT_OBJECTS);
+            candidate.inode_authority.advance_next_inode_id(INLINE_DRAFT_NEXT_INODE);
+            assert_eq!(candidate.next_inode_id_raw(), INLINE_DRAFT_NEXT_INODE);
+        }
         let other = candidate.inodes[&other_id].clone();
         let other_inode_key = candidate.committed_inode_keys[&other_id];
         let other_rows = prior.manifest.content_entries(&other, other_inode_key, keyspace).unwrap();
@@ -320,6 +340,38 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             assert!(runtime.pool().raw_primary_store().location_of(leaf_key).is_none());
         }
         eprintln!("mixed signed-only draft: dirty, changed inode and missing predecessor refused without fallback");
+        if select {
+            let mut over = candidate.clone();
+            let mut snapshot = over.snapshots[b"before".as_slice()].clone();
+            snapshot.name = b"one-too-many".to_vec();
+            over.snapshots.insert(snapshot.name.clone(), snapshot);
+            let mut sparse_high = candidate.clone();
+            sparse_high.inode_authority.advance_next_inode_id(INLINE_DRAFT_NEXT_INODE + 1);
+            let mut oversized = candidate.clone();
+            oversized.snapshots.get_mut(b"before".as_slice()).unwrap().hold_tag = Some("x".repeat(257));
+            let mut over_map = candidate.clone();
+            let mut maps = over_map.extent_maps.lock().unwrap().clone();
+            let mut map = tidefs_extent_map::ExtentMap::new();
+            for i in 0..33 { map.allocate(i * 8192, 4096).unwrap(); }
+            assert!(maps.insert(other_id, map).is_some());
+            over_map.extent_maps = std::sync::Arc::new(std::sync::Mutex::new(maps));
+            let held = candidate.extent_maps.clone();
+            for (label, state) in [("object count", &over), ("inode bitmap", &sparse_high),
+                ("snapshot bytes", &oversized), ("extent map", &over_map), ("map lock", &candidate)] {
+                let _guard = (label == "map lock").then(|| held.lock().unwrap());
+                let mut denied = exact;
+                quoted.set(0);
+                assert!(runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                    &mut denied, pointer,
+                    |pool, birth, wire, reads| plan_checkpoint(state, Some(&prior), &retained, pool, birth, wire, reads),
+                ).unwrap().is_none(), "oversized draft: {label}");
+                no_write(&denied);
+                assert_eq!(quoted.get(), 0);
+                assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+            }
+            eprintln!("mixed draft preflight: one over the object/bitmap caps, oversized snapshot or map, and busy map lock refused");
+        }
         if let Some(receipted) = occupied {
             let key = keyspace.transaction_manifest(tx);
             let occupied = b"unfinished successor";
@@ -395,6 +447,10 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             staged.reference()
         } else { old };
         eprintln!("mixed checkpoint: body={} prefix_quote={price} select={select}", leaf.len());
+        if select {
+            eprintln!("mixed draft preflight: exact {} metadata-object quote and next-inode {} selected",
+                INLINE_DRAFT_OBJECTS, INLINE_DRAFT_NEXT_INODE);
+        }
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
         drop(fs);
         let mut reopened = open(RecoveryPolicy::ReadOnly).unwrap();
