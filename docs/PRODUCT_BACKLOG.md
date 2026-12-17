@@ -42999,11 +42999,12 @@ run had 37 failures, down from 38, with no new failing tests. These are
 software-injected boundary checks, not physical power-cut evidence. Runtime
 publication and recovery policy did not change.
 
-**Taken — snajpagent a013, verify mount refusal over raw-only filesystem initialization.**
-Stage authenticated raw filesystem slots without a canonical Pool root.
-Verify writable open and read-only mount preflight refuse without changing
-those slots or publishing a root. Keep the validation-only raw authority,
-canonical bootstrap, and recovery policy unchanged.
+An authenticated raw filesystem slot without a selected Pool root does not
+permit mount or bootstrap. The updated Linux fixture verifies that writable
+open and read-only preflight both refuse without selecting a root, altering
+the raw slots, or appending to the member. Three neighboring recovery tests
+also passed. The full library run had 36 failures, down from 37, with no new
+failing tests. Runtime recovery policy is unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
