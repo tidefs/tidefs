@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Rotate the same warm-return scan across four disposable mounted carriers."""
+"""Compare warm reads after or during a scan on four mounted carriers."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import importlib.util
 import json
 import os
 from pathlib import Path
+import random
 import subprocess as sp
 import tempfile
+from threading import Barrier
+from time import perf_counter_ns
 
 
 def load(name, path):
@@ -19,11 +23,15 @@ def load(name, path):
     return module
 
 
+from simultaneous import check_status, checked_pread, latency, overlap
+
 HERE = Path(__file__).resolve().parent
 scan = load('owner_scan', HERE / 'run.py')
 reference = load('writable_reference', HERE.parent / 'local-read-progress' / 'writable-reopen-reference.py')
 CARRIERS = ('tidefs', 'openzfs', 'ceph-fuse', 'ceph-kernel')
 LENGTHS = (scan.HOT, scan.MAX_SCAN)
+OVERLAP_MODES = ('idle', 'same-pool')
+HOT_PASSES = 9
 
 
 def verify(root):
@@ -57,7 +65,73 @@ def ceph_config(socket):
     return int(json.loads(out)['client_oc_size'])
 
 
-def run(cli, runtime, rounds):
+def cpu_ticks():
+    # guest and guest_nice duplicate time already counted in user and nice.
+    _, *fields = Path('/proc/stat').read_text().splitlines()[0].split()
+    ticks = list(map(int, fields[:8]))
+    return sum(ticks), ticks[7]
+
+
+def measure_overlap(root, carrier, trial, mode, stats):
+    count = scan.MAX_SCAN if mode == 'same-pool' else 0
+    bodies = [scan.data(i) for i in range(scan.HOT + count)]
+    hot = list(range(scan.HOT))
+    random.Random(420 + trial).shuffle(hot)
+    gate = Barrier(2, timeout=30) if count else None
+    with ExitStack() as stack:
+        readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
+                   for i in range(len(bodies))]
+        for reader in readers:
+            os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+        for _ in range(3):
+            for i in hot:
+                checked_pread(readers[i], bodies[i])
+        before = stats()
+        ticks, steal = cpu_ticks()
+
+        def read(indices):
+            if gate is not None:
+                gate.wait()
+            start = perf_counter_ns()
+            intervals = [checked_pread(readers[i], bodies[i]) for i in indices]
+            return intervals, perf_counter_ns() - start
+
+        if gate is None:
+            warm, warm_ns = read(hot * HOT_PASSES)
+            cold, scan_ns = [], 0
+        else:
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                scanner = workers.submit(read, range(scan.HOT, len(bodies)))
+                foreground = workers.submit(read, hot * HOT_PASSES)
+                warm, warm_ns = foreground.result()
+                cold, scan_ns = scanner.result()
+        later, later_steal = cpu_ticks()
+        after = stats()
+
+    both = overlap(warm, cold)
+    cold_both = overlap(cold, warm)
+    assert not count or min(len(both), len(cold_both)) >= scan.HOT, (carrier, trial, len(both), len(cold_both))
+    counters = {key: after[key] - before[key] for key in after
+                if key not in ('size', 'c', 'c_min', 'c_max', 'whole_files', 'windows', 'two_chance_bytes',
+                               'retained_bytes')}
+    assert all(v >= 0 for v in counters.values()), (before, after)
+    if carrier == 'tidefs':
+        assert (before['whole_files'], before['windows'], before['two_chance_bytes']) == (
+            scan.HOT, 0, scan.HOT * scan.WIDTH), before
+        assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + scan.WIDTH
+        assert before['retained_bytes'] == after['retained_bytes'], (before, after)
+        assert counters['misses'] == counters['scan_bypasses'] == count, counters
+        assert counters['hits'] >= len(warm), counters
+        assert counters['hit_bytes'] >= len(warm) * scan.WIDTH - scan.WIDTH, counters
+        assert not any(counters[k] for k in ('fills', 'evictions', 'sibling_grants')), counters
+    print(json.dumps(dict(carrier=carrier, trial=trial, mode=mode, warm_reads=len(warm), scan_reads=len(cold),
+                          warm_ns=warm_ns, scan_ns=scan_ns, warm=latency(warm), scan=latency(cold),
+                          warm_overlapping=len(both), scan_overlapping=len(cold_both), warm_overlap=latency(both),
+                          cpu_ticks=later - ticks, steal_ticks=later_steal - steal,
+                          counters=counters, before=before, after=after)), flush=True)
+
+
+def run(cli, runtime, rounds, compare_overlap):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -79,20 +153,34 @@ def run(cli, runtime, rounds):
             scan.seed(zfs_point / 'scan')
         with reference.ceph_mount(runtime, fuse_point, kernel=False, writable=True) as mounted:
             scan.seed(mounted / 'scan')
+        modes = OVERLAP_MODES if compare_overlap else LENGTHS
         for trial in range(rounds):
-            for i, count in enumerate(LENGTHS if trial % 2 == 0 else LENGTHS[::-1]):
-                shift = (trial + 2 * i) % len(CARRIERS)
+            order = modes if trial % 2 == 0 else modes[::-1]
+            for i, mode in enumerate(order):
+                slot = modes.index(mode) if compare_overlap else i
+                shift = (trial + 2 * slot) % len(CARRIERS)
+
+                def measure(root, carrier, stats):
+                    if compare_overlap:
+                        measure_overlap(root / 'scan', carrier, trial, mode, stats)
+                    else:
+                        scan.measure(root / 'scan', carrier, trial, mode, stats,
+                                     verify_protection=carrier == 'tidefs', verify_reuse=False)
+
                 for carrier in CARRIERS[shift:] + CARRIERS[:shift]:
                     if carrier == 'tidefs':
-                        with tidefs_mount(pool, f'{trial}-{count}') as mounted:
+                        with tidefs_mount(pool, f'{trial}-{mode}') as mounted:
                             def stats():
+                                if compare_overlap:
+                                    report = check_status(pool.status())
+                                    assert report is not None
+                                    return report
                                 return scan.tide_stats(pool)
                             assert stats()['retained_bytes'] == 0
-                            scan.measure(mounted / 'scan', carrier, trial, count, stats,
-                                         verify_protection=True, verify_reuse=False)
+                            measure(mounted, carrier, stats)
                     elif carrier == 'openzfs':
                         with zfs_mount(zfs, member, zfs_point) as mounted:
-                            scan.measure(mounted / 'scan', carrier, trial, count, scan.arc_stats)
+                            measure(mounted, carrier, scan.arc_stats)
                     else:
                         kernel = carrier == 'ceph-kernel'
                         point = kernel_point if kernel else fuse_point
@@ -100,10 +188,10 @@ def run(cli, runtime, rounds):
                             socket = runtime / 'client.bench.asok'
                             if not kernel:
                                 assert socket.is_socket(), socket
-                                print(json.dumps(dict(carrier=carrier, trial=trial, scan_files=count,
+                                scope = {'mode': mode} if compare_overlap else {'scan_files': mode}
+                                print(json.dumps(dict(carrier=carrier, trial=trial, **scope,
                                                       client_oc_size=ceph_config(socket))), flush=True)
-                            scan.measure(mounted / 'scan', carrier, trial, count,
-                                         (lambda: {}) if kernel else (lambda: scan.ceph_stats(socket)))
+                            measure(mounted, carrier, (lambda: {}) if kernel else (lambda: scan.ceph_stats(socket)))
         with tidefs_mount(pool, 'verify', read_only=True) as mounted:
             verify(mounted / 'scan')
         with zfs_mount(zfs, member, zfs_point, read_only=True) as mounted:
@@ -120,6 +208,7 @@ if __name__ == '__main__':
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('ceph_runtime', type=Path)
     parser.add_argument('--rounds', type=int, choices=range(1, 9), default=4)
+    parser.add_argument('--overlap', action='store_true', help='compare an idle warm reader with a concurrent scan')
     args = parser.parse_args()
     assert __debug__
-    run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True), args.rounds)
+    run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True), args.rounds, args.overlap)
