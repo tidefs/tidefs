@@ -22418,6 +22418,10 @@ skipped the unchanged page's 32 bodies. Changing one receipt withdrew
 the registration, and reopen discarded it. Multi-page admission,
 maintenance withdrawal, and the mounted writer remain open.
 
+**Taken — snajpagent 62fe, bound multi-page custody withdrawal.**
+Check the cost of a keyed withdrawal index and exercise real singleton
+repair and deletion on disposable media. Keep the range format private.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
