@@ -2611,3 +2611,32 @@ independent release rebuild, or an approved release signature.
 | Disconnected receiver check list | `19d8931450341a0eef4203b34520c9fd93a026d79753d4e353daebb33d0a35b3` |
 | Mounted overwrite check list | `0c671f4a27bd574cd956f67adf7d914b6f4aa4aae4e0c285197e6a2817d8a4c5` |
 | Emulated NVMe recovery check list | `0cdd553c8ec30299e0ca388480641e5c42bb36f88d6536c149107b979778658f` |
+
+### Offline-verified `80fd3c4db`
+
+This QA bundle pins revision `80fd3c4db17763b1c0a807c7776112b265c013ce`
+and tree `b6e083d0c05cf42b192ef08c3ca43cd0642ce018`. The locked native
+outputs and workspace come from that clean source, with no overlays.
+The empty disconnected Nix receiver refused an unsigned bundle and a
+signed bundle for a different revision, then installed 42 paths
+(410,707,000 NAR bytes).
+
+A separate empty store installed the same bundle and ran the checked-in
+[overwrite recovery fixture](../ordinary-native-vfs/README.md#repair-a-witnessed-overwrite)
+using the installed `tidefsctl`, Linux 7.3.8 and native modules. All 58
+boots passed. A whole-member comparison confirmed that a writable mount
+with an exact durable stop changed only the witness, before a new file
+write. Pool custody alone did not write. An injected write failure left
+the member unchanged, and retry acknowledged a replacement read back by
+both native VFS and FUSE. Damage to selected records and an ambiguous
+suffix still caused refusal. These are same-guest QA results with a QA
+key and VM faults; they do not establish independent release provenance,
+physical recovery, or the pre-witness continuation fix.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `baf0fc45fcd41ae202901cf7ca8c13f54c7371d43129e89d4d1e2c15ad4c9124` |
+| Compressed transfer (146,553,062 bytes) | `36ec1e2ced4dd0090612fd0eae08d772d5c5191fb47a5e226e6455d187d8bd81` |
+| Bundle hash list | `5800467c7f4d92dbec54d31508a3d674b8393e835225c496dba30e0bf12f3338` |
+| Disconnected receiver check list | `82909a60fe7f25762b37dafbb77e4f650a19293c2397259de33c4e4970acd0cd` |
+| Mounted overwrite check list | `da4cd297a9e47ea25c6d1d37f1952710394cf104f5097a315adab069adb5d965` |

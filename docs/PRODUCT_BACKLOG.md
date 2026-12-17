@@ -68227,12 +68227,12 @@ install nor the emulated NVMe recovery qualifies their refill gate.
 
 ### Exact QA install with the witness-only recovery
 
-**Taken — session b851.** Rebuild the exact selected `master` with the
-witness-only recovery, without overlaying either module or the workspace.
-Install the signed QA bundle in a fresh disconnected receiver and run
-the overwrite recovery and refusal matrix from its installed profile.
-This covers the landed repair, not the experimental closed frontier,
-independent M7 provenance, or physical acceptance.
+**Landed — exact QA install.** The [signed `80fd3c4db` bundle](../validation/offline-transfer/README.md#offline-verified-80fd3c4db)
+installed all 42 paths in an empty disconnected receiver. Its installed
+Linux 7.3.8, modules, and `tidefsctl` passed 58 overwrite recovery boots
+with no overlays. The witness-only repair, refusal, and retry were all
+exercised. This does not enable the proposed closed frontier or qualify
+independent M7 provenance, physical recovery, or release performance.
 
 ### Exact QA install of the witnessed overwrite repair
 
