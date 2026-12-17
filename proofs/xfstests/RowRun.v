@@ -266,3 +266,20 @@ Proof. destruct has_mount; discriminate. Qed.
 
 Print Assumptions prepared_route_exact.
 Print Assumptions prepared_never_uses_nix.
+
+(* The launcher accepts an absolute executable and an existing mount input
+   in explicit mode. A rejected selection cannot dispatch the PATH default. *)
+Definition explicit_checker (mount executable : bool) (selected : nat) : option nat :=
+  if mount && executable then Some selected else None.
+
+Theorem explicit_checker_exact mount executable selected observed :
+  explicit_checker mount executable selected = Some observed <->
+    mount = true /\ executable = true /\ observed = selected.
+Proof.
+  destruct mount, executable; cbn;
+    split; intro H; try discriminate; try (destruct H as [M [E _]]; discriminate).
+  - inversion H; auto.
+  - destruct H as [_ [_ ->]]. reflexivity.
+Qed.
+
+Print Assumptions explicit_checker_exact.

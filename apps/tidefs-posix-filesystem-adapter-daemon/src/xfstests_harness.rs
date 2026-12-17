@@ -365,6 +365,8 @@ pub struct XfstestsConfig {
     pub range_label: String,
     /// Path to the xfstests `check` script (or `xfstests-check` wrapper).
     pub check_binary: PathBuf,
+    /// An explicitly selected checker must run or report an execution error.
+    require_checker: bool,
     /// Extra arguments to pass to `check` (e.g. `-fuse`, `-g quick`).
     pub check_args: Vec<String>,
     /// Path to an exclude file (appended as `-E <path>`).
@@ -384,9 +386,22 @@ pub struct XfstestsConfig {
 impl XfstestsConfig {
     /// Build from environment variables set by the posix-scoreboard harness.
     pub fn from_scoreboard_env(out_dir: PathBuf) -> Result<Self, String> {
-        let check_binary = which("xfstests-check")
-            .or_else(|| which("check"))
-            .unwrap_or_else(|| PathBuf::from("xfstests-check"));
+        let explicit_checker = std::env::var_os("TIDEFS_SCOREBOARD_CHECKER_PATH");
+        let require_checker = explicit_checker.is_some();
+        let check_binary = match explicit_checker {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                if !path.is_absolute() || !path.is_file() {
+                    return Err(
+                        "score-posix requires an absolute path to the selected checker file".into(),
+                    );
+                }
+                path
+            }
+            None => which("xfstests-check")
+                .or_else(|| which("check"))
+                .unwrap_or_else(|| PathBuf::from("xfstests-check")),
+        };
 
         let test_list: Vec<String> = std::env::var("TIDEFS_XFSTESTS_TESTS")
             .unwrap_or_else(|_| "generic/001".to_string())
@@ -451,6 +466,7 @@ impl XfstestsConfig {
             test_list,
             range_label,
             check_binary,
+            require_checker,
             check_args,
             exclude_file,
             results_dir,
@@ -531,6 +547,7 @@ impl XfstestsConfig {
             test_list,
             range_label,
             check_binary,
+            require_checker: false,
             check_args,
             exclude_file,
             results_dir,
@@ -546,7 +563,7 @@ pub fn run_xfstests(config: &XfstestsConfig) -> Result<XfstestsScoreboard, Strin
     let started_at = chrono_local_now();
 
     // If xfstests binary isn't available, produce skip-only board.
-    if !config.check_binary.exists() && which("xfstests-check").is_none() {
+    if !config.require_checker && !config.check_binary.exists() && which("xfstests-check").is_none() {
         return produce_skip_scoreboard(config, &started_at);
     }
 
@@ -1000,6 +1017,7 @@ mod tests {
             test_list: vec!["generic/101".into()],
             range_label: "generic/101".into(),
             check_binary: PathBuf::from("/nonexistent/xfstests-check"),
+            require_checker: false,
             check_args: vec!["-fuse".into()],
             exclude_file: None,
             results_dir: None,
@@ -1018,6 +1036,26 @@ mod tests {
     }
 
     #[test]
+    fn missing_required_checker_does_not_produce_a_skip_scoreboard() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = XfstestsConfig {
+            test_list: vec!["generic/101".into()],
+            range_label: "generic/101".into(),
+            check_binary: tmp.path().join("missing-checker"),
+            require_checker: true,
+            check_args: vec![],
+            exclude_file: None,
+            results_dir: None,
+            out_dir: tmp.path().to_path_buf(),
+            skip_exclude: false,
+            env_vars: Vec::new(),
+        };
+        let error = run_xfstests(&config).unwrap_err();
+        assert!(error.starts_with("failed to spawn xfstests:"), "{error}");
+        assert!(!tmp.path().join("scoreboard.json").exists());
+    }
+
+    #[test]
     fn harness_creates_out_dir_when_missing() {
         let tmp = tempfile::tempdir().unwrap();
         let out_dir = tmp.path().join("new-subdir");
@@ -1025,6 +1063,7 @@ mod tests {
             test_list: vec!["generic/101".into()],
             range_label: "generic/101".into(),
             check_binary: PathBuf::from("/nonexistent/xfstests-check"),
+            require_checker: false,
             check_args: vec![],
             exclude_file: None,
             results_dir: None,

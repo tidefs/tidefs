@@ -9,9 +9,10 @@ Runs the live TideFS POSIX scoreboard and writes validation under the selected
 output directory.
 
 xfstests modes:
-  TIDEFS_SCOREBOARD_XFSTESTS_CMD=<cmd>
-      Pass an explicit command to the scoreboard. The command runs with
-      TIDEFS_SCOREBOARD_MOUNT set to the live TideFS mount path.
+  TIDEFS_SCOREBOARD_XFSTESTS_CMD=<absolute-executable-path>
+      Run the specified checker with the normal xfstests arguments. Set
+      TIDEFS_SCOREBOARD_MOUNT to the live TideFS mount path. To supply a
+      custom command with its own arguments, use an executable wrapper.
 
   TIDEFS_XFSTESTS_DIR=<prepared-checkout>
       Run check from a prepared checkout. Set TIDEFS_SCOREBOARD_MOUNT to
@@ -95,11 +96,24 @@ for value in "${TIDEFS_SCOREBOARD_XFSTESTS_CMD:-}" "${TIDEFS_XFSTESTS_DIR:-}" "$
 done
 
 xfstests_mode="unconfigured"
+unset TIDEFS_SCOREBOARD_CHECKER_PATH
 if [ "$configured_xfstests_modes" -gt 1 ]; then
   echo "set only one xfstests mode: TIDEFS_SCOREBOARD_XFSTESTS_CMD, TIDEFS_XFSTESTS_DIR, or TIDEFS_XFSTESTS_NIX_PACKAGE" >&2
   exit 2
 elif [ -n "${TIDEFS_SCOREBOARD_XFSTESTS_CMD:-}" ]; then
   xfstests_mode="explicit-command"
+  if [ -z "${TIDEFS_SCOREBOARD_MOUNT:-}" ]; then
+    echo "TIDEFS_SCOREBOARD_XFSTESTS_CMD requires TIDEFS_SCOREBOARD_MOUNT" >&2
+    exit 2
+  fi
+  if [[ "$TIDEFS_SCOREBOARD_XFSTESTS_CMD" != /* ]] ||
+      [ ! -f "$TIDEFS_SCOREBOARD_XFSTESTS_CMD" ] ||
+      [ ! -x "$TIDEFS_SCOREBOARD_XFSTESTS_CMD" ]; then
+    echo "TIDEFS_SCOREBOARD_XFSTESTS_CMD must be an absolute path to an executable file" >&2
+    exit 2
+  fi
+  # score-posix consumes this path directly, without looking up another checker.
+  export TIDEFS_SCOREBOARD_CHECKER_PATH="$TIDEFS_SCOREBOARD_XFSTESTS_CMD"
 elif [ -n "${TIDEFS_XFSTESTS_NIX_PACKAGE:-}" ]; then
   if ! command -v xfstests-check >/dev/null 2>&1; then
     echo "TIDEFS_XFSTESTS_NIX_PACKAGE requires xfstests-check on PATH" >&2
