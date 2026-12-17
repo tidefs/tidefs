@@ -341,16 +341,57 @@ released short frame did not supply the tested space by itself.
 
 This test covers one checkpoint on synthetic pressure in a Linux test
 library. It does not show bounded turnover under ordinary mixed-span
-writes. Before comparing mounted performance, charge retained-frame
-verification to the same admission budget as the prefix seal. Then
-require repeated checkpoints and exact recovery under real file and
-snapshot churn, without relying on fixture-owned filler.
+writes. Require repeated checkpoints and exact recovery under real file
+and snapshot churn, without relying on fixture-owned filler.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Test-only fixture | `bccf485efc242bf4baccb88f428e9fd3692c89ed` |
 | Linux test executable | `208b9f3b15a0d518fdc931db5f27fd95e6088c649851f5622fec8cf5ec351930` |
 | Five focused Linux tests | `b0bfb147f8fe74c20304c403b5efd7d50a343d21263b4db428ed6da574e1b4fe` |
+
+#### Charge retained reads before sealing the mixed-span checkpoint
+
+The offline singleton experiment uses the publisher's remaining read
+budget to verify retained frames. The builder can debit that budget
+through the quoted dependency reader, then the publisher must fund the
+prefix readback from what remains. Repeated edits also charge the
+selected mixed pointer and map to the same staging balance.
+
+| Staging step for one dense-span edit | Quoted requests | Quoted bytes |
+| --- | ---: | ---: |
+| Check the selected Pool predecessor | 6 | 2,201 |
+| Verify the retained 128 KiB frame and its receipt | 4 | 132,326 |
+| Read back the sealed prefix | 1 | 11,608 |
+| Total | 11 | 146,135 |
+
+A budget short by one request or one byte refused before the append.
+The test exercised both a shortage at the retained-frame check and a
+shortage at the final seal. In the first case, no retained-frame credit
+was spent. In the second, the already charged reads stayed charged.
+A damaged retained frame also stopped the append. All three refusal
+paths left the selected root and raw record frontier unchanged.
+
+Exact funding sealed the prefix. Read-only reopen recovered the exact
+predecessor when the selection was withheld, and the exact edit when
+the existing publisher selected it. Both cases kept the snapshot.
+The Rocq balance model checks the separate bounds on requests and bytes
+assuming the quoted costs cover the reads.
+
+These counts are staging charges, not syscall counts or a complete
+foreground budget. The experimental builder still receives a borrowed
+Pool for other work. Filesystem root and transaction-envelope loading,
+obtaining the first dense reference, and final selection are outside
+this measured balance. Close those admission gaps before a mounted
+candidate. The mounted writer and the production format did not change.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental publisher and fixture | `6fb8473976b618ded08a2c548bf94016878a8cd4` |
+| Five mixed-span Linux tests | `fe348e72723be94aa06236293943f4be7ac7cecd45504967aa2887d994985dac` |
+| Whole-frame checkpoint control | `1dd5fb9b5ce13385533165795374ab89321b8c11009f3d4ac6dd851ff5430279` |
+| Object-store alias and failed-readback control | `53d4004d98f0d5fd6bee234cd476ab6c78ec50dafef0290b05f8ec0bd68d17fb` |
+| Rocq model check | `ed46a11788f877409055154985e2b504c7c5f29c2b015a4e0371a6d6149114dd` |
 
 ## Native vacant rename on the current publication path
 
