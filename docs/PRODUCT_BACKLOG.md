@@ -22466,8 +22466,9 @@ progress and publication work remain separate gates.
 **Verified — a retained direct read revalidates after a mounted write.**
 The [mounted reply trial](design/foreground-storage-redesign.md#revalidate-a-retained-direct-read-after-a-write)
 completed a write and sync after the read's member lease ended but before
-its reply. Same-inode writes forced a live read. The disjoint case kept
-the retained reply. Active-pin overlap and host-wide routing remain open.
+its reply. The [active-pin follow-up](design/foreground-storage-redesign.md#publish-an-ordinary-overwrite-while-a-read-pins-its-payload)
+also completed sync before the reader fetched the payload. Reuse under
+pressure and host-wide routing remain open.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

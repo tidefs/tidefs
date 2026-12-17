@@ -5627,6 +5627,37 @@ with the real host-wide lanes before widening the route.
 | Four mounted read and recovery runs | `a2526d22fb187b42ff2a046432cdb28f70c4142c3bb21488c8df26adfd0cf945` |
 | Rocq reply selection model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+#### Publish an ordinary overwrite while a read pins its payload
+
+The follow-up moved the hold to a prepared direct read that still owned
+its raw generation lease. The fixture waited until the reader selected
+the exact payload and receipt, then held it before payload I/O. Both an
+overlapping 4 KiB overwrite and a write to another inode completed
+`fsync()` before the fixture released the reader.
+
+The predecessor payload still verified after release. An overlapping
+write withdrew its open binding, so the read returned the updated file.
+In both disjoint-write runs the read kept its binding and returned the
+verified predecessor. All six runs, including two no-write controls,
+recovered the exact live files and original snapshot after owner loss.
+An exploratory no-write control returned exact bytes via the live path
+after losing the binding; a held lease does not guarantee that the
+owner keeps the open view registered.
+
+This used the existing Pool-local executor and ordinary append space.
+It did not force reclaim or any reuse of the pinned range. Keep the
+raw lease through verification and the owner recheck at completion.
+The next test must force reuse pressure while the pin is held, and
+verify release and recovery on the shared host lanes before expanding
+this path.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private pre-payload hold | `2c600ba2e8f5ed3ade8663238c5b9c27be6f425b` |
+| Mounted Linux executable | `fd063a1ad8d95c60327026382f3992aa5fa30c299b6c528136ba84ae7672901f` |
+| Mounted fixture and runner | `8b3fc92acb65667868c36af0a50308aa004ff3ba1c9af4c09e5f08b77de4137f`, `fc4280ec57e1d9df0055d97e05a06c68fad2445efbcf0b0326172111ada8d442` |
+| Two three-case runs, identical results | `3017e20eaae7e8aa7ebd1d7c7ed06d99da8218328515568c719febb54050b33a` |
+
 #### Reuse the ordinary allocation index for retirement candidates
 
 The ordinary receipt-producing rewrite already records the successor's
