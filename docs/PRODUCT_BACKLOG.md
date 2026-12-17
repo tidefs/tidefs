@@ -16792,7 +16792,7 @@ including exact bytes, size, times and block count for both file shapes.
 Both reject six malformed selected prefixes without changing the member.
 This does not replace the selector-cut countercheck below or qualify folding.
 
-**Current prerequisite: distinguish a torn unselected append from damage to
+**Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
 cases with the existing overwrite log, before introducing EOF entries. A
 VM received an `EIO` before the second intent head, with the first write
@@ -16819,8 +16819,27 @@ observations preserved the SHA-256 of their member, including refusals.
 Evidence checkset SHA-256:
 `dea9511ccfcefa49c6754544037ee812c27218d45fd8009b61b876bc50953a4b`.
 
-Do not relax the native scan to stop at the first invalid frame, and do
-not build the EOF writer on the existing userspace fallback. A cursor that
+The shared read-only recovery cutoff handles the witnessed case. Both normal
+copies must still select the old strand, and the same-receipt witness must
+identify an exact adjacent overwrite in the active span. Both carriers verify
+the selected prefix and root before exposing it; a funded Store append cannot
+publish unrelated authority while that witness is unresolved.
+
+With the rebuilt local tools, 24 cold native/FUSE observations passed. Both
+carriers recovered the first acknowledged bytes through three torn staged
+frames, exposed both writes with one new normal, and refused all five selected
+damage shapes. All 24 raw image hashes were unchanged. The covered-root
+control also passed. Native still refused the torn suffix when the witness
+was erased; FUSE returned the existing selected bytes. This was QEMU I/O
+fault injection and raw-image mutation, not a physical power cut.
+Mounted checkset SHA-256:
+`66f8f801398d443a66aa24b20efdac8975f16a1dde16f9fa4ffcea206a4e33bb`.
+Covered-root checkset SHA-256:
+`19bd38a53cf9f70b40145541aad1066d63d8155bad88055feaa81dde77142716`.
+
+The no-witness cut and writable torn-suffix recovery remain open. Do not
+relax the native scan to stop at the first invalid frame, and do not build
+the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
 selected head. Verify the newest selection independently of damage to its
 append dependencies, bound the selected end, verify all selected rows,
