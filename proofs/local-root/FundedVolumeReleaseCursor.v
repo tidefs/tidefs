@@ -164,3 +164,21 @@ Qed.
 
 Print Assumptions no_retirement_without_complete_scan.
 Print Assumptions large_scan_uses_same_funded_retirement.
+
+(* The larger scan is an import-time alternative for a raw singleton,
+   including without grants. In other layouts retain the grant-only retry. *)
+Definition retry_release_scan writable_reopen singleton held_grant :=
+  writable_reopen && (singleton || held_grant).
+
+Theorem no_larger_scan_online singleton held_grant :
+  retry_release_scan false singleton held_grant = false.
+Proof. reflexivity. Qed.
+
+Theorem singleton_reopen_reuses_funded_prefix rows limit old exact selected :
+  published_cursor old
+    (resumed_prefix (retry_release_scan true true false) None (Some rows) limit)
+    false exact selected = old.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_larger_scan_online.
+Print Assumptions singleton_reopen_reuses_funded_prefix.
