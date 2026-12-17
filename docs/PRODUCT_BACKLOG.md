@@ -34533,6 +34533,12 @@ All warm reads hit the owner with no evictions. Test moving eligible
 cold work off the dispatcher without weakening mutable read authority
 or sacrificing scan throughput.
 
+**Measured: the scan guest already selected the SSE4.1 hash path.**
+The [component control](../validation/owner-cache-scan/README.md#check-the-cold-read-hash-dispatch)
+selected four lanes on the benchmark guest and matched the portable
+build's digest fingerprint. Reusing the compact checksum's derived
+seed gave no repeatable gain. Keep the existing dispatch and hashes.
+
 **Measured — raw transfers and digest passes dominate inline cold reads.**
 The [mounted stage trace](../validation/owner-cache-scan/README.md#split-inline-cold-member-work)
 put about 400–419 µs per chunk in the compact, trailer and placement

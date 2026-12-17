@@ -1,0 +1,14 @@
+[package]
+name = "tidefs-qa-hash-dispatch"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone to keep the portable control out of the product feature graph.
+[workspace]
+
+[dependencies]
+blake3 = "=1.5.5"
+
+[features]
+portable-control = ["blake3/no_avx512", "blake3/no_avx2", "blake3/no_sse41", "blake3/no_sse2", "blake3/no_neon"]

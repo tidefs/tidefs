@@ -1116,6 +1116,52 @@ placement. Keep each check intact. This trace identifies work to
 measure in a candidate; no runtime change landed.
 
 
+### Check the cold-read hash dispatch
+
+The scan guest selected BLAKE3's SSE4.1 backend (four lanes), not the
+portable fallback. Neither the guest nor its physical host advertised
+AVX2. The pinned `tidefsctl` dependency graph resolved BLAKE3 `1.5.5`
+with `default` and `std`, without flags that disable SIMD. The
+standalone probe linked that version and used the Store's record-wire
+code as of `tidefs/tidefs@22d2b278c9`.
+
+Set `CARGO_TARGET_DIR` to a disposable directory outside the source
+tree. Build and save the two binaries separately:
+
+```sh
+probe=validation/owner-cache-scan/hash-dispatch/Cargo.toml
+cargo build --release --locked --offline --manifest-path "$probe"
+cp "$CARGO_TARGET_DIR/release/tidefs-qa-hash-dispatch" "$CARGO_TARGET_DIR/normal"
+cargo build --release --locked --offline --manifest-path "$probe" --features portable-control
+cp "$CARGO_TARGET_DIR/release/tidefs-qa-hash-dispatch" "$CARGO_TARGET_DIR/portable"
+```
+
+Run `normal`, `portable`, `portable`, then `normal` on the same core.
+The portable control is outside the product's Cargo workspace and
+cannot change its feature selection. Compare the printed digest
+fingerprints before interpreting the timings. All four runs used
+128 distinct 128 KiB inputs, with headers and footers constructed
+outside the timed loops, and matched the same digest fingerprint.
+
+On the Linux `7.0.0-44-generic` guest, the quieter run pinned the probe
+to vCPU 3. Each value is the median of seven 1,024-call samples, in
+µs per operation. Columns list the two batches of each build.
+
+| Hash operation | SSE4.1 | Portable control |
+| --- | ---: | ---: |
+| Compact checksum | 479 / 475 | 861 / 644 |
+| Compact checksum with cached seed | 435 / 583 | 765 / 854 |
+| Trailer payload and record hashes | 579 / 556 | 1,310 / 1,394 |
+| Pool placement hash | 485 / 411 | 666 / 812 |
+
+Reusing the compact checksum's derived seed did not help in both
+batches. The probe rotates over 16 MiB, runs on one vCPU with a
+different cache access pattern, and includes scheduling time. Its
+absolute times do not reproduce the mounted phase timings. This
+rules out a portable dispatch for this probe, not other costs in the
+mounted reader. No runtime change landed.
+
+
 ### Reuse the decoded buffer for a complete one-chunk read
 
 Removing one allocation and copy did not improve the mounted scan in
