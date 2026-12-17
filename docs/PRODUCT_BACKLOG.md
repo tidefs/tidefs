@@ -33423,6 +33423,10 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
+**Taken — session 1550, test a smaller FUSE readahead window.**
+Compare sparse and sequential mapped reads on the same disposable
+read-only owner before considering a mount default.
+
 **Compare sparse mapped reads across local carriers.**
 The [matched read-only check](../validation/owner-cache-scan/README.md#compare-sparse-mapped-reads-across-local-carriers)
 found the same 16 FUSE replies on TideFS and CephFS/FUSE: 1,688–1,940 KiB
