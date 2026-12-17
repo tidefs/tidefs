@@ -34418,6 +34418,11 @@ the probe accounted for 12.5% of summed application read time. The
 trace split the read time around the FUSE request interval. It did not
 separate scheduling or kernel work within those intervals.
 
+**Taken — session 1550, locate the extra cost of offloaded writable reads.**
+Compare the paired inline and worker scan builds. Measure admission,
+worker wait, member work and reply on the disposable mount. Keep
+instrumentation and the worker prototype out of the product path.
+
 **Not shipped — bounded buffered workers on the writable scan.**
 The [matched mounted comparison](../validation/owner-cache-scan/README.md#compare-a-bounded-worker-for-writable-buffered-reads)
 cut overlapping warm-read p95 by about half, but scan throughput fell
