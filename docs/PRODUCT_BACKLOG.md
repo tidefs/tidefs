@@ -16859,6 +16859,16 @@ selected row was refused without writes. Fixture checkset SHA-256:
 `e9111547ba80b18623e7dd82f134992cac89279b32e37963f5b3a54be877e057`.
 These were VM fault injections, not physical power-cut acceptance.
 
+**Taken — session b851, check native writable admission after a torn
+witness rewrite and a durable stop.** Use the existing witnessed overwrite
+repair fixture. Require the complete normal Pool replay, both agreeing
+normals, the exact selected filesystem head and zero stop, and named
+filesystem admission under exclusive ownership before attempting a
+witness-only repair. Refuse selected damage or an ambiguous append; a
+refusal must not change the member. Check retry after a failed witness
+write. This does not claim clipping a torn suffix with no successor
+witness, generic Pool repair, append turnover or hosted FUSE publication.
+
 **Taken — session b851, check the ordinary overwrite cut before a valid
 witness reaches the member.** Compare cold native VFS and FUSE on the same
 first acknowledged overwrite when the next witness write fails. Contrast
