@@ -33779,6 +33779,11 @@ Retention lowered batch time and p95 in all eight reclaimed pairs.
 Resident Linux pages produced no owner-cache probes. Keep the existing
 admission policy; this test does not measure host-wide memory pressure.
 
+**Taken — session 1550, compare owner retention in a shared memory domain.**
+Put a disposable read-only FUSE owner and its reader under one cgroup
+threshold. Compare reserved and bypassed on the same members, with an
+unlimited reference. Do not change runtime admission or host settings.
+
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
 `mounted_getattr_cache.activity` and its own `sampling` coverage. A
