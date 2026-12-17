@@ -2112,6 +2112,37 @@ fn dispatch_request(
         return LivePoolAdminResponse::error(1, "pool owner is shutting down");
     }
 
+    // QA-only operation on an explicitly enabled disposable fixed root.
+    #[cfg(target_os = "linux")]
+    if request.command == LivePoolAdminCommand::PoolStatus
+        && request.args.0.contains_key("qa_pause_clean_payload")
+        && std::env::var_os("TIDEFS_QA_PAUSE_CLEAN_PAYLOAD").is_some_and(|v| v == "1")
+    {
+        if let Err(error) = validate_request_arg_names(&request.args, &["qa_pause_clean_payload"]) {
+            return live_admin_typed_error(error);
+        }
+        let pause = match request_arg_bool(&request.args, "qa_pause_clean_payload") {
+            Ok(Some(value)) if request.output.wants_json() => value,
+            Err(error) => return live_admin_typed_error(error),
+            _ => return live_admin_malformed("QA payload pause requires a boolean and JSON output"),
+        };
+        if !manifest.read_only || !matches!(admin, LiveOwnerAdmin::Fuse { .. }) {
+            return live_admin_malformed("QA payload pause requires a fixed filesystem owner");
+        }
+        let Some(mounts) = &export_completion.state.secondary else {
+            return live_admin_malformed("QA payload pause requires a managed root");
+        };
+        let Ok(mounts) = mounts.try_lock() else { return pool_status_owner_busy(); };
+        let mount = match mounts.mounts.as_slice() {
+            [mount] if mounts.primary_mount.is_none() && mount.primary && mount.read_only => mount,
+            _ => return live_admin_malformed("QA payload pause requires one managed read-only root"),
+        };
+        let Some(released_bytes) = mount.dataset_replacement.qa_set_payload_paused(pause) else {
+            return pool_status_owner_busy();
+        };
+        return LivePoolAdminResponse::ok_machine_json(json!({"paused": pause, "released_bytes": released_bytes}).to_string());
+    }
+
     if request.command == LivePoolAdminCommand::PoolStatus && request.args.0.contains_key("cache_only") {
         if let Err(error) = validate_request_arg_names(&request.args, &["cache_only", "activity_only"]) {
             return live_admin_typed_error(error);

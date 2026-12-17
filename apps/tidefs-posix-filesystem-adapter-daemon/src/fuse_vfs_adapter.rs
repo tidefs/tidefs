@@ -864,6 +864,11 @@ impl DatasetReplacementHandle {
         self.page_cache.try_lock().ok().map(|cache| cache.sample())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn qa_set_payload_paused(&self, pause: bool) -> Option<usize> {
+        self.page_cache.try_lock().ok().map(|mut cache| cache.qa_set_paused(pause))
+    }
+
     pub(crate) fn read_cache_sample_available(&self) -> bool {
         self.page_cache.try_lock().is_ok()
     }

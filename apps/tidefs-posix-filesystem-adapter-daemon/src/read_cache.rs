@@ -586,6 +586,7 @@ impl Drop for PendingFixedRead {
 /// truth.  Cache entries only accelerate repeated reads.
 #[derive(Debug)]
 pub struct ReadCache {
+    qa_paused: bool,
     pending_fills: [Option<PendingFill>; FILL_TICKET_CAPACITY],
     fixed_reads_pending: u8,
     fixed_page_hit: Option<std::time::Instant>,
@@ -1757,6 +1758,7 @@ impl ReadCache {
     /// Create a new read cache with the given entry-count bound and byte limit.
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
+            qa_paused: false,
             pending_fills: [None; FILL_TICKET_CAPACITY],
             fixed_reads_pending: 0,
             fixed_page_hit: None,
@@ -3011,6 +3013,7 @@ impl ReadCache {
     ) -> Option<ReadProbe<'_, T>> {
         let (slot, window, recent_fixed_demand) = {
             let mut state = cache.lock().ok()?;
+            if state.qa_paused { return None; }
             if let Some(data) = state.get_with_end(ino, offset, size, LIVE_HISTORY_TAG, through_eof, copy_hit) {
                 let (spent, page_start) = sample();
                 if let Some(start) = page_start.filter(|_| !data.as_ref().is_empty()) {
@@ -3156,6 +3159,14 @@ impl ReadCache {
         drop(removed);
         self.current_bytes -= bytes;
         Some(bytes)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn qa_set_paused(&mut self, pause: bool) -> usize {
+        let released = if pause { self.current_bytes + self.table_bytes() } else { 0 };
+        if pause { self.clear(); }
+        self.qa_paused = pause;
+        released
     }
 
     /// Remove every derived read entry after a dataset generation
