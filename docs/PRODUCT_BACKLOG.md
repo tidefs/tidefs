@@ -22233,6 +22233,11 @@ matched ordinary raw framing without an encoded heap buffer or a member
 handle in the worker. Keep the trial off `master`. Mounted dispatch,
 bounded shared worker custody, and performance remain open.
 
+**Taken — foreground redesign, share sealed framing capacity across Pool processes.**
+Exercise one bounded frame service with the sealed-leaf trial and separate
+Pool owners. Check credit retention after owner loss and terminal service
+completion before attaching the service to native FUSE.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
