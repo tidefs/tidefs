@@ -43291,10 +43291,13 @@ Linux checks passed; the full library run had 26 failures, down from 27,
 with no new failing tests. Runtime create, intent, and cache policy are
 unchanged.
 
-**Taken — snajpagent a013, verify cache pruning through the full unlink burst.**
-Give the 4,096-create/unlink fixture a disposable member with explicit
-headroom. Verify each cached path is present before unlink and absent
-immediately afterward. Keep default member capacity and policy unchanged.
+The VFS unlink cache test uses a disposable 1 GiB image for all 4,096
+creates and unlinks. Each exact path is cached before unlink and absent
+immediately afterward; the unrelated cached path remains. The default
+64 MiB image still runs out of space during setup. This change does not
+alter default capacity, publication, or reclaim policy. Three focused
+Linux checks passed; the full run had 25 failures, down from 26, with no
+new failing tests.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
