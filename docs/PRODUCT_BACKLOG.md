@@ -58967,6 +58967,15 @@ No-reservation controls still refilled 253,231,104 bytes. This is
 process recovery for the mounted raw singleton, not a physical power-cut
 result, mapped allocation, or the equal-durability OpenZFS comparison.
 
+**Taken — session three, named discard with a retained snapshot and file reservation.**
+On a 256 MiB mounted raw singleton, keep the old volume snapshot and
+synced 4 MiB file reservation while discarding the overwritten live
+volume. Both coherency profiles must sync the full discard, refill after
+owner loss, recover the converted file and full live volume, and scrub
+the authenticated snapshot without writing on read-only import. This
+covers the retained named graph and exact append placement, not mounted
+file-write admission, native overwrite, or the OpenZFS comparison.
+
 **Not shipped — stage the whole discard at the failing append frontier.**
 Both profiles reached the Store placement check on the second FLUSH with
 settled selection and no read pins. The largest aligned range available
