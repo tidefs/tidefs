@@ -378,12 +378,10 @@ the existing publisher selected it. Both cases kept the snapshot.
 The Rocq balance model checks the separate bounds on requests and bytes
 assuming the quoted costs cover the reads.
 
-These counts are staging charges, not syscall counts or a complete
-foreground budget. The experimental builder still receives a borrowed
-Pool for other work. Filesystem root and transaction-envelope loading,
-obtaining the first dense reference, and final selection are outside
-this measured balance. Close those admission gaps before a mounted
-candidate. The mounted writer and the production format did not change.
+These counts are staging charges, not syscall counts. The
+[inline envelope follow-up](#fund-the-selected-inline-filesystem-envelope)
+adds the selected filesystem root and inline transaction manifest to
+this balance.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -392,6 +390,43 @@ candidate. The mounted writer and the production format did not change.
 | Whole-frame checkpoint control | `1dd5fb9b5ce13385533165795374ab89321b8c11009f3d4ac6dd851ff5430279` |
 | Object-store alias and failed-readback control | `53d4004d98f0d5fd6bee234cd476ab6c78ec50dafef0290b05f8ec0bd68d17fb` |
 | Rocq model check | `ed46a11788f877409055154985e2b504c7c5f29c2b015a4e0371a6d6149114dd` |
+
+#### Fund the selected inline filesystem envelope
+
+The held Pool owner reads the exact typed filesystem root from its
+replacement capture. The fixture checks the root reference digest,
+semantic generation, and authentication record. It then uses the existing
+filesystem manifest authenticator on the inline object. Both reads debit
+the same staging balance. The seal uses the manifest returned by that
+read, rather than a copy obtained before admission.
+
+| Part of the tested edit | Quoted requests | Quoted bytes |
+| --- | ---: | ---: |
+| Typed filesystem root and inline manifest | 6 | 3,032 |
+| Pool predecessor, retained frame, and prefix readback | 11 | 146,135 |
+| Total charged before selection | 17 | 149,167 |
+
+An envelope budget short by one request or byte returned no usable
+predecessor. Damage in either the selected root or manifest stopped
+the read. The refusal checks left the selected root and raw record
+frontier unchanged. With exact funding, the seal used the remaining
+budget. The cold reopen checks still recovered the exact selected
+file and snapshot bytes.
+
+The fixture declines paged manifests. Initial dense-reference reads,
+transaction vacancy checks and metadata inheritance, and final selection
+are outside this staging charge. The mounted writer and media format did
+not change. The Rocq model checks conservation of the supplied budget;
+it does not establish that each filesystem read is charged.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Offline fixture and authenticator | `a8f67fbb16897edfb2d80021059044e1a65811ae` |
+| Linux test executable | `662cd9c86eb5638ff04ad2ede3d439abe2a1cf71c9e7a28a0aa72637a0247aa1` |
+| Five mixed-span Linux tests | `c830d0d8f7d9785c899bd508d483d7450ee6e2a045b38c5419dfe923dd54a5a7` |
+| Whole-frame checkpoint control | `6b1e81fb2738109f9ee86405fcc63ff8c14454f8f2bcc4b923670d24555e3c5b` |
+| Existing manifest-page control | `ec370e9df703704c594461dd75dbfee8335554047db7f46377b6d1224c663c91` |
+| Rocq model check | `b6f2185f73bfe5c8d1b4cbfa0b94c4737b309cba667db657d823b5f56709fdb0` |
 
 ## Native vacant rename on the current publication path
 
