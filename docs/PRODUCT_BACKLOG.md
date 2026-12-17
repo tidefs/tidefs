@@ -49735,6 +49735,14 @@ measured packing difference as usable mixed capacity.
 | First / second selector cuts | `f9a88193be2b8e676a3a07027691a99cf7a0e5503d73d1bc7e2660c741dba630` / `4a8d16a9fc0f2a4a7d3c34d2bd59499e2f34343569ae53636dacc8294ab4285a` |
 | Initial group-check failure | `a0e938d20995e10e274af8bbb6bb99a7f2f2bf8d9f02ca101fa1573ecf343739` |
 
+**Taken — session three, preserve a staged file checkpoint when a peer arrives.**
+On a raw singleton, stage mounted file data without selecting its filesystem,
+then test whether a new named ublk write can take the bounded checkpoint
+allowance already used for protected catalog edits. Reuse the Pool ledger
+for new claims and their selecting writes; do not change mounted scheduling,
+manifest encoding, placement, or the recovery reserve. Check refusal and
+both sync orders through the mounted owner before claiming delivery.
+
 **Not shipped — shared singleton space for file bodies and ordinary control.**
 The private Store allocated exact detached file spans from the same gaps
 used to fund ordinary replay and control. The elected file closure and
