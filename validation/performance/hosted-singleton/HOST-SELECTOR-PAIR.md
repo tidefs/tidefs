@@ -2773,3 +2773,36 @@ as a separate finding.
 | Lost-worker row | `75df7c28d1192b6f2f11699cb3614b0f9d0abe9f9f6e81c288aa5138aed805fb` |
 | Ordered sync and READ lifetime regressions | `349405e193f7ee03532432f62a822a8ff601d0ab3c7b60c2060a2a0cce80bd4d` |
 | Rotated mixed runs | `94faf08b15fc4380b5acb42d7b9752fcf9b621ffbc6e0466e39aee4fa31e2e98` |
+
+### Retain writes behind an active layout read
+
+The trial retains eligible original writes in the receiver's bounded
+queue while one layout read is active. Each waiting request keeps its
+payload, handle identity, reply, and deadline. It takes no member pin
+until dispatch. The queue shares its eight waiting slots with direct
+reads and syncs. One active layout read and one Pool publisher remain.
+
+With the first layout transfer held, the predecessor returned `EBUSY`
+to another `pwrite()`. The trial kept all four requests pending, then
+completed them after release. Both selectors and the witness stayed
+unchanged until sync. Interrupting one queued request returned `EINTR`;
+it started no member read. When all four expired, only the first
+request's two reads reached the worker. Cold reopens verified the
+expected edits and snapshots in all three cases. The four-sync
+publication test also passed.
+
+All sixteen runs in the rotated four-client comparison verified exact
+contents. Hosted TideFS completed 11.6–44.8 edits/s. The same-binary
+local path and OpenZFS beat hosted TideFS in each paired round.
+OpenZFS completed 37.4–214.1 edits/s. Keep the runtime private. This
+queue removes the observed refusals in this workload but still serves
+one layout dependency at a time. It does not route ordinary write
+preparation through the shared WRITE pool or establish a speedup.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial runtime | `55d7c96b21dfdb7bcc1d99099cdae3b3dca29c1d` |
+| Checked queue model | `62671aac3951f6ea974c37a435ca6a09b452b7cd69f084c864c3d09100a36558` |
+| Predecessor mounted refusal | `3f642787ae983af3d0b932b383aaf0713c87d5c4a127ed643439f848ccaf65db` |
+| Mounted queue, interruption, expiry, and sync regression | `f1af50e24edba1c04130c709fcd39490eaeeab0bf746e4094a0a098de20af2ec` |
+| Rotated mixed runs | `06dd1baaa35f8d14baefbccae3ff493aac8c2b0bd45158cc12af91455de5fb76` |

@@ -25206,9 +25206,10 @@ A [first disjoint overwrite can enter the dirty group](../validation/performance
 without publishing through the pin. Repeat writes and selecting credit
 retries remain outside that path. A [hosted layout read](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#move-cold-write-layout-reads-off-the-receiver)
 let `stat()` finish during a held dependency, but concurrent writes
-returned `EBUSY` in all four mixed runs. Separate preparation admission
-from publication. Attribute the earlier READ error before accepting the
-runtime.
+returned `EBUSY` in all four mixed runs. A [bounded write queue](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#retain-writes-behind-an-active-layout-read)
+completed all four hosted reruns but still serializes layout reads.
+Move ordinary preparation onto the shared WRITE pool, and attribute
+the earlier READ error before accepting the runtime.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
