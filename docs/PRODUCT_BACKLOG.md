@@ -16403,10 +16403,12 @@ physical host; that does not qualify independent physical fencing.
 Clustered FUSE is not native VFS. These runs do not establish clustered
 native VFS, the full clustered interface matrix, or release acceptance.
 
-**Taken — session b851, M2 correspondence on the `67ddb6080` archive.**
-Run the selected root publication, frame/receipt join, and circuit
-correspondence suite offline from the same immutable source used for the
-signed QA package. No production changes, physical tests or RTL sign-off.
+**Verified on the `67ddb6080` source archive — M2 correspondence.**
+The selected root publication, frame/receipt join, and clocked circuit
+checks passed offline on the same source archive as the signed QA
+package. The [evidence record](../validation/offline-transfer/README.md#m2-correspondence-on-67ddb6080)
+links the archive, checks, and retained files. This is not a physical
+power-cut result or on-board qualification.
 
 **Verified on an installed package — six clustered software guest rows.**
 The exact signed `67ddb6080` QA bundle passed virtiofs minority/cold

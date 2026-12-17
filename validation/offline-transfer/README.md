@@ -2686,6 +2686,29 @@ repair.
 | Rehearsed NVMe initramfs | `5d39fa88f37b736c8e1ed3ac2b949a3322ecc732144187efbc7a6a4212158b32` |
 | Installed host handoff check list | `c20e382a8a91f519165823cc0c7e33d2fe14ef65d8415669ab84c0dd78aa0b1a` |
 
+#### M2 correspondence on `67ddb6080`
+
+The disconnected suite used the same locked source archive as the signed
+QA bundle (`9acc00b28b2e7ed5cc79594d19ee9aec30631c66b95402a5693a4ca6f3fc8964`).
+The root rotation and acknowledgement-floor proofs passed, and the Verus
+checks rejected both injected guard errors. The frame, receipt and join
+check matched the selected production blocks and checked nine closed
+theorems. Extracted Kôika replay and clocked RTL passed, including 186
+frame cases, 24 complete frame hashes, 29 LiteDRAM transactions, and
+file-backed receipt join histories. These results cover the selected
+proof and circuit boundary, not the physical NVMe or FPGA gates.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| Correspondence check list | `36fc2e7002101868f12597fdea67ac64e358421bdbc8dc4c3df3587923917e30` |
+| Correspondence log | `64367167d7a25bbad1573a2705da97e3c817d16cefc9e7751ad7e66ec3c418bd` |
+| QA-disk correspondence copy manifest | `ae94cd89fd2618a7aa3663c721ed0cbfd99774cad3d6381ee417b7edfb756ee8` |
+| QA-disk recovery and software-carrier copy manifest | `6a4aa4dae936590a8fe6152dc4fd5e7e282a448a6634005c460a161d7050a67d` |
+
+The QA disk retains the verified copies of these checks, including the
+emulated NVMe recovery images. The separate QA transfer bundle was not
+copied to that disk and is not a release-signed artifact.
+
 #### Local guest reset and handback on `67ddb6080`
 
 Fresh empty, disconnected stores installed the same signed QA bundle.
