@@ -43666,6 +43666,12 @@ calling the daemon. The proof suite and earlier scoreboard regressions passed.
 This verifies dispatch using a controlled checker, not a mounted xfstests run
 or the Nix package path.
 
+**Taken — snajpagent a013, honor the local scoreboard's explicit checker selection.**
+The launcher advertises an explicit checker but uses the ambient PATH.
+Dispatch only the configured executable, preserve the mount and literal
+checker arguments, and refuse invalid configuration. Leave prepared and
+Nix package modes, guest policy, and result classification unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
