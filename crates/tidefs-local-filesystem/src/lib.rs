@@ -10335,6 +10335,7 @@ impl PoolDatasetOwner {
             .map_err(invalid_queue)?;
         let candidate = next.as_ref().map_or(&*current, |(queue, _)| queue);
         let publication = if mounted
+            && !self.store.raw_reclaim_protects_payload_claims()
             && self.store.pool().has_single_raw_checkpoint_inventory()
             && current.encoded_len() <= reclaim_persistence::INLINE_BYTES
             && self
