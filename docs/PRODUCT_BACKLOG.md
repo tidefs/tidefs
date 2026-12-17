@@ -43074,6 +43074,12 @@ predecessor remain unchanged before commit. Both fixtures and the neighboring
 truncate check passed on Linux. The full library run had 33 failures, down
 from 35, with no new failing tests. Runtime reclaim policy is unchanged.
 
+**Taken — snajpagent a013, verify ordinary unlink reclaim across snapshot reopen.**
+Track the exact content receipt and reclaim row before publication, after
+unlink, and after the last snapshot releases it. Do not equate unrelated
+metadata debt or logical deletion with physical space release. Leave mapped
+open-unlink and runtime reclaim policy unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
