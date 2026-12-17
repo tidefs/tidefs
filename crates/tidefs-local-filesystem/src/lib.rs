@@ -12198,7 +12198,11 @@ impl PoolDatasetOwner {
     }
 
     fn stat_attr_by_inode(&self, id: InodeId) -> Result<InodeAttr> {
-        let attr = self.with_stored_inode(id, |record| self.visible_attr(record))?;
+        self.stat_attr_for(id, InodeRefillProbe::General)
+    }
+
+    fn stat_attr_for(&self, id: InodeId, probe: InodeRefillProbe) -> Result<InodeAttr> {
+        let attr = self.with_stored_inode_for(id, probe, |record| self.visible_attr(record))?;
         Ok(self.with_allocated_blocks(attr))
     }
 
@@ -17940,8 +17944,12 @@ impl PoolDatasetOwner {
     }
 
     pub fn get_xattr_by_inode(&self, inode_id: InodeId, name: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.get_xattr_for(inode_id, name, InodeRefillProbe::General)
+    }
+
+    fn get_xattr_for(&self, inode_id: InodeId, name: &[u8], probe: InodeRefillProbe) -> Result<Option<Vec<u8>>> {
         self.ensure_xattr_inode_exists(inode_id)?;
-        self.with_stored_inode(inode_id, |record| Self::project_xattr(record, name))
+        self.with_stored_inode_for(inode_id, probe, |record| Self::project_xattr(record, name))
     }
 
     fn project_xattr(record: &InodeRecord, name: &[u8]) -> Option<Vec<u8>> {
@@ -21603,7 +21611,16 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         project: impl FnOnce(&InodeRecord) -> T,
     ) -> Result<T> {
-        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
+        self.with_stored_inode_for(inode_id, InodeRefillProbe::General, project)
+    }
+
+    fn with_stored_inode_for<T>(
+        &self,
+        inode_id: InodeId,
+        probe: InodeRefillProbe,
+        project: impl FnOnce(&InodeRecord) -> T,
+    ) -> Result<T> {
+        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get_for(inode_id, probe) {
             return Ok(project(&cached.inode));
         }
         let cached = if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
@@ -21616,7 +21633,7 @@ impl PoolDatasetOwner {
             self.load_cold_inode(inode_id)?
         };
         let value = project(&cached.inode);
-        self.filesystem.inode_cache.borrow_mut().insert(inode_id, cached);
+        self.filesystem.inode_cache.borrow_mut().insert_for(inode_id, cached, probe);
         Ok(value)
     }
 

@@ -439,6 +439,35 @@ read-only reopens and a writable reimport. Reject if a warm GETATTR
 needs the engine, a bypassed mount retains the reply, or stat sees a
 different access time after a read. This saves owner work, not requests.
 
+### Keep inode refusal evidence across a working-set pass
+
+The four-key trial protected the old hot set but missed most records
+in a 32-file replacement set after four passes. Keep the existing
+runtime policy as the control. A larger linear list would multiply
+work on every refused fill. A shared table would add cross-dataset
+synchronization and permit one dataset's scan to erase another's evidence.
+Separate compact reply caches can avoid full inode pressure, but would
+need their own invalidation and would not help larger xattr reads.
+
+Try a charged table with 64 buckets of four exact inode keys per fixed
+local read-only root. Each lookup checks at most four keys and remembers
+stat and xattr refusals separately. A cold name lookup uses spare credit
+but cannot drive a refusal replacement. Eviction-history evidence still
+applies. A successful fill forgets its own refusal, not other inodes.
+Allocate the table only with existing inode credit. Without room, retain
+at most the existing four hints. Invalidation forgets the affected key;
+cache clear drops the table. On a scan, collisions replace hints rather
+than resident inodes. The history never serves replies or pays for them.
+
+Compare the mounted xattr scan with unchanged TideFS using the same
+media and budget. Require the original hot set to survive and the new
+32-file set to hit after four passes. Check repeated stat and xattr
+access, steady warm latency, scan elapsed time, memory charges, and
+fresh import. Reject if a shifted working set stays cold, the cache
+uses more than its admitted bytes, or repeated warm or scan costs
+outweigh the saved work. This does not change namespace, durable
+state, or clustered admission, and does not qualify a ZFS or Ceph lead.
+
 ### Reuse a name without caching its attributes
 
 At `tidefs/tidefs@10a2bd216`, a read-only local reopen could reuse the

@@ -405,3 +405,57 @@ Section OpenProjection.
 End OpenProjection.
 Print Assumptions projected_open_matches_separate.
 Print Assumptions projected_open_denied.
+
+(* Refusal evidence belongs to a single inode. A lookup can use free
+   credit but cannot spend a witness. Ghosts witness older residency. *)
+Inductive refill_probe := Discover | Stat | Attribute.
+Definition fixed_refill_ok probe seen_stat seen_attribute ghost :=
+  match probe with
+  | Discover => false
+  | Stat => orb ghost seen_stat
+  | Attribute => orb ghost seen_attribute
+  end.
+
+Theorem first_path_cannot_authorize_exchange :
+  fixed_refill_ok Discover false false false = false /\
+  fixed_refill_ok Stat false false false = false /\
+  fixed_refill_ok Attribute true false false = false.
+Proof. repeat split. Qed.
+
+Theorem same_operation_or_ghost_authorizes_search :
+  fixed_refill_ok Stat true false false = true /\
+  fixed_refill_ok Attribute false true false = true /\
+  fixed_refill_ok Attribute false false true = true.
+Proof. repeat split. Qed.
+
+Print Assumptions first_path_cannot_authorize_exchange.
+Print Assumptions same_operation_or_ghost_authorizes_search.
+
+(* One bucket has distinct exact keys. Replacement of a refused witness
+   waits for its own operation or a previously evicted record. *)
+Definition forget_refusal (id : nat) (bucket : list (nat * bool)) :=
+  filter (fun e => negb (Nat.eqb id (fst e))) bucket.
+Definition remember_refusal id witness bucket :=
+  firstn 4 ((id, witness) :: forget_refusal id bucket).
+
+Theorem one_refusal_bucket_is_bounded id witness bucket :
+  length (remember_refusal id witness bucket) <= 4.
+Proof. unfold remember_refusal. rewrite firstn_length. lia. Qed.
+
+Theorem filling_one_inode_preserves_other_refusals id other witness bucket :
+  id <> other -> In (other, witness) bucket ->
+  In (other, witness) (forget_refusal id bucket).
+Proof.
+  intros Distinct Hit. apply filter_In. split; [exact Hit|].
+  simpl. now apply negb_true_iff, Nat.eqb_neq.
+Qed.
+
+Theorem filling_one_inode_forgets_its_refusal id witness bucket :
+  ~ In (id, witness) (forget_refusal id bucket).
+Proof. unfold forget_refusal. intro H. apply filter_In in H. destruct H as [_ H].
+  simpl in H. now rewrite Nat.eqb_refl in H.
+Qed.
+
+Print Assumptions one_refusal_bucket_is_bounded.
+Print Assumptions filling_one_inode_preserves_other_refusals.
+Print Assumptions filling_one_inode_forgets_its_refusal.
