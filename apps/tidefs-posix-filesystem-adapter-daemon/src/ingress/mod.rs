@@ -2307,10 +2307,11 @@ mod tests {
         };
 
         assert_eq!(
-            WriteClassifier::new()
-                .classify(&write_handles(), request)
-                .errno(),
-            None // FUSE_WRITE_CACHE is a known flag; gating happens in the handler
+            WriteClassifier::new().classify(&write_handles(), request),
+            ClassifiedWrite::Rejected {
+                unique: request.unique,
+                errno: WRITE_ERRNO_EINVAL,
+            }
         );
     }
 
@@ -2561,10 +2562,11 @@ mod tests {
             ..write_req()
         };
         assert_eq!(
-            WriteClassifier::new()
-                .classify(&write_handles(), request)
-                .errno(),
-            None // FUSE_WRITE_CACHE is a known flag; gating happens in the handler
+            WriteClassifier::new().classify(&write_handles(), request),
+            ClassifiedWrite::Rejected {
+                unique: request.unique,
+                errno: WRITE_ERRNO_EINVAL,
+            }
         );
     }
 
@@ -2575,10 +2577,11 @@ mod tests {
             ..write_req()
         };
         assert_eq!(
-            WriteClassifier::new()
-                .classify(&write_handles(), request)
-                .errno(),
-            None // FUSE_WRITE_CACHE is a known flag; gating happens in the handler
+            WriteClassifier::new().classify(&write_handles(), request),
+            ClassifiedWrite::Rejected {
+                unique: request.unique,
+                errno: WRITE_ERRNO_EINVAL,
+            }
         );
     }
 
