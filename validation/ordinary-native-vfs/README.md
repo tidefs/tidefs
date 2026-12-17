@@ -519,3 +519,56 @@ Checked guest evidence SHA-256:
 The first attempt stopped while unpacking the fixture, before any boot;
 the successful run appended a new initrd layer and verified the exact
 CLI and module in each guest.
+
+#### Price native read windows against full mutations
+
+The pinned native `generic/001` workload passed and unmounted in a
+same-source diagnostic build, not the signed kernel. An uninterrupted
+read trace overran both CPU rings and was rejected. The replacement
+run froze 23 short trace bursts and checked the file against each ring's
+entry count with no recorded overruns or drops. An independent reduction
+agreed on 312 complete successful mutations (80 creates, 174 grows, 46
+unlinks, 12 renames) and 1,186,046 complete member-read calls. Operations
+cut by a sample boundary are excluded. This is not a census of all 4,428
+operations in the workload, or a time estimate for physical reads.
+
+The table combines pre-publication planning and post-publication
+verification. The trial schedules retain every requested byte, never
+combine observations across mutations, stages or sides of publication,
+and allow at most 25% uncovered bytes per bounded window. The greedy
+4 KiB schedules see all the offsets in their group ahead of time; the
+sorted schedule additionally ignores the existing issue order. Neither
+schedule proves that a live reader can know those offsets before
+checking earlier frames. Cells cap coalesced windows; a baseline request
+larger than the cap is left alone.
+
+| Scoped requests | Member calls | Greedy 4 KiB, issue order | Greedy 4 KiB, sorted | Greedy 64 KiB, sorted |
+| --- | ---: | ---: | ---: | ---: |
+| Inode and directory structure | 346,906 | 173,904 | 84,530 | 83,884 |
+| Selected file layout and receipt | 320,576 | 160,288 | 80,144 | 80,144 |
+| File content beyond layout | 378,846 | 252,714 | 252,254 | 252,142 |
+| All namespace requests above | 1,046,328 | 586,906 | 416,928 | 416,170 |
+
+Layout made exactly two index-header and two small-frame reads per
+observation. Beyond layout, 252,162 index-header calls and 126,112
+small-frame calls dominate, and sorting helps much less. Across all
+three rows, sorted 4 KiB windows reduce 270,767,509 requested bytes to
+226,770,709; increasing the cap to 64 KiB saves only 758 more hypothetical
+calls and reads slightly more bytes. Exact duplicate ranges account for
+only 1,045 calls within the namespace groups: overlapping header and
+frame coverage, not repeat reads of identical ranges, explains most
+opportunity.
+
+Within the 312 complete operations, the enclosing mutations accounted
+for 5.717 s. All member-read calls within them accounted for 0.456 s
+(8.0%); layout's calls accounted for 0.121 s inside 1.185 s spent in
+layout. These times are inclusive, nested probe durations. Removing
+all measured time inside the read boundary would not remove the other
+work, including framing, authentication, decoding, allocation and
+publication. This trace does not apportion that remainder among those
+causes and does not price any change to the format or durability.
+
+Checked capture SHA-256:
+`ddb6a7e6b2487d08ade63feeb8f39de6b801f013848d470c9589adfe0dc3fa30`;
+independent reduction:
+`848c8e43dd1145e7c323d933809565d6a1fa89f224259ec35f13e099defff1fd`.

@@ -8805,6 +8805,18 @@ under the held root. Such a schedule must parse only checked ranges,
 keep work and buffers bounded, and preserve the selected error before
 and after publication rather than accepting a deferred scrub.
 
+[Read-window pricing on the pinned row](../../validation/ordinary-native-vfs/README.md#price-native-read-windows-against-full-mutations)
+found substantial overlap between the byte ranges requested by two header
+reads and two small-frame reads per layout. But all member-read calls
+were only 8% of the sampled mutation time, the body-placement requests
+had less useful locality, and 64 KiB windows barely improved on 4 KiB.
+Do not choose a larger gather buffer or a scan scheduler as the next
+standalone optimization. First identify what the same checked bytes cost
+to authenticate and decode, and distinguish repeated work on a single
+observation from the necessary fresh checks on either side of publication.
+The earlier rotation result remains separate; neither estimate prices
+rotation under a new representation.
+
 Eighteen rotations took 7.899 s of publication time, with a 0.784 s
 maximum. Treat rotation as a second cost, not a cheap constant per
 mutation. Its separately approved capacity work must still preserve

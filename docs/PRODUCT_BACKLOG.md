@@ -17606,13 +17606,22 @@ restoring that byte, native and FUSE recovered the acknowledged view.
 Keep all three cases when pricing any observation schedule or packed
 representation. See the [fault row](../validation/ordinary-native-vfs/README.md#warm-body-does-not-authorize-stale-file-layout-or-placement).
 
-**Taken — session b851, price exact native member observations for the
-pinned copy-and-cleanup row.** Measure selected inode/directory and
-file-layout/body requests separately within the full native mutation,
-including repeated reads and placement checks on each side of publication.
-Test upper bounds for bounded read windows using observed offsets, without
-skipping a required check or asserting offsets are known earlier than
-selection permits. No read-only startup or userspace singleton sync work.
+**Native member read windows alone leave most mutation work intact.**
+In 312 full sampled mutations, 4 KiB offline windows in sorted offset
+order reduced 1,046,328 namespace calls to 416,928; 64 KiB yielded
+only 758 further reductions. File-layout observations were more
+coalescible than the body-placement path. Member read time was just
+0.456 s of 5.717 s in the enclosing mutations. This arithmetic neither
+changes the checks nor measures a working batching implementation.
+See the [sample and timing limits](../validation/ordinary-native-vfs/README.md#price-native-read-windows-against-full-mutations).
+
+**Taken — session b851, distinguish native validation CPU from reads.**
+Use the pinned full copy-and-cleanup row and the same-source diagnostic
+kernel to attribute compute inside native layout and body-placement
+admission. Compare with inode/directory structure and with full
+pre-publication and installed verification. Work on this native
+mutation path only; no read-only startup, raw allocation or format
+change in this slice.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
