@@ -303,6 +303,36 @@ witness binding and an uncertain publication that yields no witness. Keep
 the older installed baseline and the equal-guarantee reference gates
 separate; faster local re-arm alone cannot pass either.
 
+The December 17, 2026 guest check built separate optimized CLIs from
+`13614629a` with and without the witness. The first pair used a shared
+Cargo target that returned byte-identical executables; discard it. With
+separate targets, the three untraced paced runs reduced median rebuild
+time from 707.8 to 653.1 ms and time to the first durable write from
+870.1 to 820.3 ms. Read p95 stayed in 0.20–0.24 ms, p99 fell from
+18.85–19.08 to 8.91–9.15 ms, and the worst observed read moved from
+38.69 to 40.55 ms. In a separate traced run, the first full re-arm still
+took about 18 ms, and the next three fell from about 18 ms each to
+0.21–0.24 ms. These are development builds, not the signed package or an
+OpenZFS comparison.
+
+The prototype passed the mounted selector crossing, candidate substitution
+and copy-sync refusal and all 22 capacity rows. The canonical-selector
+before/after cuts and both two-cut repair rows recovered the exact
+prior live and retained bytes and resumed the same pending member GUID.
+These were QEMU cuts, not host power cuts. The binding test rejects an
+altered dataset, root kind, key, digest or generation, and independently
+rejects replacement inode, directory and allocator maps. Altered signed
+bytes fail closed; an injected post-write, pre-sync error yields no
+publication and leaves the prior reference selected. The Rocq model
+checks reuse given the observed exact bindings and a fresh lease, not
+the storage implementation or physical persistence.
+
+| Guest evidence | SHA-256 of manifest |
+| --- | --- |
+| Untraced separate-target FUSE pair | `0d2ee78c3427a16f4c6dadb11240c55fc5f4282ab33f29d65de98d4a931c6251` |
+| Traced separate-target FUSE pair | `b57952a2dccea7bc4b77e4173375a9ddb94fc9a6c899aa716a07a347aad2c048` |
+| Capacity and recovery evidence summary | `d92e8619e559455029f1a5faa5837f00d54e0b19ec004ef717b41e25c196b966` |
+
 #### Cold retry after root reconciliation starts
 
 Fresh rebuild, partial receipt rebuild, and root reconciliation are not

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tidefs_local_object_store::{DeviceIoClass, IntegrityDigest64, ObjectKey, StoreError};
-use tidefs_pool_runtime::PoolRuntimeError;
+use tidefs_pool_runtime::{DatasetRootRef, PoolRuntimeError};
 use tidefs_types_extent_map_core::ExtentMapOps;
 use tidefs_types_reclaim_queue_core::{
     ObjectKey as ReclaimObjectKey, QueueFamily as ReclaimQueueFamily, ReclaimQueueEntry,
@@ -5130,6 +5130,43 @@ struct MissingMemberNamespace {
     manifest: Arc<crate::types::TransactionManifestRecord>,
 }
 
+// Only constructed after a successful rotation under the same mounted owner
+// borrow, consumed by the next iteration, and never recovered from disk.
+// This grants no read authority without the re-arm's fresh selector, signed
+// envelope and joined lease checks.
+struct FallbackReadPublication {
+    root: RootCommitRecord,
+    reference: DatasetRootRef,
+    prior_namespace: MissingMemberNamespace,
+}
+
+impl MissingMemberNamespace {
+    fn matches_owner(&self, fs: &PoolDatasetOwner) -> bool {
+        Arc::ptr_eq(&self.inodes, &fs.state.inodes)
+            && Arc::ptr_eq(&self.directories, &fs.state.directories)
+            && Arc::ptr_eq(&self.allocator, &fs.filesystem.extent_allocator)
+    }
+}
+
+impl FallbackReadPublication {
+    fn checked_root(
+        self,
+        fs: &PoolDatasetOwner,
+        selected: DatasetRootRef,
+    ) -> crate::Result<Option<RootCommitRecord>> {
+        if self.reference != selected || !self.prior_namespace.matches_owner(fs) {
+            return Ok(None);
+        }
+        let bytes = fs.store.load_root_reference(selected)?;
+        if bytes != crate::encoding::encode_root_commit(&self.root) {
+            return Err(FileSystemError::CorruptState {
+                reason: "selected fallback root differs from checked publication",
+            });
+        }
+        Ok(Some(self.root))
+    }
+}
+
 impl MountedMissingMemberReads {
     fn attr(&self, inode: InodeId) -> Option<InodeAttr> {
         let mut attr = self.namespace.inodes.get(&inode)?.to_inode_attr();
@@ -5208,9 +5245,7 @@ impl WithdrawMissingMemberReads<'_> {
             let selected = fs.store.verify_missing_member_dataset_root(dataset)?;
             if fs.mounted_mutation_quiescence_failure().is_some()
                 || !fs.store.pool().is_read_only()
-                || !Arc::ptr_eq(&ns.inodes, &fs.state.inodes)
-                || !Arc::ptr_eq(&ns.directories, &fs.state.directories)
-                || !Arc::ptr_eq(&ns.allocator, &fs.filesystem.extent_allocator)
+                || !ns.matches_owner(fs)
                 || selected.is_none_or(|reference| reference.digest != view.root)
             {
                 return Err(FileSystemError::CorruptState {
@@ -5224,28 +5259,41 @@ impl WithdrawMissingMemberReads<'_> {
         check
     }
 
-    fn rearm_selected(&self, fs: &mut PoolDatasetOwner) -> crate::Result<()> {
+    fn rearm_selected(
+        &self,
+        fs: &mut PoolDatasetOwner,
+        publication: Option<FallbackReadPublication>,
+    ) -> crate::Result<Option<MissingMemberNamespace>> {
         self.withdraw();
         fs.ensure_mounted_fence("rearm joined mirror rebuild readers")?;
         let dataset = self.predecessor.dataset;
         let id = DatasetId::from_bytes(dataset);
-        let Some(reference) = fs.store.verify_missing_member_dataset_root(id)? else { return Ok(()); };
+        let Some(reference) = fs.store.verify_missing_member_dataset_root(id)? else {
+            return Ok(None);
+        };
         let root = reference.digest;
         let namespace = if root == self.predecessor.root {
             self.predecessor.namespace.clone()
         } else {
-            // Reauthenticate the actual selection, not the in-progress
-            // namespace. Only the exact survivor can service the next turn.
             if fs.mounted_mutation_quiescence_failure().is_some() {
-                return Ok(());
+                return Ok(None);
             }
-            let (verified, checked_root) = crate::load_canonical_committed_state_for_dataset(
-                &fs.store, id, fs.root_authentication_key,
-            )?;
-            if checked_root.manifest_entry_count > 4096
-                || verified.inodes != fs.state.inodes || verified.directories != fs.state.directories
-            {
-                return Ok(());
+            let checked = publication.map(|p| p.checked_root(fs, reference)).transpose()?.flatten();
+            let checked_root = if let Some(checked) = checked {
+                checked
+            } else {
+                // After relocation or on a witness mismatch, authenticate and
+                // materialize the actual new selection before reusing maps.
+                let (verified, checked) = crate::load_canonical_committed_state_for_dataset(
+                    &fs.store, id, fs.root_authentication_key,
+                )?;
+                if verified.inodes != fs.state.inodes || verified.directories != fs.state.directories {
+                    return Ok(None);
+                }
+                checked
+            };
+            if checked_root.manifest_entry_count > 4096 {
+                return Ok(None);
             }
             let (_, manifest, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
                 fs.store.pool(), &checked_root, fs.root_authentication_key, fs.object_keyspace(),
@@ -5256,13 +5304,14 @@ impl WithdrawMissingMemberReads<'_> {
             }
         };
         let Some(raw) = fs.store.pool_mut().joined_missing_member_read_source(root, &self.predecessor.raw)?
-            else { return Ok(()); };
+            else { return Ok(None); };
+        let checked_namespace = namespace.matches_owner(fs).then(|| namespace.clone());
         *self.slot.write().unwrap() = Some(Arc::new(MountedMissingMemberReads {
             dataset, root, raw, namespace,
             close_locks: Arc::clone(&fs.filesystem.lock_tracker), mount_id: fs.filesystem.dataset_mount_id,
         }));
         self.wake.signal();
-        Ok(())
+        Ok(checked_namespace)
     }
 }
 
@@ -5523,7 +5572,7 @@ impl PoolDatasetOwner {
             }
 
             let readers = readers.filter(|_| preparation.as_ref().is_ok_and(|r| r.objects_failed == 0));
-            if let Some(readers) = readers { readers.rearm_selected(self)?; }
+            if let Some(readers) = readers { readers.rearm_selected(self, None)?; }
 
             // A candidate-backed preparation can fail after publishing a
             // prefix of successor receipts. Reconcile every admitted root and
@@ -5532,14 +5581,27 @@ impl PoolDatasetOwner {
                 &mut root_authority.unmounted_filesystems,
             )?;
             if !root_authority.unmounted_filesystems.is_empty() {
-                if let Some(readers) = readers { readers.rearm_selected(self)?; }
+                if let Some(readers) = readers { readers.rearm_selected(self, None)?; }
             }
             self.reconcile_mounted_snapshot_receipts(&mut root_authority.mounted_snapshots)?;
             self.reconcile_relocated_content_receipts()?;
             self.store.pool_mut().sync_all()?;
-            for _ in 0..crate::constants::FILESYSTEM_ROOT_SLOT_COUNT {
-                if let Some(readers) = readers { readers.rearm_selected(self)?; }
-                self.republish_filesystem_root_for_device_reconciliation()?;
+            // Relocation can change content versions. The initial re-arm
+            // must still verify that new closure without a witness.
+            let mut last_publication = None;
+            for slot in 0..crate::constants::FILESYSTEM_ROOT_SLOT_COUNT {
+                let namespace = match readers {
+                    Some(readers) => readers.rearm_selected(self, last_publication.take())?,
+                    None => None,
+                };
+                let root = self.republish_filesystem_root_for_device_reconciliation()?;
+                if slot + 1 < crate::constants::FILESYSTEM_ROOT_SLOT_COUNT {
+                    if let Some(prior_namespace) = namespace {
+                        if let Some(reference) = self.store.dataset_root(self.state.dataset_id()).copied() {
+                            last_publication = Some(FallbackReadPublication { root, reference, prior_namespace });
+                        }
+                    }
+                }
             }
             self.store.pool_mut().sync_all()?;
 
@@ -9443,6 +9505,63 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let fs = PoolDatasetOwner::open(dir.path()).expect("open");
         (VfsLocalFileSystem::new(fs), dir)
+    }
+
+    #[test]
+    fn fallback_read_witness_requires_the_exact_publication_and_owner_maps() {
+        let work = tempfile::tempdir().unwrap();
+        let mut fs = PoolDatasetOwner::open(work.path()).unwrap();
+        fs.stop_background_scheduler();
+        let dataset = fs.state.dataset_id();
+        let root = fs.republish_filesystem_root_for_device_reconciliation().unwrap();
+        let reference = fs.store.verify_missing_member_dataset_root(dataset).unwrap().unwrap();
+        let (_, manifest, _) = crate::recovery::read_pool_authenticated_transaction_manifest(
+            fs.store.pool(), &root, fs.root_authentication_key, fs.object_keyspace(),
+        ).unwrap();
+        let namespace = MissingMemberNamespace {
+            inodes: Arc::clone(&fs.state.inodes),
+            directories: Arc::clone(&fs.state.directories),
+            allocator: Arc::clone(&fs.filesystem.extent_allocator),
+            manifest: Arc::new(manifest),
+        };
+        let witness = || FallbackReadPublication {
+            root: root.clone(), reference, prior_namespace: namespace.clone(),
+        };
+        assert_eq!(witness().checked_root(&fs, reference).unwrap(), Some(root.clone()));
+
+        let mut other_dataset = reference;
+        other_dataset.dataset_id = DatasetId::from_bytes([0x42; 16]);
+        let mut other_kind = reference;
+        other_kind.kind = tidefs_pool_runtime::DatasetRootKind::Volume;
+        let mut other_key = reference;
+        other_key.object_key = fs.object_keyspace().transaction_superblock(root.transaction_id);
+        let mut other_digest = reference;
+        other_digest.digest[0] ^= 1;
+        let mut other_generation = reference;
+        other_generation.semantic_generation += 1;
+        for mismatch in [other_dataset, other_kind, other_key, other_digest, other_generation] {
+            assert_eq!(witness().checked_root(&fs, mismatch).unwrap(), None);
+        }
+        let mut wrong_bytes = witness();
+        wrong_bytes.root.next_inode_id += 1;
+        assert!(matches!(wrong_bytes.checked_root(&fs, reference),
+            Err(FileSystemError::CorruptState { .. })));
+
+        let mut other_inodes = witness();
+        other_inodes.prior_namespace.inodes = Arc::new((*namespace.inodes).clone());
+        assert_eq!(other_inodes.checked_root(&fs, reference).unwrap(), None);
+        let mut other_directories = witness();
+        other_directories.prior_namespace.directories = Arc::new((*namespace.directories).clone());
+        assert_eq!(other_directories.checked_root(&fs, reference).unwrap(), None);
+        let mut other_allocator = witness();
+        other_allocator.prior_namespace.allocator = Arc::new((*namespace.allocator).clone());
+        assert_eq!(other_allocator.checked_root(&fs, reference).unwrap(), None);
+
+        crate::persistence::inject_next_sync_failure_after_boundary(
+            crate::FilesystemCommitBoundary::TransactionObjectsWritten,
+        );
+        assert!(fs.republish_filesystem_root_for_device_reconciliation().is_err());
+        assert_eq!(fs.store.verify_missing_member_dataset_root(dataset).unwrap(), Some(reference));
     }
 
     #[cfg(target_os = "linux")]

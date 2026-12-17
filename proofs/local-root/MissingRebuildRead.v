@@ -684,3 +684,67 @@ Print Assumptions joining_can_only_inherit_prior_view.
 Print Assumptions matching_private_copy_stays_admitted.
 Print Assumptions copy_refusal_retires_view.
 End EarlyReadHandoff.
+
+(* Same-owner re-arm only. Equality tokens abstract exact identities, not
+   generation numbers or a hash comparison substituted for a byte check.
+   Successful publication is assumed to attest the namespace and envelope
+   it staged; the lower receipt/read-lease checks are independent. *)
+Module CheckedFallbackPublication.
+Record Binding := bind {
+  owner_turn : nat; dataset : nat; root_ref : nat; root_bytes : nat;
+  namespace_ids : nat; envelope : nat
+}.
+
+Definition matches (x y : Binding) : bool :=
+  Nat.eqb (owner_turn x) (owner_turn y) &&
+  Nat.eqb (dataset x) (dataset y) &&
+  Nat.eqb (root_ref x) (root_ref y) &&
+  Nat.eqb (root_bytes x) (root_bytes y) &&
+  Nat.eqb (namespace_ids x) (namespace_ids y) &&
+  Nat.eqb (envelope x) (envelope y).
+
+Definition certify (checked_publication : bool) (x : Binding) :=
+  if checked_publication then Some x else None.
+
+Definition warm_rearm (witness : option Binding) (observed : Binding)
+    (quiescent joined_lease : bool) : option Binding :=
+  match witness with
+  | Some expected =>
+      if matches expected observed && quiescent && joined_lease
+      then Some observed else None
+  | None => None
+  end.
+
+Theorem same_published_binding x y : matches x y = true -> x = y.
+Proof.
+  destruct x, y. unfold matches; cbn.
+  repeat rewrite andb_true_iff. repeat rewrite Nat.eqb_eq.
+  intros [[[[[? ?] ?] ?] ?] ?]. subst. reflexivity.
+Qed.
+
+Theorem rearm_only_exact_checked_publication published x y quiet lease v :
+  warm_rearm (certify published x) y quiet lease = Some v ->
+  published = true /\ x = y /\ y = v /\ quiet = true /\ lease = true.
+Proof.
+  destruct published; cbn; try discriminate.
+  destruct (matches x y && quiet && lease) eqn:ok; try discriminate.
+  intros [= <-]. repeat rewrite andb_true_iff in ok.
+  destruct ok as [[Heq Hq] Hl]. apply same_published_binding in Heq. auto.
+Qed.
+
+Theorem no_witness_on_uncertain_publish x y quiet lease :
+  warm_rearm (certify false x) y quiet lease = None.
+Proof. reflexivity. Qed.
+
+Theorem cold_or_replaced_owner_cannot_reuse x y quiet lease :
+  owner_turn x <> owner_turn y ->
+  warm_rearm (certify true x) y quiet lease = None.
+Proof.
+  intro H. destruct (warm_rearm (certify true x) y quiet lease) eqn:E; auto.
+  apply rearm_only_exact_checked_publication in E. destruct E as [_ [Heq _]].
+  subst. contradiction.
+Qed.
+Print Assumptions rearm_only_exact_checked_publication.
+Print Assumptions no_witness_on_uncertain_publish.
+Print Assumptions cold_or_replaced_owner_cannot_reuse.
+End CheckedFallbackPublication.

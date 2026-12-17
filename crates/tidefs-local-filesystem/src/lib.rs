@@ -6233,7 +6233,7 @@ impl PoolDatasetOwner {
     /// Advance the authenticated filesystem root after relocating its
     /// referenced objects. Device lifecycle callers have already quiesced
     /// ordinary mutations and checked the exact successor receipts.
-    fn republish_filesystem_root_for_device_reconciliation(&mut self) -> Result<()> {
+    fn republish_filesystem_root_for_device_reconciliation(&mut self) -> Result<RootCommitRecord> {
         self.ensure_mutation_allowed("republish reconciled filesystem root")?;
         let current_root = self.selected_committed_root_summary()?;
         let transaction_id =
@@ -6252,7 +6252,7 @@ impl PoolDatasetOwner {
             &publication.directory_write_ids,
             &publication.extent_map_write_ids,
         );
-        Ok(())
+        Ok(publication.root)
     }
 
     /// Create one named Pool-backed volume without manufacturing filesystem
