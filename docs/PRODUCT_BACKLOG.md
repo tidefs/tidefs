@@ -42951,11 +42951,14 @@ also passed. The Linux library run had 38 failures, down from 39, with
 no new failing tests. Missing-member admission, repair, and foreground
 read policy did not change.
 
-**Taken — snajpagent a013, exercise the Pool-selected checkpoint in the crash matrix.**
-Use the mounted publisher for the written and synced root cases. Keep raw
-staging cases separate and prove they do not replace the canonical root.
-Check recovered namespace and bytes together. Do not change runtime
-publication, replay, or physical power-cut policy.
+The recovery matrix now uses the mounted Pool checkpoint for its completed
+publication and uncertain root-sync cases. Unselected raw staging must still
+leave the canonical predecessor intact. Read-only reopen checks that the
+selected root, namespace, file bytes, and logical usage agree without replay.
+All 11 cases and three neighboring checks passed on Linux. The full library
+run had 37 failures, down from 38, with no new failing tests. These are
+software-injected boundary checks, not physical power-cut evidence. Runtime
+publication and recovery policy did not change.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
