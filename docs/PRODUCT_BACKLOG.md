@@ -22252,8 +22252,12 @@ bounded shared worker custody, and performance remain open.
 The [Linux trial](design/foreground-storage-redesign.md#keep-shared-framing-credit-until-the-provider-releases-it)
 showed two raw Pool processes sharing the same workers. A lost requester
 could not free its slot while the provider or kernel queue retained it.
-The service remains off `master`; connect a real ordinary FUSE request
-and validate its dirty-image and publication boundaries next.
+The [mounted trial](design/foreground-storage-redesign.md#join-shared-framing-on-an-ordinary-mounted-sync)
+connected ordinary buffered `fsync` to the same service. It verified
+same-mount progress, shared worker capacity across two Pool processes,
+stale quote fallback, and process-cut recovery for one aligned leaf.
+Keep the runtime off `master`: qualify the cost of owner revalidation,
+allocation, and data movement against the unchanged writer and OpenZFS.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

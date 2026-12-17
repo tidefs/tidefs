@@ -5980,6 +5980,55 @@ real worker holds the request, and keep the independent member readback.
 | Ten Linux results | `f136a912f2850a5007d66293e91bca09f0663a7768e51e1b40564ddfa486388f` |
 | Rocq log | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
 
+#### Join shared framing on an ordinary mounted sync
+
+A private Linux trial routed `fsync` for one complete, nonzero 128 KiB
+leaf overwrite on an ordinary buffered mount to the shared frame service.
+The adapter retained the original reply and pinned dirty image. It wrote
+the final encoded leaf into sealed memory and passed a descriptor, not a
+second copy of the encoded payload. The worker had no member descriptor
+or append reservation. The receiver returned to dispatch while it waited.
+On completion, the owner checked the live handle, dirty image, and append
+quote. Only the ordinary Pool publisher could append, verify the member
+readback, and finish the file's durability barrier.
+
+| Mounted Linux case | Observation |
+| --- | --- |
+| Same mount, peer sync | The disjoint writer completed `fsync` while the first worker was held. That Pool-wide sync had already settled the first dirty image, so the owner discarded the returned frame and ran the live sync path. A later overwrite used a worker frame in the live Store append. |
+| Same mount, peer close | The peer's ordinary close advanced the append cursor without settling the first dirty image. The Store rejected the old quote, framed the exact bytes serially, and synced them. |
+| Two distinct Pool processes | With one worker, the peer waited while its credit was held. With two workers, it completed `fsync` before release. Both owners used worker frames for their overwrites, then reopened their exact files and snapshots. |
+| Kill the service | The peer on the same mount had synced. The held `fsync` returned `EIO`. An explicit retry succeeded, and both files and the snapshot reopened byte-exact. |
+| Interrupt the caller | The original syscall returned `EINTR` before release. The slot stayed charged and the owner discarded the late result. An explicit retry and exact file and snapshot reopen succeeded. |
+| Kill the first Pool owner | The held sync did not acknowledge. Its slot stayed charged until worker release. Read-only import recovered the first Pool's exact predecessor. The peer's file and snapshot reopened byte-exact. |
+
+Keep the runtime off `master`. The owner currently rehashes the sealed
+payload before accepting the worker's fields, and the ordinary member
+readback still verifies the persisted bytes. This preserves the checked
+path but duplicates framing work. Neither the per-leaf memory and socket
+costs nor end-to-end allocation and copy totals are qualified. The trial
+covers an optional write-side primitive, not general foreground read or
+write dispatch, demand scaling, graceful export while held, or a power
+cut. It supplies no matched OpenZFS performance result. Next, measure the
+whole handoff against the unchanged writer and matched OpenZFS, and
+redesign it if verification and custody cost more than the work it saves.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source base | `0ecc1525975a02f660720d71cd85f3b43c37d0ce` |
+| Private runtime and fixtures | `9ed2bcecaa172ad36ad8707d54641b870c9e7e2a` |
+| Mounted CLI | `8db67e05296f9ef18970a69faa2010c9be93168c3a7eb5bcdf1f6b74306526f9` |
+| Frame service | `4b66693065784a8a8872c8b41ae3d2a15be47921a07b0784cd1155768f06caeb` |
+| Same-mount progress | `5bd3d60d1558ac7572691a759ddb1c37745f1fecf4f0e3502210a6ab1c92c1af` |
+| Stale append quote | `24d00f4ad70db583bab5a0d8eca9619a890ac6a48ae79f39d6881e1dced1052b` |
+| Two mounted Pool owners | `5c4d55e4e0757a84f62cd3ef4ac35ad73fac2ad94be6c13d9d5fac6106b276f3` |
+| Service loss | `38cbded19645fabcea88e7a93dd24eeeddf5a5ccbd3c7d8536646d1b062c5a86` |
+| Interrupt and late discard | `7d938745a47870fb42c15e7abcd7f6c9437fc0feb7b75a4155d4edc5c352b8d5` |
+| Pool owner cut | `c26bb687c7a9798ce848884f39fb5a73708e39998d8aaf7a1b07c4edfe284ed2` |
+| Five Store tests, including corrupt worker fields | `e83ce8bbf5f41da78eb70cb04029f335caf52ec584e2356280fb9a9b0a397f6f` |
+| Linux FUSE tests: 1,756 passed, one mount-only test ignored | `c8b4392beb5b2d5e226ec8760420fb10781578c84646b9241da272c589349b2e` |
+| Adapter sync tests: 68 passed; block-volume image test returned `EINVAL` on both revisions | Candidate `a30a533da1a5bea5ed3dedf75c31873d6ec6bf6ff9134bd8e16de6357411e34f`; stock `88aad410e68392237e7f07241587ee02de69039c635a7a745b8d58d286418342` |
+| Rocq models | `b36f3ee7b0d653aec94c680bb8ed02afe2ec998c70d1489545bac5473ca1f102` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
