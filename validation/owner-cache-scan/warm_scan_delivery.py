@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Split foreground FUSE cache-hit delivery with and without a concurrent scan."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
+import json
+import os
+from pathlib import Path
+import random
+import tempfile
+from threading import Barrier
+
+from concurrent_warm import cpu_steal, seed, tide_mount
+from rotated import HOT_PASSES
+from simultaneous import check_status, overlap
+from warm_read_delivery import attribute, stage
+from warm_timing import capture, read_pass, scan, summary, tracer, HOT, MAX_SCAN, WIDTH
+
+MODES = ('idle', 'scan')
+
+
+def stats(pool):
+    status = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-only', '--json'))
+    row = check_status(status)
+    assert row is not None, status
+    return row | {'hit_probe_ns': status['mounted_read_cache']['activity']['hit_probe_ns']}
+
+
+def measure(pool, bodies, trial, mode, traced, scratch):
+    with tide_mount(pool, f'{trial}-{mode}-{traced}') as root, ExitStack() as stack:
+        fds = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0)).fileno()
+               for i in range(len(bodies) if mode == 'scan' else HOT)]
+        for fd in fds:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+        hot = random.Random(420 + trial).sample(range(HOT), HOT)
+        assert stats(pool)['retained_bytes'] == 0
+        read_pass(fds, bodies, hot * 3)
+        before = stats(pool)
+        assert (before['whole_files'], before['windows'], before['two_chance_bytes']) == (HOT, 0, HOT * WIDTH)
+        assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + WIDTH
+        trace = stack.enter_context(tracer(False)) if traced else None
+        if trace is not None:
+            events = trace / 'events'
+            channels = stage.trace_filters(events, pool, os.getpid())
+            (events / 'sched/sched_switch/enable').write_text('0\n')
+            (events / 'fuse/fuse_request_send/filter').write_text(f'common_pid == {os.getpid()} && opcode == 15\n')
+            (trace / 'buffer_size_kb').write_text('2048\n')
+        stolen, ticks = cpu_steal()['cpu']
+        with capture(trace) if traced else nullcontext():
+            if mode == 'scan':
+                gate = Barrier(2, timeout=30)
+
+                def scan_once():
+                    gate.wait()
+                    return read_pass(fds, bodies, range(HOT, HOT + MAX_SCAN))
+
+                with ThreadPoolExecutor(max_workers=1) as tasks:
+                    peer = tasks.submit(scan_once)
+                    gate.wait()
+                    warm = read_pass(fds, bodies, hot * HOT_PASSES)
+                    cold = peer.result()
+            else:
+                warm, cold = read_pass(fds, bodies, hot * HOT_PASSES), []
+        later_steal, later_ticks = cpu_steal()['cpu']
+        after = stats(pool)
+        delta = {key: after[key] - before[key] for key in before}
+        assert (delta['hits'], delta['hit_bytes']) == (len(warm), len(warm) * WIDTH), delta
+        assert delta['misses'] == delta['scan_bypasses'] == len(cold), delta
+        assert not any(delta[k] for k in ('retained_bytes', 'fills', 'evictions', 'sibling_grants')), delta
+        both = overlap(warm, cold)
+        assert not cold or min(len(both), len(overlap(cold, warm))) >= HOT, (trial, len(both))
+        row = dict(trial=trial, mode=mode, traced=traced, reads=len(warm), scan_reads=len(cold),
+                   application=summary(stop - start for start, stop in warm),
+                   overlap_application=summary(stop - start for start, stop in both) if both else None,
+                   overlapping=len(both),
+                   charge=after['retained_bytes'], counters=delta, guest_steal_ticks=later_steal - stolen,
+                   guest_cpu_ticks=later_ticks - ticks)
+        if traced:
+            raw = (trace / 'trace').read_text()
+            try:
+                row.update(attribute(raw, warm, os.getpid(), channels, False, subset=set(both)))
+            except AssertionError:
+                (scratch / f'failed-{trial}-{mode}.trace').write_text(raw)
+                (scratch / f'failed-{trial}-{mode}.json').write_text(json.dumps(dict(warm=warm, cold=cold)))
+                raise
+        print(json.dumps(row), flush=True)
+
+
+def run(cli, scratch, rounds, reverse):
+    scan.require_private_runtime()
+    scan.configure('one')
+    bodies = [scan.data(i) for i in range(HOT + MAX_SCAN)]
+    with tempfile.TemporaryDirectory(prefix='warm-scan-delivery-', dir=scratch) as root:
+        pool = scan.Pool(cli, Path(root) / 'pool', b's')
+        try:
+            pool.seed()
+            with tide_mount(pool, 'seed-files') as mounted:
+                seed(mounted, bodies)
+            for trial in range(rounds):
+                order = MODES[::-1] if bool(trial % 2) != reverse else MODES
+                for mode in order:
+                    flags = (True, False) if bool((trial + MODES.index(mode)) % 2) != reverse else (False, True)
+                    for traced in flags:
+                        measure(pool, bodies, trial, mode, traced, scratch)
+            with tide_mount(pool, 'verify', '--read-only') as mounted:
+                for i, body in enumerate(bodies):
+                    assert (mounted / f'entry-{i}').read_bytes() == body
+        finally:
+            pool.close()
+    print(json.dumps(dict(verified_files=len(bodies))), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('tidefs', type=Path)
+    parser.add_argument('scratch', type=Path)
+    parser.add_argument('--rounds', choices=range(1, 7), type=int, default=4)
+    parser.add_argument('--reverse', action='store_true')
+    args = parser.parse_args()
+    assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse)

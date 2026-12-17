@@ -23,7 +23,7 @@ spec.loader.exec_module(stage)
 FILES = 32
 
 
-def attribute(raw, calls, caller, channel_fds, kernel_warm):
+def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
     sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
@@ -59,18 +59,25 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm):
     assert len(sends) == len(keys) == len(calls)
     assert len({key[0] for key in keys}) == 1
     samples = defaultdict(list)
+    selected = defaultdict(list)
     for (sent, key, length), (start, stop) in zip(sends, calls, strict=True):
         end, tid, result = ends[key]
         assert result == f'len {WIDTH + 16} error 0', result
         received, = stage.in_window(reads[tid, length], sent, end)
         reply, = stage.in_window(writes[tid], received, end)
         assert start - 999 <= sent <= received <= reply <= end <= stop + 999, (key, start, sent, received, reply, end, stop)
-        samples['before_send'].append(max(0, sent - start))
-        samples['send_to_daemon'].append(received - sent)
-        samples['daemon_receive_to_reply'].append(reply - received)
-        samples['reply_to_completion'].append(end - reply)
-        samples['completion_to_return'].append(max(0, stop - end))
-    return dict(requests=len(sends), stages={name: summary(values) for name, values in samples.items()})
+        intervals = dict(before_send=max(0, sent - start), send_to_daemon=received - sent,
+                         daemon_receive_to_reply=reply - received, reply_to_completion=end - reply,
+                         completion_to_return=max(0, stop - end))
+        for name, elapsed in intervals.items():
+            samples[name].append(elapsed)
+            if subset is not None and (start, stop) in subset:
+                selected[name].append(elapsed)
+    result = dict(requests=len(sends), stages={name: summary(values) for name, values in samples.items()})
+    if subset is not None:
+        assert all(len(values) == len(subset) for values in selected.values()) and (selected or not subset)
+        result['overlap_stages'] = {name: summary(values) for name, values in selected.items()}
+    return result
 
 
 def measure(pool, bodies, round_index):
