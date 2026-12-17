@@ -2388,3 +2388,49 @@ release candidate.
 | --- | --- |
 | Clean rebuild plan | `748ee3b0d40089273aeb7a5fdccf90025eca23450be5e099442e298ed8c35ada` |
 | Verified rebuild and signed-closure comparison | `2bf342e96bf4107d67a5ccb542a1ad293249f2a0d1ac2679a57c3a773784479c` |
+
+### Offline-verified `ba575dbdb`
+
+The December 17, 2026 QA package used source revision
+`ba575dbdb294c50aab15afb1e2ee241e120aab2d` and tree
+`63125c02636544bcb302d1d456158fed0cd2d310`. Both builds used that tree,
+without product overlays or network access during compilation. An empty,
+network-isolated receiver refused the unsigned bundle and a request for a
+different revision before importing any store paths. It then verified the
+QA signature and installed the exact closure: 42 paths and 409,776,288 NAR
+bytes. Both native modules matched the Linux 7.3.8 kernel release. The
+receiver reproduced the workspace export byte for byte before the redundant
+producer export was retired. The first package attempt stopped before
+import because the runner had not created its evidence directory. The
+retry used the same verified build outputs.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Exact-source build plan | `ab7c4f326bbd6c82d522d47e6127263382a38024c07af31146982ed05c0e1614` |
+| Package retry plan | `d807574447dafde00884ae55e9439b0a7ad5358c490006847705fc7ff64b7fe8` |
+| Signed bundle checks | `caaaa0afecc0d38fbce649191f607b845d4964f5b058b6151d3f274b4a4e57b9` |
+| Disconnected install checks | `7087b3a800d91729bced1f6baba08da868e8dd80ccc716b79772fd0a49ae0ff4` |
+| Reconstructed workspace export | `3039d3ab163fbf758f1cfcb61047845ba041d39b32e1617f763ccb09fd4d2830` |
+| Installed `tidefsctl` | `1cd09e11481aad475a75b04e0b15866c60c35bcb3e9ead0ca9a780d03dee8e48` |
+| Installed `bzImage` | `d6f231090263764d820d4564fadf773760132d3809f1b9f2fdd667b99329a38d` |
+
+The installed loop-member mirror sweep also exposed a limit of a fixture
+that predicts refusal from nominal member size. At 17,936 KiB, the first
+history had 221,184 bytes available before degradation: the rebuilt pair
+scrubbed successfully and recovered the first synced write, live bytes and
+retained snapshot on cold reopen. The old refusal assertion then stopped
+the sweep. A fresh history at that size, with 217,088 bytes available,
+refused safely and recovered exact survivor data. Six more histories at
+217,088 bytes, three per missing-member position, also refused and
+recovered correctly. The rerun kept required refusal with pending binding at
+17,920–17,928 KiB and required a writable successor at 17,952, 17,984 and
+18,048 KiB, in both positions. Both intact controls passed. The checked
+rerun record is
+`9e3f8b75ae67a60dec8e8ef976671b0dd34c5fe3344ea1dee6eb55c0e0fadd48`.
+This does not establish a stable capacity threshold, qualify the concurrent
+mounted refill workload, or replace physical recovery tests.
+
+This is a QA install, not a release freeze or an independent rebuild.
+Guest, physical, and performance results from other revisions do not
+qualify this package; these results in turn do not qualify later code on
+`master`.
