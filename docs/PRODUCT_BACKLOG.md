@@ -43512,10 +43512,14 @@ focused adapter tests and the Linux mounted `removexattr` smoke test passed.
 The existing refusal model checked without axioms. Runtime behavior did not
 change; this does not account for the other daemon suite failures.
 
-**Taken — snajpagent a013, correct the readdir worker's EOF test.**
-The test expects an unversioned nonzero offset to resume a listing. Check
-that a valid final cookie returns EOF and an unversioned or stale cookie
-returns the existing refusal. Leave runtime and the native cursor path unchanged.
+**The readdir worker test distinguishes EOF from invalid resume cookies.**
+The old test treated a bare integer as a valid resume cookie. The worker
+now has a test for EOF from the final returned cookie, `EAGAIN` for an
+unversioned position or a cookie made stale by mutation, and a fresh scan
+that includes the new entry. All seven readdir worker tests passed. The
+Linux release daemon suite reported 2,583 passed, 24 failed, and 8 ignored;
+only the old readdir and missing-xattr tests are absent from the previous
+failure list. No runtime or mounted cursor behavior changed.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
