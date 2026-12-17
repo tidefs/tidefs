@@ -16979,13 +16979,27 @@ These are VM I/O faults, not physical cuts. The next trial must guard
 all required append paths and price a real mode exit at the fold before
 any production change.
 
-**Taken — session b851, check FUSE import after damage to a post-intent
-reservation.** Use the mounted native refill boundary above. Distinguish
-body damage from an invalid reservation header that could make the Store
-stop at the older head. Check the real read-only and writable FUSE owner
-and whether either changes the member or reuses the burned generation.
-This takes the singleton intent/recovery countercheck, not refill,
-checkpoint or a general Store scanner change.
+**Confirmed — FUSE can reuse a burned placement generation.** The
+11-boot `80fd3c4db` QA diagnostic used the mounted refill cut above.
+Intact media kept reservation 16400, and FUSE acknowledged a directory
+creation only after extending it to 20496. With a one-byte header or
+footer tear in that same reservation, FUSE instead selected a new Pool
+receipt and acknowledged the directory creation using a new reservation
+through 16393, below the already burned ceiling. Both cold readers in
+the FUSE test's read-only arms returned the old file without writing;
+FUSE refused body corruption in both modes. The scanner treats broken
+framing as the end of replay, so the subsequent Pool open never sees the
+newer reservation. These are VM I/O faults and synthetic tears, not
+physical power-loss evidence. Retained diagnostic check list SHA-256:
+`e320d6abe5bfaa3000424800f21b52a782a61270a32512dbf2de4d04b678549f`.
+
+**Taken — session b851, refuse ambiguous userspace replay after a
+selected singleton filesystem intent.** Cover the raw open that feeds
+Pool generation admission. Preserve the intact reservation and the
+explicitly authorized, exact witnessed predecessor. Reject writing
+through a nonzero, unauthenticated replay stop or treating it as proof
+of the older Pool view. This does not change ordinary append funding,
+checkpoint installation, the selector wire, or Pool generation policy.
 
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
