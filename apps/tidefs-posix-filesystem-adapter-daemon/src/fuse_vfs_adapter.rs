@@ -15474,14 +15474,11 @@ mod tests {
     fn vfs_adapter_dispatch_mkdir_creates_subdirectory() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"mkdir-entry-parent");
 
         let attr = fixture
             .adapter
-            .dispatch_mkdir_entry(&ctx, root.get(), b"subdir", 0o777)
+            .dispatch_mkdir_entry(&ctx, parent.get(), b"subdir", 0o777)
             .expect("mkdir dispatch");
 
         assert_eq!(attr.kind, NodeKind::Dir);
@@ -15490,11 +15487,11 @@ mod tests {
         assert_eq!(attr.posix.gid, 1001);
         {
             let engine = fixture.adapter.engine.lock().unwrap();
-            let lookup = engine.lookup(root, b"subdir", &ctx).expect("subdir lookup");
+            let lookup = engine.lookup(parent, b"subdir", &ctx).expect("subdir lookup");
             assert_eq!(lookup.inode_id, attr.inode_id);
             assert_eq!(lookup.kind, NodeKind::Dir);
         }
-        let names = root_dir_entry_names(&fixture.adapter, &ctx, root);
+        let names = root_dir_entry_names(&fixture.adapter, &ctx, parent);
         assert!(names.iter().any(|name| name.as_slice() == b"subdir"));
         assert_eq!(
             fixture
@@ -15502,7 +15499,7 @@ mod tests {
                 .dentry_invalidations
                 .lock()
                 .unwrap()
-                .entry_generation(root.get(), b"subdir"),
+                .entry_generation(parent.get(), b"subdir"),
             Some(1)
         );
     }
@@ -16690,15 +16687,12 @@ mod tests {
     fn vfs_adapter_dispatch_create_allocates_handle_and_commits_capacity() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"create-handle-parent");
         let open_flags = (libc::O_CREAT | libc::O_RDWR | libc::O_DIRECT) as u32;
 
         let dispatch = fixture
             .adapter
-            .dispatch_create_entry(&ctx, root.get(), b"created.txt", 0o666, open_flags)
+            .dispatch_create_entry(&ctx, parent.get(), b"created.txt", 0o666, open_flags)
             .expect("create dispatch");
 
         assert_ne!(dispatch.adapter_fh, 0);
@@ -16721,7 +16715,7 @@ mod tests {
 
         let engine = fixture.adapter.engine.lock().unwrap();
         let lookup = engine
-            .lookup(root, b"created.txt", &ctx)
+            .lookup(parent, b"created.txt", &ctx)
             .expect("created file lookup");
         assert_eq!(lookup.inode_id, dispatch.attr.inode_id);
         assert_eq!(
@@ -16730,7 +16724,7 @@ mod tests {
                 .dentry_invalidations
                 .lock()
                 .unwrap()
-                .entry_generation(root.get(), b"created.txt"),
+                .entry_generation(parent.get(), b"created.txt"),
             Some(1)
         );
     }
@@ -27797,16 +27791,13 @@ mod tests {
     fn vfs_adapter_dispatch_create_mode_masked_by_umask() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]); // umask = 0o022
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"create-mode-parent");
 
         let dispatch = fixture
             .adapter
             .dispatch_create_entry(
                 &ctx,
-                root.get(),
+                parent.get(),
                 b"mode-masked.txt",
                 0o666,
                 libc::O_RDWR as u32,
@@ -27836,14 +27827,11 @@ mod tests {
     fn vfs_adapter_dispatch_mkdir_mode_masked_by_umask() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]); // umask = 0o022
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"mkdir-mode-parent");
 
         let attr = fixture
             .adapter
-            .dispatch_mkdir_entry(&ctx, root.get(), b"mode-masked-dir", 0o777)
+            .dispatch_mkdir_entry(&ctx, parent.get(), b"mode-masked-dir", 0o777)
             .expect("mkdir dispatch");
 
         assert_eq!(attr.posix.mode & 0o777, 0o755);
@@ -27939,13 +27927,10 @@ mod tests {
     fn vfs_adapter_dispatch_mkdir_has_nlink_two() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"mkdir-nlink-parent");
         let attr = fixture
             .adapter
-            .dispatch_mkdir_entry(&ctx, root.get(), b"nlink-dir", 0o755)
+            .dispatch_mkdir_entry(&ctx, parent.get(), b"nlink-dir", 0o755)
             .expect("mkdir dispatch");
         assert_eq!(attr.kind, NodeKind::Dir);
         assert_eq!(attr.posix.nlink, 2);
@@ -27955,14 +27940,11 @@ mod tests {
     fn vfs_adapter_dispatch_mkdir_public_api_success() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"mkdir-public-parent");
 
         let attr = fixture
             .adapter
-            .dispatch_mkdir(&ctx, root.get(), b"public-mkdir", 0o777)
+            .dispatch_mkdir(&ctx, parent.get(), b"public-mkdir", 0o777)
             .expect("dispatch_mkdir via public API");
 
         assert_eq!(attr.kind, NodeKind::Dir);
@@ -27972,7 +27954,7 @@ mod tests {
 
         // Verify the directory is visible via lookup.
         let engine = fixture.adapter.engine.lock().unwrap();
-        let lookup = engine.lookup(root, b"public-mkdir", &ctx).expect("lookup");
+        let lookup = engine.lookup(parent, b"public-mkdir", &ctx).expect("lookup");
         assert_eq!(lookup.inode_id, attr.inode_id);
         assert_eq!(lookup.kind, NodeKind::Dir);
     }
@@ -28169,15 +28151,12 @@ mod tests {
     fn vfs_adapter_dispatch_mkdir_public_api_parent_nlink_incremented() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"mkdir-public-nlink-parent");
 
         let parent_nlink_before = {
             let engine = fixture.adapter.engine.lock().unwrap();
             engine
-                .getattr(root, None, &ctx)
+                .getattr(parent, None, &ctx)
                 .expect("getattr parent before mkdir")
                 .posix
                 .nlink
@@ -28185,13 +28164,13 @@ mod tests {
 
         fixture
             .adapter
-            .dispatch_mkdir(&ctx, root.get(), b"child-dir", 0o755)
+            .dispatch_mkdir(&ctx, parent.get(), b"child-dir", 0o755)
             .expect("mkdir via public API");
 
         let parent_nlink_after = {
             let engine = fixture.adapter.engine.lock().unwrap();
             engine
-                .getattr(root, None, &ctx)
+                .getattr(parent, None, &ctx)
                 .expect("getattr parent after mkdir")
                 .posix
                 .nlink
@@ -28208,14 +28187,11 @@ mod tests {
     fn vfs_adapter_dispatch_mkdir_public_api_child_nlink_two() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"mkdir-public-child-parent");
 
         let attr = fixture
             .adapter
-            .dispatch_mkdir(&ctx, root.get(), b"nlink2-dir", 0o755)
+            .dispatch_mkdir(&ctx, parent.get(), b"nlink2-dir", 0o755)
             .expect("dispatch_mkdir via public API");
 
         assert_eq!(attr.kind, NodeKind::Dir);
@@ -28229,15 +28205,12 @@ mod tests {
     fn vfs_adapter_dispatch_mkdir_public_api_nested_chain() {
         let fixture = adapter_fixture();
         let ctx = access_ctx(1000, 1001, &[1001]);
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
+        let parent = writable_test_parent(&fixture, b"mkdir-nested-parent");
 
-        // mkdir root/a
+        // mkdir parent/a
         let a_attr = fixture
             .adapter
-            .dispatch_mkdir(&ctx, root.get(), b"a", 0o755)
+            .dispatch_mkdir(&ctx, parent.get(), b"a", 0o755)
             .expect("mkdir a");
         assert_eq!(a_attr.kind, NodeKind::Dir);
 
@@ -28257,7 +28230,7 @@ mod tests {
 
         // Verify nested structure via lookup.
         let engine = fixture.adapter.engine.lock().unwrap();
-        let lookup_a = engine.lookup(root, b"a", &ctx).expect("lookup a");
+        let lookup_a = engine.lookup(parent, b"a", &ctx).expect("lookup a");
         assert_eq!(lookup_a.inode_id, a_attr.inode_id);
         let lookup_b = engine
             .lookup(a_attr.inode_id, b"b", &ctx)
