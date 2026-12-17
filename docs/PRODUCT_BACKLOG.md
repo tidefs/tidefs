@@ -42559,6 +42559,11 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
+**Taken — snajpagent a013, preserve failed QEMU completion in the FUSE xfstests host report.**
+A timed-out or nonzero VM exit must not publish a passing run merely
+because all requested rows were already printed. Preserve the observed
+row verdicts and leave guest execution, mount behavior, and K7 unchanged.
+
 The FUSE guest mount-helper controls now check `pool import --foreground`
 with `--exit-on-unmount`, the exact target and member, and the requested
 mount options. They also distinguish owner refusal, exit before readiness,
