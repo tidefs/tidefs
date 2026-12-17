@@ -58682,6 +58682,20 @@ returned exact bytes while a sibling's member sync was held. The baseline
 and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
 Uncovered reads and clustered authority keep their existing paths.
 
+**Taken — session three, named discard with a durable file reservation.**
+On a stock 256 MiB singleton under mounted Strict and Writeback, a
+synced 4 MiB unwritten file changes the near-full named ublk outcome.
+After 244,318,208 bytes of block fill, only the first 256 KiB discard
+synced; the next discard ioctl succeeded but its FLUSH failed with
+`ENOSPC`. Cold reads matched the last synced block state and the file
+reservation still converted and synced. Without that reservation both
+profiles discarded 252,706,816 bytes and refilled to 253,231,104 bytes
+after owner loss. Keep the reservation, peer claims, existing error
+boundaries and recovery reserve intact; make accepted discard
+publishable and retest refill and reservation conversion across cuts.
+This covers named release, not mounted file admission, the private
+mapped allocator or the zvol performance claim.
+
 **Resume named discard reclaim after owner loss on an ordinary raw singleton.**
 After the last discard sync, killing the owner before idle previously
 left a byte-exact volume but reduced refill to 248,774,656 bytes in
