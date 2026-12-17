@@ -46532,13 +46532,17 @@ from receipt absence. Paired capture and exact read logs:
 `linux-abf2376e2-synced-queue.tar.gz` and
 `linux-abf2376e2-receipt-cross.tar.gz` in the same handoff.
 
-**Taken — session three, fund mounted singleton deletion before an accepted FLUSH.**
-The raw singleton deletion prefix can append without charging pending
-writers. Apply the same no-return budget at its one member and keep a
-refused or unpriced handoff queued. Compare an already accepted named
-write with short and funded deletion on a mounted singleton, then read
-both siblings cold. Do not change inventory placement, grant admission,
-or the distinct mirror scheduling rule. This is not a refill fix.
+**Shipped — mounted singleton deletion leaves an accepted named FLUSH funded.**
+The raw singleton now checks the optional retirement prefix against the
+shared held-writer budget. Refused deletions stay queued rather than using
+serial deletion. Queue completion uses the funded indexed publisher instead
+of rewriting a mutable inline queue. In the [mounted singleton replay](../validation/local-volume-snapshot-identity/README.md#retirement-pressure-on-one-member),
+bypassing that budget retired 64 objects and the accepted named write's
+FLUSH failed. At the same starting credit the fix refused the drain and
+FLUSH completed. The funded arm retired and dequeued all 64 and also
+completed FLUSH. Both fixed arms reopened with the new page, unchanged
+clone, and intact file grant. Inventory placement and mirror scheduling
+are unchanged; the six-copy mixed refill gate still fails.
 
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named

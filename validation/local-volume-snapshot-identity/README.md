@@ -871,6 +871,35 @@ update: the old queue remains replayable when the follow-up cannot fit.
 checks the no-return space bound on both members. It does not validate the
 physical price or I/O, or guarantee that sustained refill can recover space.
 
+### Retirement pressure on one member
+
+Repeat the previous injected comparison on a 32 MiB raw singleton in
+VM 104. A 4 KiB direct write has already returned on the mounted owner's
+named ublk export. At FLUSH entry the fixture selects an indexed queue
+for 64 strictly receipted unreachable objects, pads the raw member and
+calls the real filesystem drain. The comparison bypasses only the new
+held-writer check and its serial-deletion guard; FLUSH and cold reopen
+use the regular carrier paths. The held floor was 2,290,279 bytes.
+
+| Accounting and starting credit | Retirement and queue | ublk FLUSH | Cold reopen |
+| --- | --- | --- | --- |
+| Budget bypass, 2,290,958 bytes | Frontier +320; 64 retired, root 9; 2,174,606 bytes left | `ENOSPC` | `ACTIVE`, old page |
+| Funded check, 2,290,958 bytes | Frontier unchanged; no retirement, root 9 | Completed | `EXPORTED`, new page |
+| Funded check, 2,552,202 bytes | Frontier +322; 64 retired and dequeued, root 10; 2,434,224 bytes left | Completed | `EXPORTED`, new page |
+
+The clone retained its original page and the file remained zero with its
+full 1 MiB grant. [RawRetirement.member_prefix](../../proofs/local-root/ReclaimRunway.v)
+checks the no-return inequality; this run tests its effect on real
+mounted I/O and reopen. It is not a power-loss test. On the uninstrumented
+candidate both six-copy mixed profiles recovered exact accepted data but
+still failed capacity and named admission: first fill 253,231,104 bytes,
+first named `pwrite` refused, zero bytes copied in passes five and six.
+
+Pressure CLI SHA-256 `b709a4a0d0e0ad3110e0333118dfef1ab7164e30b2629fa29814c0ee48d558b6`;
+short, funded and bypass logs `e0a936f56afa0b90dfa36a0cc48845eba71fb3756cc25a328ed5b07aa4f49110`,
+`01f2caa69c0d85610bca37aa835bb0462445682f734d09695a07b9192040699b`
+and `02a28b7a63fed64cfbfd5410ca31a1c05c80017f43fc55d6f396a27f2f094637`.
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file

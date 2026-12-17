@@ -2518,18 +2518,21 @@ checks the no-return case on each member. The [mounted pressure replay](../../va
 checks the queue selection and subsequent ublk FLUSH, not the preceding
 deletion.
 
-The earlier raw mirror handoff has a separate stop. Runtime deducts the
+The earlier raw deletion handoff has a separate stop. Runtime deducts the
 held payload, selected file grants and their shared conversion workspace
 from the smallest member's credit after reserving the pending root turns.
-Pool admits the complete prepared, committed and retirement append prefix
-against that remainder. None of those records immediately creates reusable
-space. A declined object stays queued; neither a plain retirement nor a
-dedup refcount update can take the serial fallback while a writer holds
-mirror credit. If the remaining queue is still inline, publish it through
-the protected indexed checkpoint instead of rewriting mutable inline state.
-[RawRetirement.every_prefix](../../proofs/local-root/ReclaimRunway.v)
-checks the space bound on both members throughout the append, given valid
-member prices. Partial I/O still requires normal recovery.
+Pool admits only a prefix whose full framed append cost fits: the exact
+object-by-object retirements on a singleton, or the prepared, committed
+and retirement stages on both mirror members. None of those records
+immediately creates reusable space. A declined object stays queued;
+neither plain retirement nor dedup refcount maintenance can take the
+unfunded serial fallback while a writer holds credit. If the remaining
+queue is still inline, publish through the funded indexed checkpoint
+instead of rewriting mutable inline state.
+[RawRetirement.member_prefix](../../proofs/local-root/ReclaimRunway.v)
+checks the space bound on one member and `RawRetirement.every_prefix`
+checks both members of a mirror, given valid member prices. Partial I/O
+still requires normal recovery.
 
 Take each [ordered step](#fund-reclaim-to-the-next-safe-stop) and its
 surviving budget `floor`. Before the first effect replace the step's
