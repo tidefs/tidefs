@@ -13,6 +13,8 @@ import sys
 PIN = "33144e0693b5d70c81e5cf142d02e5e6dd7bd5ce"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+ROW_NAME = r"[0-9]{3}[a-zA-Z0-9-]*"
+SCOREBOARD_EXCLUSIONS = Path("scripts/tidefs-xfstests-exclude")
 MODELS = {
     "generic/001": "CopyChain.v",
     "generic/002": "Links.v",
@@ -99,6 +101,19 @@ def guest_defaults(path):
     return set(matches[0].split())
 
 
+def scoreboard_exclusions(path):
+    """Report literal entries, not the result of an upstream test selection."""
+    rows = set()
+    for lineno, line in enumerate(path.read_text().splitlines(), 1):
+        row = line.partition("#")[0].strip()
+        if not row:
+            continue
+        if not re.fullmatch(rf"[a-zA-Z0-9_-]+/{ROW_NAME}", row):
+            raise ValueError(f"{path}:{lineno}: expected a literal xfstests row: {row!r}")
+        rows.add(row)
+    return rows
+
+
 def gate(text, fstype):
     """Interpret only a single literal, unindented _supported_fs declaration."""
     calls = re.findall(r"^[ \t]*_supported_fs[ \t]+([^\n]*)", text, re.M)
@@ -173,6 +188,7 @@ def inventory(upstream):
         raise ValueError("requires a clean, unbuilt checkout of the pin")
     fuse = guest_defaults("nix/vm/fuse-xfstests-validation.nix")
     native = guest_defaults("nix/vm/k7-vfs-xfstests-validation.nix")
+    exclusions = scoreboard_exclusions(ROOT / SCOREBOARD_EXCLUSIONS)
     seen = set()
     for directory in sorted((upstream / "tests").iterdir()):
         if not (directory / "Makefile").is_file():
@@ -184,7 +200,7 @@ def inventory(upstream):
                 continue
             name, *tags = line.split()
             row = f"{directory.name}/{name}"
-            if not re.fullmatch(r"[0-9]{3}[a-zA-Z0-9-]*", name) or row in seen:
+            if not re.fullmatch(ROW_NAME, name) or row in seen:
                 raise ValueError(f"invalid or repeated registration: {row}")
             script = directory / name
             if not script.is_file() or not list(directory.glob(f"{name}.out*")):
@@ -197,9 +213,12 @@ def inventory(upstream):
                    applies(directory.name, text, "tidefs"),
                    "yes" if row in fuse else "no", "yes" if row in native else "no",
                    ",".join(reqs), "observation" if model else "unmapped", model or "-",
-                   prerequisite_gaps(text, "fuse"), prerequisite_gaps(text, "tidefs"))
+                   prerequisite_gaps(text, "fuse"), prerequisite_gaps(text, "tidefs"),
+                   "yes" if row in exclusions else "no")
     if not seen or not (fuse | native | MODELS.keys()) <= seen:
         raise ValueError("guest defaults or model mappings refer to unregistered rows")
+    if missing := exclusions - seen:
+        raise ValueError(f"{SCOREBOARD_EXCLUSIONS}: unregistered rows: {', '.join(sorted(missing))}")
     for models in MODELS.values():
         for model in models.split(","):
             if not (HERE / model).is_file():
@@ -217,7 +236,8 @@ def main():
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     out.writerow(("row", "groups", "fuse_gate", "native_gate", "fuse_default", "native_default",
                   "direct_require_calls", "model_scope", "models",
-                  "fuse_prerequisite_gaps", "native_prerequisite_gaps"))
+                  "fuse_prerequisite_gaps", "native_prerequisite_gaps",
+                  "fuse_scoreboard_exclusion_listed"))
     out.writerows(rows)
 
 
