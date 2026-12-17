@@ -17245,10 +17245,15 @@ mod tests {
     }
 
     #[test]
-    fn raw_retirement_preserves_a_pending_volume_at_the_short_member() {
+    fn raw_retirement_preserves_the_selected_grant_and_pending_writer() {
         const GRANT: u64 = 1 << 20;
         let options = StoreOptions::default();
-        for (copies, headroom, fits) in [(1, 0, false), (1, 96 << 10, true), (2, 0, false), (2, 96 << 10, true)] {
+        for (copies, headroom, fits, pending_write) in [
+            (1, 0, false, false), (1, 96 << 10, true, false),
+            (2, 0, false, false), (2, 96 << 10, true, false),
+            (1, 0, false, true), (1, 96 << 10, true, true),
+            (2, 0, false, true), (2, 96 << 10, true, true),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let members = [dir.path().join("short"), dir.path().join("long")];
             for (member, capacity) in members.iter().take(copies).zip([16 << 20, 24 << 20]) {
@@ -17274,6 +17279,10 @@ mod tests {
             }).collect();
             let mut volume = owner.open_volume("volume").unwrap();
             volume.write_blocks(&owner, 0, &[0x35; 4096]).unwrap();
+            if !pending_write {
+                volume.flush(&mut owner).unwrap();
+            }
+            assert_eq!(owner.pending_payload.total() != 0, pending_write);
             let floor = owner.held_reclaim_payload_bytes(GRANT).unwrap();
             let target = floor + headroom;
             let filler = vec![0x5a; 512 << 10];
