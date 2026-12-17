@@ -16946,6 +16946,16 @@ An old filesystem head alone does not provide that authority. Coordinate
 any shared Pool change before implementation; this claim does not take
 ownership of those publishers.
 
+**Taken — session b851, check a selector mode for exclusive overwrite
+continuations.** Design and check whether the existing receipt roster can
+close the Pool replay frontier at an already selected native overwrite.
+A cut before the next witness must recover that overwrite without a
+flush per continuation. Account for an interrupted exit from the mode and
+a subsequent independently required Pool record. Own the mode and its
+recovery model only; coordinate any change to other Pool publishers first.
+Do not change the active wire format, append turnover or free-space
+funding in this trial.
+
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
