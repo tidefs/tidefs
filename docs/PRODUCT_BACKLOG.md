@@ -67376,11 +67376,10 @@ regressions exercise its caller, not a formal refinement of Rust or I/O.
 
 ### Exact QA package with the landed reserved-file carry
 
-**Taken — release integration agent:** package and offline-install a
-`master` revision containing `095f7c3cb`. Bind the resulting workspace,
-modules and kernel to the tested revision in an empty disconnected
-receiver. This is packaging and install provenance only. Sessions three
-and five retain the near-full mounted refill implementation and its
-validation; the signed QA package is an input for that gate once the
-owners select the revision to test. No broader support or performance
-claim follows from the install.
+**Landed — exact QA install.** The [signed `fbded6dfa` bundle](../validation/offline-transfer/README.md#offline-verified-fbded6dfa)
+includes the landed carry (`095f7c3cb`), the pressured grant-batch fix
+(`159f8df06`) and the 12 MiB outer fixture (`fefea84f8`). The install
+checked the workspace, modules and kernel in an empty disconnected
+receiver. Sessions three and five retain near-full mounted refill and
+its validation. This package is available to those owners; neither the
+install nor the emulated NVMe recovery qualifies their refill gate.

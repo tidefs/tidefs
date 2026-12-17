@@ -2534,3 +2534,35 @@ bundle in a separate empty store.
 | Virtiofs with separate voter guests | `6a2479dbb118647bbc4da208f83f03879316350fb3f9cf8d0d3b371cde487552` |
 | Standalone clustered ublk | `85d84a4121243808076c9c80bbb29c49d44f1905a9b699782da3140b4bf12ad6` |
 | Disconnected receiver controls | `176faffed0ce9b990553bde1682c8f5bd324ef8d9c59aca63012eb4e910237d1` |
+
+### Offline-verified `fbded6dfa`
+
+The QA bundle pins revision `fbded6dfa393787dd268101e0c252ef658f4fcef`
+and tree `496a4fb922d800318b67bf731446aec710de7ebb`. It contains the
+landed reserved-file carry and grant-batch fix; its source includes the
+12 MiB mounted recovery fixture. The empty disconnected receiver
+refused the unsigned bundle and a signed bundle for an unselected
+revision, then installed all 42 paths (410,243,568 NAR bytes). Both
+native modules report Linux 7.3.8. The kernel and native module outputs
+match the preceding bundle byte for byte; the workspace was built from
+this revision.
+
+The changed `CoupledFilesystemFallback`, `FileGrantBatch` and
+`ParityByteRanges` models passed Rocq 9.3.0 with six checked assumption
+reports closed. This checks the models, not refinement by the Rust code.
+Using the installed package, the emulated NVMe test refused the wrong
+scratch identities, cut the whole VM at the durable-write and torn
+publication markers, recovered the selected bytes and denied access to
+selected corruption. The retained initramfs is from that run. It is not
+a physical power-cut result or a substitute for the mounted refill gate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed manifest | `514038277b4730d08fed3ad3ff2a926cbfd0a17f573da2e80c43d8ebd0838d91` |
+| Compressed transfer | `d6b73ad4367c55b3becdc062a32449d1aa833c59c7c88d3d832ce4e1273161eb` |
+| Bundle hash list | `d52bb095d022da4bbc8e09d0de081f0fa8a4d571f1ae40662a5d24f387a2a65d` |
+| Installed `tidefsctl` | `616d05d98c78e6b42810b2e7fe11d9f4c736ded8affc5fd308f32255b760a835` |
+| Disconnected install log | `9d0b7d8246dd18adc77dfb0f1b73afd805bee01b608ea856cfcff32725b844c4` |
+| Changed-proof check list | `daa52697ffd558809614e75f5cbc0b294c35c20c15c9c58515606afdadf1363a` |
+| Emulated NVMe recovery check list | `b8c7a1df247b2abe787c1913884a434c13aa1f9eadc9e9ee732ed3621315aa81` |
+| Rehearsed initramfs | `3b013d80aa05f6c84aa4a74c4e23617ec9c5cad27493834662dec1cc6f1d16df` |
