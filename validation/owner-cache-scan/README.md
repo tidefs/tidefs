@@ -1933,3 +1933,49 @@ candidate, in run order. The corresponding p95 values were
 20.15 / 21.74 and 7.38 / 18.34 ms. Two runs do not establish
 a general latency advantage. The repeatable result is 15 fewer refills
 at the same charge.
+
+### Scan alternating file sizes at the byte limit
+
+Run this comparison in the [private mount namespace](#run-the-workload).
+Use a control with the same-width allowance and a candidate with the
+shared byte allowance:
+
+```sh
+python3 -B validation/owner-cache-scan/variable_width_scan.py CONTROL SCRATCH --candidate CANDIDATE
+```
+
+Each trial warms 112 complete 128 KiB copies and leaves 30 complete
+64 KiB copies at zero chances. That holds 16,658,704 charged bytes
+under a 16 MiB per-dataset limit. The uniform scan reads 124 files
+of 128 KiB. Each alternating scan reads 64 files of each width,
+120 and 128 KiB, starting with either width. All three scans read
+15.5 MiB. The fixture drops clean Linux pages to reach the owner,
+checks each reply, and verifies the files after read-only reimport.
+
+The candidate lets both widths spend the same finite byte allowance.
+The existing sizing, table-charge, and cache funding limits still
+apply. Each exact remembered file can attempt admission when the scan
+set returns. This fixture uses complete files and does not establish a
+win for arbitrary size distributions or incomplete copies.
+
+Two matched three-round runs on Linux `7.0.0-44-generic` used builds
+from `tidefs/tidefs@f37ea9bf78` that differed only in the read-cache
+policy. They checked 35,448 reads and 1,576 files after reimport.
+The candidate bypassed all 128 alternating scan fills and evicted
+nothing on the first pass, regardless of starting width. It hit all
+1,344 warm return reads. The control bypassed one fill when starting
+wide and none when starting narrow. It hit six of 1,344 warm returns.
+The uniform scan's counters did not change.
+
+The candidate admitted all 128 alternating scan files on their return,
+then refilled 16 on the next pass. Both builds hit all 128 on the final
+pass. Counting from the first scan through the final pass, the candidate
+made 864 fills per run across the two alternating layouts, down from
+2,188 on the control. This counts owner fills, not physical I/O.
+
+The median trial p95 for the warm return was 36.40 → 18.62 ms and
+111.06 → 31.65 ms when starting wide, and 51.07 → 24.75 ms and
+120.87 → 24.02 ms when starting narrow. These timings exclude page-drop
+advice. Guest CPU steal was about 38%, and the uniform control also
+varied. This comparison does not establish a portable latency gain or
+rank TideFS against other filesystems.

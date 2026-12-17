@@ -2388,6 +2388,35 @@ Print Assumptions weighted_scan_bypass_spends_positive_bytes.
 Print Assumptions weighted_scan_remembered_repeat_or_exhaustion.
 Print Assumptions weighted_scan_epoch_never_spends_more_than_resident_bytes.
 
+(* The cold-tail maximum and warm-head width are fixed for the epoch.
+   Filter ineligible widths before they can spend the shared byte allowance. *)
+Definition smaller_tail_width cold_max hot_width width : bool :=
+  (cold_max <? width) && (width <=? hot_width).
+
+Definition smaller_tail_attempt cold_max hot_width budget width repeat :=
+  if smaller_tail_width cold_max hot_width width
+  then weighted_scan_attempt budget width repeat else (false, budget).
+
+Theorem smaller_tail_bypass_respects_both_widths cold_max hot_width budget width repeat rest :
+  smaller_tail_attempt cold_max hot_width budget width repeat = (true, rest) ->
+  cold_max < width <= hot_width /\ repeat = false /\ rest + width = budget.
+Proof.
+  unfold smaller_tail_attempt, smaller_tail_width.
+  destruct (_ && _) eqn:Bounds; [|discriminate].
+  apply andb_true_iff in Bounds as [Above Below].
+  apply Nat.ltb_lt in Above. apply Nat.leb_le in Below.
+  intro Kept. apply weighted_scan_bypass_spends_positive_bytes in Kept.
+  destruct Kept as [Fresh [_ [Spent _]]]. repeat split; assumption.
+Qed.
+
+Theorem smaller_tail_varied_widths_share_one_allowance cold_max hot_width budget widths :
+  weighted_scan_spent budget (filter (smaller_tail_width cold_max hot_width) widths) <= budget.
+Proof. apply weighted_scan_epoch_never_spends_more_than_resident_bytes. Qed.
+
+Print Assumptions smaller_tail_bypass_respects_both_widths.
+Print Assumptions smaller_tail_varied_widths_share_one_allowance.
+
+
 (* The first funded refill consumes a prefix of the cold tail. CLOCK
    has already passed the hot head once. Treat only those old survivors
    as zero-chance, before appending the new fill. We model queue identity

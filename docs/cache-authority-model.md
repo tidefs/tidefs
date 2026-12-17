@@ -1684,16 +1684,18 @@ or incomplete layouts.
 Below the entry limit, the ordinary clock can evict several small files
 to fund one larger fill. A count of cold entries is not a byte budget.
 Keep the existing policy for equal-sized files. Use a separate allowance
-when the head consists of complete, two-chance files matching the incoming
-width and the rest consists of smaller, zero-chance complete files. The
-hot head must hold more bytes than the cold tail. Require byte pressure
-and unchanged table charge.
+when the head consists of equal-width complete files at two chances and
+the rest consists of smaller, zero-chance complete files. The hot head
+must hold more bytes than the cold tail. An incoming complete file must
+be larger than every cold resident and no larger than a hot resident.
+Require byte pressure and unchanged table charge.
 
 Bypass at most one resident payload's worth of bytes per allowance.
 Charge the full incoming width to that allowance, not to the cache
 budget. Reuse the fixed scan history to let a remembered repeat attempt
 admission before exhaustion. A hit does not replenish the allowance.
-A different width, table growth, or exhaustion takes the ordinary clock
+Different eligible widths spend from the same allowance. A width outside
+the resident bounds, table growth, or exhaustion takes the ordinary clock
 path. Bypass publishes no copy and cannot acquire sibling credit. It
 leaves durability and victim selection unchanged. An allowance adds no
 history allocation, checks the resident layout once when it starts, and
@@ -1708,10 +1710,12 @@ longer than the allowance and partial layouts are outside this protection.
 ### Hand off the cache after a remembered complete-file return
 
 After the smaller-tail allowance is spent, a remembered file of the
-same width can start a handoff. Require stable table charge and a
-locally funded refill. Existing headroom can pay part of the incoming
-width. Let the clock price and remove its usual victims first. If it passed the old
-warm head once and removed only cold tail entries, spend the remaining
+same width as the hot head can start a handoff. A narrower remembered
+file can attempt admission through the ordinary clock. Require stable
+table charge and local funding for the handoff. Existing headroom can
+pay part of the incoming width. Let the clock price and remove its usual
+victims first. If it passed the old warm head once and removed only cold
+tail entries, spend the remaining
 chance of that aged head before appending the new copy. Old files then
 stand ahead of recent fills during the following refills.
 

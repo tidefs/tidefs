@@ -293,7 +293,7 @@ enum ScanMode {
     Idle,
     Mixed(usize),
     MixedBytes { remaining: usize, width: usize },
-    SmallerTail { bytes_left: usize, width: usize },
+    SmallerTail { bytes_left: usize, width: usize, tail_max: usize },
     Full,
 }
 
@@ -340,16 +340,16 @@ impl HotScan {
                 self.last = Some(key);
                 true
             }
-            ScanMode::SmallerTail { bytes_left, width } => {
-                if len == 0 || len != *width || len > *bytes_left {
+            ScanMode::SmallerTail { bytes_left, width, tail_max } => {
+                if len <= *tail_max || len > *width || len > *bytes_left {
                     return false;
                 }
                 let left = *bytes_left - len;
-                let width = *width;
+                let (width, tail_max) = (*width, *tail_max);
                 if !self.bypass_full(ino, generation, len) {
                     return false;
                 }
-                self.mode = ScanMode::SmallerTail { bytes_left: left, width };
+                self.mode = ScanMode::SmallerTail { bytes_left: left, width, tail_max };
                 true
             }
             ScanMode::Full => self.bypass_full(ino, generation, len),
@@ -363,7 +363,7 @@ impl HotScan {
     }
 
     fn exhausted_smaller_tail_return(&self, ino: u64, generation: u64, len: usize) -> bool {
-        matches!(self.mode, ScanMode::SmallerTail { bytes_left, width }
+        matches!(self.mode, ScanMode::SmallerTail { bytes_left, width, .. }
             if width == len && bytes_left < len)
             && self.group_index(ino / 64, generation, len)
                 .is_some_and(|index| self.groups[index].seen & (1 << (ino % 64)) != 0)
@@ -2578,32 +2578,36 @@ impl ReadCache {
         if self.order.len() >= self.bound {
             return ScanMode::Mixed(remaining);
         }
-        let Some(width) = byte_width else { return ScanMode::Mixed(0); };
+        let Some(incoming) = byte_width else { return ScanMode::Mixed(0); };
+        let width = self.data[&self.order[0]].bytes.len();
         let is_complete_width = |entry: &ReadCacheEntry| {
             entry.layout == CopyLayout::Complete && entry.bytes.len() == width
         };
+        if incoming > width {
+            return ScanMode::Mixed(0);
+        }
         if width.checked_mul(self.data.len()) == Some(self.current_bytes) {
             // Preserve the single-victim rule for equal complete copies.
-            if remaining != 0 && self.data.values().all(is_complete_width) {
+            if incoming == width && remaining != 0 && self.data.values().all(is_complete_width) {
                 return ScanMode::MixedBytes { remaining, width };
             }
             return ScanMode::Mixed(0);
         }
-        // A smaller cold tail may need several victims per fill. Price
-        // the bypass in bytes without changing the order of those victims.
-        let mut entries = self.order.iter().map(|id| &self.data[id]);
+        // Price the allowance in bytes if even the largest cold copy is
+        // smaller than the incoming file. Read the resident widths once.
         let Some(head_bytes) = hot.checked_mul(width) else { return ScanMode::Mixed(0); };
-        if head_bytes < self.current_bytes
-            && head_bytes > self.current_bytes - head_bytes
-            && entries.by_ref().take(hot).all(is_complete_width)
-            && entries.all(|entry| {
-                entry.chances == 0 && entry.layout == CopyLayout::Complete && entry.bytes.len() < width
-            })
-        {
-            ScanMode::SmallerTail { bytes_left: self.current_bytes, width }
-        } else {
-            ScanMode::Mixed(0)
+        if head_bytes >= self.current_bytes || head_bytes <= self.current_bytes - head_bytes {
+            return ScanMode::Mixed(0);
         }
+        let mut entries = self.order.iter().map(|id| &self.data[id]);
+        if !entries.by_ref().take(hot).all(is_complete_width) {
+            return ScanMode::Mixed(0);
+        }
+        let Some(tail_max) = entries.try_fold(0_usize, |max, entry| {
+            (entry.chances == 0 && entry.layout == CopyLayout::Complete && entry.bytes.len() < incoming)
+                .then(|| max.max(entry.bytes.len()))
+        }) else { return ScanMode::Mixed(0); };
+        ScanMode::SmallerTail { bytes_left: self.current_bytes, width, tail_max }
     }
 
     fn bypass_cold_file(&mut self, ino: u64, generation: u64, len: usize, byte_pressure: bool) -> bool {
@@ -2619,13 +2623,12 @@ impl ReadCache {
             }
             self.hot_scan.mode = mode;
         }
-        if let ScanMode::MixedBytes { width, .. } | ScanMode::SmallerTail { width, .. } = self.hot_scan.mode {
-            // Membership changes end the allowance, and only the same
-            // payload width can spend it. Keep larger refills and table
-            // growth on the existing replacement path.
-            if !byte_pressure || len != width {
-                return false;
-            }
+        // Both byte allowances require stable tables and local byte
+        // pressure. Bypass checks the active smaller-tail width range.
+        match self.hot_scan.mode {
+            ScanMode::MixedBytes { width, .. } if !byte_pressure || len != width => return false,
+            ScanMode::SmallerTail { .. } if !byte_pressure => return false,
+            _ => {}
         }
         self.hot_scan.bypass(ino, generation, len)
     }
@@ -6202,15 +6205,18 @@ mod tests {
 
     #[test]
     fn smaller_tail_scan_spends_bytes_and_admits_remembered_repeats() {
-        let mut scan = HotScan { mode: ScanMode::SmallerTail { bytes_left: 9, width: 3 },
+        let mut scan = HotScan { mode: ScanMode::SmallerTail { bytes_left: 9, width: 4, tail_max: 2 },
             ..HotScan::default() };
         assert!(scan.bypass(1, 7, 3));
-        assert!(scan.bypass(2, 7, 3));
+        assert!(scan.bypass(2, 7, 4));
         assert!(!scan.bypass(1, 7, 3));
+        assert!(!scan.bypass(2, 7, 4));
         assert!(!scan.bypass(3, 7, 2));
-        assert!(scan.bypass(3, 7, 3));
-        assert!(!scan.bypass(4, 7, 3));
-        assert_eq!(scan.mode, ScanMode::SmallerTail { bytes_left: 0, width: 3 });
+        assert!(!scan.bypass(3, 7, 5));
+        assert!(!scan.bypass(3, 7, 3));
+        assert_eq!(scan.mode, ScanMode::SmallerTail { bytes_left: 2, width: 4, tail_max: 2 });
+        assert!(scan.exhausted_smaller_tail_return(2, 7, 4));
+        assert!(!scan.exhausted_smaller_tail_return(1, 7, 3));
     }
 
     #[test]
@@ -6230,7 +6236,9 @@ mod tests {
         assert_eq!(cache.prepare_tables(7).unwrap().bytes, cache.table_bytes());
         cache.max_bytes = cache.current_bytes + cache.table_bytes();
         let charge = governor.total_used();
-        assert_eq!(cache.scan_mode(Some(4)), ScanMode::SmallerTail { bytes_left: 20, width: 4 });
+        assert_eq!(cache.scan_mode(Some(4)), ScanMode::SmallerTail { bytes_left: 20, width: 4, tail_max: 2 });
+        assert_eq!(cache.scan_mode(Some(3)), cache.scan_mode(Some(4)));
+        assert_eq!(cache.scan_mode(Some(2)), ScanMode::Mixed(0));
         assert_eq!(cache.scan_mode(Some(8)), ScanMode::Mixed(0));
         cache.data.get_mut(&5).unwrap().layout = CopyLayout::Window;
         assert_eq!(cache.scan_mode(Some(4)), ScanMode::Mixed(0));
@@ -6244,6 +6252,36 @@ mod tests {
         cache.insert(12, b"new!", 7);
         assert_eq!(cache.stats.evictions, 2);
         assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn smaller_tail_scan_spends_one_allowance_across_incoming_widths() {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::new(16);
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        for ino in 1..=4 {
+            cache.insert(ino, b"hot!", 7);
+            for _ in 0..2 {
+                assert!(cache.get(ino).is_some());
+            }
+        }
+        for ino in 5..=6 {
+            cache.insert(ino, b"ab", 7);
+        }
+        cache.max_bytes = cache.current_bytes + cache.table_bytes();
+        let charge = governor.total_used();
+        for ino in 7..=11 {
+            let data = if ino % 2 == 0 { &b"wide"[..] } else { &b"narrow"[..3] };
+            cache.insert(ino, data, 7);
+        }
+        assert_eq!(cache.stats.scan_bypasses, 5);
+        assert_eq!(cache.stats.evictions, 0);
+        assert_eq!(cache.hot_scan.mode, ScanMode::SmallerTail { bytes_left: 3, width: 4, tail_max: 2 });
+        assert_eq!(governor.total_used(), charge);
+        cache.insert(7, b"nar", 7); // Exact repeat takes the ordinary funding path.
+        assert_eq!(cache.get(7), Some(&b"nar"[..]));
+        assert_eq!(cache.stats.scan_bypasses, 5);
+        assert_eq!(cache.hot_scan.mode, ScanMode::Idle);
     }
 
     #[test]

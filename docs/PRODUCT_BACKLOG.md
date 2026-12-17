@@ -33553,9 +33553,11 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
-**Taken — session 1550, vary incoming file widths during a byte-limited scan.**
-Compare a uniform scan and alternating sizes at equal payload volume.
-Check warmed owner copies, returning scans, and read-only reimport.
+**Protect warm copies from alternating file sizes at the byte limit.**
+In the [matched scan comparison](../validation/owner-cache-scan/README.md#scan-alternating-file-sizes-at-the-byte-limit),
+both alternating scans retained all 112 warm copies at the original
+charge. Returning scans could still take over. Each incurred 16 extra
+refills on its next pass, with fewer total fills across the trial.
 
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)
