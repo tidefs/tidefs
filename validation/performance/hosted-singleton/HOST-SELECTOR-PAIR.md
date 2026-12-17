@@ -2611,3 +2611,44 @@ performance result.
 | Four callers, interruption and worker loss | `d7e96521d5356c3621e7f379d6d039cd827be459eda2b3c073e36249db5980d0` |
 | Mixed benchmark | `f14227bb8d587ae322869a061c416a78d5787156e764cb80058227e6ca1d916c` |
 | Checked model of bounded FIFO admission | `5f405406e89e9f0c5e1b807dc136e294cce778fd6342ed6bf31f7673ff129611` |
+
+### Retain direct READ replies behind one active member pin
+
+With the publisher idle, the trial keeps qualifying direct READ replies
+in the receiver's bounded queue. Waiting requests own no raw member pins.
+The receiver rechecks the exact open handle before posting each request.
+A queued READ retains its deadline when it starts; cancellation and
+expiry do not start member I/O for that request.
+
+On one disposable Linux mount, holding an actual worker transfer kept
+three more 4 KiB requests pending. The predecessor returned `EBUSY`.
+The trial served all four requests after release. Interrupting one
+queued request returned `EINTR` and skipped its transfer. Expiring all
+four returned `EIO` and left only the initial request's worker reads
+in the trace. Cold reopens matched the live and snapshot bytes. The
+four-sync hold test also passed. This still runs one READ at a time
+per receiver; it does not qualify same-mount READ parallelism.
+
+Keep the runtime experimental. Three of four rotated hosted runs
+completed the four-client mixed workload; all twelve control runs
+completed. One hosted run stopped at a client barrier without exposing
+the original error. An earlier uninstrumented run returned `EIO` from
+`pread()`; its cause remains unknown. More hosted runs completed, but
+they do not clear those failures. OpenZFS completed more edits per second
+in each paired round with a successful hosted result.
+
+A separate held-READ test reproduced `EBUSY` from an ordinary writable
+`open()` on a known file. The same open succeeded after the READ drained.
+The experiment's broad request guard remains a barrier between a read
+and the next write cycle. The test does not attribute the earlier
+barrier failure or read error to that guard.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial runtime | `29d8d739fe253840ecfdc5faaaddd0ff37960c62` |
+| Held READ predecessor | `8db5ed5ff7c181e4174d2e427f5ded680bcd29a361da667669c4e53d244e60aa` |
+| Mounted queued READ, interruption, expiry and sync regression | `1af518cc85fcf18982baf23f8262e928e35d28ddbd45366bbf382843acbd57e5` |
+| Checked model of waiting without a pin | `196d68a348279fcc051ddfda4970adf42ab4d78aaad613e52a854af02df64250` |
+| Uninstrumented mixed run with read error | `dce70211b6cd05a1b705b39c46f939770e16ff993ff6f093830202bd9aa3e30e` |
+| Rotated mixed runs | `0bebcf558f29ad336e81ed04d83f3f7d9307e95fbc539f6c1115f950f7a96e59` |
+| Ordinary open during and after held READ | `61de55c80ba8e8b96d9272fe9dd78ed912648f535dd719981767a68bc4865f80` |
