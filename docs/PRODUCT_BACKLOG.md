@@ -16403,14 +16403,15 @@ physical host; that does not qualify independent physical fencing.
 Clustered FUSE is not native VFS. These runs do not establish clustered
 native VFS, the full clustered interface matrix, or release acceptance.
 
-**Taken — session b851, clustered native VFS attachment.** Recheck the
-native mount, cold return to FUSE, and minority refusal using the exact
-signed `67ddb6080` package from a fresh disconnected store. Scope this
-run to the four-VM native rows, not FUSE-originated mutations, quorum
-renewal, ublk voter restart, or independent physical fencing.
+**Taken — session b851, clustered native VFS attachment.** On the exact
+signed `67ddb6080` QA package, the native mount and minority rows
+[passed in a disconnected install](../validation/offline-transfer/README.md#clustered-native-vfs-on-67ddb6080).
+Next run the remaining six native VFS owner-loss, staged STOP, recall and
+cursor rows on that package, sequentially with a per-job memory limit.
+This does not claim FUSE-originated mutations, quorum renewal, ublk voter
+restart, or independent physical fencing.
 
-The installed
-`5c71cc3ad` executable describes `cluster filesystem-mount` as a FUSE
+The installed `5c71cc3ad` executable describes `cluster filesystem-mount` as a FUSE
 attachment and rejects `--owner kernel`; `filesystem mount` accepts that
 option for the local owner. This is a missing deployment path, not a
 failed mounted I/O test. Guest b851 `m5-b851-native-vfs-admission.KchKaM`

@@ -2709,3 +2709,19 @@ late physical DMA.
 | Mounted mirror rebuild check list | `38dbd86c8b86b3e5eda81b709d822716cd0db66d34e548ac0cd1d3f0b23eb8d2` |
 | Device lifecycle check list | `594cc91dc2e89db913e5ed6561863c08b2677489cdb3c90a39c9cbf65747ba85` |
 | Local seven-row guest check list | `0b64c51be1de33f57f3c670833b99fee2ca0d4ed95de74391066e7af66153b2e` |
+
+#### Clustered native VFS on `67ddb6080`
+
+A fresh empty disconnected store installed the same signed QA bundle.
+In the mounted row, the first writer used native VFS. After rename and
+sync returned, the fixture cut the leader VM, then restarted the whole
+quorum from the original members. It verified the retained descriptor,
+exact cold bytes, and committed grant return to a FUSE successor. In the
+minority row, Linux refused warm positive and negative lookups, held-file
+read and stat, and file and directory sync with only one voter. Both
+rows found exactly one committed rename at index 3 on all three reopened
+members. These were isolated VMs on one physical host, not independent
+power or storage domains.
+
+Clustered native mount and minority check list SHA-256:
+`df5f22c5d924771b101c838ed72af6bce4ce1a0b2a0f7b321739c89aae872703`.
