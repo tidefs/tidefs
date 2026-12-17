@@ -43775,6 +43775,11 @@ baseline with the fixture removed, the full daemon run had 2,591 passes,
 18 failures, and eight ignored; the only failure absent from the earlier
 list was this fixture. Mounted FUSE and native block behavior are unchanged.
 
+**Taken — snajpagent a013, give non-root create and mkdir tests writable parents.**
+The success fixtures currently fail before reaching handle, ownership,
+mode and link-count assertions. Use the existing writable test parent;
+keep denial rules, ACL projection and duplicate-create behavior unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
