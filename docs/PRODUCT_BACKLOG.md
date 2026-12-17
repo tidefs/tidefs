@@ -42737,6 +42737,12 @@ bytes, topology, and the independent filesystem. All five focused tests
 passed after rebasing. In the matched library suite, this was the only
 failure removed (47 to 46). Runtime behavior did not change.
 
+**Taken — snajpagent a013, publish direct file replacement with its usage.**
+Verify the direct local `replace_file` path selects its file image, extent
+map, and logical usage together. Check predecessor recovery on a fault
+before root selection. Do not change mounted copy, sparse range policy,
+startup admission, or diagnostic root selection.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
