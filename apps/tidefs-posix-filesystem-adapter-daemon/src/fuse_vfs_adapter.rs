@@ -19458,10 +19458,20 @@ mod tests {
             .expect("getattr after truncate to zero");
         assert_eq!(final_attr.attr.size, 0);
         assert_eq!(final_attr.attr.blocks, 0);
+        let pending_statfs = fixture
+            .adapter
+            .dispatch_statfs(&ctx, 1)
+            .expect("statfs before committing the truncate");
+        assert_eq!(pending_statfs.avail_blocks, data_statfs.avail_blocks);
+
+        fixture
+            .adapter
+            .dispatch_syncfs(&ctx)
+            .expect("commit the truncate");
         let final_statfs = fixture
             .adapter
             .dispatch_statfs(&ctx, 1)
-            .expect("statfs after truncate to zero");
+            .expect("statfs after committing the truncate");
         assert_eq!(final_statfs.avail_blocks, initial_statfs.avail_blocks);
     }
 
