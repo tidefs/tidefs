@@ -42895,10 +42895,14 @@ already selected. The recovery probe model covers the bootstrap refusal.
 The full library run went from 41 failures to 40 with no new failing tests.
 This does not import, repair, or recover the retired format.
 
-**Taken — snajpagent a013, verify refusal of an invalid selected dataset catalog.**
-Exercise the catalog carried by the selected Pool root, not its retired
-standalone key. Verify exact catalog decode refusal and no append on
-ordinary reopen. Do not change runtime selection or repair policy.
+The catalog refusal test now damages the embedded catalog in the selected
+Pool root rather than a retired standalone key. It keeps the outer checksum
+and placement valid, verifies the catalog decoder refuses ordinary reopen,
+and confirms the selected bytes and member append frontier are unchanged.
+The focused case and both neighboring Pool-root refusal tests passed on
+Linux after rebasing across the volume retirement changes. The full library
+run had 39 failures, down from 40, with no new failing tests. Runtime
+selection and repair policy are unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
