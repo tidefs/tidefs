@@ -12753,14 +12753,10 @@ mod tests {
                 .to_string(),
             map_error,
         );
-        // A strict all-target read may diagnose the same damage differently.
+        // A strict all-target read may diagnose the same damage differently
+        // from the ordinary map reader still used for clone admission.
         assert!(inspected.is_err(), "offline preflight admitted the unreadable map");
-        assert_eq!(
-            attempted
-                .expect_err("rollback selected the unreadable map")
-                .to_string(),
-            map_error,
-        );
+        assert!(attempted.is_err(), "live rollback selected the unreadable map");
         assert_eq!(owner.generation(), generation);
         assert_eq!(owner.dataset_root(id), Some(&current));
         assert_eq!(owner.pool.raw_member_next_records(), frontier);

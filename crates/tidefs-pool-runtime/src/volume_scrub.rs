@@ -379,6 +379,43 @@ mod tests {
     }
 
     #[test]
+    fn live_rollback_rejects_an_incomplete_scan_and_a_changed_predecessor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        let id = crate::tests::create_volume(&mut owner, "vol", 42);
+        let write = |owner: &mut PoolRuntime, byte| {
+            let mut volume = owner.open_volume("vol").unwrap();
+            volume.write_blocks(owner, 0, &[byte; 4096]).unwrap();
+            volume.flush(owner).unwrap();
+        };
+        let path = "vol@saved";
+        write(&mut owner, 0x47);
+        owner.create_volume_snapshot(path).unwrap();
+        write(&mut owner, 0x58);
+
+        let mut check = owner.begin_live_volume_rollback(path).unwrap();
+        assert!(!check.step(&owner).unwrap());
+        let before = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool.raw_member_next_records();
+        assert!(owner.select_live_volume_rollback(path, check).is_err());
+        assert_eq!(owner.dataset_root(id), Some(&before));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+
+        let mut check = owner.begin_live_volume_rollback(path).unwrap();
+        while !check.step(&owner).unwrap() {}
+        write(&mut owner, 0x69);
+        let before = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool.raw_member_next_records();
+        assert!(owner.select_live_volume_rollback(path, check).is_err());
+        assert_eq!(owner.dataset_root(id), Some(&before));
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.open_volume("vol").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x69; 4096]);
+
+        owner.restore_volume_snapshot(path).unwrap();
+        assert_eq!(owner.open_volume("vol").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x47; 4096]);
+    }
+
+    #[test]
     fn deleted_snapshot_scrub_finishes_the_exact_pinned_tree() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = crate::tests::runtime(dir.path());

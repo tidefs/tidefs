@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Refuse offline volume rollback to a damaged payload retained only by a snapshot."""
+"""Refuse volume rollback to a damaged payload retained only by a snapshot."""
 import argparse
+from contextlib import contextmanager, ExitStack
 import errno
 import hashlib
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import random
 import runpy
 import subprocess as sp
+import time
 
 from writes import PAGE, VOLUME, block, check_volume, command, expected, member_io, seed
 from run import loop_device
@@ -18,7 +20,59 @@ fixture = runpy.run_path(str(Path(__file__).with_name('export-wake.py')))
 carrier, export = fixture['carrier'], fixture['export']
 
 
-def run(cli, work, control):
+@contextmanager
+def mounted_owner(cli, pool, member, work, profile):
+    point = work / 'mnt'
+    point.mkdir(exist_ok=True)
+    log = work / f'{profile}-{time.monotonic_ns()}.log'
+    with log.open('xb') as stream:
+        owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--devices', member,
+                          '--mountpoint', point, '--coherency', profile, '-o', 'noatime'],
+                         stdin=sp.DEVNULL, stdout=stream, stderr=sp.STDOUT)
+    try:
+        def ready():
+            assert owner.poll() is None, log.read_text()
+            return sp.run(['mountpoint', '-q', point], timeout=5).returncode == 0
+        block.wait_for(ready, log.read_text)
+        yield point
+        export(cli, pool)
+        assert owner.wait(timeout=15) == 0, log.read_text()
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+            owner.wait(timeout=10)
+        if any(f' {point} ' in line for line in Path('/proc/self/mountinfo').read_text().splitlines()):
+            command('umount', '--lazy', '--no-canonicalize', point)
+
+
+@contextmanager
+def live_owner(cli, pool, member, work, mode, label):
+    with ExitStack() as stack:
+        if mode == 'standalone':
+            owner, _ = stack.enter_context(carrier(cli, f'{pool}/keep', member, work / f'{label}.log'))
+            yield
+            export(cli, pool)
+            assert owner.wait(timeout=15) == 0
+        elif mode != 'offline':
+            point = stack.enter_context(mounted_owner(cli, pool, member, work, mode))
+            guard = point / 'mounted-guard'
+            if not guard.exists():
+                with guard.open('xb') as out:
+                    out.write(b'unchanged mounted namespace')
+                    out.flush()
+                    os.fsync(out.fileno())
+                dirfd = os.open(point, os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    os.fsync(dirfd)
+                finally:
+                    os.close(dirfd)
+            yield
+            assert guard.read_bytes() == b'unchanged mounted namespace'
+        else:
+            yield
+
+
+def run(cli, work, control, mode):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     pool = 'trollback' + hashlib.sha256(os.fsencode(work)).hexdigest()[:10]
     target = f'{pool}/vol'
@@ -30,6 +84,13 @@ def run(cli, work, control):
         flags = ('--devices', member)
         command(cli, 'pool', 'create', pool, '--no-mount', *flags)
         command(cli, 'volume', 'create', target, '--size', str(VOLUME), *flags)
+        if mode == 'standalone':
+            command(cli, 'volume', 'create', f'{pool}/keep', '--size', str(VOLUME), *flags)
+        rollback_flags = flags if mode == 'offline' else ()
+
+        def rollback():
+            return sp.run([cli, 'snapshot', 'rollback', snap, *rollback_flags],
+                          capture_output=True, text=True, timeout=30)
 
         def attached(label, action):
             log = work / f'{label}.log'
@@ -64,15 +125,21 @@ def run(cli, work, control):
             os.fsync(f.fileno())
         try:
             damage = scrub(False)
-            before = member_io(member)
-            with backing.open('rb') as f:
-                damaged_digest = hashlib.file_digest(f, 'sha256').hexdigest()
-            reply = sp.run([cli, 'snapshot', 'rollback', snap, *flags],
-                           capture_output=True, text=True, timeout=30)
-            after = member_io(member)
-            print('DAMAGED-SCRUB', damage, flush=True)
-            print('DAMAGED-ROLLBACK', reply.returncode, reply.stdout.strip(), reply.stderr.strip(),
-                  'WRITE-BYTES', after['write_bytes'] - before['write_bytes'], flush=True)
+            with live_owner(cli, pool, member, work, mode, 'damaged-owner'):
+                before = member_io(member)
+                with backing.open('rb') as f:
+                    damaged_digest = hashlib.file_digest(f, 'sha256').hexdigest()
+                reply = rollback()
+                after = member_io(member)
+                print('DAMAGED-SCRUB', damage, flush=True)
+                print('DAMAGED-ROLLBACK', reply.returncode, reply.stdout.strip(), reply.stderr.strip(),
+                      'WRITE-BYTES', after['write_bytes'] - before['write_bytes'], flush=True)
+                if not control:
+                    assert reply.returncode != 0 and not reply.stdout, reply
+                    assert damage['scan_error'] in reply.stderr, reply
+                    assert after['write_bytes'] == before['write_bytes'], (before, after)
+                    with backing.open('rb') as f:
+                        assert hashlib.file_digest(f, 'sha256').hexdigest() == damaged_digest
             if control:
                 assert reply.returncode == 0, reply
 
@@ -88,10 +155,6 @@ def run(cli, work, control):
 
                 attached('damaged-live', fails)
             else:
-                assert reply.returncode != 0 and not reply.stdout, reply
-                assert after['write_bytes'] == before['write_bytes'], (before, after)
-                with backing.open('rb') as f:
-                    assert hashlib.file_digest(f, 'sha256').hexdigest() == damaged_digest
                 attached('predecessor', lambda disk: check_volume(disk, expected(live, guard)))
         finally:
             with open(member, 'r+b', buffering=0) as f:
@@ -100,7 +163,9 @@ def run(cli, work, control):
                 os.fsync(f.fileno())
         scrub(True)
         if not control:
-            command(cli, 'snapshot', 'rollback', snap, *flags)
+            with live_owner(cli, pool, member, work, mode, 'restored-owner'):
+                reply = rollback()
+                assert reply.returncode == 0 and 'restored' in reply.stdout.lower(), reply
         attached('restored', lambda disk: print('FRESH-RESTORED',
                  check_volume(disk, expected(saved, guard)), flush=True))
 
@@ -110,9 +175,11 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path, help='fresh, empty directory on the test VM')
     parser.add_argument('--control', action='store_true', help='expect the old incorrect success')
+    parser.add_argument('--mode', choices=('offline', 'strict', 'writeback', 'standalone'),
+                        default='offline')
     args = parser.parse_args()
     if not __debug__:
         parser.error('run without -O: assertions perform and verify block I/O')
     os.environ['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '53' * 32
     assert not any(args.scratch.iterdir())
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.control)
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.control, args.mode)
