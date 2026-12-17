@@ -2685,3 +2685,27 @@ repair.
 | Emulated NVMe recovery check list | `302e6204fd74be3f15eefd164256892529069d70e49543f19b0754e526a7337f` |
 | Rehearsed NVMe initramfs | `5d39fa88f37b736c8e1ed3ac2b949a3322ecc732144187efbc7a6a4212158b32` |
 | Installed host handoff check list | `c20e382a8a91f519165823cc0c7e33d2fe14ef65d8415669ab84c0dd78aa0b1a` |
+
+#### Local guest reset and handback on `67ddb6080`
+
+Fresh empty, disconnected stores installed the same signed QA bundle.
+The mirror fixture checked exact survivor rebuild, the retained snapshot,
+and a writable successor, including cuts before and after selector
+publication. The packaged Linux kernel passed six device replacement and
+rebuild cases and both loop-device lifecycle matrices.
+
+All seven local mounted guest rows passed. Named virtiofs preserved the
+synced file after VMM loss and refused a second owner during held reset.
+The pinned-worker row drained both queues, reused scrubbed RAM for a new
+writable guest, and checked both files through fresh virtiofs and host
+FUSE. Named vhost-user-blk passed reset and ublk handback, including an
+in-flight write. Failed barrier and selector writes returned `EIO` and
+were followed by exact recovery. These are isolated software carrier
+checks, not a physical power cut or a test of cluster fault domains or
+late physical DMA.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Mounted mirror rebuild check list | `38dbd86c8b86b3e5eda81b709d822716cd0db66d34e548ac0cd1d3f0b23eb8d2` |
+| Device lifecycle check list | `594cc91dc2e89db913e5ed6561863c08b2677489cdb3c90a39c9cbf65747ba85` |
+| Local seven-row guest check list | `0b64c51be1de33f57f3c670833b99fee2ca0d4ed95de74391066e7af66153b2e` |

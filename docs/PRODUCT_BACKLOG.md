@@ -17006,13 +17006,9 @@ writable recovery.
 
 The [exact signed QA install of `67ddb6080`](../validation/offline-transfer/README.md#offline-verified-67ddb6080)
 re-ran all 79 boots with no runtime overlays, then passed the emulated
-NVMe two-cut recovery and the two installed host handoffs.
-
-**Taken — session b851, M4 local guest reset and handback on `67ddb6080`.**
-Use the exact offline QA install for the local mounted member/device
-lifecycle prerequisites and seven virtiofs/vhost-user-blk reset and
-failure rows. This claims those installed-package checks only, not
-clustered carriers, physical media, or peer implementation work.
+NVMe two-cut recovery and the two installed host handoffs. The same
+package passed the local mirror rebuild, device lifecycle, and all seven
+[guest reset and handback rows](../validation/offline-transfer/README.md#local-guest-reset-and-handback-on-67ddb6080).
 
 The earlier mixed-runtime 17-boot reservation and 62-boot overwrite
 rows passed on Linux 7.3.8, using the `1dabe8891` workspace with the signed `80fd3c4db` QA
