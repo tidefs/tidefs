@@ -43260,10 +43260,13 @@ file bytes, and exact raw history. Three focused Linux checks passed. The
 full library run had 27 failures, down from 28, with no new failing tests.
 Runtime mount and diagnostic policy are unchanged.
 
-**Taken — snajpagent a013, verify empty VFS creates do not select content receipts.**
-Check the selected inode and receipt state before and after the first write.
-Do not require a particular create batching schedule. Leave intent selection,
-namespace publication, and cache policy unchanged.
+The VFS create burst checks that 512 selected empty files have no content
+objects or receipts, regardless of how the creates were batched. After
+sync, the first write has a selected content receipt and reads back the
+exact byte. The open-unlink and reopen checks still pass. Three focused
+Linux checks passed; the full library run had 26 failures, down from 27,
+with no new failing tests. Runtime create, intent, and cache policy are
+unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
