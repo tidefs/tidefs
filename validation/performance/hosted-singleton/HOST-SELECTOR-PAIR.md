@@ -3253,3 +3253,35 @@ would miss corruption introduced after write admission.
 | Mounted refusal and recovery | `a2d03824125acd8263ce7803617cabc062c8992052e77284fc06434869e0b120` |
 | Mounted retry after byte restoration | `a1ff23b0d6a53ba5e4c596edaaffbf6ceb722cb7b4e475cc2353c412b2d64996` |
 | Retained-content timing | `060ba70faa723976fe27da3432b2261b4e2745cb4469f14bcc7c19580c5a2f95` |
+
+### Trace queued direct READ errors to owner contention
+
+A diagnostic repeat of the four-client mixed workload returned `EIO`
+for three direct `pread()` calls in two of 16 runs. Each request
+reached the head of the native queue after its preopened view was no
+longer usable. The attempt to borrow the Pool owner to refresh that
+view returned `EBUSY`. The filesystem helper folded the busy borrow
+into “no view,” and the adapter mapped that result to `EIO`. The
+failed requests had not reached the host READ worker. No trace for
+these requests showed a deadline, transport, or member-integrity
+failure. The trace did not identify who held the owner lock.
+
+The other 14 instrumented runs verified exact live and snapshot data.
+Eight repeats with the original binary also finished with exact data
+and no error. The earlier untraced `EIO` has no request-level record;
+these reproductions establish one cause of the same visible symptom,
+not the cause of every historical failure.
+
+Preserve owner contention as a distinct outcome. A candidate should
+keep the original queued request until an owner-availability wake, an
+interrupt, or its existing deadline. Do not retry on a timer loop,
+block the FUSE receiver, submit member I/O under an obsolete view, or
+fall back to another executor. Prove the busy transition on a mounted
+fixture that blocks the owner without blocking the READ worker.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private queued-READ baseline | `29d8d739fe253840ecfdc5faaaddd0ff37960c62` |
+| Private diagnostic source | `a787427a573d47a9ed74af0c2f344afc59d4d967` |
+| Four-client diagnostic repeat | `60533edb08d4c7018ff9db734d877586ac24b2b680f1998e535a4b581ecc7474` |
+| Original binary repeat | `0446c5af7e07d0d765147db68285aefe0ecf2b6c6321b6e8970c7ddb2e7df089` |
