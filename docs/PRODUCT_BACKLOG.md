@@ -43437,6 +43437,11 @@ file bytes. The proof suite passed, and the inventory changed only this
 row's model mapping. This is not a full upstream row, a permission test,
 or a power-loss result. Runtime and row admission are unchanged.
 
+**Taken — snajpagent a013, validate the FUSE xfstests host request before staging.**
+Refuse empty, duplicate, or malformed row lists and keep literal row
+identity and order through guest staging and host reporting. Leave pinned
+row selection, applicability, and K7 dispatch unchanged.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 78 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
