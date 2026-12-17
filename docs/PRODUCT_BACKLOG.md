@@ -34408,6 +34408,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
+**Taken — session 1550, check native read-ahead beside a warm Pool.**
+Mount the same read-only mixed image with and without the shipped
+read-ahead hint under a shared Linux memory limit. Verify exact
+bytes on both Pools and count sibling member reads before and after
+the mount, keeping kernel page cache distinct from owner counters.
+
 **Check native mount read-ahead on mixed file shapes.**
 The [mixed-file trial](../validation/owner-cache-scan/README.md#repeat-the-read-ahead-comparison-with-dense-and-sparse-files)
 cut paired median mount time by 65% and 67% with tracing off. Both
