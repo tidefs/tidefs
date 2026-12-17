@@ -43714,10 +43714,15 @@ conflicting modes were refused. All 22 scoreboard unit tests, the prepared
 checkout and other CLI controls, and the proof suite passed. The fixture
 did not mount a filesystem or qualify the Nix package path.
 
-**Taken — snajpagent a013, check the short unaligned zero range crossing EOF.**
-Use the `generic/096` operation geometry on private mounted Strict and
-Writeback FUSE. Check exact bytes, file size and clean reopen before
-changing any runtime code. Not a scratch-harness or large-page claim.
+**Mounted zero range crosses EOF without changing the prefix.**
+The `generic/096` operation geometry passed on `ec7df77c63` with Linux
+`6.8.0-147-generic` and 4 KiB pages. A 512-byte write at offset 4,096,
+followed by a 512-byte `ZERO_RANGE` at offset 4,351, left the original
+inode with a 4,863-byte EOF, the exact prefix, and a zeroed suffix. Strict
+and Writeback both passed with and without syncing the initial write.
+After clean export and read-only import, all four results matched the
+live bytes. No runtime change was needed. This is not a pass of the
+upstream scratch harness, a large-page check, or a power-loss test.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
