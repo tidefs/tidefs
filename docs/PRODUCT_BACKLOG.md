@@ -22363,6 +22363,12 @@ invalidated evidence on unrelated serial changes while the retained
 frame stayed put. Keep the stamp out of the mounted writer and test a
 scope that tracks the exact dependency.
 
+**Taken — snajpagent 62fe, check a bounded watch of exact retained placement.**
+Compare a singleton watch on a retained key and its receipt with fresh
+indexed pair checks. Exercise serial appends, selected-root changes,
+repair, relocation, and reopen on disposable media. Keep the mounted
+writer and allocator unchanged while evaluating withdrawal coverage.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
