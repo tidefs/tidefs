@@ -5815,6 +5815,51 @@ repeats costly work can erase the gain.
 | Linux test log | `923ca055d4a916869a47a0d35b301a8b05f945e9fc8b8b3f5003b3dc7410138b` |
 | Rocq log | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Return to FUSE dispatch before waiting for a frame
+
+The mounted trial used the unreserved frame for one encoded leaf in an
+existing detached file image. It moved the leaf's existing byte buffer
+into the result. The ordinary Pool batch checked the exact input and
+assigned receipts. The Store kept its final header and cursor checks,
+append, durability barrier, and independent member readback.
+
+The Store reused the frame for all 12 traced aligned 4 KiB overwrites.
+The 12 cross-boundary overwrites and 12 whole 1 MiB overwrites used
+ordinary framing. All 12 runs, including the trace-off controls with the
+same executable, recovered the exact file, peer file, and snapshot after
+clean export and read-only reopen. Four focused Store tests also passed,
+including stale cursor fallback and refusal after damage to the member.
+
+Holding one completed frame exposed a separate limit. The unrelated
+writer did not finish during the 500 ms hold on the same mount. Both
+writes finished after release and reopened with exact contents. The held
+frame was still current; this test did not force mounted stale fallback.
+The ordinary `tidefs-fuser` receive loop dispatches one request at a time.
+The `fsync` callback calls the preflush synchronously, so releasing the
+Pool lock during framing does not return the callback to dispatch.
+
+Keep the prototype off `master`. The next test must let the ordinary
+receive loop move on while one request retains its reply and waits for
+preparation. Keep the final revalidation and durability decisions with
+one Pool owner. A bounded shared handoff must preserve the inode boundary
+and release request, byte, and worker credits on terminal completion or
+withdrawal. Test a disjoint write completing before release on the same
+mount, then test capacity across Pool processes. Do not qualify the
+framing change on callback timing. This trial did not cover generation
+refill, span rollover, owner loss, end-to-end allocation and copy counts,
+or an equal-contract comparison with OpenZFS.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source base | `db4534826f6cb116d2b7b4e91150b0496f4da97b` |
+| Mounted trial | `5121445786379543d2e4a68dde2b5d47f23124e8` |
+| Route CLI | `370c521474695f6548ecb9283f225f6911a87f61ac813c555bd00da1a8260e05` |
+| Route samples | `0203792333133ad47171d740da549333d58261fcf35c570baf6261bbe1a3757d` |
+| Held-frame CLI | `efe4d702bf22bc2095177007ec7eac8399e89e73560990e50e9629ca56f64d3f` |
+| Held-frame fixture-only source diff | `fb4821fbde4e38694377d370add0db5d424647b6371d4f0b2d4bc3d071db24cc` |
+| Held-frame results | `6ff4666cd4d5e259ecf9b3852c109ebd04bef5521365fe1e84769550d03eb24a` |
+| Focused Linux tests | `894dc25a8b882beb9b8233d55a6f0ba14ca54601d34a095a3db3653e51bbe120` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
