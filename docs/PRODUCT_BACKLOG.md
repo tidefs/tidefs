@@ -17606,6 +17606,14 @@ restoring that byte, native and FUSE recovered the acknowledged view.
 Keep all three cases when pricing any observation schedule or packed
 representation. See the [fault row](../validation/ordinary-native-vfs/README.md#warm-body-does-not-authorize-stale-file-layout-or-placement).
 
+**Taken — session b851, price exact native member observations for the
+pinned copy-and-cleanup row.** Measure selected inode/directory and
+file-layout/body requests separately within the full native mutation,
+including repeated reads and placement checks on each side of publication.
+Test upper bounds for bounded read windows using observed offsets, without
+skipping a required check or asserting offsets are known earlier than
+selection permits. No read-only startup or userspace singleton sync work.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
