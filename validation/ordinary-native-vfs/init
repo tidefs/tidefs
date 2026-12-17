@@ -604,6 +604,14 @@ pending|subset|pendingold|pendingselected|pendingreplacement)
     tidefsctl pool export "$p" --owner kernel
     $bb sha256sum -c /before
     echo "M3:ordinary-named-$phase-verified";;
+repairwitnessonly)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    $bb grep -E ' /native rw.* - tidefs .* rw([, ]|$)' /proc/self/mountinfo
+    /bin/check-write first /native/subdir/ordinary
+    signal M3:ordinary-overwrite-witness-restored
+    while :; do $bb sleep 1; done;;
 repaircustody)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko

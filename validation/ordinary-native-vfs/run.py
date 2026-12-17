@@ -121,6 +121,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
               'overwriterepairfault': 'M3:ordinary-overwrite-repair-fenced',
+              'repairwitnessonly': 'M3:ordinary-overwrite-witness-restored',
               'fault': 'M3:ordinary-native-write-fenced',
               'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
@@ -463,6 +464,21 @@ def witnessed_overwrite_repair(arm, pending, first, stop, slots):
             torn = clone(raw, 'stop-torn-witness', slots[2] + RAW_CHOICE_BYTES - 1)
             check_readers(torn, 'torn-witness', 'subset', 'first-fresh')
             torn_before = digest(torn)
+            repair_only = clone(torn, 'restore-witness-only')
+            boot(repair_only, 'inline', 'repairwitnessonly', 'torn-witness-only-restored')
+            at = slots[2]
+            # Compare every byte, including the rest of the torn selector's
+            # sector. Mount without a new write must only restore the witness.
+            with repair_only.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media, \
+                    torn.open('rb') as g, mmap.mmap(g.fileno(), 0, access=mmap.ACCESS_READ) as preimage:
+                before = memoryview(preimage)
+                wanted = hashlib.sha256(before[:at])
+                wanted.update(memoryview(pending)[slots[0]:slots[0] + RAW_CHOICE_BYTES])
+                wanted.update(before[at + RAW_CHOICE_BYTES:])
+                assert hashlib.sha256(media).hexdigest() == wanted.hexdigest()
+                before.release()
+            check_readers(repair_only, 'torn-witness-only-recovered', 'subset', 'first-fresh')
+            repair_only.unlink()
             boot(torn, 'inline', 'repaircustody', 'torn-witness-custody')
             assert digest(torn) == torn_before
             boot(torn, 'inline', 'overwriterepairfault', 'torn-witness-repair-write-failed',
@@ -483,6 +499,11 @@ def witnessed_overwrite_repair(arm, pending, first, stop, slots):
             boot(no_stop, 'inline', 'pendingbad', 'torn-witness-no-stop-refused')
             assert digest(no_stop) == before_no_stop
             no_stop.unlink()
+
+            beyond = clone(arm, 'torn-witness-later-stop', slots[2] + RAW_CHOICE_BYTES - 1)
+            check_readers(beyond, 'torn-witness-later-stop', 'subset', 'first-fresh')
+            boot(beyond, 'inline', 'repairbad', 'torn-witness-later-stop-writer-refused')
+            beyond.unlink()
         check_readers(raw, f'{label}-predecessor', 'subset', 'first-fresh')
         boot(raw, 'inline', 'resumeone', f'{label}-retry')
         check_readers(raw, f'{label}-replacement', 'pendingreplacement', 'replacement')
