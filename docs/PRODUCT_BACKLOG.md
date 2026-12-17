@@ -16979,6 +16979,14 @@ These are VM I/O faults, not physical cuts. The next trial must guard
 all required append paths and price a real mode exit at the fold before
 any production change.
 
+**Taken — session b851, check FUSE import after damage to a post-intent
+reservation.** Use the mounted native refill boundary above. Distinguish
+body damage from an invalid reservation header that could make the Store
+stop at the older head. Check the real read-only and writable FUSE owner
+and whether either changes the member or reuses the burned generation.
+This takes the singleton intent/recovery countercheck, not refill,
+checkpoint or a general Store scanner change.
+
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last
