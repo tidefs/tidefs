@@ -48067,6 +48067,25 @@ VM archive SHA-256 (on / off):
 `26fd6bede154c96bf242c62d0f5f6d91909660d7ee6af60e09507c8fb3a887e5` /
 `eb62c917280c8467f99684cb9d83bd05d15e4d62b63ab39340d14113f2cb0997`.
 
+The current private mapped allocator also selected eight consecutive
+768 KiB replacements with their signed dependencies on a 256 MiB
+member holding 255,852,544 bytes of fixed files. Strict and Writeback
+both overlapped named ublk writes and completed nine named flushes.
+After owner loss, the changed file, full named volume and all fixed
+files reopened byte-exact; read-only import did not write the member.
+With 1 MiB more fixed data, the first FUSE `pwrite` refused in both
+profiles, before this file reached the joined selector. That refusal
+arm did not reach cold recovery. The explicit `fsync` path can repeat
+an exact joined selection, but it does not supply the missing candidate
+at clean mounted admission refusal. Keep that caller with session five
+and validate the bounded refused write and complete signed publication
+together before re-running the unchanged six-pass mixed gate.
+Passing and refusing logs, Strict then Writeback SHA-256:
+`96327c98b18c553165603f29c08ffd55d179c44eb934bf34f97c177521809e0f` /
+`a029a8bb93cac27b8eaab7c78851d3691b1738f95570708ca251834718746e62`,
+`c900d183bfdafaf2f04d97486075ecb7a2c3392db6c4c8dc40ffcc6c8d60bf5f` /
+`130e2d6cc2a848f995e12e3a2a715f69b9f0df663932c34a975abc6cae3227bc`.
+
 **Measured — a dense placement tree improves refill, but cannot sustain it.**
 On VM 104, the before-and-after sector count matched the Store allocator
 on all 58 sampled truncates. Truncate returned about 4 MiB on a full file;
