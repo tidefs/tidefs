@@ -46775,13 +46775,24 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, keep exact named replacements local in the placement index.**
-Reuse only the ordering prefixes of retired mapped pairs, never their
-predecessor-owned media, for exact new named-volume pairs. Test whether
-rewriting fewer placement pages lets multiple overwrites sync on a filled
-Linux loop/FUSE and ublk carrier while a file reservation remains funded.
-Keep the current reader, durability protocol, and reserve unchanged.
-Neither the native path nor mounted admission is in this slice.
+**Not shipped — local placement routes for exact named replacements.**
+After three durable mounted rewrites created all four eligible mapped
+body and receipt pairs, the experimental writer reused each retired
+pair's ordering prefix, not its sectors or birth. With local routes,
+the post-fill quote dropped from six placement pages (20 KiB) to four
+(12 KiB) in both profiles. It also replaced two fewer old pages. On the
+64 MiB Linux loop member the exact successor free space did not rise:
+2,326,528 bytes in Strict and 2,318,336 in Writeback with the feature
+on or off. Neither covered the 2,079,744-byte recovery reserve and
+285,088 bytes held for the file. The first named `pwrite` refused
+before accepting data in all four runs. The mounted file converted
+and synced its full reservation, and files and volume recovered
+exactly after owner loss. Read-only import did not write the member.
+Without the three rewrites the fixture did not exercise route reuse.
+Do not treat fewer staged bytes as reclaimed capacity. The model
+checked order relative to external fences and distinct route names,
+not the Rust allocator or storage durability. Driver log SHA-256:
+`f015ce8f59a7fb627617563e5005c02b15eabe4d7adea97fe2a37c4096ea5a4b`.
 
 **Verified privately — mapped Pool resize can preserve a mounted unwritten grant.**
 Route immutable resize dependencies through the mapped Pool publisher,
