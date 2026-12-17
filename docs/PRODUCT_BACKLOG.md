@@ -34392,17 +34392,13 @@ the probe accounted for 12.5% of summed application read time. The
 trace split the read time around the FUSE request interval. It did not
 separate scheduling or kernel work within those intervals.
 
-**Taken — session 1550, locate the dispatcher during the warm read wait.**
-Join the foreground FUSE receive interval with the competing read on the
-same dispatcher and its scheduler states. Keep the existing cache and
-dispatch behavior. Attribute only requests the mounted trace can match.
-
-**Warm FUSE hits wait for daemon receipt during a same-mount scan.**
-The [mounted delivery trace](../validation/owner-cache-scan/README.md#locate-the-delay-on-an-overlapping-warm-hit)
-places 51–52% of overlapping warm read time between FUSE submission
-and daemon receipt. All warm reads hit the owner with no evictions.
-Separate time behind a cold dispatch from scheduler delay before
-changing the owner path.
+**Warm FUSE hits wait behind a cold dispatch on the same thread.**
+The [mounted dispatcher trace](../validation/owner-cache-scan/README.md#split-the-wait-by-cold-dispatch-and-scheduler-state)
+places about 95% of the overlapping send-to-receive wait inside a
+cold read on the same dispatcher, mostly while that thread ran.
+All warm reads hit the owner with no evictions. Test moving eligible
+cold work off the dispatcher without weakening mutable read authority
+or sacrificing scan throughput.
 
 **OpenZFS still leads warm reads during a simultaneous cold scan.**
 In the [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-foreground-reads-during-a-scan),

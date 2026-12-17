@@ -877,6 +877,53 @@ from the [four-carrier comparison](#compare-foreground-reads-during-a-scan).
 It does not explain the entire gap to OpenZFS or test a runtime change.
 
 
+### Split the wait by cold dispatch and scheduler state
+
+On this writable mount, the same dispatcher is usually still serving
+a cold read while the warm FUSE request waits. In two runs, the cold
+read interval covered 94.8% and 95.6% of the summed send-to-receive
+wait for overlapping warm reads. The dispatcher was running for most
+of that time.
+
+Run the [same workload](#locate-the-delay-on-an-overlapping-warm-hit)
+with `--dispatch`, once in each order. The trace now matches the two
+readers' FUSE requests by connection and request ID and requires one
+inline reply thread. For each overlapping warm `pread`, split the time
+from FUSE send to daemon receive at the cold request's receive and
+completion. Classify each part using the dispatcher's scheduler events.
+`Runnable` means ready but off CPU. `Blocked` does not identify what
+blocked the thread. `Running` does not separate userspace from kernel
+work or account for time the hypervisor stole from that vCPU.
+
+Two four-round runs on Linux `7.0.0-44-generic` used the release build
+of `tidefs/tidefs@294c7473f3`. The fixture checked 36,576 warm reads,
+6,096 scan reads, and 1,016 files after read-only reimport. All warm
+bytes came from owner-cache hits. Each scan arm bypassed 381 fills
+without an eviction. The cache stayed at 16,657,680 charged bytes.
+The trace matched 3,425 overlapping warm reads; 3,036 also intersected
+a cold dispatch during their send-to-receive wait. An earlier pilot
+timed out and the interrupted owner refused clean export. No results
+from that run entered the comparison. The original delivery fixture
+and the scan fixture without `--dispatch` also passed.
+
+Each cell gives run 1 / run 2 as a percentage of summed send-to-receive
+time on overlapping warm reads. These percentages do not cover the
+rest of `pread`. Values below 0.05% appear as zero.
+
+| Part of the wait | Running | Runnable | Blocked | Unknown |
+| --- | ---: | ---: | ---: | ---: |
+| Inside a cold dispatch | 90.8 / 95.6 | 0.0 / 0.0 | 4.0 / 0.0 | 0.0 / 0.0 |
+| Outside a cold dispatch | 4.0 / 3.5 | 0.3 / 0.2 | 0.9 / 0.7 | 0.1 / 0.0 |
+
+Send-to-receive accounted for 41% and 47% of summed overlapping
+`pread` time. Traced overlap p95 was 2.78 and 1.63 ms, compared with
+2.73 and 1.51 ms untraced; each number is the median of four trial
+p95s. Guest-wide CPU steal peaked at 1.83% across measured arms. These
+are not bounds on tracing overhead. The wait attribution points to
+cold work on the receiver, but does not identify the expensive stage
+inside that read or predict the speedup from moving it to a worker.
+
+
 ### Compare cache-only and full Pool status
 
 Use `tidefsctl pool status POOL --cache-only --json` when you need the
