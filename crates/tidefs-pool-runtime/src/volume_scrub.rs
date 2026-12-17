@@ -24,56 +24,114 @@ pub struct VolumeScrubReport {
 }
 
 /// A local rollback keeps the exact current and retained roots it observed.
-/// The owned scrub pins the retained graph while the serving owner yields.
 pub struct VolumeRollbackCheck {
     live: DatasetRootRef,
-    snapshot: DatasetRootRef,
+    retained: CapturedVolumeCheck,
+}
+
+/// The exact source and destination admitted before a live clone scan.
+pub struct VolumeCloneCheck {
+    admission: VolumeCloneAdmission,
+    retained: CapturedVolumeCheck,
+}
+
+struct CapturedVolumeCheck {
+    reference: DatasetRootRef,
     scrub: VolumeScrub,
     complete: bool,
+}
+
+impl CapturedVolumeCheck {
+    fn step(&mut self, runtime: &PoolRuntime) -> Result<bool> {
+        self.complete = false;
+        self.complete = self.scrub.step(runtime)?.is_some();
+        Ok(self.complete)
+    }
+
+    fn require_exact(&self, runtime: &PoolRuntime, reference: DatasetRootRef) -> Result<()> {
+        if !self.complete {
+            return Err(PoolRuntimeError::InvalidSnapshot("retained snapshot verification is incomplete"));
+        }
+        self.scrub.verify_owner_and_placement(runtime)?;
+        if self.reference != reference {
+            return Err(PoolRuntimeError::InvalidSnapshot("snapshot changed during retained data verification"));
+        }
+        Ok(())
+    }
 }
 
 impl VolumeRollbackCheck {
     /// Check one bounded scrub turn; completion alone cannot select a root.
     pub fn step(&mut self, runtime: &PoolRuntime) -> Result<bool> {
-        self.complete = false;
-        self.complete = self.scrub.step(runtime)?.is_some();
-        Ok(self.complete)
+        self.retained.step(runtime)
+    }
+}
+
+impl VolumeCloneCheck {
+    /// Check one bounded scrub turn; completion alone cannot create a clone.
+    pub fn step(&mut self, runtime: &PoolRuntime) -> Result<bool> {
+        self.retained.step(runtime)
     }
 }
 
 impl PoolRuntime {
+    fn capture_volume_check(
+        &self, reference: DatasetRootRef, snapshot: &SnapshotRoot, volume: VolumeRoot,
+    ) -> Result<CapturedVolumeCheck> {
+        Ok(CapturedVolumeCheck {
+            reference,
+            scrub: self.begin_captured_volume_snapshot_scrub(reference, snapshot, volume)?,
+            complete: false,
+        })
+    }
+
     /// Capture the exact rollback target without starting a publication.
     pub fn begin_live_volume_rollback(&self, path: &str) -> Result<VolumeRollbackCheck> {
         self.ensure_volume_rollback_publishable()?;
         let roots = self.volume_snapshot_rollback_roots(path)?;
-        let scrub = self.begin_captured_volume_snapshot_scrub(
-            roots.snapshot_reference, &roots.snapshot_root, roots.captured_root,
-        )?;
         Ok(VolumeRollbackCheck {
             live: roots.current.committed_reference,
-            snapshot: roots.snapshot_reference,
-            scrub,
-            complete: false,
+            retained: self.capture_volume_check(
+                roots.snapshot_reference, &roots.snapshot_root, roots.captured_root,
+            )?,
         })
     }
 
     /// Select only the complete capture and only if the serving owner,
     /// placement, retained identity and live predecessor still agree.
     pub fn select_live_volume_rollback(
-        &mut self,
-        path: &str,
-        check: VolumeRollbackCheck,
+        &mut self, path: &str, check: VolumeRollbackCheck,
     ) -> Result<VolumeSnapshotRestoreResult> {
         self.ensure_volume_rollback_publishable()?;
-        if !check.complete {
-            return Err(PoolRuntimeError::InvalidSnapshot("rollback snapshot verification is incomplete"));
-        }
-        check.scrub.verify_owner_and_placement(self)?;
         let roots = self.volume_snapshot_rollback_roots(path)?;
-        if roots.snapshot_reference != check.snapshot || roots.current.committed_reference != check.live {
-            return Err(PoolRuntimeError::InvalidSnapshot("rollback target changed during snapshot verification; retry rollback"));
+        check.retained.require_exact(self, roots.snapshot_reference)?;
+        if roots.current.committed_reference != check.live {
+            return Err(PoolRuntimeError::InvalidSnapshot("live predecessor changed during snapshot verification; retry rollback"));
         }
         self.select_volume_rollback(path, roots, false)
+    }
+
+    /// Pin the exact source graph before yielding between live clone turns.
+    pub fn begin_live_volume_clone(&self, clone: &str, source: &str) -> Result<VolumeCloneCheck> {
+        self.ensure_volume_clone_publishable()?;
+        let roots = self.volume_clone_roots(clone, source)?;
+        Ok(VolumeCloneCheck {
+            admission: roots.admission,
+            retained: self.capture_volume_check(
+                roots.admission.snapshot_reference, &roots.snapshot, roots.captured,
+            )?,
+        })
+    }
+
+    /// Create only from the verified graph and the currently admitted parent.
+    pub fn select_live_volume_clone(
+        &mut self, clone: &str, source: &str, check: VolumeCloneCheck,
+    ) -> Result<VolumeCloneSummary> {
+        self.ensure_volume_clone_publishable()?;
+        let roots = self.volume_clone_roots(clone, source)?;
+        check.retained.require_exact(self, roots.admission.snapshot_reference)?;
+        check.admission.require_exact(roots.admission)?;
+        self.publish_volume_clone(clone, source, roots)
     }
 
     /// Check every current placement target of a captured immutable root.
@@ -413,6 +471,95 @@ mod tests {
 
         owner.restore_volume_snapshot(path).unwrap();
         assert_eq!(owner.open_volume("vol").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x47; 4096]);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn admitted_clone_rechecks_payload_before_publication() {
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "vol", 42);
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x47; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        let leaf = lookup_volume_map(&owner.pool, volume.root.map_root, volume.geometry().map_level(), 0)
+            .unwrap().unwrap();
+        let key = volume_leaf_spans(&owner.pool, leaf).unwrap()[0].reference.object_key;
+        let offset = owner.pool.raw_primary_store().location_of(key).unwrap().payload_offset;
+        drop(volume);
+        owner.create_volume_snapshot("vol@saved").unwrap();
+        let admitted = owner.check_volume_clone_creation("copy", "vol@saved").unwrap();
+
+        let generation = owner.generation();
+        let frontier = owner.pool.raw_member_next_records();
+        let file = OpenOptions::new().read(true).write(true).open(dir.path().join("device.img")).unwrap();
+        let mut original = [0];
+        file.read_exact_at(&mut original, offset).unwrap();
+        file.write_all_at(&[original[0] ^ 1], offset).unwrap();
+        file.sync_all().unwrap();
+        let refused = owner.create_admitted_volume_clone("copy", "vol@saved", admitted);
+        file.write_all_at(&original, offset).unwrap();
+        file.sync_all().unwrap();
+        assert!(refused.is_err());
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert!(!owner.dataset_catalog().contains("copy"));
+        owner.create_admitted_volume_clone("copy", "vol@saved", admitted).unwrap();
+        assert_eq!(owner.open_volume("copy").unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x47; 4096]);
+    }
+
+    #[test]
+    fn live_clone_requires_the_complete_capture_and_the_same_snapshot_and_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "vol", 42);
+        let parent = |owner: &mut PoolRuntime, byte| {
+            owner.create_dataset_with_root(
+                "parent", DatasetId::from_bytes([byte; 16]), DatasetType::Filesystem, Vec::new(),
+                DatasetFlags::NONE, SyncGuarantee::Local, 1, b"filesystem-root",
+            ).unwrap();
+        };
+        let write = |owner: &mut PoolRuntime, byte| {
+            let mut volume = owner.open_volume("vol").unwrap();
+            volume.write_blocks(owner, 0, &[byte; 4096]).unwrap();
+            volume.flush(owner).unwrap();
+        };
+        let (snapshot, clone) = ("vol@saved", "parent/copy");
+        let refused = |owner: &mut PoolRuntime, check| {
+            let generation = owner.generation();
+            let frontier = owner.pool.raw_member_next_records();
+            assert!(owner.select_live_volume_clone(clone, snapshot, check).is_err());
+            assert_eq!(owner.generation(), generation);
+            assert_eq!(owner.pool.raw_member_next_records(), frontier);
+            assert!(!owner.dataset_catalog().contains(clone));
+        };
+        parent(&mut owner, 43);
+        write(&mut owner, 0x47);
+        owner.create_volume_snapshot(snapshot).unwrap();
+        let mut check = owner.begin_live_volume_clone(clone, snapshot).unwrap();
+        assert!(!check.step(&owner).unwrap());
+        refused(&mut owner, check);
+
+        let mut check = owner.begin_live_volume_clone(clone, snapshot).unwrap();
+        while !check.step(&owner).unwrap() {}
+        owner.destroy_volume_snapshot(snapshot).unwrap();
+        write(&mut owner, 0x58);
+        owner.create_volume_snapshot(snapshot).unwrap();
+        refused(&mut owner, check);
+
+        let mut check = owner.begin_live_volume_clone(clone, snapshot).unwrap();
+        while !check.step(&owner).unwrap() {}
+        owner.rename_dataset("parent", "old-parent").unwrap();
+        parent(&mut owner, 44);
+        refused(&mut owner, check);
+
+        let mut check = owner.begin_live_volume_clone(clone, snapshot).unwrap();
+        while !check.step(&owner).unwrap() {}
+        write(&mut owner, 0x69);
+        owner.select_live_volume_clone(clone, snapshot, check).unwrap();
+        assert_eq!(owner.open_volume(clone).unwrap().read_blocks(&owner, 0, 1).unwrap(), [0x58; 4096]);
     }
 
     #[test]

@@ -6458,6 +6458,22 @@ impl PoolDatasetOwner {
     ) -> Result<tidefs_pool_runtime::VolumeCloneSummary> {
         self.ensure_mutation_allowed("create Pool volume clone")?;
         let result = self.store.create_volume_clone(clone_path, snapshot_path);
+        self.finish_volume_clone_creation(result)
+    }
+
+    /// Select a clone after the serving owner verifies the complete capture.
+    pub fn select_checked_volume_clone_dataset(
+        &mut self, clone: &str, source: &str, check: tidefs_pool_runtime::VolumeCloneCheck,
+    ) -> Result<tidefs_pool_runtime::VolumeCloneSummary> {
+        self.ensure_mutation_allowed("create Pool volume clone")?;
+        let result = self.store.select_live_volume_clone(clone, source, check);
+        self.finish_volume_clone_creation(result)
+    }
+
+    fn finish_volume_clone_creation(
+        &mut self,
+        result: tidefs_pool_runtime::Result<tidefs_pool_runtime::VolumeCloneSummary>,
+    ) -> Result<tidefs_pool_runtime::VolumeCloneSummary> {
         if matches!(
             &result,
             Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))

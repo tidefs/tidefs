@@ -2403,7 +2403,7 @@ fn dispatch_request(
         | LivePoolAdminCommand::SnapshotCloneCreate
         | LivePoolAdminCommand::SnapshotCloneDelete
         | LivePoolAdminCommand::SnapshotClonePromote => {
-            volume_lifecycle_mutation(&request, admin, block_export)
+            volume_lifecycle_mutation(&request, admin, shutdown, block_export)
         }
         #[cfg(not(feature = "block-volume"))]
         LivePoolAdminCommand::DatasetResize
@@ -3148,33 +3148,76 @@ fn rollback_live_volume(
         Ok(target) => target,
         Err(error) => return live_admin_typed_error(error),
     };
-    let execute = || -> Result<_, String> {
-        let mut check = with_volume_mutation_admission(block_export, targets, || {
-            volume_scrub_turn(admin, shutdown, |runtime| runtime.begin_live_volume_rollback(target))
-        })??;
-        // Scrub holds neither the block export registry nor the Pool owner
-        // across turns. Final admission must still exclude a target attachment.
-        while !volume_scrub_turn(admin, shutdown, |runtime| check.step(runtime))? {
-            thread::yield_now();
-        }
-        with_volume_mutation_admission(block_export, targets, || match admin {
-            LiveOwnerAdmin::Fuse { pool_owner, .. } => {
-                let mut owner = pool_owner.borrow_mut();
-                if shutdown.load(Ordering::Acquire) {
-                    return Err("Pool owner is shutting down".to_string());
-                }
-                owner.select_checked_volume_snapshot_dataset(target, check).map_err(|error| error.to_string())
-            }
-            LiveOwnerAdmin::StandaloneBlock { runtime } => {
-                let mut runtime = runtime.lock().map_err(|_| "shared Pool runtime lock poisoned".to_string())?;
-                if shutdown.load(Ordering::Acquire) {
-                    return Err("Pool owner is shutting down".to_string());
-                }
-                runtime.select_live_volume_rollback(target, check).map_err(|error| error.to_string())
-            }
-        })?
+    let result = publish_after_volume_check(
+        admin, shutdown, block_export, targets,
+        |runtime| runtime.begin_live_volume_rollback(target),
+        |runtime, check| check.step(runtime),
+        |owner, check| owner.select_checked_volume_snapshot_dataset(target, check),
+        |runtime, check| runtime.select_live_volume_rollback(target, check),
+    );
+    volume_rollback_response(request, result)
+}
+
+#[cfg(feature = "block-volume")]
+fn clone_live_volume(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    shutdown: &AtomicBool,
+    block_export: &SharedBlockExport,
+    targets: &[&str],
+) -> LivePoolAdminResponse {
+    let (clone, source) = match (
+        required_request_arg_str(&request.args, "clone"),
+        required_request_arg_str(&request.args, "source"),
+    ) {
+        (Ok(clone), Ok(source)) => (clone, source),
+        (Err(error), _) | (_, Err(error)) => return live_admin_typed_error(error),
     };
-    volume_rollback_response(request, execute())
+    let result = publish_after_volume_check(
+        admin, shutdown, block_export, targets,
+        |runtime| runtime.begin_live_volume_clone(clone, source),
+        |runtime, check| check.step(runtime),
+        |owner, check| owner.select_checked_volume_clone_dataset(clone, source, check),
+        |runtime, check| runtime.select_live_volume_clone(clone, source, check),
+    );
+    volume_clone_creation_response(request, result)
+}
+
+#[cfg(feature = "block-volume")]
+fn publish_after_volume_check<C, T>(
+    admin: &LiveOwnerAdmin,
+    shutdown: &AtomicBool,
+    block_export: &SharedBlockExport,
+    targets: &[&str],
+    begin: impl FnOnce(&tidefs_pool_runtime::PoolRuntime) -> tidefs_pool_runtime::Result<C>,
+    step: impl Fn(&tidefs_pool_runtime::PoolRuntime, &mut C) -> tidefs_pool_runtime::Result<bool>,
+    select_mounted: impl FnOnce(&mut tidefs_local_filesystem::PoolDatasetOwner, C) -> tidefs_local_filesystem::Result<T>,
+    select_standalone: impl FnOnce(&mut tidefs_pool_runtime::PoolRuntime, C) -> tidefs_pool_runtime::Result<T>,
+) -> Result<T, String> {
+    let mut check = with_volume_mutation_admission(block_export, targets, || {
+        volume_scrub_turn(admin, shutdown, begin)
+    })??;
+    // Release both locks between scrub turns. A newly active export must
+    // still prevent the final mutation.
+    while !volume_scrub_turn(admin, shutdown, |runtime| step(runtime, &mut check))? {
+        thread::yield_now();
+    }
+    with_volume_mutation_admission(block_export, targets, || match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => {
+            let mut owner = pool_owner.borrow_mut();
+            if shutdown.load(Ordering::Acquire) {
+                return Err("Pool owner is shutting down".to_string());
+            }
+            select_mounted(&mut owner, check).map_err(|error| error.to_string())
+        }
+        LiveOwnerAdmin::StandaloneBlock { runtime } => {
+            let mut runtime = runtime.lock().map_err(|_| "shared Pool runtime lock poisoned".to_string())?;
+            if shutdown.load(Ordering::Acquire) {
+                return Err("Pool owner is shutting down".to_string());
+            }
+            select_standalone(&mut runtime, check).map_err(|error| error.to_string())
+        }
+    })?
 }
 
 #[cfg(feature = "block-volume")]
@@ -3270,12 +3313,16 @@ fn snapshot_catalog_source_kind(
 fn volume_lifecycle_mutation(
     request: &LivePoolAdminRequest,
     admin: &LiveOwnerAdmin,
+    shutdown: &AtomicBool,
     block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
     let targets = match volume_mutation_targets(request) {
         Ok(targets) => targets,
         Err(error) => return live_admin_typed_error(error),
     };
+    if request.command == LivePoolAdminCommand::SnapshotCloneCreate {
+        return clone_live_volume(request, admin, shutdown, block_export, &targets);
+    }
     match with_volume_mutation_admission(block_export, &targets, || {
         delegate_admin_request(request, admin)
     }) {
@@ -4145,16 +4192,7 @@ fn standalone_block_admin_request(
                     ),
                 );
             }
-            standalone_volume_clone_response(
-                "created",
-                runtime
-                    .create_volume_clone(clone, source)
-                    .map_err(|error| error.to_string()),
-                wants_json,
-                |summary| {
-                    (format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, units.display(summary.geometry.capacity_bytes), units.display(u64::from(summary.geometry.block_size_bytes))), json!({"path": summary.path, "id": summary.clone_id.to_string(), "source_snapshot": summary.source_snapshot_path, "source_snapshot_id": summary.source_snapshot_id.to_string(), "source_volume": summary.source_volume_path, "source_volume_id": summary.source_volume_id.to_string(), "kind": "volume", "promoted": summary.promoted, "generation": summary.generation, "size": summary.geometry.capacity_bytes, "block_size": summary.geometry.block_size_bytes}))
-                },
-            )
+            volume_clone_creation_response(request, runtime.create_volume_clone(clone, source).map_err(|error| error.to_string()))
         }
         LivePoolAdminCommand::SnapshotCloneDelete => {
             let clone = match required_request_arg_str(&request.args, "clone") {
@@ -4306,6 +4344,23 @@ fn standalone_volume_snapshot_response(
         )),
         Err(error) => LivePoolAdminResponse::error(1, error.message),
     }
+}
+
+#[cfg(feature = "block-volume")]
+fn volume_clone_creation_response(
+    request: &LivePoolAdminRequest,
+    result: Result<tidefs_pool_runtime::VolumeCloneSummary, String>,
+) -> LivePoolAdminResponse {
+    let wants_json = request.output.wants_json();
+    let units = request.byte_units;
+    standalone_volume_clone_response(
+        "created",
+        result,
+        wants_json,
+        |summary| {
+            (format!("volume clone '{}' source_snapshot='{}' source_volume='{}' kind=volume promoted={} generation={} size={} block_size={}", summary.path, summary.source_snapshot_path, summary.source_volume_path, summary.promoted, summary.generation, units.display(summary.geometry.capacity_bytes), units.display(u64::from(summary.geometry.block_size_bytes))), json!({"path": summary.path, "id": summary.clone_id.to_string(), "source_snapshot": summary.source_snapshot_path, "source_snapshot_id": summary.source_snapshot_id.to_string(), "source_volume": summary.source_volume_path, "source_volume_id": summary.source_volume_id.to_string(), "kind": "volume", "promoted": summary.promoted, "generation": summary.generation, "size": summary.geometry.capacity_bytes, "block_size": summary.geometry.block_size_bytes}))
+        },
+    )
 }
 
 #[cfg(feature = "block-volume")]
