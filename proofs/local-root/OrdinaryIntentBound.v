@@ -487,3 +487,126 @@ Print Assumptions WitnessedOverwriteCut.a_completed_stop_can_be_repaired_again.
 Print Assumptions WitnessedOverwriteCut.restored_witness_names_both_existing_normals.
 Print Assumptions WitnessedOverwriteCut.lost_witness_without_a_stop_cannot_discard_records.
 Print Assumptions WitnessedOverwriteCut.torn_repair_retries_the_same_choice.
+
+(* A candidate use of the existing selecting roster, not a second selector.
+   Modes and end positions stand for exact, decoded roster identities.
+   Seeing an open mode is not authorization for a running owner to append:
+   it must also have completed the normal-copy barrier. *)
+Module ExclusiveOverwriteFrontier.
+Import ListNotations.
+Import PoolFrontier.
+
+Definition may_close (required_end selected_end : nat)
+    (verified same_lifetime exclusively_owned : bool) : bool :=
+  (required_end <=? selected_end) && verified && same_lifetime && exclusively_owned.
+
+Theorem no_closure_after_end_or_without_exact_prefix required_end selected_end
+    verified same_lifetime owned :
+  may_close required_end selected_end verified same_lifetime owned = true ->
+  required_end <= selected_end /\ verified = true /\ same_lifetime = true /\ owned = true.
+Proof.
+  unfold may_close. intros H.
+  apply andb_true_iff in H as [H Owned]. apply andb_true_iff in H as [H Lifetime].
+  apply andb_true_iff in H as [H Verified].
+  apply Nat.leb_le in H. intuition.
+Qed.
+
+Inductive Phase := Closed | ExitWitness | ExitOneNormal | Open.
+Inductive Action := StageExit | SelectExit | SettleExit | RequireTail.
+
+Definition can_pass_to_open (prefix_verified exact_zero owned : bool) : bool :=
+  prefix_verified && exact_zero && owned.
+
+Definition advance (phase : Phase) (action : Action) : option Phase :=
+  match phase, action with
+  | Closed, StageExit => Some ExitWitness
+  | ExitWitness, SelectExit => Some ExitOneNormal
+  | ExitOneNormal, SettleExit | Open, RequireTail => Some Open
+  | _, _ => None
+  end.
+
+Definition start_exit phase prefix_verified exact_zero owned :=
+  if can_pass_to_open prefix_verified exact_zero owned
+  then advance phase StageExit else None.
+
+(* One selecting normal can expose an open choice. A witness alone, even
+   a complete exit witness, never selects it. A new owner that resumes an
+   exit has to finish the roster before making a Pool record necessary. *)
+Definition clips_at_selected_end (phase : Phase) : bool :=
+  match phase with Closed | ExitWitness => true | _ => false end.
+
+Fixpoint execute (phase : Phase) (actions : list Action) : option Phase :=
+  match actions with
+  | [] => Some phase
+  | action :: rest =>
+      match advance phase action with
+      | None => None
+      | Some next => execute next rest
+      end
+  end.
+
+Theorem no_required_pool_record_until_exit_settles phase :
+  advance phase RequireTail = Some Open -> phase = Open.
+Proof. now destruct phase. Qed.
+
+Lemma open_tail_is_monotonic actions phase :
+  execute Open actions = Some phase -> phase = Open.
+Proof.
+  induction actions as [|action rest IH]; simpl; intros H.
+  - now inversion H.
+  - destruct action; try discriminate. now apply IH in H.
+Qed.
+
+Theorem any_admitted_required_tail_precludes_clipping phase actions recovered :
+  execute phase actions = Some recovered -> In RequireTail actions ->
+  clips_at_selected_end recovered = false.
+Proof.
+  revert phase recovered; induction actions as [|action rest IH];
+    simpl; intros phase recovered Run Contains; [contradiction|].
+  destruct (advance phase action) as [next|] eqn:Step; try discriminate.
+  destruct Contains as [Required|Later].
+  - subst action; assert (phase = Open) by (destruct phase; simpl in Step;
+      try discriminate; reflexivity). subst phase. inversion Step; subst next.
+    apply open_tail_is_monotonic in Run. now subst recovered.
+  - eapply IH; eauto.
+Qed.
+
+(* An exact closed horizon can ignore an arbitrary unselected stage, but
+   only when the required-prefix invariant holds at that end. The
+   invariant must be established by the publishers, not by reading a
+   shorter prefix and assuming the remaining events are staging. *)
+Theorem closed_horizon_discards_only_nonrequired_tail phase horizon start events initial :
+  clips_at_selected_end phase = true -> Admissible horizon start events ->
+  observe initial (firstn (horizon - start) events) = observe initial events.
+Proof. intros _ Admitted. now apply authenticated_horizon_excludes_required_suffix. Qed.
+
+(* If exit's first normal was selected, recovering as closed could hide an
+   independently required reservation/deletion in a later open lifetime.
+   After a torn exit with old selection, neither an exit witness nor a
+   dusty successor extent may be used in place of verifying the old data. *)
+Theorem exit_requires_verified_prefix_and_durable_stop phase prefix zero owned :
+  start_exit phase prefix zero owned = Some ExitWitness ->
+  phase = Closed /\ prefix = true /\ zero = true /\ owned = true.
+Proof. unfold start_exit, can_pass_to_open; now destruct phase, prefix, zero, owned. Qed.
+
+Definition selected_view (phase : Phase) (verified : bool)
+    (selected_end : nat) : option nat :=
+  if clips_at_selected_end phase && verified then Some selected_end else None.
+
+Theorem unverified_selected_bytes_never_allow_short_replay phase selected_end :
+  selected_view phase false selected_end = None.
+Proof. now destruct phase. Qed.
+
+Theorem exit_witness_keeps_closed_but_first_normal_requires_open_scan :
+  clips_at_selected_end ExitWitness = true /\ clips_at_selected_end ExitOneNormal = false
+  /\ advance ExitOneNormal RequireTail = None.
+Proof. repeat split. Qed.
+End ExclusiveOverwriteFrontier.
+
+Print Assumptions ExclusiveOverwriteFrontier.no_closure_after_end_or_without_exact_prefix.
+Print Assumptions ExclusiveOverwriteFrontier.no_required_pool_record_until_exit_settles.
+Print Assumptions ExclusiveOverwriteFrontier.any_admitted_required_tail_precludes_clipping.
+Print Assumptions ExclusiveOverwriteFrontier.closed_horizon_discards_only_nonrequired_tail.
+Print Assumptions ExclusiveOverwriteFrontier.exit_requires_verified_prefix_and_durable_stop.
+Print Assumptions ExclusiveOverwriteFrontier.exit_witness_keeps_closed_but_first_normal_requires_open_scan.
+Print Assumptions ExclusiveOverwriteFrontier.unverified_selected_bytes_never_allow_short_replay.

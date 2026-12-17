@@ -16956,6 +16956,16 @@ recovery model only; coordinate any change to other Pool publishers first.
 Do not change the active wire format, append turnover or free-space
 funding in this trial.
 
+The [frontier design](design/foreground-storage-redesign.md#close-the-pool-replay-frontier-during-continuing-overwrites)
+now specifies the closed/exit/open cut order and the actual Pool append
+paths that must honor it. Rocq checked 39 closed assumption reports;
+check log SHA-256 `a746b262d6e477b3f167f64a22ca3e33b2f290288375c1d69962925c8a69ceb9`.
+This is not a wire change or a carrier pass. In particular a single
+native covering publish can sync its generation reservation before writing
+a successor receipt; guarding only receipt selection is insufficient.
+The next trial must check publisher coverage and the cost of a real mode
+exit at a fold before any production change.
+
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
 only follows intact frames cannot prove the last parsed head was the last

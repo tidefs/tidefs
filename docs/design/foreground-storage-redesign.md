@@ -9824,6 +9824,59 @@ readable and enable the new entry only after both readers and the fold
 handle it. Unsupported growth still uses the existing checked path before
 any new append effects.
 
+#### Close the Pool replay frontier during continuing overwrites
+
+**Candidate only, not an active format or recovery rule.** Give the
+existing receipt choice an integrity-bound mode. In closed mode the
+selected intent end is also the required Pool replay end for that span
+and lifetime. Unlike an ordinary `IntentBound`, the mode is a promise
+made by every publisher holding the member, not an inference from a
+valid tail frame or from an unchanged receipt. Do not retain a second
+selector or ship a parallel decoder for an unreleased format.
+
+| Transition | Required ordering and effect |
+| --- | --- |
+| Ordinary replay to closed | Verify the exact named filesystem prefix, Pool receipt, selected span and these publishers' required state through the frontier under exclusive ownership. Initially admit only a replay ending at the exact zero stop with no pending handoff. The first successful overwrite may select the mode along with its bound using the current body/witness and normals barriers. This continuation proposal does not recover the preceding first-append cut. |
+| Closed to next closed | Only one adjacent, budgeted overwrite triple may stage. The bound and mode move together; the Pool receipt and span are unchanged. Keep both existing barriers, and acknowledge only after both normals read back. Two older agreeing normals still name the last acknowledged prefix even if the body and witness tear. Short replay must verify all selected bytes; one newer selecting normal makes its bound mandatory. Do not turn loss of selecting normals or incompatible valid copies into an older selection. |
+| Closed to ordinary replay | Under the same exclusive owner, authenticate the selected root and prefix and reestablish the exact zero stop before staging an exit. Persist/read back any needed stop repair before issuing the exit witness. The exit changes only the mode and choice generation. Until selected by a normal it does not change the replay horizon; after the first selecting normal the ordinary scan is required. Neither the old owner nor a recovering owner may submit a new required Pool record until both open normals have settled and been verified. A surviving exit witness cannot supply that permission. |
+
+An exit leaves the selected filesystem intent bound in place until keyed
+coverage is verified, as today. Clearing it before an authenticated fold
+would lose acknowledged data. A graph publisher must exit **before** its
+first required append, not after choosing the covering receipt: native
+`publish` can sync and consume a generation high-water record before its
+prepared receipt exists at all. Userspace `persist_pending_deletion_phase`
+can persist a new phase without selecting a new canonical receipt. Both
+normal and funded appends, publication resumed after an ownership change,
+retirement tombstones, span/inventory movement and other consumers that can
+publish required state must share the same gate. A writer that cannot
+complete the gate must refuse before effects or fence after effects. Raw
+Pool custody without the named filesystem's verification may read the
+closed view but must not advance or repair it. Audit all write paths before
+changing any decoder; an audited subset cannot authorize clipping.
+
+The proposal keeps two barriers on consecutive overwrites; it has not
+removed the cost of switching modes. Charge the real exit and readback to
+the fold, full sync, namespace edit or ownership handoff that causes it.
+Do not count unused space after the stop as fold funding. Check serial
+five-byte overwrites both within and across the current 32-row limit, and
+mixed edits and short sessions against the same acknowledged workload.
+Compare the full row against the existing implementation and the matched
+OpenZFS row; isolated QEMU continuation timing cannot qualify performance.
+If switching mode per short write is too expensive, leave the feature off.
+
+`ExclusiveOverwriteFrontier` in
+[`OrdinaryIntentBound.v`](../../proofs/local-root/OrdinaryIntentBound.v)
+checks the required-prefix and exit ordering in the abstract. It takes the
+required Pool frontier and truth of barriers as inputs; it does not prove
+that the current publishers report that frontier, bind exact selector
+copies or preserve neighboring sectors. A real trial needs native and
+FUSE cold reads of the pre-witness torn-body control, selected-body
+corruption refusal, cut after exit witness, cut after one exit normal,
+and cut after an independently durable generation refill and deletion.
+Check that old-closed recovery cannot hide those last two records, and
+that refusals and read-only opens leave the whole member unchanged.
+
 #### Quote the extending fold without building it for each append
 
 The existing growth encoder can carry a dense 128 KiB window forward in
