@@ -68214,6 +68214,15 @@ receiver. Sessions three and five retain near-full mounted refill and
 its validation. This package is available to those owners; neither the
 install nor the emulated NVMe recovery qualifies their refill gate.
 
+### Exact QA install with the witness-only recovery
+
+**Taken — session b851.** Rebuild the exact selected `master` with the
+witness-only recovery, without overlaying either module or the workspace.
+Install the signed QA bundle in a fresh disconnected receiver and run
+the overwrite recovery and refusal matrix from its installed profile.
+This covers the landed repair, not the experimental closed frontier,
+independent M7 provenance, or physical acceptance.
+
 ### Exact QA install of the witnessed overwrite repair
 
 **Landed — exact QA install.** The [signed `b58efe838` bundle](../validation/offline-transfer/README.md#offline-verified-b58efe838)
