@@ -43811,6 +43811,11 @@ ignored. The nine repaired fixtures were the only entries dropped from
 the prior failure list. Runtime permission and duplicate-create behavior
 are unchanged.
 
+**Taken — snajpagent a013, distinguish ordinary and exclusive duplicate creates.**
+Repair the two failing FUSE dispatcher tests. Verify an ordinary create
+opens the original inode, and an exclusive duplicate neither opens it
+nor consumes inode capacity. No runtime permission or open-policy change.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
