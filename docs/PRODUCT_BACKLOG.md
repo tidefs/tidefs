@@ -43856,10 +43856,12 @@ passed. The full daemon run had 2,604 passes, five failures and eight
 ignored, with only this fixture dropping from the prior failure list.
 No runtime accounting or physical reclaim policy changed.
 
-**Taken — snajpagent a013, separate empty-symlink syscall and storage expectations.**
-Repair the direct FUSE dispatcher and engine tests to check the existing
-raw-target round trip. Leave Linux syscall behavior, the standalone
-namespace worker, and the shared storage API unchanged.
+**Empty-symlink fixtures distinguish the syscall from raw storage.**
+The direct daemon dispatcher and engine both round-tripped the empty
+raw target. The Linux syscall control returned `ENOENT` and created no
+entry. All 61 focused tests passed. The full daemon run had 2,606 passes,
+one failure and eight ignored; only the four stale symlink expectations
+dropped from the prior failure list. Runtime symlink policy is unchanged.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
