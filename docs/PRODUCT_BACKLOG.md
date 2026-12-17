@@ -43181,10 +43181,15 @@ appending to the member. In matched Linux library runs the two former
 fallback expectations were the only failures removed (44 to 42). Recovery
 policy and raw history inspection are unchanged.
 
-**Taken — snajpagent a013, preserve required drain refusal with a selected file grant.**
-Keep the idle turn optional and propagate the funded queue publication
-error to the explicit drain. Leave the raw Pool budget and grant conversion
-policy unchanged.
+An explicit reclaim drain again returns `NoSpace` when the selected file
+grant leaves too little room to publish the queue successor. The optional
+idle turn still reports no completion. Singleton and mirror checks kept
+both queues, member append frontiers, and the selected generation intact;
+reopen recovered the exact durable queue and live data, and the mirror
+kept its grant. The checked handoff model distinguishes clean refusal
+from uncertain publication. The full Linux library run dropped from 26
+to 25 failures, with only the mirror regression cleared. The raw Pool
+budget and grant conversion policy are unchanged.
 
 Idle reclaim refusal is now tested on the selected indexed queue for both
 singleton and mirror. Both tests reach the idle handoff: the optional turn
@@ -43364,7 +43369,7 @@ The full Linux library run finished with 1,953 passed, 26 failed, and 13
 ignored. The new ACL check passed. The additional mirror idle-cleanup
 failure reproduced on the same revision without this test: the idle
 handoff did not return the expected `NoSpace` after the selected-grant
-changes. It remains open and separate from ACL verification.
+changes. The explicit-drain fix above resolves that separate failure.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 75 current model mappings cover selected observations; the remaining rows
