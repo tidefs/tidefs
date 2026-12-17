@@ -90,7 +90,6 @@ impl GetattrCache {
         self.budget = Some((governor, dataset));
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn activity(&self) -> GetattrActivity {
         self.activity
     }

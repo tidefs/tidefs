@@ -1060,8 +1060,10 @@ with the `GETATTR sampling` line in text status. It checks the reserved
 Pool with its root and child mounted, after each detach, and after
 reimport. Detach preserves the activity counts, not table entries or
 charges. A second Pool without a host cache reservation reports its
-own coverage. Compare `mounted_inode_cache.getattr_residency` and the
-`GETATTR residency` line with the live gauges in the combined report.
+own coverage. At each step, the activity-only poll must agree with the
+GETATTR counters and coverage in full status without including its
+residency or inode ARC fields. Compare `mounted_inode_cache.getattr_residency`
+and the `GETATTR residency` line with the live gauges in the combined report.
 The focused owner test supplies a missing live sample and missing
 retirement activity separately. Either withholds the combined
 `getattr` report. The live gauges remain available if only retirement

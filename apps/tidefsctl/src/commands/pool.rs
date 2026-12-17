@@ -167,7 +167,7 @@ pub enum PoolCommand {
         /// Sample mounted read-cache stats without querying full Pool status
         #[arg(long, requires_all = ["pool_name", "json"], conflicts_with = "devices")]
         cache_only: bool,
-        /// Sample mounted read-cache counters without residency or charge lookups
+        /// Sample mounted payload and GETATTR counters without residency or charge lookups
         #[arg(long, requires_all = ["pool_name", "json"], conflicts_with_all = ["devices", "cache_only"])]
         cache_activity_only: bool,
         /// Output as JSON

@@ -33767,10 +33767,13 @@ matched ten FUSE payload replies across 12 exact reads. The six direct
 reads did not count as cache hits or misses. Linux page hits sent no
 FUSE request. Keep the existing counters and document their scope.
 
-**Taken — session 1550, show GETATTR reply counters in the activity-only poll.**
-Sample the live filesystem owner without the data turn or read-cache
-table walks. Keep GETATTR coverage separate from payload coverage;
-keep full and cache-only status unchanged.
+**Sample GETATTR reply counters without a Pool data turn.**
+`pool status POOL --cache-activity-only --json` includes
+`mounted_getattr_cache.activity` and its own `sampling` coverage. A
+missing sample withholds only the affected cache's counters. The
+[mounted coverage check](../validation/mounted-ram-admission/README.md#check-getattr-reply-cache-sample-coverage)
+matched full status through child detach, last unmount, and reimport.
+Full and cache-only status keep their existing shape.
 
 **Sample mounted read-cache activity without residency.**
 `pool status POOL --cache-activity-only --json` skips table walks and the

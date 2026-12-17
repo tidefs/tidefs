@@ -1918,26 +1918,30 @@ coverage, or disagrees with full status at quiescence. Measure CLI
 latency separately from the lock boundary; do not infer foreground
 read gains from this status change.
 
-### Sample mounted read-cache counters without walking tables
+### Sample mounted cache counters without walking tables
 
 Use `pool status POOL --cache-activity-only --json` to sample counters for
 rates. The query requires a named live filesystem owner. It returns the
-Pool identity, the cache import ID, coverage, and the same Pool activity
-as `--cache-only`. It omits gauges, charges, and per-dataset rows. The
-existing full and cache-only responses keep their shape and behavior.
+Pool identity, the cache import ID, and the same payload counters as
+`--cache-only`. `mounted_getattr_cache` reports reply-cache activity and
+coverage matching the GETATTR part of full status. It does not report
+engine inode ARC activity. Both counter series use `pool_uuid` and
+`mounted_read_cache.import_id`. The poll omits gauges, charges, and
+per-dataset rows. Full and cache-only status keep their existing shape.
 
 Copy only the activity record under each mount's nonblocking cache lock.
-Include the retired tally once and keep counting answered locks after a
-refusal. Any missing mount or missing retirement makes activity null.
-A busy registry still returns `owner_busy`. Skip the data turn and the
-charge ledger. There is no new accounting, lock, or cost on a read hit.
+Include each retired tally once and count answered locks after a refusal.
+If a mount or retired tally is missing for one cache, only that cache's
+activity is `null`. The two observations need not describe the same
+instant. A busy registry still returns `owner_busy`. Skip the data turn
+and the charge ledger. Do not change any read or GETATTR accounting.
 Polling cost scales with mounted carriers rather than resident entries.
 
 `MountedReadActivity.v` checks agreement with the full activity projection
-for the same samples and refusal of partial sums. Test counters and
-coverage across detach, retirement, and reimport. Compare both routes
-on the same mounted workload. Keep kernel page hits and direct bypasses
-out of the hit-rate denominator, as with `--cache-only`.
+for the same samples, refusal of partial sums, and independent coverage.
+The mounted coverage check compares both projections through detach,
+retirement, and reimport. Keep kernel page hits and direct bypasses out of
+the payload hit-rate denominator.
 
 ### Show buffered manifest charges in cache-only status
 

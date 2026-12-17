@@ -26,6 +26,12 @@ def check(pool, phase, mounts, admission):
     assert attrs is not None, inode
     residency = {key: attrs[key] for key in ('entries', 'table_bytes')}
     assert inode['getattr_residency'] == residency, inode
+    narrow = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-activity-only', '--json'))
+    assert narrow['pool_uuid'] == status['pool_uuid'] and narrow['activity_only'] is True, narrow
+    assert narrow['mounted_read_cache'] == {key: report[key] for key in ('import_id', 'sampling', 'activity')}, narrow
+    getattr_counts = narrow['mounted_getattr_cache']
+    assert getattr_counts == {'activity': attrs['activity'], 'sampling': sampling}, narrow
+    assert not {'statfs', 'mounted_inode_cache', 'mounted_cache_host_admission'}.intersection(narrow), narrow
     text = pool.status(text=True)
     fields = ' '.join(f'{k}={str(v).lower()}' for k, v in sampling.items())
     assert f'cache sampling: {fields}\n' in text, text
@@ -38,7 +44,7 @@ def check(pool, phase, mounts, admission):
     [line] = [line for line in text.splitlines() if line.strip().startswith('GETATTR replies: ')]
     assert set(attr_fields.split()) == set(line.split()[2:]), (attrs, line)
     assert f'mounted cache host admission: {admission}\n' in text, text
-    print(json.dumps(dict(phase=phase, sampling=sampling, getattr_sampling=inode['getattr_sampling'],
+    print(json.dumps(dict(phase=phase, sampling=sampling, getattr_sampling=getattr_counts['sampling'],
                           getattr_activity=attrs['activity'], getattr_entries=attrs['entries'],
                           getattr_table_bytes=attrs['table_bytes'], retained_bytes=report['retained_bytes'],
                           admission=admission, hits=report['activity']['hits'])), flush=True)

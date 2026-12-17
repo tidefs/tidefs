@@ -401,6 +401,15 @@ another dataset in the same Pool. `invalidations` counts entries discarded by
 explicit invalidation or a cache clear. Payload byte counters exclude
 table overhead.
 
+For frequent polls, use `tidefsctl pool status POOL --cache-activity-only --json`.
+It also reports `mounted_getattr_cache.activity` for daemon GETATTR
+reply-cache probes. Engine inode ARC lookups have separate counters.
+Each cache reports its own `sampling` coverage. If one cache lacks a live
+or retired sample, its `activity` is `null`; the other cache can still
+report a complete sample. Older owners can omit `mounted_getattr_cache`.
+Use `pool_uuid` and `mounted_read_cache.import_id` to identify both
+counter series before taking deltas.
+
 To diagnose a rise in `refused_fills`, compare these counters over the
 same interval. `scan_bypasses` counts whole-file fills the owner skipped
 to protect hot files. If the Pool governor denies the extra space for

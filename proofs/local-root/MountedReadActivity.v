@@ -42,5 +42,23 @@ Proof.
   destruct Missing as [-> | Missing]; [destruct retired; apply unavailable_stays_unavailable | auto].
 Qed.
 
+(* The two tables are sampled independently. A missing reply-cache
+   observation must not suppress a complete payload sum, or vice versa. *)
+Definition two_activity retired_reads live_reads retired_attrs live_attrs :=
+  (counters retired_reads live_reads, counters retired_attrs live_attrs).
+
+Theorem complete_activity_survives_peer_refusal
+    known_retired known_live total missing_retired missing_live :
+  counters known_retired known_live = Some total ->
+  missing_retired = None \/ In None missing_live ->
+  two_activity known_retired known_live missing_retired missing_live = (Some total, None) /\
+  two_activity missing_retired missing_live known_retired known_live = (None, Some total).
+Proof.
+  intros Known Missing. unfold two_activity.
+  pose proof (incomplete_activity_never_returns_a_sum missing_retired missing_live Missing) as Absent.
+  now rewrite Known, Absent.
+Qed.
+
 Print Assumptions counter_projection_keeps_full_activity.
 Print Assumptions incomplete_activity_never_returns_a_sum.
+Print Assumptions complete_activity_survives_peer_refusal.

@@ -876,7 +876,6 @@ impl DatasetReplacementHandle {
         self.page_cache.try_lock().ok().map(|cache| cache.activity())
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn getattr_cache_activity(&self) -> Option<crate::getattr_cache::GetattrActivity> {
         self.getattr_cache.try_lock().ok().map(|cache| cache.activity())
     }

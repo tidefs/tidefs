@@ -30,7 +30,7 @@ def status(pool, *, unavailable=False, activity_only=False):
         if unavailable:
             assert result.returncode == 1 and value['ok'] is False, value
             assert value['owner_required'] is True and value['pool_name'] == pool.name, value
-            assert 'mounted_read_cache' not in value, value
+            assert {'mounted_read_cache', 'mounted_getattr_cache'}.isdisjoint(value), value
             return
         if result.returncode == 0:
             assert value['cache_only'] is True and value['source_classification'] == 'source:live-owner', value
@@ -64,6 +64,11 @@ def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_te
     counters = status(pool, activity_only=True)
     assert counters['pool_uuid'] == narrow['pool_uuid'], counters
     assert counters['mounted_read_cache'] == {key: data[key] for key in ('import_id', 'sampling', 'activity')}
+    attrs = full['mounted_inode_cache']
+    assert counters['mounted_getattr_cache'] == {
+        'activity': attrs['getattr']['activity'], 'sampling': attrs['getattr_sampling'],
+    }, counters
+    assert 'mounted_getattr_cache' not in narrow, narrow
     import_id = data['import_id']
     assert isinstance(import_id, str) and len(import_id) == 32, data
     assert bytes.fromhex(import_id).hex() == import_id, data

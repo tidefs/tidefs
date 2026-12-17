@@ -999,25 +999,42 @@ struct KernelDirectoryCacheReport {
     plus_child_retention_mounts: usize,
 }
 
-struct MountedReadActivity {
-    activity: Option<ReadCacheStats>,
+#[derive(Serialize)]
+struct ActivitySample<T> {
+    activity: Option<T>,
     sampling: CacheSampling,
 }
 
-impl MountedReadActivity {
-    fn new(retired: Option<ReadCacheStats>) -> Self {
+impl<T> ActivitySample<T> {
+    fn new(retired: Option<T>) -> Self {
         let mut sampling = CacheSampling::complete_empty();
         sampling.retired_activity_complete = retired.is_some();
         Self { activity: retired, sampling }
     }
 
-    fn include(&mut self, mount: Option<ReadCacheStats>) {
+    fn include(&mut self, mount: Option<T>, plus: impl FnOnce(T, T) -> T) {
         if mount.is_some() {
             self.sampling.sampled_mounts += 1;
         } else {
             self.sampling.unavailable_mounts += 1;
         }
-        self.activity = self.activity.zip(mount).map(|(total, live)| total.plus(live));
+        self.activity = self.activity.take().zip(mount).map(|(total, live)| plus(total, live));
+    }
+}
+
+struct MountedCacheActivity {
+    reads: ActivitySample<ReadCacheStats>,
+    attrs: ActivitySample<GetattrActivity>,
+}
+
+impl MountedCacheActivity {
+    fn new(retired_reads: Option<ReadCacheStats>, retired_attrs: Option<GetattrActivity>) -> Self {
+        Self { reads: ActivitySample::new(retired_reads), attrs: ActivitySample::new(retired_attrs) }
+    }
+
+    fn sample(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
+        self.reads.include(mount.read_cache_activity(), ReadCacheStats::plus);
+        self.attrs.include(mount.getattr_cache_activity(), GetattrActivity::plus);
     }
 }
 
@@ -1159,13 +1176,13 @@ impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
-    fn read_activity_report(&self, primary: &crate::fuse_vfs_adapter::DatasetReplacementHandle) -> MountedReadActivity {
-        let mut report = MountedReadActivity::new(self.retired.reads);
+    fn cache_activity_report(&self, primary: &crate::fuse_vfs_adapter::DatasetReplacementHandle) -> MountedCacheActivity {
+        let mut report = MountedCacheActivity::new(self.retired.reads, self.retired.attrs);
         if self.primary_mount.is_some() {
-            report.include(primary.read_cache_activity());
+            report.sample(primary);
         }
         for mount in &self.mounts {
-            report.include(mount.dataset_replacement.read_cache_activity());
+            report.sample(&mount.dataset_replacement);
         }
         report
     }
@@ -4518,12 +4535,14 @@ fn pool_read_cache_status(
     };
     if activity_only {
         let primary_report = || {
-            let mut report = MountedReadActivity::new(Some(ReadCacheStats::default()));
-            report.include(primary.read_cache_activity());
+            let mut report = MountedCacheActivity::new(
+                Some(ReadCacheStats::default()), Some(GetattrActivity::default()),
+            );
+            report.sample(primary);
             report
         };
         #[cfg(target_os = "linux")]
-        let report = mounts.as_ref().map_or_else(primary_report, |mounts| mounts.read_activity_report(primary));
+        let report = mounts.as_ref().map_or_else(primary_report, |mounts| mounts.cache_activity_report(primary));
         #[cfg(not(target_os = "linux"))]
         let report = primary_report();
         #[cfg(target_os = "linux")]
@@ -4535,9 +4554,10 @@ fn pool_read_cache_status(
             "activity_only": true,
             "mounted_read_cache": {
                 "import_id": manifest.cache_import_id,
-                "sampling": report.sampling,
-                "activity": report.activity,
+                "sampling": report.reads.sampling,
+                "activity": report.reads.activity,
             },
+            "mounted_getattr_cache": report.attrs,
         }).to_string());
     }
     #[cfg(target_os = "linux")]
@@ -5904,6 +5924,7 @@ mod tests {
         assert_eq!(value["mounted_read_cache"]["import_id"], json!(manifest.cache_import_id));
         assert_eq!(value["mounted_read_cache"]["activity"]["hits"], 0);
         assert!(value.get("mounted_inode_cache").is_none());
+        assert!(value.get("mounted_getattr_cache").is_none());
         assert_eq!(value["mounted_read_cache"]["buffered_manifest_bytes"], 220);
         assert_eq!(value["mounted_read_cache"]["datasets"][0]["buffered_manifest_bytes"], 220);
         assert_eq!(value["mounted_read_cache"]["datasets"][0]["dataset_id"], dataset.to_string());
@@ -5917,6 +5938,12 @@ mod tests {
         let cache = &value["mounted_read_cache"];
         assert_eq!(counters["mounted_read_cache"], json!({
             "import_id": cache["import_id"], "sampling": cache["sampling"], "activity": cache["activity"],
+        }));
+
+        let attrs = &counters["mounted_getattr_cache"];
+        assert_eq!(attrs["activity"]["hits"], 0);
+        assert_eq!(attrs["sampling"], json!({
+            "sampled_mounts": 0, "unavailable_mounts": 0, "retired_activity_complete": true,
         }));
 
         let _cache = adapter.page_cache.lock().unwrap();
@@ -5940,6 +5967,10 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["mounted_read_cache"]["activity"], serde_json::Value::Null);
         assert_eq!(value["mounted_read_cache"]["sampling"]["unavailable_mounts"], 1);
+        assert_eq!(value["mounted_getattr_cache"]["activity"], attrs["activity"]);
+        assert_eq!(value["mounted_getattr_cache"]["sampling"], json!({
+            "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": true,
+        }));
 
         let mount = adapter.dataset_replacement_handle();
         let mut report = MountedCacheReport::empty();
@@ -5960,22 +5991,22 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn activity_only_preserves_coverage_without_partial_sums() {
-        let stats = ReadCacheStats::default();
-        let mut report = MountedReadActivity::new(None);
-        report.include(Some(stats));
-        assert_eq!(report.activity, None);
-        assert!(!report.sampling.retired_activity_complete);
-        assert_eq!(report.sampling.sampled_mounts, 1);
-
-        let mut report = MountedReadActivity::new(Some(stats));
-        report.include(Some(stats));
-        assert_eq!(report.activity, Some(stats));
-        report.include(None);
-        report.include(Some(stats));
-        assert_eq!(report.activity, None);
-        assert_eq!(report.sampling.sampled_mounts, 2);
-        assert_eq!(report.sampling.unavailable_mounts, 1);
-        assert!(report.sampling.retired_activity_complete);
+        let reads = ReadCacheStats::default();
+        let attrs = GetattrActivity::default();
+        for retirement in [None, Some(attrs)] {
+            let mut report = MountedCacheActivity::new(Some(reads), retirement);
+            report.attrs.include(Some(attrs), GetattrActivity::plus);
+            assert_eq!(report.attrs.activity, retirement);
+            report.reads.include(Some(reads), ReadCacheStats::plus);
+            report.attrs.include(None, GetattrActivity::plus);
+            report.attrs.include(Some(attrs), GetattrActivity::plus);
+            assert_eq!(report.attrs.activity, None);
+            assert_eq!(report.attrs.sampling.sampled_mounts, 2);
+            assert_eq!(report.attrs.sampling.unavailable_mounts, 1);
+            assert_eq!(report.attrs.sampling.retired_activity_complete, retirement.is_some());
+            assert_eq!(report.reads.activity, Some(reads));
+            assert_eq!(report.reads.sampling.sampled_mounts, 1);
+        }
     }
 
     #[test]
