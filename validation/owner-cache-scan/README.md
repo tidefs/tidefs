@@ -2071,3 +2071,39 @@ Native mount checks the selected Pool root again before admitting the
 filesystem. These measurements separate the CLI calls. They do not
 separate Pool root verification, filesystem authentication, and work
 needed to publish the mount. They do not justify skipping any check.
+
+
+### Profile clean native filesystem mount
+
+A diagnostic VFS module used the locked build at
+`tidefs/tidefs@91e6581dc0` with only timing probes in `select_mount`.
+The CLI, Linux 7.3.8 kernel, fixture, and exported member stayed fixed.
+The probe sampled the monotonic clock at selection entry, after Pool
+re-admission, before and after `envelope::verify`, and before returning
+the selected mount. It emitted one record after a successful clean
+read-only selection. The fixture read that record after export, outside
+the measured interval. The stock module emitted none.
+
+Eight pairs alternated the stock and diagnostic modules on the same
+exported image. Both returned exact bytes in all 2,560 timed reads,
+matched visible inodes and startup sector counts, and left the image
+unchanged. Neither carrier read the virtual member in the timed read
+passes. The host idle load was paused and restored; aggregate outer
+CPU steal was 3.0% for stock and 2.9% for the diagnostic module.
+The mount call median was 811 ms for stock and 822 ms with probes.
+Individual pairs varied too much to estimate probe overhead from that
+difference.
+
+| Diagnostic interval | Median (ms) | Range (ms) |
+| --- | ---: | ---: |
+| Select target and re-admit Pool root | 7.46 | 4.53–9.09 |
+| Resolve dataset, authenticate root, and read range head | 0.157 | 0.082–0.344 |
+| Verify filesystem envelope and load namespace | 767 | 626–1,262 |
+| Check ranges and finish selection | 0.005 | 0.003–0.017 |
+
+Envelope verification and namespace load took 90–96% of the diagnostic
+filesystem mount call. Pool re-admission took about 1% or less. This
+workload points to the envelope and namespace path, not reuse of the
+Pool admission result. The profile does not separate member waits,
+record verification, and namespace reconstruction inside that call.
+It does not qualify a product or default-carrier change.

@@ -33738,10 +33738,12 @@ put 76–77% of native startup in the filesystem mount call. Profile that
 call before changing read-only admission. The timings do not establish
 how much of the cost comes from the repeated Pool check.
 
-**Taken — session 1550, profile the clean read-only native mount.**
-Attribute Pool re-admission, dataset selection, and filesystem envelope
-verification on the matched read-only singleton. Use a diagnostic module
-without changing the installed kernel, authorities, or write paths.
+**Profile the clean read-only native mount.**
+The [phase profile](../validation/owner-cache-scan/README.md#profile-clean-native-filesystem-mount)
+put 90–96% of mount time in filesystem envelope verification and namespace
+load. Pool re-admission took about 1% or less. Keep Pool re-admission and
+separate member waits from verification and reconstruction before choosing
+a cold-start change.
 
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)
