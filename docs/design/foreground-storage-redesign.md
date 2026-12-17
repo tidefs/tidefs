@@ -8817,6 +8817,27 @@ observation from the necessary fresh checks on either side of publication.
 The earlier rotation result remains separate; neither estimate prices
 rotation under a new representation.
 
+[Kernel CPU samples](../../validation/ordinary-native-vfs/README.md#identify-native-validation-compute)
+identify the work more narrowly: BLAKE3 compression is 66.0% of the
+samples within recognized mutation frames; repeated context derivation
+is observed but only a small fraction of that. Preserve all bytes and
+fault observations first. The smallest candidate is native parity with
+the existing userspace integrity construction: derive each fixed public
+context once, and fork exactly the shared 60-byte production prefix.
+Feed the original payload to the payload branch, then its actual digest,
+header, payload and footer to the record branch in their existing order.
+Keep the checksum, receipt digest and graph binding independent. This
+is not a packed format, cache of validated storage or substitute for
+fresh verification. It requires exact transcript equality with the old
+engine and userspace for both record domains, sizes at block/chunk
+boundaries and streaming splits. Keep kernel stack/working memory
+bounded; if the full mounted row does not improve repeatably, do not
+land it as a performance change. Even a useful implementation needs a
+separate design decision about how many independent transcripts the
+foreground should check, and how to reduce rotation without weakening
+recovery. Greater throughput from the same checks may help cheap
+hardware but does not reduce serial read-set growth at scale.
+
 Eighteen rotations took 7.899 s of publication time, with a 0.784 s
 maximum. Treat rotation as a second cost, not a cheap constant per
 mutation. Its separately approved capacity work must still preserve

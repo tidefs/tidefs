@@ -572,3 +572,43 @@ Checked capture SHA-256:
 `ddb6a7e6b2487d08ade63feeb8f39de6b801f013848d470c9589adfe0dc3fa30`;
 independent reduction:
 `848c8e43dd1145e7c323d933809565d6a1fa89f224259ec35f13e099defff1fd`.
+
+#### Identify native validation compute
+
+A separate run of the same diagnostic `generic/001` kernel and module
+used a 2 ms software CPU clock on each of two vCPUs. The test passed in
+93.630 s and unmounted cleanly. The sampler checked 92,810 kernel samples
+against the per-CPU totals and rejected lost or throttled records. Count
+leaf instructions to identify where CPU was sampled; these counts do not
+measure time waiting for I/O, predict removable wall time, or qualify the
+signed package. The 48,339 samples without a matching mutation frame are
+not included in the attribution below.
+
+| Closest identified mutation scope | CPU samples | BLAKE3 compression leaf |
+| --- | ---: | ---: |
+| Selected file layout | 9,260 | 5,899 |
+| Content beyond layout | 10,164 | 5,954 |
+| Other namespace work | 9,349 | 6,020 |
+| Rotation | 4,051 | 3,021 |
+| Other attributed mutation work | 11,647 | 8,443 |
+| Total | 44,471 | 29,337 |
+
+A second reduction reproduced the compression counts. For layout, the
+verified production record transcript was the first non-BLAKE3 ancestor
+on 2,900 compression samples; the analogous counts for content beyond
+layout and other namespace work were 2,874 and 3,057. The source and
+module disassembly show that native code derives the same public domain
+key again when starting the two production transcripts, and derives the
+payload-checksum context on each call. Checking the exact call sites and
+callee on the captured stacks identified 3,246 samples at those context
+setup sites (7.3% of attributed mutation samples). This excludes calls
+whose stack did not establish the needed identity. Not every use of the
+generic one-shot helper is a fixed record-domain call. These results do
+not justify reusing an on-media verdict or substituting a weaker digest.
+
+Checked capture SHA-256:
+`f52b7172a71194b18f99e855dd081126e9d1fd76bb12d52acbfc784fec741d42`;
+independent parent attribution:
+`4cfc6d5ef53efc7d1aa886f8d9d64211ca0b7e2b20f16a62d28ff40645b8cb43`;
+exact call-site analysis:
+`39e17778162cd35f9393502d2ab6ded4621dd0ad49caf448c65c6659c43ba099`.

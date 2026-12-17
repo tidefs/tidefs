@@ -17615,13 +17615,22 @@ coalescible than the body-placement path. Member read time was just
 changes the checks nor measures a working batching implementation.
 See the [sample and timing limits](../validation/ordinary-native-vfs/README.md#price-native-read-windows-against-full-mutations).
 
-**Taken — session b851, distinguish native validation CPU from reads.**
-Use the pinned full copy-and-cleanup row and the same-source diagnostic
-kernel to attribute compute inside native layout and body-placement
-admission. Compare with inode/directory structure and with full
-pre-publication and installed verification. Work on this native
-mutation path only; no read-only startup, raw allocation or format
-change in this slice.
+**Native CPU samples put compression before read-window tuning.**
+BLAKE3 compression accounted for 29,337 of 44,471 samples attributed
+inside native mutations. The measured work spans layouts, placements,
+namespace and rotation. An exact module call-site check confirms 3,246
+samples in repeated public context setup; eliminating all of that alone
+would not be a release fix. See the [CPU attribution](../validation/ordinary-native-vfs/README.md#identify-native-validation-compute).
+
+**Taken — session b851, test native production transcript setup without
+changing the observed bytes.** Own only the native record digest engine
+used in the mounted mutation, not the read-only startup, authority,
+scheduler, new format, retention, file-local copying or raw allocation.
+Compare the existing transcript with a fork of its identical prefix and
+reuse of fixed public context keys under the same wire contract. Model
+both branches and check exact bytes, layout/receipt faults, cold
+interop and the full pinned row before considering integration. Do not
+repeat the fixed-round compressor trial or claim parity from this slice.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
