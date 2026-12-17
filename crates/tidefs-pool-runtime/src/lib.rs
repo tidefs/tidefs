@@ -12568,6 +12568,15 @@ mod tests {
 
     #[test]
     fn full_singleton_can_finish_a_completed_release_cursor() {
+        exercise_full_singleton_release_cursor(false);
+    }
+
+    #[test]
+    fn full_singleton_replays_completed_release_after_inventory_selection() {
+        exercise_full_singleton_release_cursor(true);
+    }
+
+    fn exercise_full_singleton_release_cursor(reopen_after_inventory: bool) {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = match std::env::var_os("TIDEFS_TEST_COMPLETED_RELEASE_MEMBER") {
             #[cfg(target_os = "linux")]
@@ -12645,7 +12654,31 @@ mod tests {
         ).unwrap(), "the serial retirement must not fit");
         assert_eq!(frontier, owner.pool.raw_member_next_records());
         let generation = owner.generation();
-        assert_eq!(owner.resume_mounted_volume_reclaim(16).unwrap(), 1, "completed cursor stalled at {credit} with {floor} held");
+        if reopen_after_inventory {
+            // Stop after the ordinary inventory barrier but before the
+            // canonical root publication; a new owner must finish cleanup.
+            let expected = *blake3::hash(&encode_pool_root(&owner.root)).as_bytes();
+            let demand = floor + owner.pool.data_object_append_cost(next_len as u64).unwrap();
+            assert!(owner.pool.checkpoint_released_volume_pairs(
+                &[cursor.plan.object_key], expected, demand,
+                |bytes| blake3::hash(bytes).as_bytes() == &cursor.plan.digest,
+            ).unwrap());
+            let config = owner.pool.config().clone();
+            drop(live);
+            drop(owner);
+            let inspect = PoolRuntime::open(Pool::open_read_only_existing(
+                config.clone(), PoolProperties::default(), &StoreOptions::default(),
+            ).unwrap()).unwrap();
+            assert_eq!(inspect.generation(), generation);
+            assert_eq!(inspect.volume_reclaim_debt(), VolumeReclaimDebt { pending_objects: 0, pending_plans: 1 });
+            assert!(inspect.pool.raw_retirement_slots_empty(cursor.plan.object_key));
+            assert_eq!(inspect.open_volume("live").unwrap().read_blocks(&inspect, 0, 1).unwrap(), [0x44; 4096]);
+            drop(inspect);
+            owner = PoolRuntime::open(Pool::open(config, PoolProperties::default(), &StoreOptions::default()).unwrap()).unwrap();
+            live = owner.open_volume("live").unwrap();
+        } else {
+            assert_eq!(owner.resume_mounted_volume_reclaim(16).unwrap(), 1, "completed cursor stalled at {credit} with {floor} held");
+        }
         assert_eq!(owner.generation(), generation + 1);
         assert_eq!(owner.volume_reclaim_debt(), VolumeReclaimDebt::default());
         assert!(owner.pool.raw_retirement_slots_empty(cursor.plan.object_key));
