@@ -5860,6 +5860,47 @@ or an equal-contract comparison with OpenZFS.
 | Held-frame results | `6ff4666cd4d5e259ecf9b3852c109ebd04bef5521365fe1e84769550d03eb24a` |
 | Focused Linux tests | `894dc25a8b882beb9b8233d55a6f0ba14ca54601d34a095a3db3653e51bbe120` |
 
+#### Park the ordinary sync reply before preflush
+
+A mounted probe returned from the ordinary Linux FUSE `fsync` callback
+with one reply pending. The receive loop polled for kernel requests and
+completion readiness. The probe held no dirty snapshot, append range, or
+Pool lock. On wake it resolved the same handle again and went through
+the existing preflush, durability barrier, and reply path. It used a
+private test FIFO for readiness. It did not route preparation to a worker.
+
+| Mounted Linux case | Observation |
+| --- | --- |
+| Release readiness | A disjoint write and its `fsync` finished on the same mount while the original reply stayed pending. The original sync finished after release. Both files and the snapshot reopened byte-exact. |
+| Close readiness without a result | The disjoint writer finished first. The held `fsync` returned `EIO`. An explicit retry succeeded, and both files and the snapshot reopened byte-exact. |
+| Kill the Pool owner before release | The original sync did not acknowledge. A read-only reopen recovered the disjoint writer's exact bytes and the complete unacknowledged overwrite. This cut did not check snapshot bytes. |
+
+A successful peer sync can preserve bytes from a request that has not
+acknowledged. The process cut does not establish which operation made
+those bytes durable or what survives power loss. All three rows used
+paired no-hold controls with the same executable on disposable regular-file
+members. The native receiver also passed 1,756 Linux tests, with one
+mount-only fixture excluded from that unit run.
+
+Keep the probe off `master`. Replace its FIFO with terminal evidence from
+bounded shared preparation on the original immutable bytes. Charge request
+and byte credit until terminal collection, even if the kernel reply is
+withdrawn. Reject stale handle and dirty-range identity before consuming
+work. Keep the existing Pool publisher and barriers. Repeat the disjoint
+write test with a real worker hold, then exercise cross-Pool capacity,
+interruption and export. The fixture establishes no performance claim.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source base | `eebde8638d876969a49d9daea60af9459137e107` |
+| Receiver and poll model | `55df1161e97a86f85f42322d985e1aaade0b7ca9` |
+| Mounted probe and reply model | `72c664257c6b9cbd8f1475da661f5ac3940a112d` |
+| Mounted CLI | `09f82513fa2383fd966e0beb58a29a9f5993b54ecba3a3e44b0b61fcc0a28d0d` |
+| Release results | `39ba7602b4c208b9ae6c2deaac426075afd71c8822e4b6be6b030099c258cc66` |
+| Readiness-loss results | `6f645789e9b2c0a12f5cbb865e22d7ab041373ff985a4d78a827572901f869f8` |
+| Owner-cut results | `e21af17821975d162b4ecd07d6185228ec96611d97791e46b2cabd163fe79709` |
+| Receiver tests | `f781b7c50d71066eece107754ed4682342663673eb85c44830161fbbe613fd8e` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

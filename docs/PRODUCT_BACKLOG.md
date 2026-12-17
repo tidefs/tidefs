@@ -22212,11 +22212,11 @@ reused frames and verified exact reopen. A held frame still stopped the
 ordinary FUSE receive loop from serving an unrelated writer. Test a
 bounded continuation that returns to dispatch before waiting.
 
-**Taken — foreground redesign, park an ordinary FUSE sync reply.**
-Under the shared foreground execution claim, test the native receive loop
-and the ordinary local sync handler with an explicitly held completion.
-A disjoint writer must finish on the same mount before release. Leave
-mapped publication, shared compute, and normal sync defaults unchanged.
+**Tested with a fixture — park an ordinary FUSE sync reply.**
+A [mounted probe](design/foreground-storage-redesign.md#park-the-ordinary-sync-reply-before-preflush)
+let a disjoint writer finish and sync on the same mount before release.
+The original sync still required the ordinary barrier. Keep the probe off
+`master`; replace the fixture wake with bounded shared preparation.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
