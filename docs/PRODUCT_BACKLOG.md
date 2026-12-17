@@ -48984,6 +48984,15 @@ mixed second refill, or qualify physical power loss or OpenZFS parity.
 Evidence: `cb07e63a4f57a9c452119fdd55723714d45eb8c51fab634015ceb2929cf6cb31`.
 
 **Taken — session three, admit a named overwrite at the stock fuller fill.**
+
+Session three is checking the grant-free mounted `pwrite` route: stock
+stops after the ordinary maintenance attempt, unlike the already shipped
+exact-demand discard and held-file-grant paths. Test whether letting the
+same Pool planner quote the refused data edit after ordinary maintenance
+fails restores a real first write with the whole initial file cohort
+and the recovery reserve intact. No changes to FUSE file admission,
+named FLUSH, allocation encoding, or recovery ordering.
+
 Keep the 256 MiB singleton's existing FUSE fill, held grants, and recovery
 reserve. Reuse an existing authenticated Pool transition if it can fund
 an overwrite and preserve exact cold recovery; do not lower file capacity
