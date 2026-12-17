@@ -5415,6 +5415,53 @@ then snapshot release and a second reopen. A byte-damaged surviving frame
 must refuse before writeback, selection or release. A smaller append with
 more reads or no sustained refill is not by itself a performance win.
 
+#### Count allocation rebuilds and cold hydration on the mounted writer
+
+A mounted 4 KiB overwrite rebuilt 34 allocation rows in a dense 32 MiB
+file. Of those, 31 matched the predecessor exactly. The same operation
+on a sparse 32 MiB file rebuilt five rows, two of which matched. The
+writer paid for the allocated ranges it already held, rather than for
+logical file length alone.
+
+Each ordinary buffered FUSE fixture synced a 4 KiB, a 128 KiB, and a
+4 KiB overwrite, in that order. The edits did not grow the file or
+change its allocated-block count. The sparse fixture allocated the
+first 2 MiB and the last 128 KiB, and all edits landed in the first
+2 MiB. The trace compared complete logical allocation rows, including
+their locators and flags. These rows are distinct from content chunks
+and Pool frame receipts.
+
+| File | First 4 KiB rebuild: prior / new / exact retained rows | Encoded map bytes, first sync | Live rows hydrated after owner loss | Snapshot rows decoded |
+| --- | ---: | ---: | ---: | ---: |
+| Dense 2 MiB | 2 / 4 / 1 | 499 | 8 | 2 |
+| Dense 32 MiB | 32 / 34 / 31 | 5,111 | 38 | 32 |
+| Sparse 32 MiB | 3 / 5 / 2 | 608 | 9 | 3 |
+
+Every measured sync rebuilt the target inode's complete normalized
+allocation map and encoded one new map object without reusing its
+predecessor object. After `SIGKILL`, read-only import decoded the live
+and snapshot maps and hydrated the full live map. It verified the live
+file, allocated-block count, guard file, and original snapshot bytes
+without changing the canonical receipt selectors. The fixture used the
+existing format and normal mounted path; the private build only counted
+work. These are row and encoded-payload counts, not physical I/O,
+timings, or an OpenZFS comparison.
+
+Start the mounted range-delta comparison at the dirty inode's
+allocation handoff. Preserve logical ranges, flags, exact locators, and
+snapshot protection while comparing the changed range against the
+retained rows. Keep legacy encoding and cold hydration as controls.
+A trial that only moves the full rebuild into serialization or recovery
+has not reduced total work. Count those stages separately before using a
+new selected format.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private instrumentation | `9e53362badfcc9529cf8840e984f046e8bfea3c0`, `0a53489f154a131326c63ceebfe81512b4eb9536` |
+| Linux executable | `0ab780458672576d6e64b5c96babe2ac3efc81861b3098a1a50b9bf341131fee` |
+| Mounted fixture and runner | `3135eadb6ff40ff5c32e0f8ea91d459c48b32e5de92d8004e4c42484c16faecd`, `b9e32ecf44dff989f09f2e1084f83966b8cb5540900c13f0863859bf9a215afb` |
+| Three mounted write and recovery runs | `81fb4561fd5ba0f7d6b94558279b796af6001cba6c32a75caee6cb6fa5980d89` |
+
 #### Reuse the ordinary allocation index for retirement candidates
 
 The ordinary receipt-producing rewrite already records the successor's
