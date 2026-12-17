@@ -22282,12 +22282,11 @@ showed no median run-time gain. Keep the per-leaf transport off `master`.
 Preserve the completion and credit contract. Address the larger
 publication costs before another worker trial.
 
-**Taken — snajpagent 62fe, share the checked predecessor within one mounted commit.**
-For ordinary, intent-free filesystem sync on a singleton raw Pool, use
-one fresh selected typed-root read for transaction numbering and manifest
-staging. Keep manifest, retained data and post-selection checks separate.
-No format, repair, replay, append admission, or asynchronous selection
-changes. Verify the read count and refusal on disposable mounted media.
+**Not shipped — share the checked predecessor within one mounted commit.**
+The [singleton Linux trial](design/foreground-storage-redesign.md#read-the-selected-predecessor-once-during-mounted-sync)
+removed one selected-root read and kept damage refusal and exact reopen.
+The matched run did not show a median gain. Keep the trial off `master`
+and preserve the fresh root and post-selection checks in later work.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

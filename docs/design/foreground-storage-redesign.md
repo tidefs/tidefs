@@ -6113,6 +6113,60 @@ same route. The hosted frame trial did not cover those promotion gates.
 | Phase diagnostic service | `1bac060377302dc835a0d6801fe4cd30658026ff026f2556343fec773328a4f3` |
 | Phase observations | `8fd6292488995ad64ae2099b484dd9254dff3eb4b3e8f29950710adbfa5c12d6` |
 
+#### Read the selected predecessor once during mounted sync
+
+The ordinary intent-free singleton path read the selected typed
+filesystem root to choose a transaction number and then read it again
+to stage the successor manifest. The trial used the fresh, authenticated
+root from staging for both decisions. It carried no root observation
+across commits. It kept the vacant-key retry, manifest page checks,
+retained-data checks, and post-selection readback. The trial kept the
+existing path for intent folding, snapshot publication, and other layouts.
+
+On disposable Linux, eight mounted overwrites in each arm used two
+predecessor reads per commit with the trial disabled and one with it
+enabled. A separate pair damaged a byte in the selected filesystem root
+after the application wrote its replacement bytes. Both `fsync` calls
+returned `EIO` without changing the three selector records. A fresh
+read-only import refused the damaged root. Restoring that byte recovered
+the exact predecessor file and guard after the owner kill. A separate
+filesystem regression test checked refusal for a missing or damaged late
+manifest page. These are process and media-damage tests, not power cuts.
+
+The untraced runs used ordinary writeback, 16 aligned 128 KiB overwrites
+and an `fsync` after each write. Each run started with a fresh file member,
+a populated file and a retained snapshot. Concurrent runs used two
+independent Pools. OpenZFS used a 128 KiB record size, `ashift=12`, and
+`sync=standard`. Both filesystems disabled atime updates and compression.
+All 18 timed runs verified the live file, guard and retained file version
+through export and read-only reopen or exported snapshot extraction.
+
+| Mounts | TideFS control | TideFS one-read trial | OpenZFS |
+| --- | ---: | ---: | ---: |
+| 1 | 1,683 ms | 2,210 ms | 303 ms |
+| 2 | 1,011 ms | 1,104 ms | 372 ms |
+
+Each cell is the median span from first write to last sync completion
+across three runs. TideFS used the same executable in both arms. The
+trial removed a read in the traced path but did not improve the median
+run span in either untraced comparison. The run-to-run spread was large.
+Keep the trial off `master`; do not infer a production slowdown from
+this sample. Look for publication work that scales with the whole
+closure rather than the dirty range. Preserve the fresh predecessor
+check and independent post-selection verification in any replacement.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and runtime trial | `71ee168d2779e7d63f3ef370985c37aaa42c0efc`, `b0f0f518abc89ee603962a1258cffdd50a1472ef` |
+| Proof and Linux fixtures | `84159252ec970b08a618979cbe5958b02af787ca` |
+| CLI tested in both arms | `c132600da46f745a3a2cec41a8d6709cdbb9b43c647d006dcc7cedb342ad5aa0` |
+| Linux and OpenZFS | Kernel `7.0.0-44-generic`; OpenZFS module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5` |
+| Mounted read counts | `737ee6f81a44d462f699db0adc38bd5808900047e8df1099a0c63addd332d739` |
+| Matched untraced runs | `0a2310eb130223fe998a163dcdcff6044207c7ebedf92530fbecf537707bd4aa` |
+| Mounted selected-root damage | `3321de363d5120bbe916441352cbd46966138f054d99a7d2c3511aa8276e8eeb` |
+| Five focused Linux tests | `d6d1b001a4890235998e27ec1a89832be8da222656a76b95cbea7ebdd6cce1a7` |
+| Rocq checked-root model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
