@@ -43951,13 +43951,16 @@ tests passed. Both full daemon runs, including the recheck with the raw
 replay change, had 2,607 passes, no failures, and eight ignored. Runtime
 cache policy is unchanged; this is not a mounted or performance test.
 
-**Taken — snajpagent a013, fix the mounted Writeback `fallocate` reply stall.**
-The `generic/086` geometry passed in Strict. Writeback blocked before the
-first `fallocate` reply: the caller waited for the daemon while the
-synchronous invalidation notifier waited for kernel page writeback. Keep
-engine and daemon cache reconciliation. Leave the kernel extension to
-the host callback reply, and verify exact data through both reopens.
-Do not change guest policy or upstream row qualification.
+**Extending `fallocate` no longer stalls local Linux FUSE Writeback.**
+The caller was waiting for its reply while the daemon's synchronous page
+notification waited for kernel writeback. The callback still invalidates
+daemon caches but lets Linux complete its size transition after the reply.
+The [mounted fixture](../validation/fuse-zero-range-growth/#verify-fuse-range-allocation-and-hole-punching)
+matched all 128 KiB, including both half-block writes and all holes, in
+Strict and Writeback before and after clean reopens. Thirty focused
+fallocate tests and all 2,607 enabled daemon tests passed on Linux;
+Rocq checked the reply-action model. This does not qualify the upstream
+row, guest policy, or power-loss recovery. Other fallocate modes are unchanged.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
