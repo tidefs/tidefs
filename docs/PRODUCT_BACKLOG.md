@@ -38635,6 +38635,12 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, packaged NVMe recovery rehearsal on `a28e9a6d7`.**
+Run the existing external-boot recovery cases from its disconnected QA
+installation. Check durable FUSE rename and ublk flush, torn-write refusal,
+and wrong scratch identity. No physical power cut, near-full allocation,
+or new FUSE and ublk behavior is part of this claim.
+
 **Disconnected QA installation passed on `a28e9a6d7`.** The workspace
 compiled offline with its output absent from the store before building.
 The three unchanged native derivations selected the same verified binaries.
