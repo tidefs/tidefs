@@ -43828,10 +43828,13 @@ tests passed. The full daemon run had 2,602 passes, seven failures and
 eight ignored, with just these two fixtures removed from the previous
 failure list. No runtime open policy changed.
 
-**Taken — snajpagent a013, repair the supplementary-group create ACL fixture.**
-Put the ACL entries in canonical order and require the same non-root
-caller to be refused without the matching supplementary group. No
-runtime policy change.
+**The supplementary-group create fixture presents a valid ACL.**
+The owning-group entry now precedes the named group. The dispatcher
+allows creation with the matching supplementary group and returns
+`EACCES` for the same caller without it. All eight focused Linux tests
+passed. The full daemon run had 2,603 passes, six failures and eight
+ignored; only this fixture dropped from the prior failure list. Runtime
+permission checks are unchanged.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
