@@ -33772,10 +33772,12 @@ matched ten FUSE payload replies across 12 exact reads. The six direct
 reads did not count as cache hits or misses. Linux page hits sent no
 FUSE request. Keep the existing counters and document their scope.
 
-**Taken — session 1550, price owner cache fallback after Linux reader reclaim.**
-Compare reserved and bypassed on the same local FUSE workload, with and
-without scoped reader cgroup reclaim. Verify Linux residency and owner
-cache probes. Do not change admission or host pressure settings.
+**Measure owner retention after Linux reader reclaim.**
+The [scoped reclaim test](../validation/mounted-ram-admission/README.md#measure-retention-after-reader-cgroup-reclaim)
+served all 512 reclaimed repeat reads from the reserved owner cache.
+Retention lowered batch time and p95 in all eight reclaimed pairs.
+Resident Linux pages produced no owner-cache probes. Keep the existing
+admission policy; this test does not measure host-wide memory pressure.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes

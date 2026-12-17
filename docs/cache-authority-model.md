@@ -538,6 +538,11 @@ that mode the regular file cannot change during the mount. Ask Linux to
 keep the pages for a buffered read-only open with atime disabled. Linux
 can still reclaim them. A new mount starts with a new kernel cache.
 Kernel hits do not enter the owner or increment its payload hit counters.
+In the [scoped reader reclaim test](../validation/mounted-ram-admission/README.md#measure-retention-after-reader-cgroup-reclaim),
+the retained owner copies served the repeat reads after Linux reclaimed
+the file pages. The test did not reclaim the owner's memory or change
+admission. Do not use the reclaim result to assume a benefit when Linux
+can serve the pages itself.
 
 Select this policy at import. Opening one file read-only, setting a
 dataset property or disabling writes later does not establish a fixed

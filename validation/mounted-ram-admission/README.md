@@ -3069,6 +3069,61 @@ save, or use lower read p95 to excuse slower synced writes. Keep the
 existing policy. Log SHA-256:
 `90736d10efea6a790294bc297f42f0461357da385b98779f29a4f8efec6a3a60`.
 
+### Measure retention after reader cgroup reclaim
+
+On Linux `7.0.0-44-generic` with the release runtime from
+`tidefs/tidefs@0e65d98443`, two runs compared reserved and bypassed
+admission on the same exported singleton within each run. Each arm
+mounted read-only with `noatime`. A reader in a fresh cgroup opened and
+read 64 files of 64 KiB each, then repeated the reads on the same file
+descriptors. The Pool owner stayed outside the cgroup. The test kept the
+4 MiB working set below the Pool and dataset payload limits.
+
+Before the repeat batch, `mincore` confirmed either 1,024 resident pages
+or zero after a single 4 MiB `memory.reclaim` request on the reader's
+cgroup. The reclaim arms used `swappiness=0` and did not ask the files
+to drop their pages. The reader's `memory.stat` file charge was 4 MiB
+after priming and zero after reclaim. No memory limit, host reclaim
+setting, or admission default changed.
+
+Each run alternated the order of the four conditions across four
+rounds. The second run reversed the starting order. The table shows
+medians over the four rounds as first run / repeat. The batch timer
+includes the byte checks. The per-read timer covers `pread`, and neither
+timer includes reclaim, EOF checks, or export.
+
+| State before repeat | Owner slot | 64-read batch (ms) | `pread` p95 (ms) |
+| --- | --- | ---: | ---: |
+| Resident | Bypassed | 19.28 / 20.09 | 0.215 / 0.209 |
+| Resident | Reserved | 21.81 / 18.42 | 0.250 / 0.213 |
+| Reclaimed | Bypassed | 53.40 / 50.05 | 0.941 / 0.839 |
+| Reclaimed | Reserved | 27.21 / 30.50 | 0.398 / 0.457 |
+
+Retention reduced batch time and p95 in all eight reclaimed pairs.
+The reserved owner reported 64 hits per reclaimed batch and retained
+4,200,080 charged bytes including its table. It made no new fills in
+those batches. Neither resident arm reported payload probes. Bypassed
+owners did not probe their disabled cache, even when the file pages
+were gone. The first-read batch medians for the reclaimed conditions
+were 51.52 / 54.27 ms bypassed and 66.12 / 67.47 ms reserved, before
+reclaim. The repeat result does not measure the cost of retaining the
+copies over a longer workload. The guest recorded no steal ticks in
+the measured repeat intervals.
+
+All 4,096 priming and repeat reads returned exact bytes, with separate
+EOF checks. Two fresh read-only imports verified 128 files and both
+runs left their respective exported members unchanged. The slot changes
+both inode and payload retention. This experiment measures scoped reader
+reclaim, not reclaim of the owner, host-wide contention, a competing
+writer, or parity with OpenZFS or CephFS. Keep the current admission
+policy.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `74a1ec78687082533763200b41218d50c637e6869dfe279f5c1f581362756c6b` |
+| First run | `dbc10eaa2a27a6bdbf9f6422eff342566ab4f35fbc299f30477a2d21c5849650` |
+| Repeat run | `3fbce17a50167584231762dec0b15070df8161ce69c1908a107e2a177189b4a0` |
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an
