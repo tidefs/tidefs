@@ -33873,6 +33873,11 @@ that reversed direction put 219 of 768 returns within the cutoff
 needed to admit all hot files. Linux also hid some reads from the
 owner. No admission change.
 
+**Taken — session 1550, remove idle wait from live-owner status.**
+Wake the existing admin listener when a connection is ready while
+keeping its shutdown observation bound. Compare cache-counter polls
+with the idle sleep baseline. Verify export, drain, and reimport.
+
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
 `mounted_getattr_cache.activity` and its own `sampling` coverage. A
