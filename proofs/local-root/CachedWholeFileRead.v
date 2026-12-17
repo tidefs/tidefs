@@ -2416,6 +2416,47 @@ Proof. apply weighted_scan_epoch_never_spends_more_than_resident_bytes. Qed.
 Print Assumptions smaller_tail_bypass_respects_both_widths.
 Print Assumptions smaller_tail_varied_widths_share_one_allowance.
 
+(* Use the smallest complete warm copy as the upper bound. Replacing
+   that bound does not change the spending or exact-repeat rule. *)
+Definition warm_width_floor (widths : list nat) :=
+  match widths with
+  | [] => 0
+  | first :: rest => fold_right Nat.min first rest
+  end.
+
+Lemma fold_min_le_member first rest member :
+  In member rest -> fold_right Nat.min first rest <= member.
+Proof.
+  induction rest as [|w rest IH]; simpl; [contradiction|].
+  intros [<- | Present].
+  - apply Nat.le_min_l.
+  - eapply Nat.le_trans; [apply Nat.le_min_r|now apply IH].
+Qed.
+
+Lemma fold_min_le_first first rest : fold_right Nat.min first rest <= first.
+Proof.
+  induction rest as [|w rest IH]; simpl; [lia|].
+  eapply Nat.le_trans; [apply Nat.le_min_r|exact IH].
+Qed.
+
+Theorem smaller_tail_bypass_bounded_by_each_warm_copy cold_max hot budget width repeat rest member :
+  In member hot ->
+  smaller_tail_attempt cold_max (warm_width_floor hot) budget width repeat = (true, rest) ->
+  cold_max < width <= member /\ repeat = false /\ rest + width = budget.
+Proof.
+  intros Present Decision.
+  apply smaller_tail_bypass_respects_both_widths in Decision.
+  destruct Decision as [[Above Below] [New Spent]].
+  repeat split; try assumption.
+  eapply Nat.le_trans; [exact Below|].
+  destruct hot as [|first hot]; simpl in *; [contradiction|].
+  destruct Present as [<-|Present].
+  - apply fold_min_le_first.
+  - now apply fold_min_le_member.
+Qed.
+
+Print Assumptions smaller_tail_bypass_bounded_by_each_warm_copy.
+
 
 (* The first funded refill consumes a prefix of the cold tail. CLOCK
    has already passed the hot head once. Treat only those old survivors

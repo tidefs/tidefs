@@ -2586,21 +2586,29 @@ impl ReadCache {
         if incoming > width {
             return ScanMode::Mixed(0);
         }
-        if width.checked_mul(self.data.len()) == Some(self.current_bytes) {
-            // Preserve the single-victim rule for equal complete copies.
-            if incoming == width && remaining != 0 && self.data.values().all(is_complete_width) {
-                return ScanMode::MixedBytes { remaining, width };
-            }
-            return ScanMode::Mixed(0);
+        // Preserve the single-victim rule for equal complete copies.
+        if width.checked_mul(self.data.len()) == Some(self.current_bytes)
+            && self.data.values().all(is_complete_width)
+        {
+            return if incoming == width && remaining != 0 {
+                ScanMode::MixedBytes { remaining, width }
+            } else {
+                ScanMode::Mixed(0)
+            };
         }
-        // Price the allowance in bytes if even the largest cold copy is
-        // smaller than the incoming file. Read the resident widths once.
-        let Some(head_bytes) = hot.checked_mul(width) else { return ScanMode::Mixed(0); };
-        if head_bytes >= self.current_bytes || head_bytes <= self.current_bytes - head_bytes {
-            return ScanMode::Mixed(0);
-        }
+        // Use the smallest complete warm copy to bound incoming widths.
+        // A wider request cannot use this allowance even if it fits a
+        // different warm file. Count actual resident bytes, not slots.
         let mut entries = self.order.iter().map(|id| &self.data[id]);
-        if !entries.by_ref().take(hot).all(is_complete_width) {
+        let Some((head_bytes, width)) = entries.by_ref().take(hot).try_fold(
+            (0_usize, width),
+            |(bytes, min_width), entry| {
+                let size = entry.bytes.len();
+                (entry.layout == CopyLayout::Complete && incoming <= size)
+                    .then(|| (bytes + size, min_width.min(size)))
+            },
+        ) else { return ScanMode::Mixed(0); };
+        if head_bytes >= self.current_bytes || head_bytes <= self.current_bytes - head_bytes {
             return ScanMode::Mixed(0);
         }
         let Some(tail_max) = entries.try_fold(0_usize, |max, entry| {
@@ -6252,6 +6260,41 @@ mod tests {
         cache.insert(12, b"new!", 7);
         assert_eq!(cache.stats.evictions, 2);
         assert_eq!(governor.total_used(), charge);
+    }
+
+    #[test]
+    fn mixed_warm_width_uses_actual_bytes_and_the_smallest_warm_copy() {
+        let governor = Governor::mounted_read_cache();
+        let mut cache = ReadCache::new(16);
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        for (ino, data) in [(1, &b"wide"[..]), (2, &b"wider"[..]), (3, &b"hot"[..])] {
+            cache.insert(ino, data, 7);
+            for _ in 0..2 {
+                assert_eq!(cache.get(ino).unwrap(), data);
+            }
+        }
+        for ino in 4..=6 {
+            cache.insert(ino, b"ab", 7);
+        }
+        assert_eq!(cache.prepare_tables(7).unwrap().bytes, cache.table_bytes());
+        cache.max_bytes = cache.current_bytes + cache.table_bytes();
+        let charge = governor.total_used();
+        assert_eq!(cache.scan_mode(Some(3)), ScanMode::SmallerTail { bytes_left: 18, width: 3, tail_max: 2 });
+        assert_eq!(cache.scan_mode(Some(4)), ScanMode::Mixed(0));
+        assert_eq!(cache.scan_mode(Some(2)), ScanMode::Mixed(0));
+        cache.data.get_mut(&2).unwrap().layout = CopyLayout::Window;
+        assert_eq!(cache.scan_mode(Some(3)), ScanMode::Mixed(0));
+        cache.data.get_mut(&2).unwrap().layout = CopyLayout::Complete;
+        for ino in 7..=12 {
+            cache.insert(ino, b"new", 7);
+        }
+        assert_eq!((cache.stats.scan_bypasses, cache.stats.evictions), (6, 0));
+        assert!(cache.hot_scan.exhausted_smaller_tail_return(7, 7, 3));
+        cache.insert(7, b"new", 7);
+        assert_eq!(cache.stats.scan_bypasses, 6);
+        assert_eq!(cache.stats.evictions, 2);
+        assert_eq!(cache.get(7), Some(&b"new"[..]));
+        assert_eq!(governor.total_used(), charge - 1);
     }
 
     #[test]
