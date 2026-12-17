@@ -2464,3 +2464,25 @@ or a physical FPGA test.
 | Second cut, repair of slot 0 | `4ad4034253413cd88fcdafed2df3be27a31cb879a69b780e8dc3c5205e0249ec` |
 | Emulated NVMe run | `5a891115388b577446de708f624b5067903ab5fd364104ce5d45325c7f00b833` |
 | Proof and circuit correspondence | `909c8cdc840bdb90b8d9dbf49c099bc45194e6386a8d5c3bc043a55106fdd280` |
+
+#### M3 guest host paths on `ba575dbdb`
+
+Killing the ordinary userspace owner with pending operations returned
+`ENOTCONN` through FUSE and `EIO` through ublk. Fresh attachments read back
+the acknowledged state. Native block refused admission while the
+userspace writer still owned the volume. After export, a native FLUSH
+returned success, the host killed QEMU, and fresh ublk read back all
+2,048 blocks exactly. The ordinary native VFS matrix completed all 513
+boots on the packaged kernel. The four mounted mirror histories verified
+missing-member rebuild, the retained snapshot, and exact readback on a
+fresh writable successor, including cuts before and after the selecting
+write.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Owner loss, native block handback, and native VFS | `3faa8e1bce1023598bcbf6b555d11d386803129854ae1273f0b8caf1fc27976a` |
+| Mounted missing-member rebuild | `e7f46a891d8fcacf0dd774605bacb7218ab5943e593abc64fc158be00f0d6888` |
+
+These are guest recovery results. They do not establish physical
+durability, nor do the four mirror histories replace the concurrent
+near-full refill test.
