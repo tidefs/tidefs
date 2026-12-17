@@ -28,6 +28,12 @@ Both direct and buffered reads must see the retained byte, the zero-filled
 hole, the new extent, and exact EOF. It tests Strict and Writeback live
 and after clean read-only reopen; it does not run the full upstream row.
 
+Use `--advisory-lock-families` on local Linux FUSE to verify independence
+of BSD `flock` and POSIX record locks. A second process can acquire the
+other kind but not a conflicting lock of the same kind. Closing a duplicate
+descriptor releases the holder's record locks, while `flock` stays held
+until final close. The fixture runs in Strict and Writeback.
+
 Use `--allocate-eio` to inject a member read error during ordinary allocation
 past an existing short tail. This arm also requires a C compiler and dynamic
 linker support for `LD_PRELOAD`. After the syscall returns `EIO`, export and

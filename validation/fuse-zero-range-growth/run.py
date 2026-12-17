@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import signal
 import subprocess as sp
+import sys
 import tempfile
 import time
 
@@ -499,6 +500,66 @@ def run(cli, scratch, mode):
             stop()
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
+
+    def advisory_lock_families():
+        def lock(fd, family):
+            if family == 'flock':
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 4096)
+
+        child = """
+import errno, fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+try:
+    if sys.argv[2] == 'flock':
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    else:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 4096)
+except OSError as error:
+    if error.errno not in (errno.EACCES, errno.EAGAIN):
+        raise
+    print('blocked')
+else:
+    print('granted')
+finally:
+    os.close(fd)
+"""
+
+        def probe(path, family, expect, phase):
+            got = sp.check_output([sys.executable, '-B', '-c', child, path, family],
+                                  text=True, timeout=10).strip()
+            print(f'{phase}: {family} {got} (expected {expect})', flush=True)
+            if got != expect:
+                mismatches.append((phase, family, got, expect))
+
+        mismatches = []
+        for label in ('strict', 'writeback'):
+            options = ('--coherency', label, '--options', 'noatime')
+            if label == 'writeback':
+                options += ('--writeback-cache',)
+            path = mount / f'{label}-advisory-locks'
+            start(f'{label}-advisory-locks', options=options)
+            with path.open('xb') as writer:
+                writer.write(b'advisory-lock-witness')
+                writer.flush()
+                os.fsync(writer.fileno())
+            sync_dir()
+            for family, other in (('flock', 'record'), ('record', 'flock')):
+                with path.open('r+b') as holder:
+                    fd = holder.fileno()
+                    lock(fd, family)
+                    probe(path, other, 'granted', f'{label}:{family}-held')
+                    probe(path, family, 'blocked', f'{label}:{family}-held')
+                    # flock belongs to the shared open description. POSIX
+                    # locks belong to the process and any close releases them.
+                    os.close(os.dup(fd))
+                    probe(path, family, 'blocked' if family == 'flock' else 'granted',
+                          f'{label}:{family}-dup-closed')
+                probe(path, family, 'granted', f'{label}:{family}-closed')
+            assert path.read_bytes() == b'advisory-lock-witness'
+            stop()
+        assert not mismatches, mismatches
 
     def direct_truncate_eof():
         chunk = 65536
@@ -1158,6 +1219,7 @@ def run(cli, scratch, mode):
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
+             'advisory-lock-families': advisory_lock_families,
              'direct-truncate-eof': direct_truncate_eof,
              'current-direct-flag': current_direct_flag,
              'current-direct-read-flag': current_direct_read_flag,
@@ -1274,6 +1336,8 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--advisory-lock-families', dest='mode', action='store_const',
+                      const='advisory-lock-families', help='check independent flock and POSIX locks')
     mode.add_argument('--direct-truncate-eof', dest='mode', action='store_const',
                       const='direct-truncate-eof', help='check direct writes past a truncated EOF')
     mode.add_argument('--current-direct-read-flag', dest='mode', action='store_const',

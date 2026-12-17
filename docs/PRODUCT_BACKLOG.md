@@ -44034,12 +44034,17 @@ injected nonzero hole byte failed the exact comparison. Rocq checked the
 retained prefix, zero gap, replacement extent and new EOF. This changes
 no runtime behavior and does not qualify the full upstream row.
 
-**Taken — snajpagent a013, separate local Linux FUSE advisory lock families.**
-Check BSD `flock` and POSIX record locks on the same inode from separate
-processes. On an ordinary local mount they must not conflict with each
-other, but each must keep excluding conflicting holders of its own kind.
-Limit the work to local Linux mounts; leave guest and clustered lock
-policy unchanged.
+**Local Linux FUSE keeps BSD `flock` and POSIX record locks independent.**
+Previously, either lock family could block the other. Ordinary local mounts
+now leave both families to the kernel without changing per-close flush.
+On Linux 6.8, the [mounted check](../validation/fuse-zero-range-growth/README.md)
+matched ext4 in Strict and Writeback: the other family could acquire a lock,
+conflicting holders of the same family were refused, and a duplicate close
+released POSIX locks but kept `flock` until final close. The mounted
+preallocation regression and all 2,607 enabled daemon tests passed.
+[`MountedAdvisoryLocks.v`](../proofs/local-root/MountedAdvisoryLocks.v)
+checks the authority decision and the two close rules. Guest and clustered
+lock policy are unchanged; this does not add cross-client locks.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
