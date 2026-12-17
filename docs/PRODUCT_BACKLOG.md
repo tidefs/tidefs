@@ -58916,6 +58916,19 @@ mapped allocator or the zvol performance claim. Run the
 to reproduce it on either coherency profile. Both no-grant controls pass;
 a clean cold read after a failed discard does not pass the grant case.
 
+**Not shipped — stage the whole discard at the failing append frontier.**
+Both profiles reached the Store placement check on the second FLUSH with
+settled selection and no read pins. The largest aligned range available
+before selection was 17,526,784 bytes. Preserving the reservation, recovery
+reserve and next publication required 17,547,883 bytes of append window
+before placing a roughly 550 KiB retaining inventory and 19,362 bytes of
+new frames. The check refused before staging. First fill, acknowledged
+discard and exact cold recovery were unchanged. A cheaper prefix bought
+one more FLUSH; an earlier retaining-only inventory bought nine in total.
+Neither sustained discard or refill. A successor needs space set aside
+before this frontier and a verified way to make that space reusable; a
+late retry or retaining checkpoint alone is not enough.
+
 **Recover a fully synced discard beyond the mounted history limit.**
 On a 256 MiB raw singleton with a durable 4 MiB unwritten file,
 Strict and Writeback both synced 230,424,576 bytes of named discard
