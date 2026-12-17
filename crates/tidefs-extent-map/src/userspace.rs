@@ -1788,6 +1788,12 @@ impl ExtentMap {
         self.id_to_offset.len()
     }
 
+    /// Number of pending frees in the serialized tracking table.
+    #[must_use]
+    pub fn deferred_free_count(&self) -> usize {
+        self.deferred_frees.len()
+    }
+
     /// Increment the reference count for an extent.
     ///
     /// Used when a snapshot references an extent to prevent premature

@@ -324,6 +324,10 @@ impl DirectoryTable {
         self.get(name).is_some()
     }
 
+    pub(crate) fn fits_inline_draft(&self) -> bool {
+        matches!(&self.view, View::Inline(leaf) if leaf.bytes <= INLINE_MAX)
+    }
+
     pub(crate) fn len(&self) -> usize {
         match &self.view {
             View::Inline(l) => l.rows.len(),

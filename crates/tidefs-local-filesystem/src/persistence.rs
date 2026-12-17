@@ -1294,6 +1294,41 @@ fn stage_state_with_planned_content(
 
 type StagedFilesystemTransaction = (PreparedFilesystemTransaction, Vec<(ObjectKey, Vec<u8>)>);
 
+// Initial fused carrier: one edit, inline directories and small extent
+// maps. Bound scratch work before the first serialization.
+const INLINE_DRAFT_OBJECTS: usize = Pool::MAX_REPLACEMENT_STAGING_OBJECTS - 4;
+const INLINE_DRAFT_NEXT_INODE: u64 = 4096;
+
+fn fits_inline_draft(
+    state: &FileSystemState,
+    prior: &IndexedTransactionManifest,
+    planned_content: &[(InodeId, &[TransactionManifestEntry])],
+    maps: &BTreeMap<InodeId, tidefs_extent_map::ExtentMap>,
+) -> bool {
+    // Price one object per inode, directory, snapshot and map, plus the
+    // superblock and manifest. The prefix owns the other four objects.
+    let objects = state.inodes.len().saturating_add(state.directories.len())
+        .saturating_add(state.snapshots.len()).saturating_add(maps.len()).saturating_add(2);
+    objects <= INLINE_DRAFT_OBJECTS
+        && state.next_inode_id_raw() <= INLINE_DRAFT_NEXT_INODE
+        && state.inodes.keys().all(|id| id.get() != 0 && id.get() < state.next_inode_id_raw())
+        && prior.manifest().entries.len() <= 128
+        && matches!(planned_content, [(_, rows)] if !rows.is_empty() && rows.len() <= 34)
+        && state.directories.values().all(|dir| dir.fits_inline_draft())
+        && state.inodes.values().all(|inode| inode.xattrs.is_empty() && inode.xattr_storage_kind == 0)
+        // The small map serializers emit at most one 4 KiB tree page,
+        // plus at most 32 ID rows and 32 deferred-free rows.
+        && maps.values().all(|map| {
+            map.extent_count() <= 32 && map.deferred_free_count() <= 32
+                && map.inner().entry_count() <= 32
+                && map.inner().representation() != tidefs_extent_map::ExtentMapRepr::MultiLevel
+        })
+        && state.snapshots.values().all(|snapshot| {
+            snapshot.name.len().saturating_add(snapshot.origin.as_ref().map_or(0, Vec::len))
+                .saturating_add(snapshot.hold_tag.as_ref().map_or(0, String::len)) <= 256
+        })
+}
+
 fn stage_state_with_planned_content_inner(
     pool: &Pool,
     state: &FileSystemState,
@@ -1967,6 +2002,16 @@ fn try_encode_transaction_objects<S: TransactionMetadataStore>(
 ) -> Result<Option<EncodedTransaction>> {
     use TransactionManifestObjectRole::TransactionInode;
 
+    let bounded_maps = if let ManifestContent::SignedOnly(planned) = &content {
+        let Ok(maps) = state.extent_maps.try_lock() else { return Ok(None); };
+        if !prior_manifest.is_some_and(|prior| fits_inline_draft(state, prior, planned, &maps)) {
+            return Ok(None);
+        }
+        Some(maps)
+    } else {
+        None
+    };
+
     // Direct snapshot/receive staging has no predecessor admission. Preserve
     // its full namespace write; the separate raw writer still checks exact
     // existing bytes when it carries a selected key.
@@ -2164,7 +2209,7 @@ fn try_encode_transaction_objects<S: TransactionMetadataStore>(
     }
     // Cold publication binds each map to this transaction; a mounted
     // successor may retain the exact map from its authenticated predecessor.
-    let extent_maps = state.extent_maps.lock().unwrap();
+    let extent_maps = bounded_maps.unwrap_or_else(|| state.extent_maps.lock().unwrap());
     for (&inode_id, extent_map) in extent_maps.iter() {
         let Some(inode) = state.inodes.get(&inode_id) else {
             continue;
@@ -2187,6 +2232,9 @@ fn try_encode_transaction_objects<S: TransactionMetadataStore>(
                 .unwrap_or(transaction_id)
         };
         let mut encoded = crate::transaction_extent_map::encode_storage(inode_id, birth, extent_map)?;
+        if matches!(content, ManifestContent::SignedOnly(_)) && !encoded.pages.is_empty() {
+            return Ok(None);
+        }
         let old_root = crate::transaction_extent_map::object_key(keyspace, &encoded.root);
         let retained = prior_manifest.is_some_and(|p| p.entry(old_root).is_some());
         if !retained {

@@ -133,3 +133,16 @@ Proof.
 Qed.
 
 Print Assumptions unplanned_content_requires_signed_inheritance.
+
+(* Conservatively price one metadata object per inode, directory, snapshot and
+   map, plus a superblock and an inline manifest. The fused prefix
+   reserves its remaining four names separately. *)
+Definition draft_fits (cap inodes dirs snaps maps : nat) : bool :=
+  inodes + dirs + snaps + maps + 2 + 4 <=? cap.
+
+Theorem admitted_draft_objects_fit cap inodes dirs snaps maps actual :
+  draft_fits cap inodes dirs snaps maps = true ->
+  actual <= inodes + dirs + snaps + maps + 2 -> actual + 4 <= cap.
+Proof. unfold draft_fits. intros B A. apply Nat.leb_le in B. lia. Qed.
+
+Print Assumptions admitted_draft_objects_fit.
