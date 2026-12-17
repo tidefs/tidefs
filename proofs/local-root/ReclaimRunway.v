@@ -150,6 +150,37 @@ Print Assumptions keeps_pending_volume.
 Print Assumptions frame_price_alone_strands_a_volume.
 End UnchangedGrant.
 
+Module RawMirrorRetirement.
+(* A settled raw deletion prefix appends on both members. Until later
+   inventory selection, no tombstone, handoff, or queue row returns bytes.
+   The member's successor cost excludes the held writer and grant floor. *)
+Definition limit free successor held := free - successor - held.
+Definition fits left right successor_left successor_right held spent :=
+  0 < spent /\ spent <= Nat.min (limit left successor_left held)
+                                (limit right successor_right held).
+
+Theorem mirror_admission left right sl sr held spent :
+  fits left right sl sr held spent <->
+  0 < spent /\ spent + sl + held <= left /\ spent + sr + held <= right.
+Proof. unfold fits, limit. rewrite Nat.min_glb_iff. lia. Qed.
+
+(* Applies to every prefix on each member, not only after both replicas
+   finish. Failure recovery still owns any incomplete deletion witnesses. *)
+Theorem every_prefix left right sl sr held spent prefix_left prefix_right :
+  fits left right sl sr held spent ->
+  prefix_left <= spent -> prefix_right <= spent ->
+  sl + held <= left - prefix_left /\ sr + held <= right - prefix_right.
+Proof. rewrite mirror_admission. lia. Qed.
+
+Example short_member_cannot_borrow :
+  ~ fits 20 9 2 2 6 2 /\ fits 20 10 2 2 6 2.
+Proof. unfold fits, limit; cbn; lia. Qed.
+
+Print Assumptions mirror_admission.
+Print Assumptions every_prefix.
+Print Assumptions short_member_cannot_borrow.
+End RawMirrorRetirement.
+
 Module Checkpoint.
 (* One fixed preparation target. A round admits a bounded group, then
    services the target, including work invalidated by that group. A
