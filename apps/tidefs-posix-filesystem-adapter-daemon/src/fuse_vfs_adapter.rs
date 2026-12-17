@@ -8718,8 +8718,7 @@ impl FuseVfsAdapter {
         let mount_identity = self.permission_mount_identity()?;
         let engine = self.engine.lock().unwrap();
         let check_access = |ino, requested| {
-            let (attr, raw_acl) = engine.open_access_metadata(ino, ctx)?;
-            let acl = raw_acl.as_deref().and_then(|value| tidefs_permission::decode_posix_acl_xattr(value).ok());
+            let (attr, acl) = engine.open_access_metadata(ino, ctx)?;
             plan_fuse_access_decision(&attr, ctx, requested, acl.as_deref(), &mount_identity)
         };
 
@@ -9581,8 +9580,7 @@ impl FuseVfsAdapter {
         let mount_identity = self.permission_mount_identity()?;
         let engine_fh = {
             let e = self.engine.lock().unwrap();
-            let (attr, raw_acl) = e.open_access_metadata(InodeId::new(ino), ctx)?;
-            let acl = raw_acl.as_deref().and_then(|data| tidefs_permission::decode_posix_acl_xattr(data).ok());
+            let (attr, acl) = e.open_access_metadata(InodeId::new(ino), ctx)?;
             plan_fuse_open_access(
                 Ok(attr),
                 ctx,

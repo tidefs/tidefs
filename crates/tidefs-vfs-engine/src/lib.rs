@@ -667,16 +667,16 @@ pub trait VfsEngine {
         ctx: &RequestCtx,
     ) -> Result<InodeAttr, Errno>;
 
-    /// Return the metadata for one file-open permission check, not an
-    /// authorization decision. Engines with both fields in one inode may
-    /// project them together. Preserve the adapter's optional ACL lookup
-    /// and propagate the attribute error if the inode is unavailable.
+    /// Project inode attributes and decoded access ACL entries, not an
+    /// authorization decision. Missing or undecodable ACL bytes yield no
+    /// entries. Propagate the attribute error if the inode is unavailable.
     fn open_access_metadata(
         &self,
         inode: InodeId,
         ctx: &RequestCtx,
-    ) -> Result<(InodeAttr, Option<Vec<u8>>), Errno> {
-        let acl = self.getxattr(inode, b"system.posix_acl_access", ctx).ok();
+    ) -> Result<(InodeAttr, Option<tidefs_posix_acl::PosixAcl>), Errno> {
+        let acl = self.getxattr(inode, b"system.posix_acl_access", ctx).ok()
+            .and_then(|bytes| tidefs_posix_acl::decode_posix_acl_xattr(&bytes).ok());
         Ok((self.getattr(inode, None, ctx)?, acl))
     }
 

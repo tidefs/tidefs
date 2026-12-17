@@ -7841,18 +7841,23 @@ impl VfsEngine for VfsLocalFileSystem {
         &self,
         inode: InodeId,
         ctx: &RequestCtx,
-    ) -> std::result::Result<(InodeAttr, Option<Vec<u8>>), Errno> {
+    ) -> std::result::Result<(InodeAttr, Option<tidefs_posix_acl::PosixAcl>), Errno> {
         // A redirected root resolves attributes by path, not by inode.
         if inode == ROOT_INODE_ID && self.dataset_root_path.is_some() {
-            let acl = self.getxattr(inode, Self::POSIX_ACL_ACCESS_XATTR, ctx).ok();
+            let acl = self.getxattr(inode, Self::POSIX_ACL_ACCESS_XATTR, ctx).ok()
+                .and_then(|bytes| tidefs_posix_acl::decode_posix_acl_xattr(&bytes).ok());
             return Ok((self.getattr(inode, None, ctx)?, acl));
         }
+        // Authorization needs the decoded entries, not an xattr reply.
+        let access_acl = |record: &InodeRecord| {
+            record.xattrs.get(Self::POSIX_ACL_ACCESS_XATTR)
+                .and_then(|bytes| tidefs_posix_acl::decode_posix_acl_xattr(bytes).ok())
+        };
         if self.read_only {
             if let Some(view) = self.fs.active_missing_member_reads() {
                 if let Some(Some(result)) = view.raw.try_project(|| {
                     let record = view.namespace.inodes.get(&inode)?;
-                    let acl = PoolDatasetOwner::project_xattr(record, Self::POSIX_ACL_ACCESS_XATTR);
-                    view.attr(inode).map(|attr| (attr, acl))
+                    view.attr(inode).map(|attr| (attr, access_acl(record)))
                 }) {
                     return Ok(result);
                 }
@@ -7860,8 +7865,7 @@ impl VfsEngine for VfsLocalFileSystem {
         }
         let fs = self.fs.borrow();
         fuse_getattr::project_inode(&fs, inode.get(), |record| {
-            let acl = PoolDatasetOwner::project_xattr(record, Self::POSIX_ACL_ACCESS_XATTR);
-            (fs.with_allocated_blocks(fs.visible_attr(record)), acl)
+            (fs.with_allocated_blocks(fs.visible_attr(record)), access_acl(record))
         })
         .map_err(|error| error.to_errno())
     }
@@ -15070,7 +15074,8 @@ mod tests {
         let attr = engine.getattr(root, None, &ctx()).unwrap();
         let (opened, acl) = engine.open_access_metadata(root, &ctx()).unwrap();
         assert_eq!(opened, attr);
-        assert_eq!(acl, engine.getxattr(root, b"system.posix_acl_access", &ctx()).ok());
+        assert_eq!(acl, engine.getxattr(root, b"system.posix_acl_access", &ctx()).ok()
+            .and_then(|bytes| tidefs_posix_acl::decode_posix_acl_xattr(&bytes).ok()));
         assert_eq!(
             attr.kind,
             NodeKind::Dir,
