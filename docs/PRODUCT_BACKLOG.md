@@ -22450,6 +22450,10 @@ kept the legacy map bytes and exact cold recovery, including an unwritten
 reservation. The trial removes pairwise overlap checks but leaves the
 full-map rebuild and replay in place.
 
+**Taken — snajpagent 62fe, measure local range edits in the mounted allocator.**
+Try replacing a narrow range in the existing live tree without rebuilding
+its unchanged rows. Keep legacy selection and recovery as controls.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
