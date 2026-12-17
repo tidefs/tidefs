@@ -40733,14 +40733,14 @@ mod tests {
                 id: 0,
             },
             PosixAclEntry {
-                tag: ACL_GROUP,
-                perm: 7,
-                id: 500,
-            },
-            PosixAclEntry {
                 tag: ACL_GROUP_OBJ,
                 perm: 0,
                 id: 0,
+            },
+            PosixAclEntry {
+                tag: ACL_GROUP,
+                perm: 7,
+                id: 500,
             },
             PosixAclEntry {
                 tag: ACL_MASK,
@@ -40759,18 +40759,16 @@ mod tests {
             .with_acl_encoded(parent_acl)
             .with_create_ok(40);
         let adapter = make_adapter(engine);
+        let flags = (libc::O_CREAT | libc::O_RDWR) as u32;
+        let without_group = test_ctx(2000, 200);
+        assert_eq!(
+            adapter.dispatch_create_entry(&without_group, 1, b"newfile", 0o644, flags),
+            Err(Errno::EACCES)
+        );
         let ctx = test_ctx_with_groups(2000, 200, vec![500]);
-        let result = adapter.dispatch_create_entry(
-            &ctx,
-            1,
-            b"newfile",
-            0o644,
-            libc::O_CREAT as u32 | libc::O_RDWR as u32,
-        );
-        assert!(
-            result.is_ok(),
-            "supplementary group member should be allowed to create"
-        );
+        adapter
+            .dispatch_create_entry(&ctx, 1, b"newfile", 0o644, flags)
+            .expect("supplementary group member should be allowed to create");
     }
 
     /// Parent directory ACL denies write+execute for non-matching
