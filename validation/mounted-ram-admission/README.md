@@ -3365,6 +3365,54 @@ from other Pools, or parity with OpenZFS or CephFS.
 | First run | `b9eef1eccfaeec2e4444b411cb4178abba5ac9eb1892504f67f3eba8bc97c824` |
 | Repeat run | `8f46b31da7a5d604ef2d1f37b89dc96a0d778f1001faf5dc312dd592c7490d83` |
 
+### Count intervening files at the owner
+
+Trace the same mixed fixed read-only FUSE workload under the 22 MiB
+shared threshold. Use the same second-completion diagnostic binary.
+Compare natural repeat reads, the same scan order after verified
+scan-only page discard, and a scan that reverses direction after each
+discard. Keep the hot-file order unchanged. Run four rounds per case
+and repeat with the case order reversed.
+
+Match each `FUSE_READ` send and reply to a synchronous application
+read. Check that the trace lost no events and that per-batch request
+counts agree with the owner's hit and miss deltas. Count distinct
+files between successive full 64 KiB owner replies for the same file.
+Exclude Linux page hits and partial replies from this distance. This
+measures the request stream under the tested policy; changing that
+policy can change the stream. Do not treat the counts as a replay of
+a new policy or the traced runs as a timing comparison.
+
+| Return | Intervening files at the owner | Returns at distance 31 or less |
+| --- | ---: | ---: |
+| Hot priming, all three cases | 31 | 768 / 768 |
+| First scan repeat, natural | 73–87 | 0 / 216 |
+| First scan repeat, same order after discard | 95–115 | 0 / 768 |
+| First scan repeat, reversed after discard | 0–115 | 219 / 768 |
+
+A cutoff of 31 would keep all the hot priming returns and reject the
+same-order repeat in this sample. The reversed scan put six returns
+at exactly 31 and 213 below it. Lowering the cutoff would reject all
+hot priming returns without excluding the shortest scan returns. The
+first natural repeat did not reach the owner for any scan file in
+five arms. In the other three, it reached the owner for 63, 72, and
+81 scan files, despite the prior residency sample finding all scan
+pages present. Use actual requests, not the residency sample alone,
+to count reuse.
+
+All 14,592 application reads returned exact bytes. They produced
+11,161 traced owner requests, including 43 partial replies. Fresh
+read-only imports checked 256 files, and both exported members
+stayed unchanged. This rejects a fixed revisit-distance cutoff as the
+sole rule for this workload; it does not measure a combined admission
+policy or qualify any runtime change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| QA CLI (diagnostic revision `62fdee38`, not merged) | `49af857fc202bd81b4fcf102052af89d337849ebf615063528b3485adad549b0` |
+| First trace run | `d941ab444a5750eac5d7edf87559f02b1b95bf9c1bd743c696c04960d59fb63a` |
+| Repeat trace run | `f455b496ce2b665cea359c629d1e88bcd9e5f9db3b8eafe5c142442c1140c9a4` |
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

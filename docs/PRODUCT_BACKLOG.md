@@ -33860,10 +33860,12 @@ admission. After verified scan-page discard, the next pass admitted all
 available from the owner. A second completion alone cannot distinguish
 hot files from a returning scan.
 
-**Taken — session 1550, measure owner-visible revisit distance.**
-Trace the mixed fixed read-only FUSE workload before choosing another
-admission rule. Separate application reads from owner-visible requests
-and test whether local scan revisits also look hot. No runtime change.
+**Reject a fixed revisit distance as the sole admission gate.**
+The [owner trace](../validation/mounted-ram-admission/README.md#count-intervening-files-at-the-owner)
+separated hot priming from a scan repeated in the same order. A scan
+that reversed direction put 219 of 768 returns within the cutoff
+needed to admit all hot files. Linux also hid some reads from the
+owner. No admission change.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes

@@ -556,8 +556,9 @@ avoided shared reclaim but did not serve hits under repeated independent
 reclaim on the same scan. The [mixed demand trial](../validation/mounted-ram-admission/README.md#mix-hot-files-with-a-returning-scan)
 kept first-touch scan files out of the owner cache but admitted them
 on their second owner read. That restored shared reclaim even though
-the hot set still hit. A production gate needs evidence beyond a single
-return to distinguish hot reuse from a returning scan.
+the hot set still hit. In the [owner trace](../validation/mounted-ram-admission/README.md#count-intervening-files-at-the-owner),
+a scan that reversed direction produced short returns too. Neither a
+single return nor a fixed revisit distance alone identifies hot reuse.
 
 Select this policy at import. Opening one file read-only, setting a
 dataset property or disabling writes later does not establish a fixed
