@@ -7,9 +7,9 @@ use tidefs_local_object_store::pool::RawNamedHistoryPressure;
 // leaves canonical nomination history intact and permits independent file work.
 pub(super) const MAX_ROOT_BIRTHS: usize = 1024;
 const MAX_GRAPH_KEYS: usize = 32_768;
-// Exclusive offline rollback can wait for a longer complete scan. Keep
+// Exclusive open or offline rollback can afford a longer complete scan. Keep
 // the same graph budget and never spend a partial nomination history.
-const MAX_OFFLINE_ROLLBACK_ROOT_BIRTHS: usize = 4096;
+const MAX_EXCLUSIVE_ROOT_BIRTHS: usize = 4096;
 // The mounted owner must return to foreground work. A larger inventory
 // remains on its durable cursor for the existing administrative/reopen path.
 pub(super) const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
@@ -243,7 +243,7 @@ pub(super) fn checkpoint(
         return runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into);
     }
     let root_birth_limit = if caller == CheckpointCaller::OfflineRollback {
-        MAX_OFFLINE_ROLLBACK_ROOT_BIRTHS
+        MAX_EXCLUSIVE_ROOT_BIRTHS
     } else {
         MAX_ROOT_BIRTHS
     };
@@ -269,6 +269,21 @@ pub(super) fn checkpoint(
             let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
             runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into)
         }
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+    }
+}
+
+/// Retire an over-cap history once during exclusive writable open. Even
+/// the first raw span can accumulate more births than the mounted scan.
+/// The online planner preserves the existing append tail and Data reserve.
+pub(super) fn retire_overflow_on_writable_reopen(runtime: &mut PoolRuntime) -> Result<()> {
+    if !runtime.pool.raw_singleton_has_named_history_overflow(MAX_ROOT_BIRTHS, MAX_EXCLUSIVE_ROOT_BIRTHS) {
+        return Ok(());
+    }
+    match select(runtime, false, RawNamedHistoryPressure::SingletonIdleNamedVolume,
+        MAX_EXCLUSIVE_ROOT_BIRTHS, None, None, &[], &mut |_, _| false,
+    ) {
+        Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(()),
         Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
     }
 }

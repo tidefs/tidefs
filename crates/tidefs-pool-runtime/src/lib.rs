@@ -806,12 +806,12 @@ impl PoolRuntime {
         // A crash can lose the owner's discard hint after a successful
         // sync. Try the same authenticated retirement on the recovered
         // history if a bounded window can still strand named payloads.
-        let named_volume_retirement_pending = !pool.is_read_only() && !pool.is_offline_rebake()
+        let may_resume_named_retirement = !pool.is_read_only() && !pool.is_offline_rebake()
             && ingest_startup_root.is_none()
             && root.replicated_volume.is_none()
-            && root.file_reservations.total == 0
-            && root.dataset_roots.values().any(|reference| reference.kind == DatasetRootKind::Volume)
-            && pool.has_fragmented_raw_idle_window();
+            && root.dataset_roots.values().any(|reference| reference.kind == DatasetRootKind::Volume);
+        let has_file_grants = root.file_reservations.total != 0;
+        let resume_after_open = may_resume_named_retirement && !has_file_grants && pool.has_fragmented_raw_idle_window();
         let mut runtime = Self {
             committed_catalog: CommittedDatasetCatalog(Arc::new(RwLock::new(root.catalog.clone()))),
             canonical_root_len,
@@ -828,7 +828,7 @@ impl PoolRuntime {
             active_volume_exports: Arc::new(ActiveVolumeExports::default()),
             volume_read_pins: Arc::default(),
             pending_payload: Arc::new(PendingPayload::new(root_price)),
-            named_volume_retirement_pending,
+            named_volume_retirement_pending: resume_after_open,
             standalone_turn: Arc::default(),
         };
         runtime.apply_parity_worker_policy();
@@ -843,6 +843,11 @@ impl PoolRuntime {
         if !runtime.pool.is_read_only() && !runtime.pool.is_offline_rebake() {
             runtime.last_volume_reclaim =
                 runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT, volume_retirement::ReleaseScope::WritableReopen);
+            if may_resume_named_retirement && has_file_grants && runtime.volume_claim_checkpoint_eligible()
+                && !runtime.root.volume_reclaim_cursors.iter().any(|cursor| cursor.next_index < cursor.candidate_count)
+            {
+                volume_retirement::retire_overflow_on_writable_reopen(&mut runtime)?;
+            }
         }
         Ok(runtime)
     }

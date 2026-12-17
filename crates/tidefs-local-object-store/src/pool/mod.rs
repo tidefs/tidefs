@@ -19957,6 +19957,13 @@ impl Pool {
         self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::SingletonIdleNamedVolume).is_some()
     }
 
+    /// Exclusive writable reopen can afford one larger bounded scan. This
+    /// probe does not establish that the history or its retained graph fits.
+    pub fn raw_singleton_has_named_history_overflow(&self, mounted: usize, reopen: usize) -> bool {
+        self.raw_birth_checkpoint_attempt(reopen, RawNamedHistoryPressure::SingletonIdleNamedVolume)
+            .is_some_and(|attempt| attempt.births > mounted)
+    }
+
     fn raw_birth_checkpoint_attempt(&self, limit: usize, pressure: RawNamedHistoryPressure) -> Option<RawBirthCheckpointAttempt> {
         let members = match pressure {
             RawNamedHistoryPressure::CompleteRoster | RawNamedHistoryPressure::SingletonIdleNamedVolume
