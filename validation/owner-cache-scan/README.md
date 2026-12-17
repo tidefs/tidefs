@@ -2569,3 +2569,51 @@ pressure or measure effects on sibling Pools.
 | First run | `f85d30eac45fb1e4174c578728389d3b18143d61f590994bfe60ffa81483f86d` |
 | Repeat run | `2812a8d6b09d2cc11a245b529003d546fe0c0c6a2e4a447bd9d4779e423a6199` |
 | Completeness-checked block trace run | `e1da26b59af57cff2e116e2d3cb1cb4f3ba9aeb0938a19fb48889712e6b911a4` |
+
+
+### Mount beside a warm Pool under memory pressure
+
+Use the same stock and read-ahead modules and mixed-file target image.
+Give a second native read-only Pool its own virtual member and Pool
+identity. Both share a Linux memory cgroup with `memory.max` at
+128 MiB and swap disabled. Before starting the target import, read
+all 32 sibling files and verify that another full pass issues no
+sibling member reads.
+
+Compare stock, read-ahead, and a sibling-only control that omits the
+target import and mount. Rotate all three arms through six rounds.
+In each of two pressure runs, set `memory.high` to the guest cgroup's
+current usage after warming the sibling, about 12.8–13.3 MiB. Reverse
+the starting order in the second run. In a third run, leave
+`memory.high` unlimited and keep the same hard limit. Use a fresh guest
+for each arm and the same two exported images within each run. Each
+arm uses one native module, including when warming its sibling.
+
+| Condition | Target mount, stock / read-ahead (ms) | Median paired reduction | Sibling member sectors in first and repeat passes |
+| --- | ---: | ---: | ---: |
+| Pressure, first | 1,002 / 389 | 65% | 0 in all three arms |
+| Pressure, repeat | 1,508 / 532 | 63% | 0 in all three arms |
+| No `memory.high` limit | 1,296 / 435 | 67% | 0 in all three arms |
+
+Read-ahead lowered target mount time in all 18 pairs and cut its
+requests from 1,497 to 57 at the same 11,976 sectors. The cgroup
+recorded reclaim during target mounts in the pressure runs, with
+median counts of 431–529 pages across the four mounting arms. During
+the following sibling passes, Linux counted thousands of file-page
+refaults even in the sibling-only control. These are counts for the
+whole cgroup, not for individual Pools or a specific cache layer.
+They do not contradict the lack of sibling block reads. Sibling read
+latency varied, and aggregate outer CPU steal reached 5.2% by arm.
+This comparison does not establish sibling latency isolation or bound
+residency under stronger pressure.
+
+All 10,368 timed sibling reads and 1,152 additional target file checks
+matched the expected bytes, holes, and EOF. The fixture matched visible
+sibling inodes, checked read-only permissions and member custody, and
+left both exported images unchanged. No OOM occurred.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First pressure run | `9f7aeed51feeb0007ca44c7c2915c2580b901232d3336af158b5ec09dae3c932` |
+| Repeat pressure run | `3c0889b002c0eeb1d10c759a2a379d3952b5a722149fe79838841f45ee584e53` |
+| Run with no `memory.high` limit | `0f1cfa0479d588ad3b228e9ebcf84601afef086e4615c701e4fd3627eaaf454f` |
