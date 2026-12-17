@@ -2139,3 +2139,43 @@ Evaluate fewer transfers for the same selected framed record before
 changing when TideFS verifies it. A faster reader must preserve the
 same selected identity and refuse damage at the same boundary. This
 profile does not test a different admission or caching policy.
+
+
+### Test one transfer per selected content frame
+
+The candidate at `tidefs/tidefs@7881272147` attempted one positioned
+read for a clean native read-only content frame of up to one 128 KiB
+grain plus framing. It verified the same header, body, footer, trailer,
+and chunk identity before publishing the mount. It used the body in
+place and retained only the selected descriptor. Allocation or transfer
+failure kept the split reader; a complete invalid record still failed
+verification. The trial left block and writable admission outside the
+new path.
+
+The stock and candidate modules used the same Linux 7.3.8 kernel, CLI,
+and exported singleton. Two eight-pair runs alternated module order,
+with the opposite starting module in the second run. The table shows
+mount-call medians; the read-call count comes from a separate matched
+pair with probes in both modules.
+
+| Measure | Stock | Candidate |
+| --- | ---: | ---: |
+| Filesystem mount, first run (ms) | 524 | 521 |
+| Filesystem mount, second run (ms) | 626 | 605 |
+| File-admission member reads in the instrumented pair | 352 | 256 |
+| Virtual member sectors read during mount | 7,936 | 7,936 |
+
+The candidate mounted faster in 11 of 16 pairs, but median paired
+ratios were 0.994 and 0.959, and individual pairs varied in both
+directions. Aggregate outer CPU steal ranged from 0.06% to 1.70% by
+module and run. The first-read and warm results did not show a
+consistent gain either. Keep the existing reader. The call-count
+reduction did not establish a mount or read speedup.
+
+All 5,120 timed reads returned exact bytes, the modules agreed on
+visible inode identity, and read-only mounts left the exported member
+unchanged. The candidate passed the native admission suite, including
+10 selected-record damage refusals, and five live damage cases. Rocq
+compiled and checked `ColdRawFramingWindow.native_small_frame_same_verdict`.
+The theorem applies to any frame width under its stable-media assumption;
+it does not prove that a single transfer is atomic.

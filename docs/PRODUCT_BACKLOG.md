@@ -33791,10 +33791,11 @@ read calls. Inode and directory reconstruction together took under 1 ms.
 Test fewer transfers for the same selected frame before changing when
 TideFS verifies it.
 
-**Taken — session 1550, coalesce checked clean native content frames.**
-Read a bounded selected content record in one transfer only on clean
-read-only native VFS admission. Keep checks, the split fallback, and
-read-only damage refusal. Do not change block or writable admission.
+**Keep the split reader for larger clean native content frames.**
+The [whole-frame trial](../validation/owner-cache-scan/README.md#test-one-transfer-per-selected-content-frame)
+cut file-admission member reads from 352 to 256 on the clean singleton,
+with unchanged virtual sectors and no repeatable mount or read speedup.
+Keep the checked split reader for larger records.
 
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)

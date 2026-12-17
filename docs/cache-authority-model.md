@@ -602,8 +602,9 @@ places 90–96% of that call in envelope verification and namespace load
 on the clean singleton. Pool re-admission took about 1% or less.
 The [file admission profile][native file admission profile] put most of
 the envelope cost in selected-file member reads, not in rebuilding inode
-and directory structure. Keep the admission checks and test fewer
-transfers for the same selected frame before moving any verification.
+and directory structure. The [whole-frame trial][native selected frame trial]
+cut member-read calls without a repeatable mount or read speedup. Keep
+the existing admission checks and split reader for larger frames.
 
 Keep the [FUSE authority check][fixed authority check] and the
 [native admission and damage checks][ordinary native validation]. The
@@ -638,6 +639,7 @@ against the native references before claiming parity.
 [native reopen startup]: ../validation/owner-cache-scan/README.md#separate-native-pool-import-from-filesystem-mount
 [native reopen phase profile]: ../validation/owner-cache-scan/README.md#profile-clean-native-filesystem-mount
 [native file admission profile]: ../validation/owner-cache-scan/README.md#separate-file-admission-from-namespace-reconstruction
+[native selected frame trial]: ../validation/owner-cache-scan/README.md#test-one-transfer-per-selected-content-frame
 [ordinary native validation]: ../validation/ordinary-native-vfs/README.md#ordinary-native-vfs-root-admission
 
 ### Reopen on an offline Linux snapshot export
