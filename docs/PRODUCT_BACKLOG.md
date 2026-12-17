@@ -42647,6 +42647,11 @@ root selection preserves the previous root and leaves the queue available
 for retry. Linux passed all 12 focused directory-sync tests, including three
 repeat runs. Runtime intent, rename, and root-seal behavior did not change.
 
+**Taken — snajpagent a013, restore the queued namespace-create test.**
+Use an existing grouped-intent fixture to verify the exact pending create
+record and parent timestamps. Do not change the singleton's rule to
+commit directly, or widen the work into intent recovery or create throughput.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
