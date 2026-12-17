@@ -43836,6 +43836,11 @@ passed. The full daemon run had 2,603 passes, six failures and eight
 ignored; only this fixture dropped from the prior failure list. Runtime
 permission checks are unchanged.
 
+**Taken — snajpagent a013, check the deferred sparse-file accounting fixture.**
+Keep the immediate size and extent checks. Verify the small dataset's
+`statfs` after committing the truncate before interpreting the earlier
+mismatch. No changes to mounted physical reclaim or raw-window policy.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
