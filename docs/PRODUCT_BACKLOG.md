@@ -43179,10 +43179,13 @@ and randomized write-patch and persistence checks passed on Linux. The full
 library run had 30 failures, down from 31, with no new failing tests.
 Runtime write and accounting paths are unchanged.
 
-**Taken — snajpagent a013, verify recovery refuses an invalid selected filesystem root.**
-Give the Pool a receipt-valid root with invalid filesystem authentication.
-Keep valid raw history as a fallback control. Confirm both open modes refuse
-without changing the selection. Leave recovery and publication policy unchanged.
+The filesystem recovery test selects a receipt-valid root with an invalid
+filesystem authentication code. Read-only and writable open both refuse,
+even with a fully recoverable raw slot present. The selected reference,
+raw evidence, and append position remain unchanged. Three focused Linux
+checks passed before and after the concurrent Pool checkpoint changes.
+The full library run removed the obsolete recovery failure and exposed a
+separate short-stripe parity panic. Runtime recovery policy is unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
