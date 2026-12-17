@@ -43201,6 +43201,11 @@ column. All 32 helper tests passed on Linux, and Rocq checked the padding
 properties. The full library run had 29 failures, down from 30, with no
 new failing tests. The deployed Pool erasure codec and layout are unchanged.
 
+**Taken — snajpagent a013, verify the measured waste threshold for explicit compaction.**
+Use an actual tombstone on a disposable member. Check an unchanged member
+at the threshold and a preserving inventory checkpoint below it. Leave
+threshold policy, reclaim scheduling, and physical release unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
