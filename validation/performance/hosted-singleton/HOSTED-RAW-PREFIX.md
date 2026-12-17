@@ -4,8 +4,8 @@ On the ordinary local FUSE overwrite-and-`fsync()` path, two Linux Pool
 owners used the same WRITE service to install their staged checkpoint
 prefixes. With one worker, the second Pool waited while the first worker
 held its member. With two workers, the second Pool returned from `fsync()`
-and changed both of its normal selector copies before the first transfer
-was released. The Pool owners still ran the barriers and decided which
+and its normal selector pair differed from the predecessor before the
+first transfer was released. The Pool owners still ran the barriers and decided which
 root to select. The prototype stays off `master`.
 
 ## What the worker takes
