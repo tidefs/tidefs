@@ -43677,11 +43677,15 @@ calling the daemon. The proof suite and earlier scoreboard regressions passed.
 This verifies dispatch using a controlled checker, not a mounted xfstests run
 or the Nix package path.
 
-**Taken — snajpagent a013, honor the local scoreboard's explicit checker selection.**
-The launcher advertises an explicit checker but uses the ambient PATH.
-Dispatch only the configured executable, preserve the mount and literal
-checker arguments, and refuse invalid configuration. Leave prepared and
-Nix package modes, guest policy, and result classification unchanged.
+**The local scoreboard honors an explicitly selected xfstests checker.**
+Previously the launcher recorded the selection but ran an unrelated checker
+from `PATH`. The Linux CLI now uses the specified absolute executable and
+preserves argument boundaries, including paths with spaces. The fixture
+verified the selected result and confirmed the other checker never ran.
+Missing, relative, or non-executable paths, a missing mount input, and
+conflicting modes were refused. All 22 scoreboard unit tests, the prepared
+checkout and other CLI controls, and the proof suite passed. The fixture
+did not mount a filesystem or qualify the Nix package path.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
