@@ -6838,6 +6838,47 @@ in the mounted writer. No OpenZFS or mounted performance result follows.
 | Signed successor and withdrawal test | `c275b09575b0402ed3c02fd905e237bfa9a09779b10fe7043f0a7089fbbd614a` |
 | Rocq reachability and withdrawal model | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
 
+#### Bound the cost of withdrawing range-page evidence
+
+A private Linux trial indexed registrations by dependency name so an
+append did not have to inspect all 64 registered pages. An unrelated
+object append made two membership lookups and withdrew none. Repair
+through the Pool republished the same payload with a new receipt. All
+four registrations sharing that dependency expired; their removal
+unlinked 16 memberships. Unrelated registrations stayed current.
+
+After the Pool drained its post-repair state, native retirement of an
+unreferenced fixture object expired one registration. A declined
+retirement left it current. Compaction exposed a separate authority
+change: the Pool could select a new inventory without replacing any
+live index locations. The trial clears registrations when that
+inventory is selected, even if those locations do not change. Cold
+reopen verified the same selected filesystem root, the repaired bytes
+and receipt, and absence of the retired object.
+
+The trial refused a 65th registration, a fifth registration sharing a
+name, and a registration that would take membership from 990 to 1,056
+against a limit of 1,024. Explicit release restored credit without
+reviving the old token. These are fixture limits and request counts,
+not product limits or a throughput comparison.
+
+The larger fanout test uses raw objects outside the selected filesystem
+so retirement is legal. A separate signed filesystem test still used
+one registration across two successors and recovered exact file and
+snapshot bytes. This does not qualify multipage mounted allocation,
+shared-worker progress, or repair on all topologies. Before relying on
+registrations in the mounted writer, compare their memory and renewal
+cost with carrying exact selected allocation lifetimes. In particular,
+a global inventory change can force revalidation of every registered
+page even when a write changes only one page.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private trial | `5e95bb1a1d7a689b04204e9ebced72871c9138a6`, `f065cb01f1ddd17ce7fb624c5ed5a8b00507b4bd` |
+| Linux test executable | `0cd668c122496e9f326da17d5bb0f5eda8668ab91ef28fa4044e5ea863e9d596` |
+| Native maintenance and signed successor tests | `96d1b103e689ab6e79ff05a8f23b6e0e7f008ee9e6bb7d79078dd845ece67d4c` |
+| Rocq reachability and reverse-membership model | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

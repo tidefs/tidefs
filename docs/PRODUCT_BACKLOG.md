@@ -22418,9 +22418,12 @@ skipped the unchanged page's 32 bodies. Changing one receipt withdrew
 the registration, and reopen discarded it. Multi-page admission,
 maintenance withdrawal, and the mounted writer remain open.
 
-**Taken — snajpagent 62fe, bound multi-page custody withdrawal.**
-Check the cost of a keyed withdrawal index and exercise real singleton
-repair and deletion on disposable media. Keep the range format private.
+**Measured — a keyed index withdraws only the affected range pages.**
+The [range-page maintenance trial](design/foreground-storage-redesign.md#bound-the-cost-of-withdrawing-range-page-evidence)
+checked bounded registration, repair fanout, and retirement on a raw
+singleton. Inventory selection clears the registrations even without
+relocation. Compare renewal cost with allocator-owned lifetimes before
+connecting custody to mounted writes.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
