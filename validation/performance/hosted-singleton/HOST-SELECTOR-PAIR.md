@@ -2838,3 +2838,38 @@ carries the original write through verified owner rejoin.
 | Disposable consumer | `74cae3ef636867bf4b8c845e6e773a9059992012` |
 | Checked authority model | `7387aa790bc932be90027bbf43f82b13682a921a289f6f8eaa9bb16366609f96` |
 | Linux mounted width control | `951f69d027b3cc5167b0d97faf961307745ed3368c1c8641e638d28c261e2e33` |
+
+### Prepare a mounted overwrite on the shared WRITE lane
+
+The trial posts a nonzero, aligned 128 KiB buffered overwrite on an
+existing file with compression enabled. The worker has no member access.
+The receiver verifies its result against the original bytes. The Pool
+checks the live file version and layout before normal buffered admission.
+The buffer keeps the prepared frame for that version. Ordinary sync
+still controls placement and publication.
+
+A held worker received a real mounted `pwrite()`. A disjoint `pwrite()`
+and its `fsync()` finished before release. Both normal selectors moved
+on the peer sync, and a read still returned the held file's old bytes.
+The lone writer also completed after release without a peer. An
+interrupt returned `EINTR`; a hold past the deadline returned `EIO`.
+Cold reopens verified the expected file contents and original snapshots.
+The conflicting same-inode syscall in the expiry test finished after
+the held write expired. That case did not exercise stale-version rejoin.
+
+All 16 runs of the rotated single-client test verified exact contents.
+The test used 128 KiB records, Zstd level 3, identical compressible edits,
+and a sync after each edit. The trial reached 6.8–16.7 edits/s, versus
+14.7–54.9 for OpenZFS. OpenZFS led each paired round. The trial beat the
+same-binary hosted control with body preparation disabled only in the
+first round. The guest reported 19.8–38.9% CPU steal. The tested OpenZFS
+build has no `direct` property, so this is not a native direct-read
+comparison. Keep the runtime private. This test does not qualify
+production admission, cross-Pool fairness, or a performance improvement.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial runtime | `4e16d12cf5036fd6a1f99e0397d0f1ab4578947d` |
+| Checked rejoin model | `a1fb98cdca478aee777a0456eac4da1ec114b844a49b691c5f71ce1529936547` |
+| Mounted write, peer sync, interrupt, expiry, and sync regression | `181ba0c08d2bb601dbf965688c08f9c646d1b92574eb3ed7811ea6c5dcc176c0` |
+| Rotated compressed workload | `30e1826e6c3839d38a0e660e9ed7085858d771e543bb2593bb4bc4ecb20fdd64` |
