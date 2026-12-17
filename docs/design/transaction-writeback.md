@@ -1308,6 +1308,58 @@ whose cold singleton, rebuild and second-cut histories disagree with the
 ordinary selector. This is a design constraint, not a selected format or
 an implementation result.
 
+#### Can the existing two member waits fit?
+
+Reprice the same three `db0f1a7c` short traces, this time keeping only the
+`prepare_store_fdatasync` and `activate_store_fdatasync` spans. Count the
+union across members within each of the two serial stages, then add the
+two stages for each sync. Leave out the first write in each trace to
+separate warm operation from startup. The 63 remaining pairs per trace
+have these budgets against the separately measured stock-kernel zvol
+comparison above:
+
+| Trace | Mean for the two waits (µs) | p95 for the two waits (µs) | Mean budget left for everything else (µs) |
+| --- | ---: | ---: | ---: |
+| Stage trace | 463.9 | 595 | 11.4 |
+| Side port 1 | 541.2 | 703 | −65.8 |
+| Side port 2 | 510.2 | 642 | −34.9 |
+
+Use the nearest-rank p95 of the per-call sum, not a sum of percentiles.
+Seven, 18 and 16 calls respectively spent more than 532 µs in the two
+waits alone. This is diagnostic: the traced runs are short and the device
+and host may schedule different I/O differently. It is not a bound on
+media or on a candidate's waits. It does reject a *fixed-wait* proposal:
+even if all dispatch, map work, verification, selection bookkeeping and
+folding were free, keeping these measured waits would miss the p95 target
+in every trace. The earlier [bare two-write probe](../../validation/sustained-mirror-zvol/README.md#two-ordered-member-writes)
+ran on a noisy backing and cannot establish how much time a real
+publisher has left.
+
+Keep the two logical decisions. The next viable comparison would need
+**both** a bounded Pool admission path **and** a cheaper durable member
+path. Test them together as one complete ordinary standalone ublk
+transaction. In the member path, price a scoped durable append and a
+scoped durable choice, not a wider device barrier whose cost is presumed
+constant. Obtain the durability guarantee from the actual backing; a
+synchronous write flag or a reduction in issued calls does not prove
+that the backing used a cheaper operation. The choice still follows
+verification of both prepares and carries the same independent evidence
+on each authorized survivor route. Keep the two selector locations in
+independent recovery units, even if submission can be shared. Account for
+any other dirty bytes the stage is obliged to cover and reject stale
+pre-reservations before issuing. This is a feasibility test, not authority
+to change the production format or weaken claims on other backings.
+
+On small systems the slow member's ordered waits, not available worker
+count, can consume the whole budget. At scale more independent Pools
+can improve throughput, but cannot shorten this client's serial wait
+or defer its debt to an unbounded fold queue. Require matching cold
+recovery, both survivor slots, the second repair cut and repeated folds
+at equal ending debt. If measured stage savings don't leave room for
+transport, readback and fold work at both thresholds, keep the current
+publisher and revisit the durability mechanism rather than shipping a
+compact-body patch on its own.
+
 ### Cover synchronous metadata
 
 Audit the installed callback policies for file and directory `fsync`,

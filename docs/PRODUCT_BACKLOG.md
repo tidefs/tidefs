@@ -1186,6 +1186,10 @@ evidence that it used combined file preparation.
     Apply the [whole serial budget](design/transaction-writeback.md#price-the-entire-serial-mirror-write)
     before another prototype: the measured gap cannot be closed by a
     prepare-only or member-flush-only change on the recorded path.
+    The [retained wait budget](design/transaction-writeback.md#can-the-existing-two-member-waits-fit)
+    also rejects keeping the same observed member waits and making all
+    surrounding work free. Price a cheaper durable member path together
+    with bounded admission, exact readback and fold before selecting a trial.
   - **Foreground fold budget:** compare earlier cuts with a full prefix
     in the Pool publisher. The [scheduled sync model](design/adaptive-storage.md#how-long-can-a-foreground-fold-stop-both-writers)
     rules out sizes that miss file deadlines or leave too little time for
