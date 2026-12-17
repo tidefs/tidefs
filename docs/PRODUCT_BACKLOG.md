@@ -1183,6 +1183,9 @@ evidence that it used combined file preparation.
     the [serial control](../validation/sustained-mirror-zvol/README.md)
     through repeated folds and measure drain and recovery. Do not count
     paired FLUSH results as evidence for this workload.
+    Apply the [whole serial budget](design/transaction-writeback.md#price-the-entire-serial-mirror-write)
+    before another prototype: the measured gap cannot be closed by a
+    prepare-only or member-flush-only change on the recorded path.
   - **Foreground fold budget:** compare earlier cuts with a full prefix
     in the Pool publisher. The [scheduled sync model](design/adaptive-storage.md#how-long-can-a-foreground-fold-stop-both-writers)
     rules out sizes that miss file deadlines or leave too little time for

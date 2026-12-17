@@ -1247,6 +1247,67 @@ with and without an exact mate, a second cut during completion, and the
 [rebuild after acknowledgement](../../validation/power-cut/README.md#rebuild-from-either-member-after-ublk-acknowledgement)
 before exposing a candidate.
 
+#### Price the entire serial mirror write
+
+The [stable paired comparison](../../validation/sustained-mirror-zvol/README.md#exact-installed-db0f1a7c-on-stock-linux-70)
+on the offline `db0f1a7c` CLI put the throughput threshold at 2,104
+writes/s, or about **475 µs per whole write and sync**, and the tail
+threshold at **532 µs p95** under that run's measured reference
+variation. These are comparison budgets, not fixed SLOs. The current
+TideFS median trial took about 2,097 µs per write and sync including the
+consumer loop. That workload offers no next operation while this one is
+waiting for a reply.
+
+Use the joined per-operation spans from the
+[three short traces](../../validation/sustained-mirror-zvol/README.md#where-the-standalone-sync-waited)
+to screen proposals. Subtract the named spans on each of the 64 syncs
+before calculating the median. These are hypothetical removals from the
+recorded **sync**, not from the untraced sustained workload:
+
+| Work left inside consumer sync | Stage trace median (µs) | Side-port trace medians (µs) |
+| --- | ---: | ---: |
+| Everything but all member `fdatasync` spans, counted once when concurrent | 1,251 | 1,199; 1,148.5 |
+| Everything but the entire Pool prepare bracket | 1,056.5 | 1,071.5; 1,029 |
+| Everything outside both Pool brackets | 468.5 | 488.5; 482 |
+
+These are not additive or causal estimates: a different publisher can
+change the remaining work, and the short traces do not estimate the
+sustained p95. For example, the last row's p95 was 523 µs in the stage
+trace *before* paying for any member work or the consumer's write. The
+screen rejects a proposal that leaves the rest of the serial path intact
+and only shortens a flush, compresses the prepared record, or moves
+verification into the same client's next request. It does not show that
+two ordered member stages are inherently too slow.
+
+For a successor, compare the ordinary publisher with one Pool-owned
+bounded run of overwrite records whose admission **and** selection use a
+small exact predecessor, instead of making a root-shaped plan for every
+4 KiB overwrite. Before the run opens, ordinary Pool admission would
+need to reserve placement, space for the complete bounded run, all pins,
+a covering fold and its recovery on both members. Each admission must
+bind the volume incarnation, current head, changed block and two live
+member placements; a stale plan, outstanding conflicting edit or unknown
+credit cannot turn into a selected write. The input copy, preparation and
+verification triggered by this request still count toward its sync. The
+selected chain must still become independently distinguishable on both
+member routes **after** joint verified preparation, as above. Do not
+let a pre-reservation, prepared record or in-memory plan recover as
+selected authority. Keep the existing publisher until an alternative
+passes; do not enable a second recovery decoder for just ublk.
+
+Before implementing, give each phase a budget: work before prepare, the
+two ordered member stages, publish and reply, and the full cost of folds
+through equal ending debt. Authentication of already selected, immutable
+dependencies may be reused only where its exact custody and freshness
+can be shown; current member read failures and corruption checks cannot
+be replaced by a warm in-memory record. The oldest unpaid fold and space
+on the more pressured member bound sustained admission; fast-path
+measurements that stop before either is reached are not useful. Reject a
+candidate whose complete serial path cannot meet both paired metrics or
+whose cold singleton, rebuild and second-cut histories disagree with the
+ordinary selector. This is a design constraint, not a selected format or
+an implementation result.
+
 ### Cover synchronous metadata
 
 Audit the installed callback policies for file and directory `fsync`,
