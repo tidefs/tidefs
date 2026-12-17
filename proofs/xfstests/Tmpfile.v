@@ -55,6 +55,17 @@ Proof.
   - intros [= <-]. eauto.
   - intros [c [[= ->] ->]]. reflexivity.
 Qed.
+(* A zero link count alone conveys no publication permission. An anonymous
+   file opened with O_EXCL is also not allowed to publish its first name. *)
+Definition publish_with_flags (exclusive : bool) (s : state) : option (reply * state) :=
+  if exclusive then Some (Missing,s) else step true s Publish.
+Theorem publish_missing_when_exclusive exclusive s :
+  exclusive = true -> publish_with_flags exclusive s = Some (Missing,s).
+Proof. now intros ->. Qed.
+Theorem publish_missing_when_detached exclusive b :
+  publish_with_flags exclusive (Some (Detached,b)) = Some (Missing,Some (Detached,b)).
+Proof. now destruct exclusive. Qed.
+
 Theorem close_preserves_name p s t : step p s Close = Some (Done,t) ->
   fd_view t = None /\ name_view t = name_view s.
 Proof. destruct s as [[l b]|]; [destruct l|]; cbn; intros E; inversion E; auto. Qed.

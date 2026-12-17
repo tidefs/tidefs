@@ -21,11 +21,11 @@ use tidefs_types_reclaim_queue_core::{
     ObjectKey as ReclaimObjectKey, QueueFamily as ReclaimQueueFamily, ReclaimQueueEntry,
 };
 use tidefs_types_vfs_core::{
-    DirEntry, DirHandleId, EngineDirHandle, EngineFileHandle, Errno, Generation, InodeAttr,
-    InodeId, LockSpec, NodeKind, RequestCtx, SetAttr, StatFs, FATTR_ATIME, FATTR_ATIME_NOW,
-    FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE, FATTR_MTIME, FATTR_MTIME_NOW,
-    FATTR_SIZE, FATTR_UID, O_APPEND, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFMT,
-    S_IFREG, S_IFSOCK,
+    DirEntry, DirHandleId, EngineDirHandle, EngineFileHandle, Errno, FileHandleId, Generation,
+    InodeAttr, InodeId, LockSpec, NodeKind, RequestCtx, SetAttr, StatFs, FATTR_ATIME,
+    FATTR_ATIME_NOW, FATTR_CTIME, FATTR_FH, FATTR_GID, FATTR_LOCKOWNER, FATTR_MODE, FATTR_MTIME,
+    FATTR_MTIME_NOW, FATTR_SIZE, FATTR_UID, O_APPEND, ROOT_INODE_ID, S_IFBLK, S_IFCHR, S_IFDIR,
+    S_IFIFO, S_IFMT, S_IFREG, S_IFSOCK,
 };
 use tidefs_types_vfs_core::{LockRange, LockType};
 #[cfg(test)]
@@ -184,6 +184,9 @@ pub struct VfsLocalFileSystem {
     distinct_inode_refill: bool,
     path_cache: RefCell<BTreeMap<InodeId, String>>,
     file_handle_table: RefCell<FileHandleTable>,
+    // First publication by a live, nonexclusive O_TMPFILE handle is allowed
+    // even at nlink == 0. Open-unlinked named files carry no such permission.
+    linkable_tmpfiles: RefCell<BTreeMap<InodeId, (Generation, FileHandleId)>>,
     active_dir_handles: RefCell<BTreeMap<DirHandleId, InodeId>>,
     next_dir_handle_id: RefCell<u64>,
     /// When set, all path resolution is scoped to this filesystem directory,
@@ -221,6 +224,7 @@ impl VfsLocalFileSystem {
             distinct_inode_refill: false,
             path_cache: RefCell::new(path_cache),
             file_handle_table: RefCell::new(FileHandleTable::new()),
+            linkable_tmpfiles: RefCell::new(BTreeMap::new()),
             active_dir_handles: RefCell::new(BTreeMap::new()),
             next_dir_handle_id: RefCell::new(1),
             dataset_root_path: None,
@@ -8158,6 +8162,11 @@ impl VfsEngine for VfsLocalFileSystem {
             }
         };
 
+        if flags & O_EXCL == 0 {
+            self.linkable_tmpfiles
+                .borrow_mut()
+                .insert(inode_id, (attr.generation, fh.fh_id));
+        }
         Ok((attr, fh))
     }
 
@@ -8381,6 +8390,14 @@ impl VfsEngine for VfsLocalFileSystem {
             .cloned()
             .ok_or(Errno::ENOENT)?;
         if target_record.nlink == 0 {
+            if self
+                .linkable_tmpfiles
+                .borrow()
+                .get(&target)
+                .is_none_or(|(generation, _)| *generation != target_record.generation)
+            {
+                return Err(Errno::ENOENT);
+            }
             let new_parent_path = self.inode_path(new_parent)?;
             let new_path = build_child_path(&new_parent_path, new_name)?;
             let linked = self
@@ -8388,6 +8405,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 .borrow_mut()
                 .link_file_by_inode(target, new_parent, new_name, &new_path)
                 .map_err(|error| map_errno(&error))?;
+            self.linkable_tmpfiles.borrow_mut().remove(&target);
             self.path_cache.borrow_mut().insert(target, new_path);
             return Ok(self.fs.borrow().inode_attr(&linked));
         }
@@ -8581,6 +8599,15 @@ impl VfsEngine for VfsLocalFileSystem {
     fn release(&self, fh: &EngineFileHandle) -> std::result::Result<(), Errno> {
         // Delegate handle release to the release dispatch module.
         let released = release_dispatch::engine_release(&self.file_handle_table, fh)?;
+        {
+            let mut tmpfiles = self.linkable_tmpfiles.borrow_mut();
+            if tmpfiles
+                .get(&released)
+                .is_some_and(|(_, id)| *id == fh.fh_id)
+            {
+                tmpfiles.remove(&released);
+            }
+        }
         self.fs.discard_open_read(fh.fh_id.0);
         if self.read_only {
             return Ok(());
