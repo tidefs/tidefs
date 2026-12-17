@@ -971,6 +971,52 @@ neither identifies the cost added to each cold read nor measures a
 gain against another filesystem.
 
 
+### Locate the extra cost of writable scan offload
+
+Worker handoff took 54–59 µs per cold read. The worker also spent
+70–73 µs more than the inline path between finishing member work and
+returning from the FUSE reply write. The difference in member work
+varied more between runs. This does not isolate a disk, checksum, or
+lock cost.
+
+Use the [matched scan fixture](#compare-a-bounded-worker-for-writable-buffered-reads)
+on Linux `7.0.0-44-generic` with the QA-only release builds
+`tidefs/tidefs@f0646c8284` (inline) and `tidefs/tidefs@d11be9f428`
+(worker). Add `--stage-dir DIR` with an empty directory to record
+stages, using the fixture at `tidefs/tidefs@da51bd831c`. Run both
+build orders with and without stage recording. The owner buffers
+stamps in memory and writes them after the mount drains. Match one
+ordered record to each of the 381 distinct cold inodes in each scan.
+All worker plans completed with the current view; none used the live
+fallback. Both builds retained 16,657,680 charged payload-cache bytes,
+and the scan caused no evictions or fills.
+
+The table shows mean wall time per cold read in µs for each four-trial
+run. In the inline build, the first row ends after the inode lookup.
+In the worker build, it covers credit, the owner turn, and the pin,
+ending at submission. Member work includes planning or layout load,
+member access, and verification. The last row ends when the FUSE
+reply write returns, not when the application `pread` returns.
+
+| Interval | Inline first: inline / worker | Worker first: inline / worker |
+| --- | ---: | ---: |
+| Miss to inode lookup or worker submission | 26 / 41 | 24 / 44 |
+| Submission to worker start | — / 54 | — / 59 |
+| Member work | 722 / 848 | 899 / 922 |
+| Member work done to reply write return | 44 / 114 | 55 / 128 |
+| Total from miss to reply write return | 792 / 1,057 | 978 / 1,153 |
+
+The two recorded comparisons matched 6,096 cold requests. Across the
+recorded and disabled comparisons, both builds returned 73,152 warm
+reads and 12,192 cold reads, and the fixture verified 4,064 files after
+read-only reimport. The worker's scan rate fell from 87.47 to 76.99 MiB/s
+and from 70.27 to 66.35 MiB/s with recording, and from 86.65 to 69.92
+MiB/s and from 69.98 to 59.46 MiB/s with recording disabled. These are
+medians of four trial rates. Guest-wide CPU steal peaked at 5.32%.
+Recording did not reverse the scan result; the runs do not establish
+an overhead bound. Keep the worker off the product path.
+
+
 ### Compare cache-only and full Pool status
 
 Use `tidefsctl pool status POOL --cache-only --json` when you need the
