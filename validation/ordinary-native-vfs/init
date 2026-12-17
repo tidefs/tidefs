@@ -1097,6 +1097,31 @@ repaircheck)
     /bin/check-write repaircheck /child/subdir/ordinary
     export_pool
     echo M3:ordinary-named-repaircheck-verified;;
+wholerefuse)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    if tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f" >/refusal 2>&1; then
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 29; fi
+        tidefsctl pool export "$p" --owner kernel
+    fi
+    $bb grep -F 'Structure needs cleaning' /refusal
+    ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-wholerefuse-verified;;
+wholefuse)
+    $bb sha256sum "$f" >/before
+    tidefsctl pool import "$p" --read-only --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; exit 93; fi
+        $bb sleep 0.05
+    done
+    tidefsctl filesystem mount "$target" /child --read-only
+    /bin/check-write wholecheck /child/subdir/ordinary
+    export_pool
+    $bb sha256sum -c /before
+    echo M3:ordinary-named-wholefuse-verified;;
 wholepending|wholeselected)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb sha256sum "$f" >/before

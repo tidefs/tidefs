@@ -29,11 +29,12 @@ full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 overwrite_faults_only = sys.argv[-1] == '--overwrite-faults-only'
+refill_frontier_only = sys.argv[-1] == '--refill-frontier-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only:
+if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -2185,6 +2186,89 @@ if symlink_unlink_only:
 
 if times_only:
     explicit_file_times()
+    raise SystemExit(0)
+
+
+def check_post_intent_reservation():
+    slots = (282624, 286720, 290816)
+    def choices(raw):
+        return [raw[at:at + RAW_CHOICE_BYTES] for at in slots]
+    def high_water(raw, start, end):
+        found = []
+        while start < end and raw[start:start + 8] == b'VLOSREC1':
+            size = u64(raw, start + 24)
+            if size == 64 and raw[start + 96:start + 104] == b'TFSPGH1\0':
+                found.append((start, u64(raw, start + 120)))
+            start += 224 + size
+            assert start <= end
+        assert start == end or raw[start:start + 96] == bytes(96)
+        return found
+    disk = work / 'refill-cut.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    boot(disk, 'inline', 'whole', 'reservation-predecessor-ack')
+    prior = disk.read_bytes()
+    a, b, w = choices(prior)
+    assert a == b == w and any(a[48:184])
+    stop, head = struct.unpack_from('<QQ', a, 136)
+    assert prior[stop:stop + 96] == bytes(96)
+    prior_markers = high_water(prior, 294912, stop)
+    assert prior_markers
+    previously = prior_markers[-1][1]
+    first_cut = evidence / 'post-intent-generation-before-fold.conf'
+    first_cut.write_text('[set-state]\nevent = "flush_to_disk"\nstate = "1"\nnew_state = "2"\n'
+                         '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "2"\n')
+    boot(disk, 'inline', 'wholefault', 'after-refill-before-new-receipt', fault=f'blkdebug:{first_cut}:{disk}')
+    persisted = disk.read_bytes()
+    assert choices(persisted) == [a] * 3 and persisted[:stop] == prior[:stop]
+    next_stop = stop + 224 + 64
+    assert persisted[next_stop:] == prior[next_stop:]
+    after = high_water(persisted, stop, next_stop)
+    assert len(after) == 1 and after[0][0] == stop and after[0][1] > previously + 4095
+    assert u64(persisted, stop + 16) == head + 1 and persisted[next_stop:next_stop + 96] == bytes(96)
+    marker = after[0][1]
+    del prior, persisted
+    with disk.open('rb') as f:
+        before = hashlib.file_digest(f, 'sha256').hexdigest()
+    boot(disk, 'inline', 'wholepending', 'after-refill-native-read-only')
+    boot(disk, 'inline', 'wholefuse', 'after-refill-fuse-read-only')
+    with disk.open('rb') as f:
+        assert hashlib.file_digest(f, 'sha256').hexdigest() == before
+    retry = work / 'reservation-retry.raw'
+    sp.run(['cp', '--sparse=always', disk, retry], check=True)
+    # The next cold owner must burn the whole already durable reservation,
+    # not reissue it from the older filesystem-selected prefix.
+    boot(retry, 'inline', 'wholefault', 'after-second-refill-before-new-receipt', fault=f'blkdebug:{first_cut}:{retry}')
+    durable = retry.read_bytes()
+    assert choices(durable) == [a] * 3
+    observed = high_water(durable, stop, next_stop + 224 + 64)
+    assert len(observed) == 2 and observed[0] == (stop, marker)
+    assert observed[1][0] == next_stop and observed[1][1] >= marker + 4096
+    assert durable[next_stop + 224 + 64:next_stop + 224 + 64 + 96] == bytes(96)
+    del durable
+    boot(retry, 'inline', 'wholefold', 'after-second-refill-fold-retry')
+    with retry.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        folded = choices(media)
+        assert folded[0] == folded[1] == folded[2]
+        assert u64(folded[0], 8) > u64(a, 8) and not any(folded[0][48:184])
+    boot(retry, 'inline', 'wholeselected', 'after-retry-covering-root-readback')
+    with disk.open('r+b', buffering=0) as f:
+        x = os.pread(f.fileno(), 1, stop + 96 + 63)
+        assert len(x) == 1
+        assert os.pwrite(f.fileno(), bytes([x[0] ^ 0x80]), stop + 96 + 63) == 1
+        os.fdatasync(f.fileno())
+    boot(disk, 'inline', 'wholerefuse', 'damaged-post-intent-reservation-refused')
+    (evidence / 'verified-reservation.txt').write_text(
+        f'receipt={u64(a, 8)} selected-head={head} stop={stop}\n'
+        f'prior-reservation={previously} post-intent-reservation={marker}\n')
+    retry.unlink()
+    disk.unlink()
+    print('PASS mounted cut after a durable generation reservation without a successor receipt')
+
+
+if refill_frontier_only:
+    check_post_intent_reservation()
     raise SystemExit(0)
 
 

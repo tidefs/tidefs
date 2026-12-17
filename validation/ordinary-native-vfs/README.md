@@ -323,6 +323,19 @@ if a later stop is intact. Damage to an acknowledged frame must still
 cause native refusal without any write.
 These are VM fault injections, not physical power-cut evidence.
 
+## Generation reservation after a selected overwrite
+
+Pass `--refill-frontier-only` to run a separate nine-boot matrix. After
+acknowledging two native overwrites, stop an attempted fold after the
+reservation flush but before any successor receipt is durable. The entire
+member must match the old image except for the new high-water record. Both
+cold readers must return the acknowledged bytes without writing. A second
+cold fold must advance beyond the new high-water mark, and retry must
+select a covering root readable by both carriers. Damaging the first new
+reservation must make native writable import refuse without changing the
+member. This is a VM I/O fault and a synthetic record tear, not proof of
+power-loss ordering on a physical device.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
