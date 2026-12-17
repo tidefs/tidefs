@@ -16730,28 +16730,37 @@ mod tests {
     }
 
     #[test]
-    fn vfs_adapter_dispatch_create_releases_capacity_on_engine_error() {
+    fn vfs_adapter_dispatch_exclusive_duplicate_preserves_capacity_and_handles() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let root = {
             let engine = fixture.adapter.engine.lock().unwrap();
             engine.get_root_inode(&ctx).expect("root inode")
         };
-        fixture
+        let flags = (libc::O_CREAT | libc::O_EXCL | libc::O_RDWR) as u32;
+        let created = fixture
             .adapter
-            .dispatch_create_entry(&ctx, root.get(), b"exists.txt", 0o644, libc::O_RDWR as u32)
-            .expect("initial create");
+            .dispatch_create_entry(&ctx, root.get(), b"exists.txt", 0o644, flags)
+            .expect("initial exclusive create");
+        let ino = created.attr.inode_id.get();
+        let before = fixture.adapter.dispatch_statfs(&ctx, root.get()).unwrap();
+        let open_refs = || {
+            fixture
+                .adapter
+                .file_handles
+                .lock()
+                .unwrap()
+                .open_ref_count(ino)
+        };
+        assert_eq!(open_refs(), 1);
 
         assert_eq!(
-            fixture.adapter.dispatch_create_entry(
-                &ctx,
-                root.get(),
-                b"exists.txt",
-                0o644,
-                libc::O_RDWR as u32
-            ),
+            fixture.adapter.dispatch_create_entry(&ctx, root.get(), b"exists.txt", 0o644, flags),
             Err(Errno::EEXIST)
         );
+        assert_eq!(open_refs(), 1);
+        let after = fixture.adapter.dispatch_statfs(&ctx, root.get()).unwrap();
+        assert_eq!(after.files_free, before.files_free);
     }
 
     #[test]
@@ -28338,35 +28347,46 @@ mod tests {
     }
 
     #[test]
-    fn vfs_adapter_dispatch_create_public_api_eexist_duplicate_name() {
+    fn vfs_adapter_dispatch_create_public_api_reopens_existing_file() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let root = {
             let engine = fixture.adapter.engine.lock().unwrap();
             engine.get_root_inode(&ctx).expect("root inode")
         };
-
-        // First create succeeds.
-        fixture
+        let flags = (libc::O_CREAT | libc::O_RDWR) as u32;
+        let created = fixture
             .adapter
-            .dispatch_create(
-                &ctx,
-                root.get(),
-                b"dup-name.txt",
-                0o644,
-                libc::O_RDWR as u32,
-            )
+            .dispatch_create(&ctx, root.get(), b"dup-name.txt", 0o644, flags)
             .expect("first create");
-
-        // Second create with same name returns EEXIST.
-        let result = fixture.adapter.dispatch_create(
-            &ctx,
-            root.get(),
-            b"dup-name.txt",
-            0o644,
-            libc::O_RDWR as u32,
+        let ino = created.attr.inode_id.get();
+        let payload = b"original bytes";
+        assert_eq!(
+            fixture
+                .adapter
+                .dispatch_write(&ctx, ino, created.adapter_fh, 0, payload, 0),
+            Ok(payload.len() as u32)
         );
-        assert_eq!(result, Err(Errno::EEXIST));
+
+        let reopened = fixture
+            .adapter
+            .dispatch_create(&ctx, root.get(), b"dup-name.txt", 0o600, flags)
+            .expect("create without O_EXCL should open the existing file");
+        assert_ne!(reopened.adapter_fh, created.adapter_fh);
+        assert_eq!(reopened.attr.inode_id, created.attr.inode_id);
+        assert_eq!(reopened.attr.posix.mode, created.attr.posix.mode);
+        let bytes = fixture
+            .adapter
+            .dispatch_read(
+                &ctx,
+                ino,
+                reopened.adapter_fh,
+                0,
+                payload.len() as u32 + 1,
+                None,
+            )
+            .expect("read original bytes through the new handle");
+        assert_eq!(bytes, payload);
     }
 
     // ── dispatch_mknod_entry additional validation tests ────────────────
