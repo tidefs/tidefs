@@ -14462,9 +14462,11 @@ impl LocalObjectStore {
             });
         }
         let mut header = [0_u8; RECORD_HEADER_LEN];
+        if location.payload_len >= 128 * 1024 { crate::qa_scan_stages::phase("raw_header"); }
         read.read_at(file, &mut header, location.record_offset)
             .map_err(|source| io_error("read_exact_at header", path, source))?;
 
+        if location.payload_len >= 128 * 1024 { crate::qa_scan_stages::phase("raw_header_done"); }
         let (record, range) = Self::decode_indexed_raw_header(&header, location, data_end, format)?;
         let tail_len =
             usize::try_from(range.end_offset - range.payload_offset).map_err(|_| {
@@ -14474,8 +14476,10 @@ impl LocalObjectStore {
                 }
             })?;
         let mut tail = vec![0_u8; tail_len];
+        if location.payload_len >= 128 * 1024 { crate::qa_scan_stages::phase("raw_tail"); }
         read.read_at(file, &mut tail, range.payload_offset)
             .map_err(|source| io_error("read_exact_at record", path, source))?;
+        if location.payload_len >= 128 * 1024 { crate::qa_scan_stages::phase("raw_tail_done"); }
         Ok(RawRecordTail {
             header: record,
             header_bytes: header,
@@ -15419,7 +15423,9 @@ impl RawRecordTail {
         path: &Path,
         location: ObjectLocation,
     ) -> Result<DecodedStoredRecord> {
+        if location.payload_len >= 128 * 1024 { crate::qa_scan_stages::phase("frame_verify"); }
         let len = self.verify(path, location)?.0.len();
+        if location.payload_len >= 128 * 1024 { crate::qa_scan_stages::phase("frame_verified"); }
         self.bytes.truncate(len);
         Ok(DecodedStoredRecord {
             header: self.header,
@@ -15538,7 +15544,9 @@ fn verify_stored_record_tail(
     payload: &[u8],
     raw_location: Option<ObjectLocation>,
 ) -> Result<Option<ProductionIntegrityDigest>> {
+    if payload.len() >= 128 * 1024 { crate::qa_scan_stages::phase("compact_hash"); }
     let actual = checksum64(payload);
+    if payload.len() >= 128 * 1024 { crate::qa_scan_stages::phase("compact_hashed"); }
     if actual != header.payload_checksum {
         return Err(StoreError::ChecksumMismatch {
             segment_id,
@@ -16490,7 +16498,9 @@ pub(crate) fn verify_integrity_trailer_v2(
 ) -> Result<ProductionIntegrityRecordDigests> {
     record_wire::verify_trailer_header(trailer.format_version, trailer.digest_suite, record.format_version)
         .map_err(|reason| StoreError::CorruptHeader { segment_id, offset, reason })?;
+    if payload.len() >= 128 * 1024 { crate::qa_scan_stages::phase("trailer_hash"); }
     let actual = production_integrity_digests_v2(record, header, payload, footer);
+    if payload.len() >= 128 * 1024 { crate::qa_scan_stages::phase("trailer_hashed"); }
     if trailer.payload_digest != actual.payload_digest {
         return Err(StoreError::ProductionIntegrityMismatch {
             segment_id,

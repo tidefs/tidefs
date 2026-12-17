@@ -1795,7 +1795,11 @@ impl<'a> MountedContentReadAuthority<'a> {
             ContentLayout::Inline(content) => Ok(content.bytes),
             ContentLayout::Chunked(manifest) => {
                 read_chunked_content_with(&manifest, size, |inode_id, chunk_ref| {
-                    self.read_chunk(inode_id, chunk_ref)
+                    if chunk_ref.len == 128 * 1024 {
+                        crate::qa_scan_stages::chunk(inode_id.get(), || self.read_chunk(inode_id, chunk_ref))
+                    } else {
+                        self.read_chunk(inode_id, chunk_ref)
+                    }
                 })
             }
         }
@@ -1900,11 +1904,13 @@ impl<'a> MountedContentReadAuthority<'a> {
         }
 
         let (bytes, checksum) = self.read_stored_chunk_with_checksum(inode_id, chunk_ref)?;
+        crate::qa_scan_stages::phase(if checksum.is_some() { "fs_reused_checksum" } else { "fs_rehashed" });
         if checksum.unwrap_or_else(|| checksum64(&bytes)) != chunk_ref.checksum {
             return Err(FileSystemError::CorruptState {
                 reason: "Pool-authorized content chunk checksum or decode mismatch",
             });
         }
+        crate::qa_scan_stages::phase("fs_decode");
         try_decode_checked_chunk(inode_id, chunk_ref, &bytes, |canonical_key| {
             Ok(self
                 .read_current_object(canonical_key)?

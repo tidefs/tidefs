@@ -956,6 +956,8 @@ pub mod human {
 pub mod dead_segment_scan;
 pub mod log_device;
 pub mod read_verify;
+#[doc(hidden)]
+pub mod qa_scan_stages;
 pub mod reclaim_queue;
 pub mod validation;
 

@@ -317,8 +317,7 @@ mod intent_log;
 mod namespace;
 mod object_keys;
 pub mod open_dispatch;
-#[doc(hidden)]
-pub mod qa_scan_stages;
+use tidefs_local_object_store::qa_scan_stages;
 pub mod operator_properties;
 
 mod orphan_cleanup;

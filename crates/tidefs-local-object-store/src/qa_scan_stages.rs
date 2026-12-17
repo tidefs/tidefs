@@ -1,4 +1,5 @@
 // QA-only instrumentation. Write records after the mounted requests drain.
+use std::cell::Cell;
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -34,4 +35,32 @@ pub fn drain() {
         }
         out.flush().unwrap();
     }
+}
+
+thread_local! { static ACTIVE: Cell<Option<u64>> = const { Cell::new(None) }; }
+
+pub fn phase(event: &'static str) {
+    ACTIVE.with(|inode| {
+        if let Some(inode) = inode.get() {
+            mark(inode, event);
+        }
+    });
+}
+
+/// Record the nested store phases for one inline file chunk.
+pub fn chunk<T>(inode: u64, read: impl FnOnce() -> T) -> T {
+    if trace().is_none() {
+        return read();
+    }
+    struct Finish;
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            phase("chunk_end");
+            ACTIVE.with(|active| active.set(None));
+        }
+    }
+    ACTIVE.with(|active| assert!(active.replace(Some(inode)).is_none()));
+    let _finish = Finish;
+    phase("chunk_start");
+    read()
 }

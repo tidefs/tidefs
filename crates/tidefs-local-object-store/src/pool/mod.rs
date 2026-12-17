@@ -14890,6 +14890,7 @@ impl Pool {
         let singleton_receipt_key =
             (single_member && reuse_target_reads && self.devices[0].has_single_raw_receipt_slot())
                 .then(|| placement_receipt_object_key(key));
+        crate::qa_scan_stages::phase("receipt_first");
         let (receipt, exact_targets, first_wire) = if let Some(receipt_key) = singleton_receipt_key
         {
             let wire = map_strict_read_object_io(
@@ -14930,6 +14931,7 @@ impl Pool {
         }
 
         self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
+        crate::qa_scan_stages::phase("member_start");
         let payload =
             self.read_checked_payload_strict(&receipt)?
                 .ok_or(StoreError::InvalidOptions {
@@ -14944,6 +14946,7 @@ impl Pool {
                 reason: "strict read payload length does not match placement receipt",
             });
         }
+        crate::qa_scan_stages::phase("receipt_second");
         let exact_targets =
             if let Some((receipt_key, first_wire)) = singleton_receipt_key.zip(first_wire) {
                 self.verify_strict_single_raw_receipt_reread(receipt_key, &first_wire, &receipt)?;
@@ -14961,6 +14964,7 @@ impl Pool {
                 exact_targets
             };
         self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
+        crate::qa_scan_stages::phase("receipt_done");
 
         Ok(Some((payload, receipt)))
     }
@@ -15043,7 +15047,9 @@ impl Pool {
             };
             let mut read = self.devices[idx].get_with_stored_checksum(receipt.object_key).map(|payload| {
                 payload.map(|(bytes, checksum)| {
+                    crate::qa_scan_stages::phase("placement_hash");
                     let digest = digest32(&bytes);
+                    crate::qa_scan_stages::phase("placement_hashed");
                     ((bytes, checksum), digest)
                 })
             });
