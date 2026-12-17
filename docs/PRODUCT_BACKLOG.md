@@ -47076,6 +47076,24 @@ Pool budget at its first failing transition, not the mounted caller's
 write-admission or batching policy. Check Strict and Writeback with exact
 cold bytes; do not lower the append reserve or drop another accepted claim.
 
+**Reproduced on `d422ed51d5` — a synced grant can still fail after mounted fill.**
+On a 32 MiB Linux loop member, both coherency profiles synced a 1 MiB
+unwritten file, acknowledged 122 ublk writes with FLUSH, then synced
+another file in 128 KiB increments. At 16,908,288 bytes the next append
+to the second file returned `ENOSPC` without accepting bytes. The entire
+write to the reserved file succeeded, but its `fsync` returned `ENOSPC`.
+Fresh import after killing the owner recovered the synced fill, exact
+named volume and guard. A 12 MiB variant also refused its conversion
+`fsync` in both profiles after 7,077,888 bytes of synced fill. A separate
+arm without named writes instead refused the fill file's own `fsync`;
+that arm did not reach reserved-file conversion. No raw padding, repair,
+or allocator test hooks were used. This confirms a mounted durability
+failure, not a claim that the latest write was durable despite a failed
+barrier. The combined workload's Pool conversion fix is still open.
+Strict and Writeback 1 MiB driver logs, SHA-256:
+`9ef3f07918edfe33dcbb1582076ec1a9f6d2820684ca1c6e59a1422409eac974` /
+`734f457db3b0fb8d7f1ce237a358017f66a490fc9a59dc43630967d8b108446d`.
+
 **Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
 104 the uninstrumented functional build ran the six-copy FUSE and named
 ublk [gate](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)
