@@ -22425,6 +22425,10 @@ singleton. Inventory selection clears the registrations even without
 relocation. Compare renewal cost with allocator-owned lifetimes before
 connecting custody to mounted writes.
 
+**Taken — snajpagent 62fe, check inventory turnover on a signed overwrite.**
+Compare strict renewal with carrying existing page evidence through a
+verified no-move inventory selection. Use a disposable singleton only.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
