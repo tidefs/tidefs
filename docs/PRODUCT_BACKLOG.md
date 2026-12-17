@@ -34338,6 +34338,12 @@ the probe accounted for 12.5% of summed application read time. The
 trace split the read time around the FUSE request interval. It did not
 separate scheduling or kernel work within those intervals.
 
+**Taken — session 1550, attribute warm FUSE reads during a same-mount scan.**
+Split confirmed owner hits into request delivery, daemon work, reply
+completion, and application return. Compare idle and overlapping reads
+with the same live cache and no status queries during timing. This does
+not change FUSE dispatch, owner code, or cache policy.
+
 **OpenZFS still leads warm reads during a simultaneous cold scan.**
 In the [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-foreground-reads-during-a-scan),
 TideFS served every warm read from the owner cache without an eviction.
