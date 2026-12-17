@@ -3177,3 +3177,48 @@ promoting the runtime.
 | Private typed-root integration | `c48a597188b25fff57af2b21ce0a3c007179b708` |
 | Private filesystem fixture | `007532bf3eaaf7a82ce93fc5d6876cfef1ce1a4f` |
 | Linux test log | `0942494ddc0af6a8d64a2fdf2c4906e8d0e56a5d44b3a79657ab808c152ad031` |
+
+### Combine content and checkpoint prepare on mounted fsync
+
+A private native Linux FUSE trial put two ready compressed overwrites
+through one signed checkpoint prepare on host WRITE. The Pool owner
+verified the prepared prefix, selected the root, and installed both
+files before the original `fsync()` could reply. A lone dirty file did
+not enter the paired path.
+
+All 12 traced runs verified exact files and snapshots. Each two-client
+candidate run combined five of six pairs; the first pair used the
+existing separate content seal. Each arm still recorded six host WRITE
+append completions and six root selections per 12 edits. The trace did
+not isolate why the first pair used the existing path.
+
+| Untraced round | Same-binary separate seal (edits/s) | Combined prepare (edits/s) | OpenZFS (edits/s) |
+| --- | ---: | ---: | ---: |
+| 1 | 33.139 | 63.034 | 170.100 |
+| 2 | 50.131 | 59.051 | 120.472 |
+| 3 | 37.409 | 67.069 | 176.228 |
+| 4 | 51.841 | 60.853 | 176.067 |
+
+All 16 untraced runs verified exact files and snapshots. Candidate
+median `fsync()` was 18.3–19.0 ms, versus 27.0–32.0 ms for the
+same-binary control. OpenZFS won all four throughput rounds. Guest CPU
+steal ranged from 13% to 35%, and the OpenZFS userspace utility did not
+recognize the `direct` property. Keep the runtime private.
+
+Two mounted `SIGKILL` tests used an already warm pair. After prefix
+verification and before selection, only the witness had changed.
+A read-only import recovered both prior files. After selection and
+before live installation, both normal selectors and the witness had
+changed. A read-only import recovered both new files. Neither cut
+acknowledged `fsync()`. The old snapshot and earlier acknowledged pair
+were exact after both cuts. These are owner-loss tests, not power-loss
+tests. They do not qualify near-full admission or contested host WRITE
+capacity across Pools.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private mounted integration | `c13f1180e6c481a3f994da48344d2abd6b7a9e19` |
+| Traced one- and two-client runs | `1349d32281300a712feb9fb188c7366bb83887f91241919f69d1863554e83b42` |
+| Untraced rotation | `f15eef88c283bb3854f916c68675850000db60274ea8d866675d23248440696b` |
+| Mounted cut before selection | `397ef3f2fc566abdf69d9997203d63978e8406466c40d4ad4c855e72d6eb5709` |
+| Mounted cut after selection | `34dc9167f5db9e6edc21c0e2e00f834f18f64ce70964f3f37054ccede5699005` |

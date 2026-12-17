@@ -25323,7 +25323,10 @@ confirm the saved content calls and the unchanged selection boundary.
 A [private Pool receipt quote](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#reject-a-stale-ordered-overwrite-quote-before-append)
 rejects stale drafts before append. A [filesystem fixture](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#recover-a-signed-checkpoint-for-two-admitted-overwrites)
 checks the live reservations and exact recovery of a signed pair.
-Mounted combined prepare remains untested. Keep the trial private.
+The [mounted combined prepare trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#combine-content-and-checkpoint-prepare-on-mounted-fsync)
+recovered exact files on either side of selection and improved over
+separate sealing, but lost every throughput round to OpenZFS.
+Keep the trial private.
 Test stale rejoin and attribute the earlier READ error.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
