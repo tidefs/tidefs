@@ -111,3 +111,28 @@ The cold check passed even in that failed case. See the
 
 These are process-recovery tests, not physical power-cut or performance
 qualification. They do not cover mirrors or mapped zeroout.
+
+## Repeat live resize with retained data
+
+Run serially as root on an authorized Linux QA host, with FUSE, ublk, a
+64 MiB disposable loop member, an existing `/run/tidefs`, and Python 3.11
+or later. Use an installed CLI with block-volume support:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/resize-repeat.py "$CLI" "$SCRATCH" \
+    "$profile" --retained
+done
+```
+
+The runner syncs 40 MiB over ublk and alternately grows and shrinks the
+volume across the 256 MiB map boundary 12,000 times through the live
+owner. A same-size resize must refuse without writing the member. The
+owner is killed, then a fresh read-only FUSE owner and new ublk device
+check the last acknowledged size and the whole volume, including sparse
+zeroes. `--retained` adds a synced FUSE file and a volume snapshot;
+the fresh owner also reads the file and scrubs the snapshot. The member
+must be unchanged by the read-only import. Look for `RESIZE-REPEAT-PASS`.
+An early resize failure still runs the cold checks, then exits nonzero.
+This does not test physical power loss or qualify performance.

@@ -59382,17 +59382,34 @@ retained case stopped early; the no-snapshot controls still pass at
 244,318,208 bytes of refill. This verifies process recovery on the raw
 singleton, not a physical power cut or the OpenZFS performance target.
 
-**Taken — session three, retire resize history on mounted raw singletons.**
-On a 64 MiB Linux loop member holding 40 MiB of synced named ublk data,
-repeatedly growing and shrinking one sparse volume across a map-depth
-boundary left old roots in the append history. Resize 10,484 refused with
-`ENOSPC` even though no data was added. A fresh read-only FUSE owner and
-ublk export recovered the last acknowledged size and exact data without
-changing the member. Use the existing authenticated retirement before a
-valid named resize exhausts the bounded history scan. Keep read pins,
-retained snapshots, file grants, and existing refusal and recovery rules.
-This covers live local resize on the ordinary raw singleton, not offline
-or clustered resize, mounted file admission, or a new on-disk layout.
+**Retire old named roots before a mounted singleton resize.**
+A quiescent mounted raw singleton now checks the same history threshold
+as named writes, after validating the resize and before appending. The
+existing authenticated checkpoint protects selected roots, snapshots and
+read pins. A clean decline leaves normal resize admission in charge; a
+checkpoint error does not acknowledge the resize. Held payload claims and
+file grants keep their existing placement. Offline and clustered resize
+are unchanged.
+
+On Linux `7.0.0-44-generic`, the [repeat gate](../validation/named-ublk-geometry/README.md#repeat-live-resize-with-retained-data)
+completed 12,000 resizes in Strict and Writeback on a 64 MiB loop member
+with 40 MiB of synced ublk data, a retained snapshot and a synced FUSE
+file. The retained Strict control refused resize 9,358 with `ENOSPC`;
+the control without the snapshot refused resize 10,489. Both candidates
+still reported 20,480,442 bytes available after the last resize. The
+same-size refusal did not change the member. A fresh read-only owner and
+ublk export after `SIGKILL` verified the exact acknowledged size and
+whole volume, the FUSE file and a passing snapshot scrub. Read-only
+reopen left the member unchanged. This is process recovery, not a
+physical power cut or an OpenZFS comparison.
+
+The VM104 candidate used `23ce51dff0` plus the resize change. CLI SHA-256
+`eea5e6f51074bc949da2fb9ba5b6b0969d4512d020b40236b4f4feb8abcc9bdd`;
+retained control `7471e0809077893614c328c04133e9904ab1b55f8d5d4a219813f2fbb33a51ee`,
+Strict `ba2c8f40bcfaa62c4f9b759357cf6b4649b9c83857621e2b8516033803c56407`,
+Writeback `bb4eaee443d46654e57c2d253be5bea05a797550825007012258478199f147f6`.
+The checked resize and retirement models cover the entrance and selection
+rules, not the Rust or member I/O.
 
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named

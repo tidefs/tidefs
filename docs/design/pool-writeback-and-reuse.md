@@ -2830,6 +2830,14 @@ anything: authenticated ancestry, selected/held graphs, disjoint funded
 staging, and durable selection. An early hint is not a space grant or a
 promise of progress when an owner cannot settle.
 
+Live volume resize can add a canonical birth without entering named
+block-write admission. On the same quiescent singleton, validate the
+resize before trying bounded named retirement with no file nominations.
+Then revalidate and publish under the same owner. An invalid resize
+cannot trigger retirement; an uncertain checkpoint fences the owner
+before any resize publication. The bounded turn may defer if the
+existing scan or placement cannot settle. It is not a new space grant.
+
 #### Retire named history while staging remains funded
 
 A whole successor staged at the failing near-full frontier cannot fit:
