@@ -16993,13 +16993,38 @@ newer reservation. These are VM I/O faults and synthetic tears, not
 physical power-loss evidence. Retained diagnostic check list SHA-256:
 `e320d6abe5bfaa3000424800f21b52a782a61270a32512dbf2de4d04b678549f`.
 
-**Taken — session b851, refuse ambiguous userspace replay after a
-selected singleton filesystem intent.** Cover the raw open that feeds
-Pool generation admission. Preserve the intact reservation and the
-explicitly authorized, exact witnessed predecessor. Reject writing
-through a nonzero, unauthenticated replay stop or treating it as proof
-of the older Pool view. This does not change ordinary append funding,
-checkpoint installation, the selector wire, or Pool generation policy.
+**Verified — writable FUSE refuses ambiguous replay after a selected
+singleton filesystem intent.** The raw writer requires a complete zero
+stop after normally replayed Pool records. It will not roll back a burned
+generation reservation by treating a torn frame as the end of replay.
+A settled span and the exact older normals plus the matching successor
+witness authorize repair, not append. After authenticating the named
+filesystem, recovery persists and checks the zero stop at the old end
+before retiring the witness. Read-only behavior and the wire format do
+not change. A tear without a matching witness still does not authorize
+writable recovery.
+
+The 17-boot reservation row and 62-boot overwrite row passed on Linux
+7.3.8, using the `1dabe8891` workspace with the signed `80fd3c4db` QA
+kernel and modules in a disconnected receiver. Fixtures are from
+`3c9b1ef9a`, which changed no workspace build input. The original
+production fix and fixtures are byte-identical in `75cf7f02f` and
+`83651e828` after rebasing over peer documentation and test changes.
+An intact reservation from 12297 through 16400 survived the cut;
+FUSE kept and advanced it before acknowledging a synchronized mkdir.
+Tearing the header, body or footer denied writable import with a
+byte-identical member. Both FUSE repair fault arms denied attach and
+then allowed a cold retry. The stop fault changed no member bytes;
+a failed witness write left the zero stop and the original witness,
+with all other bytes outside the Pool labels unchanged.
+
+Mounted check list SHA-256:
+`2130474d5000a87256900e146ebb64b81336a6f37d81088e570be99af0ae2c18`.
+Rocq 9.3.0 checked all 42 reported statements in `OrdinaryIntentBound.v`
+(check log SHA-256
+`6233ded2f02801e790d30fbb301b41ac8b72ede4aa9f4b6cd0885e51eae895ed`).
+These are VM fault and model checks, not a physical power cut or an
+exact integrated release package. The performance gate remains open.
 
 Do not relax the native scan to stop at the first invalid frame, and do
 not build the EOF writer on the existing userspace fallback. A cursor that
