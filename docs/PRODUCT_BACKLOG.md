@@ -42545,6 +42545,12 @@ carrier conformance separate. Start with the existing
 [observation models](../proofs/xfstests/). This does not claim the timed
 comparison, the source-tree workload, or other sessions' runtime fixes.
 
+**Taken — snajpagent a013, report FUSE scoreboard exclusions in the xfstests inventory.**
+Distinguish the FUSE scoreboard wrapper's default exclusion file from
+the two VM guests' default requests and from static applicability. Verify
+against the pinned corpus without changing row selection, mounted behavior,
+runtime verdicts, or existing proof mappings.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 42 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. See the
