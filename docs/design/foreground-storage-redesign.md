@@ -6299,6 +6299,67 @@ works through replay and retention.
 | Cold edit and snapshot deletion | `5a230363ff5413dccaa25b0b46367394220985b18b27cfd001f38d5823b637b4` |
 | Five focused Linux tests and Rocq model | `0305ac7c70e0bf54e2da26cbc492ba3ae4b189973cd40ecbf1d2bd079ea5f79c`, `188ff29b8a0705f491438ebf47623e533fe60658944f3f1f58e1f9b5badb1bcf` |
 
+#### Separate file path copying from retained-data verification
+
+A disposable singleton fixture replaced one 128 KiB frame through the
+existing Pool-selected dataset-root API. The synthetic file root names
+fixed 4 MiB mapping leaves. It authenticates each present leaf by digest;
+that leaf names exact frame keys, receipt generations, and payload
+digests. An absent leaf denotes holes without renumbering later slots.
+The fixture replaces one mapping leaf and the file root. It does not
+write the mixed-span format or register a product filesystem decoder.
+
+| File shape | Path metadata payload | Legacy flat payload at the same row count | Off-path mapping leaves read by strict check | Retained frame bodies read |
+| --- | ---: | ---: | ---: | ---: |
+| Dense 8 MiB | 3,424 B | 2,612 B | 1 | 63 |
+| Dense 32 MiB | 3,424 B | 10,292 B | 7 | 255 |
+| Sparse 32 MiB, two data frames | 3,424 B | 132 B | 1 | 1 |
+
+The metadata column counts one new leaf and one file root. The flat
+column comes from the current legacy encoder's wire-length formula.
+Neither counts the replacement data, receipts, Pool-root publication,
+barriers, or recovery. A fixed-size path costs less than the flat payload
+only on the larger dense case. An inline small mapping remains important
+for small or sparse files. This is not a mounted or OpenZFS timing result.
+
+A cold Pool open after staging found the exact predecessor. After root
+selection, a cold read-only Pool open found the exact successor. The old
+root reference still read the predecessor bytes and holes. This was an
+explicit old-root read, not snapshot admission or reclaim. Both ordinary
+filesystem open modes refused the experimental root without changing the
+selectors. No new writable format shipped.
+
+The damage test separates two claims. Corrupting a disjoint retained
+frame left the touched mapping path intact. The strict check read the
+retained body, refused the proposal, and left the three selector records
+unchanged. Restoring the damaged byte let the fixture select and cold-open
+both exact views. This is a staged/open boundary test, not a power cut.
+
+An authenticated path proves which bytes an unchanged slot names. It
+cannot prove that a body the owner did not read is healthy now. A cached
+receipt or a subtree digest cannot distinguish the two media states in
+this test. If the commit must refuse new silent damage anywhere in the
+inherited file, keep and count the strict retained-body reads. Do not
+move them to reopen or scrub and report the resulting `fsync` as an
+equal-contract speedup. Any narrower reuse contract needs to state what
+can invalidate a previous observation, which faults remain observable
+at commit, and what cold recovery must verify before granting writes.
+
+The next implementation decision is the scope of that proof. Price the
+current check of retained data separately from flat manifest assembly.
+Use a fresh cold owner, then test whether the same owner can reuse exact
+verified dependencies under readback, relocation, repair, and reopen
+without returning success on the damage case. Keep one Pool publisher
+and track when a shared frame can retire. Only compare mounted `fsync`
+against OpenZFS once both arms perform the agreed work.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private fixture | `9e93a38bf62adfc8b55af4106e7a83ecea26fa42`, `f4289f08a8c8c49304aec9382f63726b9c735a71` |
+| Exact Linux test executable | `c18b73e61705e420d9168edf1b7657166f9b18b4c7f63dca819b88fafa174df7` |
+| Linux fixture and existing late-manifest refusal test | `1cddf1df76e1d4d30f2d184c9b38415253908afcfc74c7d85bc62e95f5a93693` |
+| Rocq path preservation and admission model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

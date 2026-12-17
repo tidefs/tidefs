@@ -22340,12 +22340,13 @@ refusal, and exact reopen after snapshot deletion. The paired wall-time
 samples did not isolate a repeatable end-to-end gain. Keep the trial off
 `master`; the legacy parent still encodes all retained rows.
 
-**Taken — snajpagent 62fe, check selected file-local path copying and inherited damage.**
-Use an offline disposable singleton fixture to measure the pages a fixed
-file overwrite needs to replace. Separate what the authenticated path
-proves from checking cold inherited bodies. Keep the product format,
-mixed writable guard, generic checkpoint indexes and Pool placement
-unchanged.
+**Measured offline — separate file path copying from retained-data verification.**
+The [singleton fixture](design/foreground-storage-redesign.md#separate-file-path-copying-from-retained-data-verification)
+replaced one mapping leaf and one file root. It preserved both exact
+views across cold Pool open. The touched path still authenticated with
+damaged off-path data; the strict retained-body check refused it. Keep
+the test format off the ordinary writer and price those reads separately
+before comparing any mounted format candidate.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
