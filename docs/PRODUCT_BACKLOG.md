@@ -43512,14 +43512,18 @@ the broader Linux sweep stopped at the separate K7 report control because
 its guest lacked `jq`. No VM was booted, and no upstream row, skip policy,
 or K7 dispatch changed.
 
-**Taken — snajpagent a013, verify the `generic/087` timestamp permission matrix.**
-Check the six owner and nonowner cases on the local Linux FUSE mount,
-including exact unchanged timestamps for rejected calls. Keep runtime
-permission policy and upstream row admission unchanged unless a defect
-requires a separate implementation scope.
+The `generic/087` companion checked all six timestamp-permission cases on
+Strict and Writeback FUSE with Linux `6.8.0-147-generic`. Owners could set
+current or explicit timestamps. Nonowners with group write access could
+set current time only. Current-time requests without write access returned
+`EACCES`, and nonowner explicit requests returned `EPERM`. Refused calls
+left atime, mtime, and ctime unchanged; all cases preserved file identity,
+mode, ownership, size, and bytes. The proof suite passed and only the
+`generic/087` model mapping changed. No upstream row or authorization
+policy changed; ACL, K7, and recovery were not tested.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-78 current model mappings cover selected observations; the remaining rows
+79 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
 literal FUSE scoreboard exclusions separately from the two VM guest default
 requests and static applicability. The pinned Linux comparison found all
