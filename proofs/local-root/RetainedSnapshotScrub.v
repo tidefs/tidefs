@@ -177,6 +177,49 @@ Print Assumptions verified_volume_snapshot_requires_all_captured_objects.
 Print Assumptions damaged_retained_object_cannot_report_success.
 Print Assumptions volume_scrub_pin_excludes_reclaim.
 
+(* Preflight and publication use the same complete walk on the exact
+   snapshot, under one exclusive import claim. A report contains the model's
+   identity for the captured snapshot. Placement and validation at the second
+   walk come from the recovered writer, not the preflight reader. *)
+Definition offline_volume_rollback (current : nat) (preflight recovered : Report)
+    : nat :=
+  match preflight, recovered with
+  | Verified admitted, Verified observed =>
+      if admitted =? observed then observed else current
+  | _, _ => current
+  end.
+
+Theorem failed_preflight_preserves_current current recovered :
+  offline_volume_rollback current Failed recovered = current.
+Proof. reflexivity. Qed.
+
+Theorem failed_recovered_check_preserves_current current preflight :
+  offline_volume_rollback current preflight Failed = current.
+Proof. now destruct preflight. Qed.
+
+Theorem offline_restore_requires_two_complete_exact_walks
+    reachable verify_before verify_after current admitted observed :
+  offline_volume_rollback current
+    (complete_volume_scrub reachable verify_before admitted)
+    (complete_volume_scrub reachable verify_after observed) <> current ->
+  admitted = observed /\ forall object, In object (reachable observed) ->
+    verify_before observed object = true /\ verify_after observed object = true.
+Proof.
+  destruct (complete_volume_scrub reachable verify_before admitted) as [|a] eqn:Before;
+    [cbn; contradiction|].
+  destruct (complete_volume_scrub reachable verify_after observed) as [|b] eqn:After;
+    [cbn; contradiction|].
+  cbn [offline_volume_rollback]. destruct (a =? b) eqn:Same; [|contradiction].
+  apply Nat.eqb_eq in Same.
+  apply verified_volume_snapshot_requires_all_captured_objects in Before, After.
+  destruct Before as [A CompleteBefore], After as [B CompleteAfter].
+  subst. auto.
+Qed.
+
+Print Assumptions failed_preflight_preserves_current.
+Print Assumptions failed_recovered_check_preserves_current.
+Print Assumptions offline_restore_requires_two_complete_exact_walks.
+
 (* Erasure reconstruction is an ordinary-read outcome. Scrub additionally
    requires every receipt-named shard to verify before accepting the payload. *)
 Definition strict_erasure_scrub all_targets exact_receipt payload_digest :=
