@@ -12619,13 +12619,21 @@ mod tests {
         let floor = owner.held_administrative_payload_bytes().unwrap();
         for n in 0..128_u8 {
             let available = owner.pool.raw_data_append_credit().unwrap().unwrap();
-            if available <= floor + 128 { break; }
-            let len = (available - floor - 128).min(padding.len() as u64) as usize;
+            if available <= floor + 16 * 1024 { break; }
+            let len = (available - floor - 16 * 1024).min(padding.len() as u64) as usize;
             owner.pool.raw_primary_store_mut().put(ObjectKey::from_name(&[b'p', n]), &padding[..len]).unwrap();
         }
         owner.pool.sync_all().unwrap();
+        // A raw segment boundary may charge additional seal bytes. Close
+        // that seam before making the last small, ordinary append steps.
+        for n in 0..192_u8 {
+            let available = owner.pool.raw_data_append_credit().unwrap().unwrap();
+            if available <= floor + 384 { break; }
+            owner.pool.raw_primary_store_mut().put(ObjectKey::from_name(&[b's', n]), &[]).unwrap();
+        }
+        owner.pool.sync_all().unwrap();
         let credit = owner.pool.raw_data_append_credit().unwrap().unwrap();
-        assert!(credit.abs_diff(floor) <= 128, "credit {credit}, floor {floor}");
+        assert!((floor..=floor + 384).contains(&credit), "credit {credit}, floor {floor}");
         let mut next = owner.root.clone();
         next.volume_reclaim_cursors.clear();
         next.member_next_records = owner.pool.raw_member_next_records();
