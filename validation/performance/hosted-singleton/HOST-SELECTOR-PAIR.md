@@ -2574,3 +2574,40 @@ rejected request or count work that has not synced.
 | Sixteen serial rows | `c8d88d805807b14a6244562c4a6cccd9fc23182335088f825effc816669052ba` |
 | Four-client screening | `8f51397596d1f3e784017fde9d8973240d7da6cf5c98ed3c4cf2e470c1587586` |
 | Guest software | Linux `7.0.0-44-generic`; OpenZFS userland `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
+
+### Queue original sync requests behind the active publisher
+
+The predecessor returned `EBUSY` to a second `fsync()` while the first
+worker transfer was held. The trial retained the original sync replies in
+a bounded receiver queue. It takes the dirty boundary only when the
+request reaches the head. Deferred close and sync requests use the same
+order. The Pool still has one publisher.
+
+Four callers wrote before the first sync began. The three successor
+syncs did not answer during the hold, and a disjoint 4 KiB read returned
+on the READ worker while both normal selectors remained unchanged.
+After release, all four syncs succeeded and a cold reopen matched the
+live files and snapshots. The first publication can cover already
+accepted writes on other files; the test does not require one selector
+advance per sync.
+
+Killing the held WRITE worker returned `EIO` to the active and queued
+callers. Killing the owner before reopening preserved the old files.
+Interrupting just the waiting sync returned `EINTR` without aborting the
+publisher or submitting another transfer. The interrupted caller's
+already accepted write recovered from the first publication. Interrupting
+a sync reply does not roll back an earlier write.
+
+The unchanged four-client benchmark got through the first group of
+syncs but returned `EBUSY` in `pread()`. The prototype has one parked
+READ per receiver. Keep it off `master`. Qualify concurrent direct READ
+admission and its pin limits before treating the mixed workload as a
+performance result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial runtime | `e4ea4f5bd0e3b1f612d761a9c9bcde369b72db37` |
+| Predecessor held-transfer refusal | `04440945ad66cf7aad314bfcca2d9ddd2de8de0302928aafa5575334aaa0731f` |
+| Four callers, interruption and worker loss | `d7e96521d5356c3621e7f379d6d039cd827be459eda2b3c073e36249db5980d0` |
+| Mixed benchmark | `f14227bb8d587ae322869a061c416a78d5787156e764cb80058227e6ca1d916c` |
+| Checked model of bounded FIFO admission | `5f405406e89e9f0c5e1b807dc136e294cce778fd6342ed6bf31f7673ff129611` |

@@ -25113,7 +25113,10 @@ even after its retained view was withdrawn. Keep the runtime experimental.
 The [unheld mixed-operation comparison](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#compare-unheld-mixed-operations-with-openzfs)
 missed the performance gate. The hosted carrier slowed the serial workload
 against its same-binary control and returned `EBUSY` to a concurrent sync.
-Qualify ordered successor admission before re-running the performance gate.
+A [bounded sync queue](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#queue-original-sync-requests-behind-the-active-publisher)
+completed four held same-mount syncs without early replies. The unheld
+four-client rerun returned `EBUSY` to a concurrent direct read instead.
+Qualify concurrent READ admission before timing the mixed workload again.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
