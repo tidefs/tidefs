@@ -22368,11 +22368,12 @@ mutation paths. Carry exact owner-bound pairs into the range-reference
 trial before revisiting watches. Mounted cost and safe recovery of the
 selected file path remain open.
 
-**Taken — snajpagent 62fe, compare exact pairs on the selected file patch.**
-Try the owner-bound one-index-view check in ordinary mounted publication
-with the existing file format. Keep fresh reads for new or unproved
-edges and cold recovery. Do not change generic checkpoint indexing,
-allocation, or retirement.
+**Measured — exact retained pairs preserve ordinary mounted reuse.**
+The [mounted pair comparison](design/foreground-storage-redesign.md#check-owner-bound-pairs-in-ordinary-mounted-publication)
+matched the existing warm and cold body-read counts and refused stale
+owners and a failed publication in the Pool fault test. It still visits
+every retained row. Keep the prototype off the product path and measure
+the selected range consumer before claiming a performance improvement.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

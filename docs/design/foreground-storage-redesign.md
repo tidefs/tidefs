@@ -6520,6 +6520,63 @@ authority. Do not extend the experiment to the allocator or reclaim path.
 | Three focused Linux tests, including two relocation fault controls | `78ac49d18fd9e8c825839b94ba953791b359acca8487a04b857b956feff1ed1a` |
 | Rocq pair model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Check owner-bound pairs in ordinary mounted publication
+
+The ordinary buffered patch still walks every retained row when it
+changes a file. The mounted trial used the existing file format and
+checked the same rows against the authenticated predecessor manifest.
+Each reusable row had to match the full previously verified chunk
+reference, the same admitted Pool and raw inventory, and the same
+payload and receipt locations under one Store index read lock. The
+trial refused unsettled placement, compared the configured checksums,
+and used the existing strict read on a miss. New plain chunks used
+the existing just-sealed path. Redirects did not seed retained evidence.
+
+| One aligned 128 KiB overwrite | Cold retained body reads | Warm retained pair matches | Warm retained body reads | First sync after reopen reads |
+| --- | ---: | ---: | ---: | ---: |
+| 2 MiB file | 15 | 15 | 0 | 15 |
+| 32 MiB file | 255 | 255 | 0 | 255 |
+
+The baseline and the trial used the same executable with the trial
+switch off or on. Both performed the same number of retained-body
+reads. Both recovered the expected live file, untouched guard file, and
+snapshot. The logged pair counts and logical byte lengths are not I/O
+measurements. The trial neither reduced the retained row count nor
+qualified a latency or throughput improvement.
+
+On the damaged 2 MiB fixture, the first sync returned `EIO` without
+changing the selected root. The warm sync selected a new root in both
+variants. A fresh read of the damaged chunk returned `EIO`, and cold
+read-only import refused until the test restored the byte. Reopening
+then recovered the exact expected bytes. The placement comparison does
+not replace media verification.
+
+A separate lower-layer test failed canonical receipt verification after
+staging the new pair. The retained pair's locations still compared
+equal, but the live fence refused reuse. Reopen recovered the exact old
+selected receipt, and evidence carrying the previous owner token still
+refused even with all other fields copied from a valid current witness.
+Rollback and relocation fault controls passed as well. This does not
+establish every intermediate transition can safely restore identical
+locations. Keep the inventory fence and the strict fallback; do not
+extrapolate the mounted result to power-loss cuts or other carriers.
+
+Keep this opt-in experiment off the product path. The next comparison
+must change the work done by the selected range consumer: copy the
+changed path while an authenticated retained subtree avoids a per-leaf
+walk, or show where strict validation still forces that walk. Compare
+ordinary mounted writes with matched OpenZFS only after preserving the
+same select, recovery, and integrity guarantees.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private mounted prototype | `c0d6eb6dab4064446f7f342357724b8b7fd978fe`, `48878a71b9ca330e5049634279b5c3ef39e3296c` |
+| Mounted Linux executable | `4d2719afcfe31204b45ce0346d36f285278bf6fc656f15bd976fe5888aea9a95` |
+| Candidate and baseline mounted routes | `e13fa3c81a212835aab26cb8d450991987b993035dca3b8446c413538054ab03`, `48f41a528b7abb633171e44062c6ee03aa580bf4122c02242f8283acfe16921d` |
+| Candidate and baseline damage checks | `12948bf16c4658a9402c49db675f35cfdf5305ad7c1890cfd65cb9d387170882`, `d9a13f96fa2bb0e423e126db558b92b900930cea86a766c790bff7e354eacfc8` |
+| Four raw Pool fault controls | `1ef3d4c474e4d4ccb2cc01839cc8e7a6818e33e13abbe064eff90173be1fec32` |
+| Rocq decision model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
