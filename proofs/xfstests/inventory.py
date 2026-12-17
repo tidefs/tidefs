@@ -91,6 +91,7 @@ MODELS = {
     "generic/080": "MappedTime.v",
     "generic/081": "SnapshotOverflow.v",
     "generic/090": "DataRecovery.v",
+    "generic/098": "DataRecovery.v",
     "generic/486": "Xattr.v",
 }
 

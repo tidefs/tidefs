@@ -109,6 +109,44 @@ def run(cli, scratch, mode):
         finally:
             os.close(fd)
 
+    def truncate_into_hole():
+        kib = 1024
+        initial = b'\xaa' * (128 * kib)
+        remote = b'\xbb' * (32 * kib)
+        cut = 160 * kib
+        expected = initial + bytes(cut - len(initial))
+        for profile in ('strict', 'writeback'):
+            options = ('--coherency', profile, '--options', 'noatime')
+            if profile == 'writeback':
+                options += ('--writeback-cache',)
+            for flush in (False, True):
+                label = f'truncate-hole-{profile}-flush-{int(flush)}'
+                path = mount / label
+                start(label, options=options)
+                with path.open('x+b', buffering=0) as writer:
+                    fd = writer.fileno()
+                    assert os.pwrite(fd, initial, 0) == len(initial)
+                    os.fsync(fd)
+                    sync_dir()
+                    inode = os.fstat(fd).st_ino
+                    assert os.pwrite(fd, remote, 256 * kib) == len(remote)
+                    assert os.fstat(fd).st_size == 288 * kib
+                    if flush:
+                        os.fsync(fd)
+                    os.ftruncate(fd, cut)
+                # Clean export is the only persistence boundary after truncate.
+                stop()
+                start(f'{label}-reopen', options=options + ('--read-only',))
+                with path.open('rb') as reader:
+                    st = os.fstat(reader.fileno())
+                    assert os.fstatvfs(reader.fileno()).f_flag & os.ST_RDONLY
+                    assert (st.st_ino, st.st_size) == (inode, cut), (label, st)
+                    observed = reader.read(cut + 1)
+                    assert observed == expected, label
+                (row / f'{label}.recovered.bin').write_bytes(observed)
+                stop()
+                print(f'{label}: exact prefix and zero suffix at EOF {cut}', flush=True)
+
     def allocation_times():
         cases = (
             ('allocate-inside', 0, PAGE, 3 * PAGE, 16),
@@ -1014,7 +1052,8 @@ def run(cli, scratch, mode):
         if mode is not None:
             {'allocate-eio': allocate_fault, 'allocation-times': allocation_times,
              'punch': punch_reservations, 'punch-eio': punch_fault,
-             'shrink': shrink_reservations, 'same-size': same_size_truncate,
+             'shrink': shrink_reservations, 'truncate-into-hole': truncate_into_hole,
+             'same-size': same_size_truncate,
              'same-size-times': truncate_times, 'resize-times': lambda: truncate_times(change_size=True),
              'chmod-times': ownership_or_mode_times,
              'chown-times': lambda: ownership_or_mode_times(chown=True),
@@ -1115,6 +1154,8 @@ if __name__ == '__main__':
                       help='check that a failed crossing punch preserves bytes and reservations')
     mode.add_argument('--shrink', dest='mode', action='store_const', const='shrink',
                       help='check unwritten reservation release on a mounted shrink')
+    mode.add_argument('--truncate-into-hole', dest='mode', action='store_const', const='truncate-into-hole',
+                      help='check the exact sparse image after clean remount')
     mode.add_argument('--same-size', dest='mode', action='store_const', const='same-size',
                       help='check reservation release on a same-size truncate or empty O_TRUNC')
     mode.add_argument('--same-size-times', dest='mode', action='store_const', const='same-size-times',

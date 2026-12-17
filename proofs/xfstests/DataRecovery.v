@@ -52,11 +52,38 @@ Qed.
 
 Print Assumptions linked_extension_reopens_with_both_runs.
 
+(* 098: the final resize lands before the distant run. This models the
+   selected image after clean close, not the dirty-cache or fsync path. *)
+Definition truncate_into_hole initial remote len cut first second :=
+  resize true cut (write_run remote len second (solid initial first)).
+
+Theorem truncate_into_hole_keeps_prefix_and_zeroes_gap initial remote len cut first second i :
+  initial <= cut <= remote -> 0 < len ->
+  read (truncate_into_hole initial remote len cut first second) i =
+  if i <? cut then Some (if i <? initial then first else 0) else None.
+Proof.
+  intros [L R] H. unfold truncate_into_hole.
+  destruct (i <? cut) eqn:E.
+  - apply Nat.ltb_lt in E.
+    rewrite resize_preserves_prefix by
+      (try exact E; unfold write_run; rewrite (proj2 (Nat.eqb_neq len 0)) by lia;
+       cbn [paint eof]; lia).
+    rewrite write_run_reads by exact H.
+    unfold contains, solid, cell; cbn [eof contents].
+    rewrite (proj2 (Nat.leb_gt remote i)) by lia.
+    rewrite (proj2 (Nat.ltb_lt i (Nat.max initial (remote + len)))) by lia.
+    now destruct (i <? initial).
+  - apply Nat.ltb_ge in E. apply read_eof. now rewrite resize_eof.
+Qed.
+
+Print Assumptions truncate_into_hole_keeps_prefix_and_zeroes_gap.
+
 Definition expected row : file :=
   match row with
   | 56 => solid 4096 170
   | 57 => write_run 8192 4096 204 (solid 8192 170)
   | 90 => payload (linked_extension 32768 170 187)
+  | 98 => truncate_into_hole 131072 262144 32768 163840 170 187
   | _ => zero_all punched (solid 16384 34)
   end.
 Theorem punched_bytes_at i :

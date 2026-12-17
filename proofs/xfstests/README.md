@@ -64,7 +64,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **76 rows to partial models** and leaves **1,814 unmapped**.
+The TSV maps **77 rows to partial models** and leaves **1,813 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1364,6 +1364,20 @@ without closing the writer or syncing the parent again. Fresh read-only
 import must recover the same inode, both names, two links, and exact bytes.
 This tests FUSE owner loss, not the pinned row's `dm-flakey` media cut or
 native K7. It does not change upstream row admission.
+
+## Truncate into a hole: generic/098
+
+`DataRecovery.v` models a distant write followed by truncation inside the
+hole that precedes it. The checker requires exactly 128 KiB of `0xaa`
+followed by 32 KiB of zeros. It rejects a wrong EOF, a shifted boundary,
+or bytes from the distant write.
+
+The Linux FUSE companion uses a file barrier in place of the pinned row's
+system-wide `sync`. In Strict and Writeback, with and without a barrier
+for the distant write, clean export and read-only import preserved the
+original inode, exact 160 KiB EOF, and all bytes. See
+[`--truncate-into-hole`](../../validation/fuse-zero-range-growth/README.md).
+This is not a full upstream row pass, eviction test, or power-loss result.
 
 ## Insert-range images and refusals: generic/058, generic/060, generic/061, and generic/063
 

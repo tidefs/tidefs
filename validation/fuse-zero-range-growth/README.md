@@ -43,6 +43,13 @@ The successful retry must release the entire allocated suffix. After
 reopen, growing the file again must read zeros beyond the retained prefix
 without restoring the old reservation. This arm uses the same interposer.
 
+Use `--truncate-into-hole` to check the clean-remount observation from
+`generic/098`. The fixture syncs a 128 KiB prefix, writes 32 KiB at offset
+256 KiB, and truncates to 160 KiB. It runs both with and without syncing
+the distant write first, in Strict and Writeback. After clean export,
+read-only import must return the original inode, the exact prefix, and
+32 KiB of zeros through EOF. This does not run the upstream scratch harness.
+
 Use `--same-size` to check descriptor and path truncation to the current
 EOF, including `O_TRUNC` on an empty preallocated file. A prior overwrite
 must survive; a separate growth must leave beyond-EOF reservations in
