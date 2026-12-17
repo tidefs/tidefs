@@ -42825,14 +42825,23 @@ changing the selected root, usage, or either member's append frontier.
 Six focused Linux tests passed after rebasing, including the direct write
 and mounted partial-mutation checks. The direct read-back integration test
 and the Rocq ledger checks passed. This is not a repair path. Mounted write,
-copy, range-edit and recovery policy did not change. The existing raw
-receiptless-root fallback test still fails separately.
+copy, range-edit and recovery policy did not change.
 
-**Taken — snajpagent a013, verify canonical reopen refuses damaged content.**
-Cover receiptless selected content and substituted dedup payloads. Keep
-an older authenticated image readable, but require ordinary reopen to
-refuse rather than select it, without writing or changing the typed root.
-Leave recovery policy, replay, and raw history inspection unchanged.
+The canonical reopen fixtures now verify refusal of a selected filesystem
+with receiptless content or a substituted dedup payload. In both tests the
+older retained image still authenticates and returns the original bytes.
+Ordinary reopen refuses without changing the selected root reference or
+appending to the member. In matched Linux library runs the two former
+fallback expectations were the only failures removed (44 to 42). Recovery
+policy and raw history inspection are unchanged.
+
+**Open — idle reclaim refusal test after singleton queue publication.**
+`mounted_idle_inline_cleanup_refusal_retains_the_exact_replay_queue` fails
+before exercising refusal: the fixture expects an unindexed queue, but the
+Pool already has a reclaim index. The same assertion fails on stock
+`7bb694f4f4` and with the reopen fixtures; it was absent in the earlier run
+before the singleton retirement changes. Verify that a refused idle cleanup
+still retains the exact queue for replay under the funded publisher.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
