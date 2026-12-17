@@ -88,14 +88,45 @@ from a partial write.
 | Seven-arm matrix | `d994d5b269dbb6880d6f38dfe2489522f64d16de87e1a93023c9228a55248e71` |
 | Rocq compilation and assumption check | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 
+## Separate a busy publisher from a fenced owner
+
+A healthy Pool can refuse a competing mutation while a staged prefix owns
+its publication turn. This refusal does not require reopening the Pool.
+An abandoned claim still fences the old owner, even if receipt authority
+is refreshed. The prototype carries the distinction through Store, Pool,
+and mounted mutation admission. The adapter can distinguish a retryable
+refusal from a publication failure. It does not park or retry requests yet.
+
+Two Linux component tests held the actual raw mutation gate with a
+file-backed raw singleton. Writes and syncs refused without changing the
+member image. The Pool returned the exact committed object while busy,
+and accepted a write after the test claim released. The successor reopened
+exactly. A separate drop test preserved the fence after receipt authority
+was refreshed. The existing serial witness test passed. The six mounted
+regression arms verified 12 exact read-only reopens; they still wait under
+the mutable owner turn and do not exercise a competing mounted `EAGAIN`.
+The model checks admission states, not Rust correspondence. No performance
+comparison was run, and the runtime remains off `master`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and model | `3fe2ac4adc17af6336cc5465ac70550d01d781d` |
+| Private component tests | `219fa19b3a340d19bc2d9580bcefc5d6357429bd` |
+| Linux `tidefsctl` | `3a22106ef7ac525206b093106978cb9a04f00f32f8a9565bf32165607b525572` |
+| Linux WRITE service | `9b3810abba7c40bbb37191e6871fbbce5a8f09b27cd5630ffb9424d4127578f5` |
+| Linux component tests | `b4345de1cf152566cb7399c0ab5a523ad3fdb8ca2d981b8d99a6753acfa93d9d` |
+| Component result | `2b82d4e4cb9df35cbf4d611f4e55c9af19a6b68bb17f2aadcb1326a89884dc37` |
+| Mounted regression matrix | `e241c9ce35d5167e06d53ba53d5b511159aedd8e58d3c51af76df5fd98c27e40` |
+
 ## Next gate
 
 Carry the active raw-prefix claim out of the mutable owner turn into an
-owned checkpoint continuation. Keep the staged range and accounting
-unavailable to later publishers until completion. Distinguish a busy
-publisher from uncertain publication. A pending transfer must let the
-FUSE receiver admit a disjoint request and dispatch a clean read without
-letting a later writer overtake root selection. Test that
+owned checkpoint continuation. Reuse the earlier [native reply park](HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
+for readiness and cancellation, while keeping the current Store seal and
+publication order. A competing mutation must wait before it changes dirty
+state or withdraws a retained read view. An admitted clean read must bind
+to the committed view; the staged index is not that view. A later writer
+must not overtake root selection. Test that
 boundary on the same mount and across independent Pools, then measure
 matched foreground and recovery cost against stock TideFS and OpenZFS.
 
