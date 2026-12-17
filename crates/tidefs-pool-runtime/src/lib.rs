@@ -1421,24 +1421,22 @@ impl PoolRuntime {
     // A volume cannot convert a file grant. Preserve the same floor
     // during admission, receipt refill and either publication path.
     fn volume_write_file_floor(&self) -> Result<u64> {
-        self.file_grant_runway(self.root.file_reservations.total)
-    }
-
-    fn file_grant_runway(&self, unwritten: u64) -> Result<u64> {
+        let unwritten = self.root.file_reservations.total;
         self.file_append_floor(unwritten)?
             .checked_add(self.pool.file_conversion_workspace(unwritten))
             .ok_or(PoolRuntimeError::Bounds)
     }
 
-    // A single main-filesystem conversion uses one bounded staging turn.
-    // Keep its selector in addition to the fresh framing cost. Do not copy
-    // the volume's full relocation floor into ordinary file admission.
+    // Keep shared headroom for a main-filesystem conversion batch and its
+    // selector. This is not a request-size limit or a fit guarantee for
+    // a larger manifest; the exact publisher still checks the closure.
     fn independent_file_grant_floor(&self, unwritten: u64) -> Result<u64> {
         let backing = self.file_append_floor(unwritten)?;
         if unwritten == 0 || !self.can_protect_ordinary_root() {
             return Ok(backing);
         }
-        let one_batch = self.file_append_floor(unwritten.min(1024 * 1024))?;
+        const CONVERSION_WINDOW_BYTES: u64 = 1 << 20;
+        let one_batch = self.file_append_floor(unwritten.min(CONVERSION_WINDOW_BYTES))?;
         backing.checked_add(one_batch)
             .and_then(|bytes| bytes.checked_add(tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES))
             .ok_or(PoolRuntimeError::Bounds)
@@ -13520,7 +13518,7 @@ mod tests {
                 let id = ROOT_DATASET_ID;
                 owner.create_dataset_with_root("root", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
                     SyncGuarantee::Local, 1, b"prior").unwrap();
-                let floor = owner.file_append_floor(4096).unwrap();
+                let floor = owner.independent_file_grant_floor(4096).unwrap();
                 let free = owner.physical_capacity().unwrap().available_bytes;
                 let mut writer = owner.payload_claim();
                 writer.replace(&owner, free - floor, free - floor).unwrap();
@@ -13546,6 +13544,29 @@ mod tests {
                 assert_eq!(owner.load_dataset_root(id, DatasetRootKind::Filesystem).unwrap(),update.bytes);
             }
         }
+    }
+
+    #[test]
+    fn independent_file_claim_cannot_spend_one_conversion_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        assert!(owner.can_protect_ordinary_root());
+        const GRANT: u64 = 2 << 20;
+        let grant = owner.file_append_floor(GRANT).unwrap();
+        let batch = owner.file_append_floor(1 << 20).unwrap();
+        let closure = tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES;
+        let dataset = ROOT_DATASET_ID;
+        owner.root.file_reservations.set(dataset, GRANT).unwrap();
+        let credit = owner.physical_capacity().unwrap().available_bytes;
+        let mut claim = owner.payload_claim();
+        let admitted = credit - grant - batch - 2 * closure;
+        let before = owner.pool.raw_member_next_records();
+        claim.replace_filesystem(&owner, dataset, GRANT, std::iter::empty(), admitted, true).unwrap();
+        assert!(matches!(claim.replace_filesystem(&owner, dataset, GRANT, std::iter::empty(), admitted + 1, true),
+            Err(PoolRuntimeError::PhysicalNoSpace { requested_bytes: 1, available_bytes: 0 })));
+        assert_eq!(claim.reserved_bytes(), admitted);
+        assert_eq!(owner.pool.raw_member_next_records(), before);
+        assert_eq!(owner.filesystem_reserved_bytes(dataset), GRANT);
     }
 
     #[test]
