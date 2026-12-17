@@ -224,6 +224,28 @@ readback. Evidence manifest SHA-256:
 `fc2269b87f8fb149b3ae13a3fbd03bde5af0cae8934f664b26d3ff3a2753f92a`.
 This is VM recovery evidence, not an installed-package or physical-power gate.
 
+## Installed extending-write control on `fbded6dfa`
+
+The QA-signed `fbded6dfa393787dd268101e0c252ef658f4fcef` package was
+installed into an empty disconnected guest store. The existing
+`--sync-growth-only` row used its installed native VFS module and FUSE CLI,
+and the fixture from that exact tree. On both an empty file and a file with
+a short tail after two full chunks, the acknowledged native `O_SYNC`
+append returned the expected bytes and size. After a QEMU cut both
+readers returned the exact full file and the same mtime and ctime as at
+acknowledgement.
+
+A separate copy for each file failed the first normal-selector write with
+injected EIO. Same-mount reopen refused; the two intact normal selectors
+still exposed the old file. Writable native repair selected the verified
+prepared successor, and both cold readers returned the expected new file
+with identical timestamps. This exercises the current one-root-per-growth
+path. It does not test a deferred append fold, physical power loss or a
+performance improvement.
+
+Guest checks SHA-256:
+`6d3656103fd6abbf88ba956d0e0ef5d2cc2865ac475087ad6f1fde2cab8f7abd`.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
