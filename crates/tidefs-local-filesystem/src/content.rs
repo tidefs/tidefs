@@ -838,8 +838,9 @@ impl RetainedPatchManifest {
                 });
             }
         }
-        let entries = crate::allocation::content_allocation_entries_for_layout(inode, &self.predecessor.layout)
-            .ok()?.into_iter().map(|(key, len)| (self.predecessor.keyspace.scope(key), len)).collect();
+        let entries = crate::allocation::content_allocation_entries_for_layout(
+            inode, &self.predecessor.layout, self.predecessor.keyspace,
+        ).ok()?;
         self.cold_allocation = Some(VerifiedColdAllocation { births, entries: Some(entries) });
         self.resize_tail = resize_tail;
         Some(())

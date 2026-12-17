@@ -317,46 +317,37 @@ pub(crate) fn content_allocation_entries_for_inode_pool_in_keyspace(
             }
         }
     }
-    Ok(
-        content_allocation_entries_for_layout(inode.inode_id, &layout)?
-            .into_iter()
-            .map(|(key, grains)| (keyspace.scope(key), grains))
-            .collect(),
-    )
+    content_allocation_entries_for_layout(inode.inode_id, &layout, keyspace)
 }
 
 pub(crate) fn content_allocation_entries_for_layout(
     inode_id: InodeId,
     layout: &ContentLayout,
+    keyspace: FilesystemObjectKeyspace,
 ) -> Result<BTreeMap<ObjectKey, u64>> {
     let mut entries = BTreeMap::new();
     match layout {
         ContentLayout::Inline(content) => {
-            let grains = inline_allocation_bytes(content.bytes.len() as u64)?;
             entries.insert(
-                content_object_key_for_version(inode_id, content.data_version),
-                grains,
+                keyspace.content(inode_id, content.data_version),
+                inline_allocation_bytes(content.bytes.len() as u64)?,
             );
         }
         ContentLayout::Chunked(manifest) => {
-            for chunk_ref in &manifest.chunks {
-                // Hole (sparse) chunks consume no storage.
-                if chunk_ref.is_hole() {
-                    continue;
+            for row in &manifest.chunks {
+                if let Some(key) = allocated_frame_key(keyspace, manifest.inode_id, row) {
+                    entries.insert(key, u64::from(manifest.chunk_size));
                 }
-                let grains = u64::from(manifest.chunk_size);
-                entries.insert(
-                    content_chunk_object_key_for_version(
-                        manifest.inode_id,
-                        chunk_ref.data_version,
-                        chunk_ref.chunk_index,
-                    ),
-                    grains,
-                );
             }
         }
     }
     Ok(entries)
+}
+
+fn allocated_frame_key(
+    keyspace: FilesystemObjectKeyspace, inode_id: InodeId, row: &crate::records::ContentChunkRef,
+) -> Option<ObjectKey> {
+    (!row.is_hole()).then(|| keyspace.content_chunk(inode_id, row.data_version, row.chunk_index))
 }
 
 /// A growing hole copy ends at the new EOF, so only predecessor chunks
@@ -1322,68 +1313,27 @@ pub(crate) fn obsolete_extent_keys_for_full_replace_in_keyspace(
     (trimmable, deferred)
 }
 
-/// Select obsolete logical content keys from the exact layout returned by a
-/// completed receipt-producing rewrite.
-///
-/// The caller must hold a [`crate::content::ContentWriteOutcome`] whose
-/// `receipted_layout()` returned `Some`. In that case every new non-hole object
-/// and the new manifest already have persisted placement authority, so a
-/// second recursive Pool read cannot add reclaim safety. Paths without that
-/// returned authority continue to use the strict/deferred helpers above.
+/// Nominate scoped keys that leave the live graph. The caller supplies the
+/// allocation entries from the checked replacement layout, or the empty
+/// set for truncate-to-zero. This does not release a frame or its birth.
 pub(crate) fn obsolete_extent_keys_after_receipted_full_replace(
     inode_id: InodeId,
     old_layout: &ContentLayout,
-    new_layout: &ContentLayout,
+    next_data_version: u64,
+    next_entries: &BTreeMap<ObjectKey, u64>,
+    keyspace: FilesystemObjectKeyspace,
 ) -> Vec<ObjectKey> {
-    let new_data_version = match new_layout {
-        ContentLayout::Inline(content) => content.data_version,
-        ContentLayout::Chunked(manifest) => manifest.data_version,
+    let (mut obsolete, old_data_version) = match old_layout {
+        ContentLayout::Inline(content) => (Vec::new(), content.data_version),
+        ContentLayout::Chunked(manifest) => (manifest.chunks.iter()
+            .filter_map(|row| allocated_frame_key(keyspace, manifest.inode_id, row))
+            .filter(|key| !next_entries.contains_key(key))
+            .collect(), manifest.data_version),
     };
-
-    match old_layout {
-        ContentLayout::Inline(content) => {
-            if content.data_version == new_data_version {
-                Vec::new()
-            } else {
-                vec![content_object_key_for_version(
-                    inode_id,
-                    content.data_version,
-                )]
-            }
-        }
-        ContentLayout::Chunked(old_manifest) => {
-            let new_by_index: BTreeMap<u64, &crate::records::ContentChunkRef> = match new_layout {
-                ContentLayout::Inline(_) => BTreeMap::new(),
-                ContentLayout::Chunked(new_manifest) => new_manifest
-                    .chunks
-                    .iter()
-                    .map(|chunk| (chunk.chunk_index, chunk))
-                    .collect(),
-            };
-            let mut obsolete = Vec::new();
-            for old_chunk in &old_manifest.chunks {
-                if old_chunk.is_hole()
-                    || new_by_index
-                        .get(&old_chunk.chunk_index)
-                        .is_some_and(|new_chunk| new_chunk.data_version == old_chunk.data_version)
-                {
-                    continue;
-                }
-                obsolete.push(content_chunk_object_key_for_version(
-                    inode_id,
-                    old_chunk.data_version,
-                    old_chunk.chunk_index,
-                ));
-            }
-            if old_manifest.data_version != new_data_version {
-                obsolete.push(content_object_key_for_version(
-                    inode_id,
-                    old_manifest.data_version,
-                ));
-            }
-            obsolete
-        }
+    if old_data_version != next_data_version {
+        obsolete.push(keyspace.content(inode_id, old_data_version));
     }
+    obsolete
 }
 
 /// Classify old extent keys for an inline content replacement.

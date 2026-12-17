@@ -10420,22 +10420,18 @@ impl PoolDatasetOwner {
         };
         validate_content_layout(inode_id, new_record, new_layout)?;
         let keyspace = self.object_keyspace();
+        let allocation_entries = content_allocation_entries_for_layout(inode_id, new_layout, keyspace)?;
         let trimmable = if implicit_empty {
             Vec::new()
         } else {
-            obsolete_extent_keys_after_receipted_full_replace(inode_id, old_layout, new_layout)
-                .into_iter()
-                .map(|key| keyspace.scope(key))
-                .collect()
+            obsolete_extent_keys_after_receipted_full_replace(
+                inode_id, old_layout, new_record.data_version, &allocation_entries, keyspace,
+            )
         };
         let plan = RewriteTrimPlan {
             trimmable,
             ..RewriteTrimPlan::default()
         };
-        let allocation_entries = content_allocation_entries_for_layout(inode_id, new_layout)?
-            .into_iter()
-            .map(|(key, grains)| (keyspace.scope(key), grains))
-            .collect();
         Ok((plan, Some(allocation_entries)))
     }
 
@@ -18887,18 +18883,16 @@ impl PoolDatasetOwner {
         {
             // The selected inode describes an empty content graph. Queue
             // the predecessor with that selection; it is not released here.
-            let empty = content::empty_chunked_layout(inode_id, record.data_version);
-            let trimmable =
-                obsolete_extent_keys_after_receipted_full_replace(inode_id, old_layout, &empty)
-                    .into_iter()
-                    .map(|key| self.object_keyspace().scope(key))
-                    .collect();
+            let empty = BTreeMap::new();
+            let trimmable = obsolete_extent_keys_after_receipted_full_replace(
+                inode_id, old_layout, record.data_version, &empty, self.object_keyspace(),
+            );
             Ok((
                 RewriteTrimPlan {
                     trimmable,
                     ..RewriteTrimPlan::default()
                 },
-                Some(BTreeMap::new()),
+                Some(empty),
             ))
         } else {
             let reader = self.mounted_content_reader();
