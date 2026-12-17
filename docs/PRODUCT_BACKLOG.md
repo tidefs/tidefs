@@ -34491,6 +34491,11 @@ All warm reads hit the owner with no evictions. Test moving eligible
 cold work off the dispatcher without weakening mutable read authority
 or sacrificing scan throughput.
 
+**Taken — session 1550, repeat the four-carrier scan on one kernel.**
+Pin the shipped TideFS build and repeat the existing workload on the
+same guest for all four mounts. Record installed versions, cache
+activity and the limits of the loopback comparison.
+
 **OpenZFS still leads warm reads during a simultaneous cold scan.**
 In the [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-foreground-reads-during-a-scan),
 TideFS served every warm read from the owner cache without an eviction.
