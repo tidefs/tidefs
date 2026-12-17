@@ -46602,15 +46602,27 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, match quoted and selected mapped recovery space.**
-The private VM 104 Strict trace quoted 12,574,720 successor bytes on the
-first file turnover, but the selected view showed 12,566,528. Check the
-frozen serial births that share a name with mapped control records: a
-mapped replacement does not itself retire the serial birth. Use exact
-lifetime custody for the successor gap calculation and verify the refusal
-and selected/reopened available space against a real Linux raw member.
-Do not treat this correction as new capacity, change the stable on-disk
-layout, or duplicate the mounted admission or manifest work.
+**Verified privately — mapped recovery quotes retain the frozen serial birth.**
+The old Strict quote counted 12,574,720 successor bytes where the selected
+view had 12,566,528. Replacing a mapped control record does not retire a
+serial record of the same name. The private allocator now subtracts exact
+locations selected for replacement or retirement and uses the same gap
+calculation for the live and projected views. The Rocq model checks that an
+unretired serial birth stays held; it does not verify Rust or member I/O.
+
+On VM 104, the corrected build matched the selected free bytes for every
+paired trace sample (29 per profile). Both 256 MiB Linux loop/FUSE and ublk
+runs filled 257,687,552 bytes and 61 files initially and recovered the exact
+file tree and named volume after owner loss. All five refills were short in
+both profiles. Strict completed 245–249 named flushes per refill; Writeback
+refused the first named write before any flush. Its quote had 8,368,128 free
+bytes against the unchanged 8,371,200-byte recovery floor, with no pending
+peer charge. Keep this correction with the private mapped layout; it does
+not add capacity or qualify the layout for `master`.
+Mounted trace archives (SHA-256):
+`c6ad83569c3cfcc5e277707e9aa6445a1ab9b3331353558f5e26b19b79bbc421`
+(Strict), `a6ff4c36d1c2fabc59e852b2eeac5c00d9efbb196d9bd96422d36633d94e2679`
+(Writeback).
 
 **Rejected — fitting the known control records did not restore refill.**
 The same private binary on VM 104 quoted the retained canonical pair,
