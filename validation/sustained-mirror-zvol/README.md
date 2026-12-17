@@ -900,6 +900,51 @@ service time alone would not explain most of this short-fixture gap.
 | Install, smoke and sustained evidence manifest | `955c176471fb308a2032e3bfabc28cd2c1166d169543e0d904ba4518908b03d5` |
 | Three traced smoke pairs, cold runs and input manifest | `813113aac9af4e079d1f869b313fed5c9d3819f8e661c9fd5735194a1c3c8cfc` |
 
+#### Where the standalone sync waited
+
+Three other 64-write pairs traced prepare and selection on the same
+installed ELF. All six arms recovered all 16,384 pages. The first pair
+measured Pool stages and raw member `fdatasync`; two more used a side
+port to collect scheduler and positioned-I/O events. A separate serial
+trace dump triggered a guest soft-lockup warning before cold reopen;
+that run is excluded. No production code, queue settings, locks or
+barriers changed.
+
+Every TideFS sync entered both Pool stages. Each stage called
+`fdatasync` once per member. The first sync also called two more outside
+those stages. In the first pair, prepare and selection accounted for
+135.634 of 168.098 ms of consumer sync time. All member `fdatasync` spans,
+counting concurrent calls only once, accounted for 31.179 ms. The two
+side-port pairs spent 36.252 of 245.707 ms and 33.752 of 160.679 ms in
+member `fdatasync`. These syscall spans are not block-request service
+time and do not measure a physical disk.
+
+In the side-port traces, the slowest syncs were 129.609 and 54.196 ms.
+Each contained two overlapping 96-byte positioned reads at the same
+raw offset, one per member, in the prepare witness path. The earlier
+stage-only trace also put its 54.702 ms outlier inside that prepare
+stage but did not trace positioned reads. The two side-port runs had
+median prepare-read unions of only 18 µs per sync; reducing the number
+of routine reads does not explain the steady gap. These measurements
+locate the outliers in a syscall, not in a device request, and cannot
+separate host scheduling and guest page-cache behavior in that span.
+
+The right-member helper started twice per sync. Median guest delay
+from its wakeup to running was 33–35 µs per launch; median runnable
+but off-CPU time for the owner was 0 µs per sync in both side-port
+traces. This does not measure host vCPU stalls or the cost of spawning.
+It does not justify retrying [the existing failed worker reuse trial](../../docs/PRODUCT_BACKLOG.md)
+or removing ordered verification. To evaluate another design, account
+for prepare, selection and the work outside both stages on the same
+complete operation, and verify equal recovery and bounded debt before
+claiming a speedup.
+
+| Diagnostic | SHA-256 |
+| --- | --- |
+| Pool stages, member sync and per-write accounting | `eea48c674c6ce63c8ea2ae4891532b51445389f97233d218fbf0fd319be8ff67` |
+| Two side-port pairs and verified accounting | `313e4a72272210c786189a8d2e3d58aba7f87ff4ef7d51cf034cf5ea227bfd0f` |
+| Rejected serial dump | `97859ac393b3d1b68aa27903cf23f112130e968fe29b96d39f5bca36cb57bef0` |
+
 ## Diagnose write and sync time
 
 Pass `--phase-breakdown` to time the application's `pwrite` and
