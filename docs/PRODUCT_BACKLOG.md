@@ -34530,10 +34530,13 @@ All warm reads hit the owner with no evictions. Test moving eligible
 cold work off the dispatcher without weakening mutable read authority
 or sacrificing scan throughput.
 
-**Taken — session 1550, attribute ordinary cold member reads.**
-Split the same-mount scan's inline read into receipt lookup, member
-transfer and verification. Keep every check and use a recorded and
-unrecorded control before selecting any runtime change.
+**Measured — raw transfers and digest passes dominate inline cold reads.**
+The [mounted stage trace](../validation/owner-cache-scan/README.md#split-inline-cold-member-work)
+put about 400–419 µs per chunk in the compact, trailer and placement
+hashes together, and 329–409 µs around the positioned reads. The
+filesystem reused the stored compact checksum in all sampled chunks.
+Test reducing the cost of the same integrity checks before changing
+cache admission or moving work to another thread.
 
 **OpenZFS led foreground reads in the Linux 7.0 scan repeat.**
 The [counterbalanced comparison](../validation/owner-cache-scan/README.md#repeat-the-four-carrier-scan-on-linux-70)

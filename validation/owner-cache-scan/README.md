@@ -1064,6 +1064,58 @@ Recording did not reverse the scan result; the runs do not establish
 an overhead bound. Keep the worker off the product path.
 
 
+### Split inline cold member work
+
+For a writable single-member mount, the compact checksum, trailer
+hashes and placement hash together took as much time as or more time
+than the positioned member reads. The filesystem reused the verified
+compact checksum; it did not hash the chunk again for the manifest.
+
+Use the [matched scan fixture](#compare-a-bounded-worker-for-writable-buffered-reads)
+on Linux `7.0.0-44-generic`. Compare the release build at
+`tidefs/tidefs@22d2b278c9` with the QA build at `tidefs/tidefs@e0bf9fad8b`
+using `--worker-comparison --rounds 4`, then repeat with `--reverse`.
+Both builds run inline. Add `--stage-dir DIR` on the QA build to
+record the ordinary read's stages. Decode the JSONL and its adjacent
+`.stages` directory with `cold_read_integrity_summary.py`. The decoder
+requires one complete ordered trace per named cold inode and checks that
+the timings add up.
+
+Values are mean elapsed µs per cold read across 1,524 reads per recorded
+run. The first eight rows partition the measured chunk interval. The
+layout load is outside that interval.
+
+| Stage | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Receipt observations, including their small-frame reads | 33.8 | 40.1 |
+| Chunk header and tail positioned reads | 328.9 | 408.6 |
+| Store compact checksum | 100.9 | 105.4 |
+| Store trailer payload and record hashes | 201.1 | 211.1 |
+| Other Store frame verification | 4.1 | 4.8 |
+| Pool placement hash | 97.5 | 102.3 |
+| Filesystem decode | 13.0 | 13.7 |
+| Other chunk work | 28.7 | 35.0 |
+| Whole chunk | 808.2 | 921.0 |
+| Layout load and validation outside the chunk | 64.6 | 80.6 |
+| Miss through FUSE reply write return | 961.5 | 1,083.5 |
+
+Across the recorded runs and unrecorded controls, the fixture checked
+54,864 warm reads, 9,144 cold reads and 3,048 files after read-only
+reimport. All warm reads hit the owner; cold reads bypassed admission.
+The cache kept 16,657,680 charged bytes without a fill or eviction.
+Median scan throughput was 48.81 / 53.95 MiB/s on the baseline,
+64.66 / 70.09 on the QA build with recording disabled and 68.66 / 55.87
+with recording enabled. Peak guest-wide CPU steal varied from 1.18%
+to 19.89% across the batches. The controls do not establish an overhead
+bound or a throughput gain. The intervals include scheduling and probe
+overhead; the member-read intervals do not measure physical disk time.
+
+The trailer payload digest and full record digest bind different
+inputs. The receipt digest binds the logical bytes to the selected
+placement. Keep each check intact. This trace identifies work to
+measure in a candidate; no runtime change landed.
+
+
 ### Reuse the decoded buffer for a complete one-chunk read
 
 Removing one allocation and copy did not improve the mounted scan in
