@@ -842,7 +842,7 @@ impl PoolRuntime {
         }
         if !runtime.pool.is_read_only() && !runtime.pool.is_offline_rebake() {
             runtime.last_volume_reclaim =
-                runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
+                runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT, volume_retirement::ReleaseScope::WritableReopen);
         }
         Ok(runtime)
     }
@@ -4102,13 +4102,15 @@ impl PoolRuntime {
     }
 
     fn finish_volume_reclaim(&mut self, candidate_objects: u64) -> VolumeReclaimOutcome {
-        let mut outcome = self.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
+        let mut outcome = self.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT, volume_retirement::ReleaseScope::Online);
         outcome.candidate_objects = candidate_objects;
         self.last_volume_reclaim = outcome.clone();
         outcome
     }
 
-    fn resume_volume_reclaim(&mut self, limit: usize) -> VolumeReclaimOutcome {
+    fn resume_volume_reclaim(
+        &mut self, limit: usize, scope: volume_retirement::ReleaseScope,
+    ) -> VolumeReclaimOutcome {
         let pending_objects = self.pending_volume_reclaim_objects();
         let mut outcome = VolumeReclaimOutcome {
             candidate_objects: pending_objects,
@@ -4133,7 +4135,7 @@ impl PoolRuntime {
             // Once it has a bounded protection graph, refusal leaves the
             // plan pending. Do not retry with an unpriced serial deletion.
             if self.has_mounted_volume_reclaim_work() {
-                match volume_retirement::mounted_release_protection(self) {
+                match volume_retirement::administrative_release_protection(self, scope) {
                     Ok(Some(protection)) => {
                         let mut remaining = limit;
                         while remaining != 0 {
@@ -4161,8 +4163,8 @@ impl PoolRuntime {
                 }
             }
             if self.root.file_reservations.total != 0 {
-                // The larger administrative scan cannot use unpriced writes
-                // against an outstanding selected file promise.
+                // Without a complete protection view and the funded path,
+                // never use unpriced writes against a selected file grant.
                 return outcome;
             }
         }
@@ -12504,7 +12506,7 @@ mod tests {
             .count();
         assert!(reprotected > 0);
 
-        let outcome = owner.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
+        let outcome = owner.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT, volume_retirement::ReleaseScope::Online);
         assert_eq!(
             outcome.handed_off_objects,
             (candidates.len() - reprotected) as u64,
@@ -14404,7 +14406,7 @@ mod tests {
         assert_eq!(handle.read_blocks(&owner, 0, 2).unwrap(), payload);
 
         drop(handle);
-        let resumed = owner.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
+        let resumed = owner.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT, volume_retirement::ReleaseScope::Online);
         assert!(resumed.handed_off_objects > 0);
         assert_eq!(resumed.pending_objects, 0);
         assert_eq!(resumed.pending_plans, 0);

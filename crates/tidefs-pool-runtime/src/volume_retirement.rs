@@ -20,15 +20,33 @@ pub(super) struct ReleaseProtection {
     removable_plans: BTreeSet<ObjectKey>,
 }
 
-pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option<ReleaseProtection>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReleaseScope {
+    Online,
+    WritableReopen,
+}
+
+pub(super) fn administrative_release_protection(
+    runtime: &PoolRuntime, scope: ReleaseScope,
+) -> Result<Option<ReleaseProtection>> {
+    let mounted = release_protection(runtime, MOUNTED_RELEASE_SCAN_LIMIT)?;
+    if mounted.is_some() || scope != ReleaseScope::WritableReopen
+        || runtime.root.file_reservations.total == 0
+    {
+        return Ok(mounted);
+    }
+    release_protection(runtime, MAX_GRAPH_KEYS)
+}
+
+fn release_protection(runtime: &PoolRuntime, key_limit: usize) -> Result<Option<ReleaseProtection>> {
     let pins = runtime.volume_read_pins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if runtime.root.dataset_roots.len().saturating_add(pins.roots.len()) > MOUNTED_RELEASE_SCAN_LIMIT {
+    if runtime.root.dataset_roots.len().saturating_add(pins.roots.len()) > key_limit {
         return Ok(None);
     }
     let roots = pins.roots.values().copied().collect::<Vec<_>>();
     drop(pins);
     let scan = || -> RetirementScanResult<_> {
-        let mut protected = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
+        let mut protected = DatasetRetirementGraph::new(key_limit);
         protected.add_roots(&runtime.pool, &runtime.root, false)?;
         protected.nominate(canonical_pool_root_key())?;
         let mut removable_plans = BTreeSet::new();
@@ -41,7 +59,7 @@ pub(super) fn mounted_release_protection(runtime: &PoolRuntime) -> Result<Option
             }
             protected.nominate(cursor.plan.object_key)?;
         }
-        let mut held = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
+        let mut held = DatasetRetirementGraph::new(key_limit);
         for root in roots {
             if !protected.volume_roots.contains(&root.object_key) {
                 held.add_volume(&runtime.pool, root, false)?;
@@ -63,7 +81,7 @@ pub(super) fn resume_bounded_release(runtime: &mut PoolRuntime, limit: usize) ->
     if limit == 0 || !runtime.has_mounted_volume_reclaim_work() {
         return Ok(0);
     }
-    let Some(protection) = mounted_release_protection(runtime)? else {
+    let Some(protection) = release_protection(runtime, MOUNTED_RELEASE_SCAN_LIMIT)? else {
         return Ok(0);
     };
     resume_protected_release(runtime, limit, &protection)
