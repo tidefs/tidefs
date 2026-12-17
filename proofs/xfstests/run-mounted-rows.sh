@@ -97,7 +97,7 @@ TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX
 [ "${#TIDEFS_ROOT_AUTHENTICATION_KEY_HEX}" = 64 ] || die 'could not generate pool key'
 truncate -s 2147483648 "$device"
-"$ctl" pool create "$tag" --file-devices --devices "$device"
+"$ctl" pool create "$tag" --no-mount --file-devices --devices "$device"
 "$ctl" pool import "$tag" --foreground --exit-on-unmount --mountpoint "$mnt" --devices "$device" --fs-name "$tag" \
     --coherency writeback --writeback-cache --content-capacity-bytes 2147483648 \
     --options relatime,dev,allow_other >"$base/mount.log" 2>&1 &
