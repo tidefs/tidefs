@@ -1925,6 +1925,18 @@ runs do not establish fencing across independent hosts or power domains.
 | `m5-native/results.sha256` | `b8e11f217fb612cfe7718bbe7d6f3294791eac26a5ee4ec6c368e272afdfc7c8` |
 | `m5-virtiofs-voter-vms/checks.sha256` | `040c4a50fe49e1ca14db80e7764090f855b659847161ac40bcda57780e384282` |
 
+A separate clustered ublk run booted packaged Linux 7.3.8 with built-in
+ublk. After a clean writer handback, it killed all three voter guests.
+A lone voter refused a device; after the original journals reopened, a
+fresh holder verified all 1,024 written blocks, the untouched guard and
+bounds refusal. With two voters isolated in a separate run, the current
+holder got `EIO` for both direct read and write. It retired locally;
+the restored quorum kept the old grant and refused a new writer. These
+were TCP runs in one failure domain, not RXE or physical fencing.
+Manifest SHA-256:
+`1bb54d6d5a1bfa9448b8ea8057618229e4430602e734516a794dab0fdee0293b`.
+
+The [matched sustained OpenZFS comparison](../sustained-mirror-zvol/README.md#exact-installed-db0f1a7c-on-stock-linux-70)
+passed all six cold readbacks, but failed both performance metrics.
 This records QA evidence on a historical `master` revision, not
-independent release signing or M1–M7 acceptance. The FUSE timing does
-not substitute for the equal-durability OpenZFS comparison.
+independent release signing or M1–M7 acceptance.

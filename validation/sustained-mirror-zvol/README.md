@@ -854,6 +854,52 @@ it does not measure degraded FUSE handoff or the mixed file/volume path.
 | Stock kernel image | `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9` |
 | Install, smoke and sustained evidence manifest | `ddb0de0a3fd02d6feb818aec636a2ba65a7d2a4c71ac1081ac29bb05a93e8cf8` |
 
+### Exact installed `db0f1a7c` on stock Linux 7.0
+
+**Cold recovery passed. The stable sustained comparison failed the
+performance gate.** On December 17, 2026 UTC, the
+[disconnected QA-signed install](../offline-transfer/README.md#offline-verified-db0f1a7c)
+ran with the same stock Linux `7.0.0-44-generic` in both arms. Both used
+KVM, `cache=none` and two preallocated 256 MiB partitions in fresh raw
+images on private tmpfs. The reference used OpenZFS userspace
+`2.2.2-0ubuntu9.5` and ZFS/SPL modules `2.4.1-1ubuntu5.1`. The experiment
+did not use the packaged Linux `7.3.8` kernel.
+
+Each of the three pairs submitted 12,288 queue-depth-one 4 KiB direct
+writes per arm, each followed by `fdatasync`. After SIGKILL of the whole
+writer VM, every fresh guest checked all 16,384 volume pages. The two
+TideFS member inventories agreed on generation 15 in all three trials.
+
+| Metric | TideFS ublk | OpenZFS zvol |
+| --- | ---: | ---: |
+| Median synced writes/s | 476.811 | 2,212.458 |
+| Median p95 | 2.559 ms | 0.516 ms |
+| Maximum deviation from median, rate / p95 | 3.53% / 0.33% | 4.92% / 3.11% |
+
+Both arms stayed within 5%. TideFS delivered 21.6% of the reference
+throughput and took 4.96 times as long at p95. This result is for the
+fixed standalone volume workload, not mixed file/volume timing, degraded
+rebuild, or physical power loss.
+
+Three separate, matched 64-write pairs traced guest block requests
+within the consumer's `fdatasync` calls. Each TideFS member issued 194
+writes, 130 pure flushes and one read within the measured calls; each
+zvol member issued 64 writes and 64 pure flushes. Time with either
+member's request in flight covered 7.9–10.0% of the *difference* in
+consumer sync time across the pairs. The remaining difference was
+118.6–119.3 ms per 64 writes. That interval can include kernel waits,
+scheduling, buffered I/O handling and publisher work; the trace does not
+assign it to any one of them. These short traced runs do not measure
+sustained performance or time on a physical device. Reducing request
+service time alone would not explain most of this short-fixture gap.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline-installed TideFS CLI | `64237f8dba6904be6c66a9d8e64976b1a80655fd9a4f782617ce105efccddf75` |
+| Stock kernel image | `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9` |
+| Install, smoke and sustained evidence manifest | `955c176471fb308a2032e3bfabc28cd2c1166d169543e0d904ba4518908b03d5` |
+| Three traced smoke pairs, cold runs and input manifest | `813113aac9af4e079d1f869b313fed5c9d3819f8e661c9fd5735194a1c3c8cfc` |
+
 ## Diagnose write and sync time
 
 Pass `--phase-breakdown` to time the application's `pwrite` and
