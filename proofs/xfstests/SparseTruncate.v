@@ -160,3 +160,27 @@ Theorem match_byte_exact f i b : match_byte f i b = true <-> read f i = Some b.
 Proof.
   unfold match_byte. destruct (read f i); [rewrite Nat.eqb_eq; split; congruence|split; discriminate].
 Qed.
+
+(* A successful write past a shrunk EOF preserves the retained prefix,
+   zeroes the gap and reads back the new extent. This is the logical byte
+   image for both buffered and direct reads; transport is not modeled. *)
+Theorem write_after_shrink f cut offset b bs : cut <= eof f -> cut <= offset ->
+  let after := write offset (b :: bs) (resize true cut f) in
+  eof after = offset + length (b :: bs) /\
+  (forall i, i < cut -> read after i = read f i) /\
+  (forall i, cut <= i < offset -> read after i = Some 0) /\
+  (forall i, offset <= i < offset + length (b :: bs) ->
+    read after i = Some (nth (i - offset) (b :: bs) 0)).
+Proof.
+  intros Hcut Hoff. cbv zeta.
+  assert (E: eof (write offset (b :: bs) (resize true cut f)) = offset + length (b :: bs)).
+  { rewrite write_eof, resize_eof. apply Nat.max_r. simpl. lia. }
+  repeat split; try exact E.
+  - intros i Hi. rewrite write_other_interval by (first [left; lia | rewrite E; simpl; lia]).
+    rewrite cell_from_read, resize_preserves_prefix by lia.
+    unfold read. now rewrite (proj2 (Nat.ltb_lt i (eof f)) ltac:(lia)).
+  - intros i Hi. apply sparse_write_gap. now rewrite resize_eof.
+  - intros i Hi. now apply write_committed_interval.
+Qed.
+
+Print Assumptions write_after_shrink.

@@ -21,6 +21,13 @@ later block, and cleanly reopens before writing that block's second half. It
 runs in Strict and Writeback and checks the complete file live and after a
 read-only reopen. It does not drop host caches or qualify the upstream row.
 
+Use `--direct-truncate-eof` for the EOF-zeroing case from `generic/130`.
+The fixture writes 64 KiB with `O_DIRECT`, truncates the file to one byte,
+and writes a new 64 KiB at offset 64 KiB with the same descriptor.
+Both direct and buffered reads must see the retained byte, the zero-filled
+hole, the new extent, and exact EOF. It tests Strict and Writeback live
+and after clean read-only reopen; it does not run the full upstream row.
+
 Use `--allocate-eio` to inject a member read error during ordinary allocation
 past an existing short tail. This arm also requires a C compiler and dynamic
 linker support for `LD_PRELOAD`. After the syscall returns `EIO`, export and

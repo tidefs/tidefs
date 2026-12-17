@@ -43978,12 +43978,14 @@ fallocate tests and all 2,607 enabled daemon tests passed on Linux;
 Rocq checked the reply-action model. This does not qualify the upstream
 row, guest policy, or power-loss recovery. Other fallocate modes are unchanged.
 
-**Taken — snajpagent a013, check direct I/O across a truncated EOF.**
-Use the `generic/130` EOF-zeroing geometry on local Strict and Writeback
-FUSE. After truncating a patterned file to one byte, write a disjoint range
-past EOF with `O_DIRECT`. Compare every byte in both read modes and after
-clean reopen. Leave mapped I/O, read performance and upstream qualification
-unchanged.
+**Direct writes past a truncated EOF preserved the exact file on Linux FUSE.**
+The [mounted fixture](../validation/fuse-zero-range-growth/README.md) checks
+the `generic/130` EOF-zeroing case. Both direct and buffered reads matched
+all 131,072 bytes and EOF in Strict and Writeback, live and after clean
+read-only reopen on Linux 6.8. The same geometry passed on ext4. An
+injected nonzero hole byte failed the exact comparison. Rocq checked the
+retained prefix, zero gap, replacement extent and new EOF. This changes
+no runtime behavior and does not qualify the full upstream row.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,

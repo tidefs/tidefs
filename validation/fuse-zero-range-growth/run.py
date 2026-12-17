@@ -500,6 +500,55 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
 
+    def direct_truncate_eof():
+        chunk = 65536
+        original = b'c' * chunk
+        new_tail = b'A' * chunk
+        expected = b'c' + bytes(chunk - 1) + new_tail
+        assert chunk % mmap.PAGESIZE == 0
+
+        def verify(path, direct_fd, aligned, phase):
+            st = os.fstat(direct_fd)
+            assert st.st_size == len(expected), (phase, st.st_size)
+            n = os.preadv(direct_fd, [aligned], 0)
+            assert n == len(expected), (phase, 'direct length', n)
+            assert aligned[:] == expected, (phase, 'direct bytes')
+            assert os.preadv(direct_fd, [aligned], len(expected)) == 0, (phase, 'direct EOF')
+            assert path.read_bytes() == expected, (phase, 'buffered bytes or EOF')
+            print(f'{phase}: exact {n} bytes and EOF in both read modes', flush=True)
+
+        for label in ('strict', 'writeback'):
+            options = ('--coherency', label, '--options', 'noatime')
+            if label == 'writeback':
+                options += ('--writeback-cache',)
+            path = mount / f'{label}-direct-truncate-eof'
+            start(f'{label}-direct-truncate-initial', options=options)
+            with mmap.mmap(-1, 2 * chunk) as aligned:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_DIRECT, 0o600)
+                try:
+                    with memoryview(aligned)[:chunk] as source:
+                        source[:] = original
+                        assert os.pwrite(fd, source, 0) == chunk
+                        assert path.read_bytes() == original
+                        os.ftruncate(fd, 1)
+                        assert path.read_bytes() == b'c'
+                        source[:] = new_tail
+                        assert os.pwrite(fd, source, chunk) == chunk
+                    verify(path, fd, aligned, f'{label}-live')
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                sync_dir()
+                stop()
+                start(f'{label}-direct-truncate-readonly', options=options + ('--read-only',))
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+                try:
+                    assert os.fstatvfs(fd).f_flag & os.ST_RDONLY
+                    verify(path, fd, aligned, f'{label}-reopened')
+                finally:
+                    os.close(fd)
+                stop()
+
     def current_direct_flag():
         failures = []
         for writeback in (False, True):
@@ -1109,6 +1158,7 @@ def run(cli, scratch, mode):
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
+             'direct-truncate-eof': direct_truncate_eof,
              'current-direct-flag': current_direct_flag,
              'current-direct-read-flag': current_direct_read_flag,
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
@@ -1224,6 +1274,8 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--direct-truncate-eof', dest='mode', action='store_const',
+                      const='direct-truncate-eof', help='check direct writes past a truncated EOF')
     mode.add_argument('--current-direct-read-flag', dest='mode', action='store_const',
                       const='current-direct-read-flag', help='check F_SETFL O_DIRECT on positioned reads')
     mode.add_argument('--hole-copy-eio', dest='mode', action='store_const', const='hole-copy-eio',
