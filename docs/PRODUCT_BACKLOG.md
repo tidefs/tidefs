@@ -44050,6 +44050,11 @@ preallocation regression and all 2,607 enabled daemon tests passed.
 checks the authority decision and the two close rules. Guest and clustered
 lock policy are unchanged; this does not add cross-client locks.
 
+**Taken — snajpagent a013, match Linux regular-file poll readiness.**
+Compare `poll()` and `select()` on ordinary local FUSE and ext4 for read-only,
+write-only and read-write descriptors. Readiness must not relax actual I/O
+access checks. Leave guest, clustered and non-Linux behavior unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
