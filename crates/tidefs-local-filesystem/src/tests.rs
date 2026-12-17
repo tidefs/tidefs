@@ -3003,29 +3003,26 @@ fn current_content_manifest(fs: &LocalFileSystem, path: &str) -> ContentManifest
 }
 
 fn stage_receiptless_raw_object_substitute(fs: &mut LocalFileSystem, key: ObjectKey) {
-    let bytes = fs
-        .store
-        .pool()
+    stage_receiptless_raw_object_in_pool(fs.store.pool_mut(), key);
+}
+
+fn stage_receiptless_raw_object_in_pool(
+    pool: &mut tidefs_local_object_store::pool::Pool,
+    key: ObjectKey,
+) {
+    let bytes = pool
         .get(DeviceIoClass::Data, key)
         .expect("read receipt-backed object")
         .expect("receipt-backed object exists");
-    assert!(fs
-        .store
-        .pool_mut()
+    assert!(pool
         .delete(DeviceIoClass::Data, key)
         .expect("delete receipt-backed object"));
-    fs.store
-        .pool_mut()
-        .raw_primary_store_mut()
+    pool.raw_primary_store_mut()
         .put(key, &bytes)
         .expect("stage receiptless raw-primary substitute");
-    fs.store
-        .pool_mut()
-        .sync_all()
+    pool.sync_all()
         .expect("sync receiptless raw-primary substitute");
-    assert!(fs
-        .store
-        .pool()
+    assert!(pool
         .placement_receipt_for_key(DeviceIoClass::Data, key)
         .expect("inspect removed placement receipt")
         .is_none());
@@ -15600,15 +15597,21 @@ fn block_device_canonical_diagnostics_reject_receiptless_raw_substitute() {
         open_two_device_block_filesystem(&root, &devices, LocalStorageAllocatorPolicy::default());
     fs.stop_background_scheduler();
     let committed = commit_off_primary_file_version(&mut fs, "receiptless-diagnostic");
+    let record = fs.stat(&committed.path).expect("stat selected file");
     let bytes = fs
         .store
         .pool()
         .get(DeviceIoClass::Data, committed.key)
         .unwrap()
         .unwrap();
-    stage_receiptless_raw_object_substitute(&mut fs, committed.key);
+    let pool = fs
+        .pool_runtime_mut("stage a receiptless substitute on temporary test media")
+        .expect("borrow the runtime for fault injection")
+        .pool_mut();
+    stage_receiptless_raw_object_in_pool(pool, committed.key);
 
     let generation_before = fs.filesystem.state.generation;
+    let usage_before = fs.space_counters();
     let inodes_before = Arc::clone(&fs.filesystem.state.inodes);
     let directories_before = Arc::clone(&fs.filesystem.state.directories);
     let snapshots_before = fs.filesystem.state.snapshots.clone();
@@ -15645,26 +15648,29 @@ fn block_device_canonical_diagnostics_reject_receiptless_raw_substitute() {
         .allocator_report()
         .expect_err("receiptless content must not authorize capacity accounting");
     assert!(allocation_error.to_string().contains("receipt"));
-    // Exercise cold admission separately from canonical inspection. The fault
-    // bypassed the filesystem owner and its allocation cache invalidation.
-    let inode = fs
-        .resolve_parts(
-            &parse_absolute_path(&committed.path).unwrap(),
-            &committed.path,
-        )
-        .expect("resolve the damaged file without reading its payload");
-    fs.filesystem
+    assert!(fs
+        .filesystem
         .authenticated_content_allocation_cache
-        .forget_live_inode(inode);
+        .live_entries(&record)
+        .is_some());
     let growth_error = fs
         .replace_file(&committed.path, &[0x77; 256])
-        .expect_err("a cold allocation audit must refuse the receiptless predecessor");
+        .expect_err("even a warm replacement must refuse the receiptless predecessor");
     assert!(
         growth_error.to_string().contains("receipt"),
         "{growth_error}"
     );
 
+    fs.filesystem
+        .authenticated_content_allocation_cache
+        .forget_live_inode(record.inode_id);
+    let cold_error = fs
+        .replace_file(&committed.path, &[0x77; 256])
+        .expect_err("a cold replacement must also refuse the receiptless predecessor");
+    assert_eq!(cold_error.to_string(), growth_error.to_string());
+
     assert_eq!(fs.filesystem.state.generation, generation_before);
+    assert_eq!(fs.space_counters(), usage_before);
     assert_eq!(fs.filesystem.state.inodes.as_ref(), inodes_before.as_ref());
     assert_eq!(
         fs.filesystem.state.directories.as_ref(),

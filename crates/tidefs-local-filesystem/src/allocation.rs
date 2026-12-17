@@ -310,19 +310,27 @@ pub(crate) fn content_allocation_entries_for_inode_pool_in_keyspace(
 ) -> Result<BTreeMap<ObjectKey, u64>> {
     let reader = MountedContentReadAuthority::for_dataset(pool, keyspace.dataset_id());
     let layout = reader.read_layout(inode.inode_id, inode)?;
-    if let ContentLayout::Chunked(manifest) = &layout {
-        for chunk_ref in &manifest.chunks {
-            if !chunk_ref.is_hole() {
-                let _ = reader.read_chunk(inode.inode_id, chunk_ref)?;
-            }
-        }
-    }
+    verify_content_allocation_chunks(&reader, &layout)?;
     Ok(
         content_allocation_entries_for_layout(inode.inode_id, &layout)?
             .into_iter()
             .map(|(key, grains)| (keyspace.scope(key), grains))
             .collect(),
     )
+}
+
+/// Verify the data referenced by an already checked layout. Allocation rows
+/// alone can't authorize a mutation after placement authority has changed.
+pub(crate) fn verify_content_allocation_chunks(
+    reader: &MountedContentReadAuthority<'_>,
+    layout: &ContentLayout,
+) -> Result<()> {
+    if let ContentLayout::Chunked(manifest) = layout {
+        for chunk in manifest.chunks.iter().filter(|chunk| !chunk.is_hole()) {
+            reader.read_chunk(manifest.inode_id, chunk)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn content_allocation_entries_for_layout(

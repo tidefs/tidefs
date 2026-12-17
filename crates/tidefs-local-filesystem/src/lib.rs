@@ -13557,6 +13557,8 @@ impl PoolDatasetOwner {
         self.read_content(inode_id, &record)
     }
 
+    /// Replace the complete file through the local API. The predecessor must
+    /// remain readable through Pool authority; this is not a repair operation.
     pub fn replace_file(&mut self, path: impl AsRef<str>, bytes: &[u8]) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("replace file content")?;
         let path = path.as_ref();
@@ -18860,6 +18862,18 @@ impl PoolDatasetOwner {
         planned_record.data_version = planned_tick;
         planned_record.metadata_version = planned_tick;
         let old_layout = self.read_committed_content_layout(inode_id, &record)?;
+        // Cold admission checks the selected chunks while building its rows.
+        // On a cache hit, keep that same check for direct replacement: receipt
+        // changes through the Pool need not change the inode's data version.
+        if direct.is_some()
+            && self
+                .filesystem
+                .authenticated_content_allocation_cache
+                .live_entries(&record)
+                .is_some()
+        {
+            verify_content_allocation_chunks(&self.mounted_content_reader(), &old_layout)?;
+        }
         let planned_entries = planned_chunk_allocation_entries_for_full_content(&planned_record)?;
         #[cfg(feature = "policy-observation")]
         let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&record)?;

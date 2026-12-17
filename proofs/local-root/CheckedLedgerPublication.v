@@ -1,4 +1,4 @@
-From Stdlib Require Import Arith Bool ZArith Lia.
+From Stdlib Require Import Arith Bool List ZArith Lia.
 
 (* The closure that prepares the authenticated filesystem objects can
    fail before the owner can select their root. *)
@@ -72,6 +72,28 @@ Theorem direct_replace_selection_agrees_with_extent_map before size :
   image_bytes after = data_extent_bytes after /\ reserved_extent_bytes after = 0.
 Proof. simpl; auto. Qed.
 
+(* A content identity may retain its cached allocation rows when a Pool
+   placement receipt changes independently. Direct replacement uses those
+   rows for capacity estimates, not as evidence to supersede the image.
+   Both cache paths authenticate the selected non-hole chunks; the Rust
+   readers supply each validation (receipt, checksum, and decode). *)
+Definition direct_replacement_checks (warm : bool) (cold warm_checks : list bool) :=
+  forallb (fun valid => valid) (if warm then warm_checks else cold).
+
+Theorem direct_replacement_cache_transparency warm checks :
+  direct_replacement_checks warm checks checks = direct_replacement_checks false checks checks.
+Proof. now destruct warm. Qed.
+
+Theorem direct_replacement_keeps_invalid_predecessor warm pre post before size selected :
+  select_replacement before size
+    (direct_replacement_checks warm (pre ++ false :: post) (pre ++ false :: post))
+    selected = before.
+Proof.
+  rewrite direct_replacement_cache_transparency.
+  unfold direct_replacement_checks. rewrite forallb_app.
+  destruct (forallb (fun valid => valid) pre); reflexivity.
+Qed.
+
 Print Assumptions no_selection_on_failed_accounting.
 Print Assumptions no_future_accounting_on_predecessor.
 Print Assumptions selected_accounting_is_exact.
@@ -80,3 +102,5 @@ Print Assumptions live_usage_releases_only_final_charge.
 Print Assumptions direct_replace_updates_only_old_file_charge.
 Print Assumptions direct_replace_refusal_keeps_predecessor.
 Print Assumptions direct_replace_selection_agrees_with_extent_map.
+Print Assumptions direct_replacement_cache_transparency.
+Print Assumptions direct_replacement_keeps_invalid_predecessor.
