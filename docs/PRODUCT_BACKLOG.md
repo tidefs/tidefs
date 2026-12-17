@@ -34515,6 +34515,11 @@ All warm reads hit the owner with no evictions. Test moving eligible
 cold work off the dispatcher without weakening mutable read authority
 or sacrificing scan throughput.
 
+**Taken — session 1550, attribute ordinary cold member reads.**
+Split the same-mount scan's inline read into receipt lookup, member
+transfer and verification. Keep every check and use a recorded and
+unrecorded control before selecting any runtime change.
+
 **OpenZFS led foreground reads in the Linux 7.0 scan repeat.**
 The [counterbalanced comparison](../validation/owner-cache-scan/README.md#repeat-the-four-carrier-scan-on-linux-70)
 kept every TideFS warm byte in the owner cache, with no eviction.
