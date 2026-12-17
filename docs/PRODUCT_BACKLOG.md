@@ -1688,20 +1688,26 @@ evidence that it used combined file preparation.
      See [queue pressure replay](../validation/local-volume-snapshot-identity/README.md#queue-pressure-before-a-named-flush).
      Changing grants, earlier serial deletion, recurring mirror-page recovery
      and allocator turnover remain separate.
-     **Taken — session three, mounted raw mirror deletion with a pending volume.**
-     Fund the optional filesystem object handoff before its first deletion
-     record, with no credit for a later queue update or eventual reuse.
-     A refused batch must not bypass the check through serial deletion.
-     Compare short-member refusal and a funded handoff before a named ublk
-     FLUSH on the same mounted mirror, including cold replay. This does not
-     take recurring page recovery, grant changes or allocator turnover.
+     **Fixed — mounted raw mirror deletion with a pending volume.**
+     Admit the whole optional deletion before its first record, with no
+     credit for a later queue update or eventual reuse. A refusal cannot
+     bypass the budget through serial deletion. A small inline queue also
+     uses the protected indexed publisher while a mirror writer holds credit.
+     In the [mounted pressure replay](../validation/local-volume-snapshot-identity/README.md#retirement-pressure-before-a-named-flush),
+     the old path retired 64 objects on each member and left the selected
+     queue unchanged; FLUSH failed with `ENOSPC`. The fixed path preserved
+     both frontiers and FLUSH passed. A funded replay retired and dequeued
+     all 64 objects. Both fixed arms exported cleanly and reopened with the
+     new page, unchanged clone and full grant. Recurring page recovery,
+     changing grants and allocator turnover remain separate.
      Runtime: reproduce the [one-entry removal at root 2,266](../validation/local-volume-snapshot-identity/README.md#check-the-delayed-flush-budget-at-each-receipt).
      Require the queue plan to leave the pending volume's full publication
      and file conversion budget on both members. Test one short member
      and a release after the next sync is due. Reject an unfunded optional
      plan before deletion. Compare grouped removals with separate roots;
      neither substitutes for turnover. The model checks the price at each
-     stop. The mounted grant and delayed FLUSH still fail on `71309142a`.
+     stop. The mounted grant and delayed FLUSH failed on `71309142a`;
+     both ordinary 20 MiB controls passed on the later unchanged-grant fix.
      **[Reserve whole groups before splitting them](design/pool-writeback-and-reuse.md#reserve-whole-groups-before-splitting-them).**
      Store: expose verified free ranges separately from retirement counts.
      Pool: check the same file and volume promises in both arrival orders.

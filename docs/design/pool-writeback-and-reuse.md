@@ -2515,8 +2515,21 @@ when the remaining grants can change before the sync.
 The unchanged-grant queue publisher now includes that workspace while any
 volume root claim is held. [UnchangedGrant.keeps_pending_volume](../../proofs/local-root/ReclaimRunway.v)
 checks the no-return case on each member. The [mounted pressure replay](../../validation/local-volume-snapshot-identity/README.md#queue-pressure-before-a-named-flush)
-checks the queue selection and subsequent ublk FLUSH. Neither covers a
-serial deletion that runs before the protected queue publication.
+checks the queue selection and subsequent ublk FLUSH, not the preceding
+deletion.
+
+The earlier raw mirror handoff has a separate stop. Runtime deducts the
+held payload, selected file grants and their shared conversion workspace
+from the smallest member's credit after reserving the pending root turns.
+Pool admits the complete prepared, committed and retirement append prefix
+against that remainder. None of those records immediately creates reusable
+space. A declined object stays queued; neither a plain retirement nor a
+dedup refcount update can take the serial fallback while a writer holds
+mirror credit. If the remaining queue is still inline, publish it through
+the protected indexed checkpoint instead of rewriting mutable inline state.
+[RawMirrorRetirement.every_prefix](../../proofs/local-root/ReclaimRunway.v)
+checks the space bound on both members throughout the append, given valid
+member prices. Partial I/O still requires normal recovery.
 
 Take each [ordered step](#fund-reclaim-to-the-next-safe-stop) and its
 surviving budget `floor`. Before the first effect replace the step's

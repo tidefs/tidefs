@@ -843,6 +843,34 @@ without the hook, that earlier serial deletion is funded, or that the
 allocator can sustain refill. `ReclaimRunway.UnchangedGrant` verifies the
 accounting rule, not the implementation, member prices or physical I/O.
 
+### Retirement pressure before a named FLUSH
+
+Use the same unequal mirror and pending direct write, but start with a
+selected indexed queue for 64 unreachable, strictly receipted objects.
+A private QA hook padded the short member and called the real filesystem
+drain under the mounted owner immediately before named ublk FLUSH. It
+compared the exact deletion path with and without the held-writer budget.
+The ordinary idle scheduler already defers reclamation while a writer holds
+mirror credit; the injected run checks the drain itself, which can also run
+from the foreground commit path.
+
+The held floor was 2,310,139 bytes. The table shows the short member's
+credit after reserving the pending root turn, before deducting the held
+floor. Each arm started at root 8.
+
+| Accounting and starting credit | Retirement and queue | ublk FLUSH | Cold reopen |
+| --- | --- | --- | --- |
+| Old deletion check, 2,310,354 bytes | Both frontiers +320; 64 retired, root 8; 2,182,226 bytes left | `ENOSPC` | `ACTIVE`, old page |
+| Fixed check, 2,310,354 bytes | Neither frontier advanced; no retirement, root 8 | Completed | `EXPORTED`, new page |
+| Fixed check, 2,571,986 bytes | Both frontiers +324; 64 retired and dequeued, root 9; 2,441,278 bytes left | Completed | `EXPORTED`, new page |
+
+The file stayed all zero with its full 1 MiB grant, and the clone kept its
+original page. An object retirement does not by itself select a queue
+update: the old queue remains replayable when the follow-up cannot fit.
+[RawMirrorRetirement.every_prefix](../../proofs/local-root/ReclaimRunway.v)
+checks the no-return space bound on both members. It does not validate the
+physical price or I/O, or guarantee that sustained refill can recover space.
+
 ### Check the delayed flush budget at each receipt
 
 **A reclaim update crossed the bound without spending another file
