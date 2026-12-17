@@ -67437,8 +67437,8 @@ install nor the emulated NVMe recovery qualifies their refill gate.
 
 ### Frame and receipt correspondence on the reserved-file QA package
 
-**Taken — release integration agent:** rerun the M2 frame, receipt and
-publication correspondence checks from exact `fbded6dfa` and its locked
-vendor closure. Match the replay to the revision of the installed two-cut
-NVMe rehearsal. Scope is the archived software/circuit checks, not the
-mounted refill run, a different FPGA endpoint, or on-board qualification.
+**Landed — exact software and simulated-circuit checks.** The [replay
+record](../validation/offline-transfer/README.md#offline-verified-fbded6dfa)
+now matches the installed two-cut NVMe rehearsal's revision. The frame,
+receipt, and publication checks passed from the locked vendor closure.
+Physical NVMe interruption and on-board FPGA qualification remain open.

@@ -2556,6 +2556,14 @@ publication markers, recovered the selected bytes and denied access to
 selected corruption. The retained initramfs is from that run. It is not
 a physical power-cut result or a substitute for the mounted refill gate.
 
+From the same source revision and locked vendor closure, the separate
+frame and receipt check verified disk rotation and acknowledgement-floor
+models, matched nine checked producer/receipt/Join theorems to their
+Rust source blocks, and replayed the scheduled Kôika circuit against
+file-backed receipts. The RTL runs passed 186 frame cases with 3,424
+sampled beats and 29 LiteDRAM transactions. These are correspondence
+checks in software and simulation, not physical board results.
+
 | Artifact | SHA-256 |
 | --- | --- |
 | Signed manifest | `514038277b4730d08fed3ad3ff2a926cbfd0a17f573da2e80c43d8ebd0838d91` |
@@ -2566,3 +2574,4 @@ a physical power-cut result or a substitute for the mounted refill gate.
 | Changed-proof check list | `daa52697ffd558809614e75f5cbc0b294c35c20c15c9c58515606afdadf1363a` |
 | Emulated NVMe recovery check list | `b8c7a1df247b2abe787c1913884a434c13aa1f9eadc9e9ee732ed3621315aa81` |
 | Rehearsed initramfs | `3b013d80aa05f6c84aa4a74c4e23617ec9c5cad27493834662dec1cc6f1d16df` |
+| Frame, receipt and publication check list | `7f0d03c6f6f56f564e2b3b71a88fa894d1362199f75d2ecf9afd9a98754a4538` |
