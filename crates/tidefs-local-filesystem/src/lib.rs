@@ -25673,7 +25673,11 @@ mod orphan_index_integration_tests {
         let removed = [0xaa; 4096];
         for snapshot in [false, true] {
             let root = tempfile::tempdir().unwrap();
-            let open = || LocalFileSystem::open(root.path()).unwrap();
+            let open = || {
+                let mut fs = LocalFileSystem::open(root.path()).unwrap();
+                fs.stop_background_scheduler();
+                fs
+            };
             let mut fs = open();
             fs.create_file("/keep", 0o644).unwrap();
             fs.write_file("/keep", 0, &keep).unwrap();
@@ -25685,83 +25689,86 @@ mod orphan_index_integration_tests {
             }
             let committed = fs.selected_current_root_summary().unwrap();
             let record = fs.stat("/drop").unwrap();
-            assert_eq!(fs.reclaim_queue_depth(), 0);
-            fs.set_auto_commit(false).unwrap();
-            fs.unlink("/drop").unwrap();
-            assert!(fs.reclaim_queue_depth() >= 2);
             let content = fs
                 .object_keyspace()
                 .content(record.inode_id, record.data_version);
-            let retained_key = ReclaimObjectKey(*content.as_bytes());
-            let selected_before = fs
-                .filesystem
-                .reclaim_queue
-                .lock()
-                .unwrap()
-                .dequeue_batch(None, 1024)
-                .into_iter()
-                .find(|(key, _)| *key == retained_key)
-                .expect("committed content has a pending reclaim entry");
+            let reclaim_key = ReclaimObjectKey(*content.as_bytes());
+            let entry = ReclaimQueueEntry::new(reclaim_key, -1, ReclaimQueueFamily::Extent);
+            let pending = |fs: &LocalFileSystem| fs.reclaim_queue.lock().unwrap().get(&reclaim_key);
+            let selected_content = |fs: &LocalFileSystem| {
+                fs.store
+                    .pool()
+                    .get_with_current_receipt(DeviceIoClass::Data, content)
+                    .unwrap()
+            };
+            let predecessor = selected_content(&fs).expect("committed content receipt");
+            let assert_namespace = |fs: &LocalFileSystem| {
+                assert_eq!(fs.read_file("/keep").unwrap(), keep);
+                assert!(
+                    matches!(fs.read_file("/drop"), Err(FileSystemError::NotFound { path }) if path == "/drop")
+                );
+            };
+            let assert_released = |fs: &LocalFileSystem| {
+                assert_eq!(pending(fs), None);
+                assert_eq!(selected_content(fs), None);
+                // Logical handoff is not a physical reclaim receipt.
+                assert!(fs
+                    .store
+                    .pool()
+                    .raw_primary_store()
+                    .reclaim_receipts()
+                    .iter()
+                    .all(|receipt| !receipt.freed_extents.contains(&reclaim_key)));
+            };
+
+            assert_eq!(pending(&fs), None);
+            fs.set_auto_commit(false).unwrap();
+            fs.unlink("/drop").unwrap();
             for _ in 0..3 {
                 fs.tick_background_services().unwrap();
-                let selected_after = fs
-                    .filesystem
-                    .reclaim_queue
-                    .lock()
-                    .unwrap()
-                    .dequeue_batch(None, 1024)
-                    .into_iter()
-                    .find(|(key, _)| *key == retained_key);
-                assert_eq!(
-                    selected_after,
-                    Some(selected_before),
-                    "protected obligation changed"
-                );
+                assert_eq!(pending(&fs), Some(entry));
+                assert_eq!(selected_content(&fs).as_ref(), Some(&predecessor));
             }
-
-            // The namespace edit is still private. Read via the committed inode
-            // and Pool receipts, not the live namespace or the page cache.
             assert_eq!(fs.selected_committed_root_summary().unwrap(), committed);
-            assert!(fs.reclaim_queue_depth() > 0);
             assert_eq!(
                 fs.mounted_content_reader()
                     .read_all(record.inode_id, &record)
                     .unwrap(),
                 removed
             );
-            fs.do_commit().unwrap();
-            assert_eq!(fs.reclaim_queue_depth() > 0, snapshot);
+
+            fs.sync_all().expect("select the unlink");
+            fs.tick_background_services().unwrap();
+            let unlinked = fs.selected_current_root_summary().unwrap();
+            assert_ne!(unlinked, committed);
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
             drop(fs);
 
             let mut fs = open();
-            assert_eq!(fs.read_file("/keep").unwrap(), keep);
-            assert!(
-                matches!(fs.read_file("/drop"), Err(FileSystemError::NotFound {path}) if path == "/drop")
-            );
+            assert_eq!(fs.selected_current_root_summary().unwrap(), unlinked);
+            assert_namespace(&fs);
             if snapshot {
-                assert!(fs.reclaim_queue_depth() > 0);
+                assert_eq!(pending(&fs), Some(entry));
+                assert_eq!(selected_content(&fs).as_ref(), Some(&predecessor));
                 assert_eq!(
                     fs.extract_snapshot_file_from_open_pool("hold", "/drop")
                         .unwrap(),
                     removed
                 );
                 fs.delete_snapshot("hold").unwrap();
+                fs.sync_all().unwrap();
                 fs.tick_background_services().unwrap();
             }
-            assert_eq!(fs.reclaim_queue_depth(), 0);
-            // Logical handoff is not a physical reclaim receipt.
-            assert!(fs
-                .store
-                .pool()
-                .raw_primary_store()
-                .reclaim_receipts()
-                .is_empty());
+            assert_released(&fs);
+            let released = fs.selected_current_root_summary().unwrap();
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
             drop(fs);
-            let fs = open();
-            assert_eq!(fs.read_file("/keep").unwrap(), keep);
-            assert!(
-                matches!(fs.read_file("/drop"), Err(FileSystemError::NotFound {path}) if path == "/drop")
-            );
+
+            let mut fs = open();
+            assert_eq!(fs.selected_current_root_summary().unwrap(), released);
+            assert_namespace(&fs);
+            assert!(fs.list_snapshots().is_empty());
+            assert_released(&fs);
         }
     }
 
