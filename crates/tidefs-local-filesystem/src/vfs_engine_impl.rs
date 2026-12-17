@@ -33,7 +33,7 @@ use tidefs_types_vfs_core::{
     FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE,
     FALLOC_FL_ZERO_RANGE,
 };
-use tidefs_vfs_engine::{ByteUnits, FlushEffect};
+use tidefs_vfs_engine::{ByteUnits, FlushEffect, InodeAccessAttrs};
 use tidefs_vfs_engine::{
     LivePoolAdminArg, LivePoolAdminArgs, LivePoolAdminCommand, LivePoolAdminError,
     LivePoolAdminRequest, LivePoolAdminResponse, LseekDataRange, VfsEngine, VfsEngineStatFs,
@@ -7837,33 +7837,31 @@ impl VfsEngine for VfsLocalFileSystem {
         self.getattr_by_ino(inode.get())
     }
 
-    fn open_access_metadata(
+    fn inode_access_metadata(
         &self,
         inode: InodeId,
         ctx: &RequestCtx,
-    ) -> std::result::Result<(InodeAttr, Option<Vec<u8>>), Errno> {
+    ) -> std::result::Result<(InodeAccessAttrs, Option<Vec<u8>>), Errno> {
         // A redirected root resolves attributes by path, not by inode.
         if inode == ROOT_INODE_ID && self.dataset_root_path.is_some() {
             let acl = self.getxattr(inode, Self::POSIX_ACL_ACCESS_XATTR, ctx).ok();
-            return Ok((self.getattr(inode, None, ctx)?, acl));
+            let attr = self.getattr(inode, None, ctx)?;
+            return Ok((InodeAccessAttrs::from(&attr), acl));
         }
+        let project = |record: &InodeRecord| {
+            let InodeRecord { mode, uid, gid, .. } = *record;
+            let acl = PoolDatasetOwner::project_xattr(record, Self::POSIX_ACL_ACCESS_XATTR);
+            (InodeAccessAttrs { mode, uid, gid }, acl)
+        };
         if self.read_only {
             if let Some(view) = self.fs.active_missing_member_reads() {
-                if let Some(Some(result)) = view.raw.try_project(|| {
-                    let record = view.namespace.inodes.get(&inode)?;
-                    let acl = PoolDatasetOwner::project_xattr(record, Self::POSIX_ACL_ACCESS_XATTR);
-                    view.attr(inode).map(|attr| (attr, acl))
-                }) {
+                if let Some(Some(result)) = view.raw.try_project(|| view.namespace.inodes.get(&inode).map(project)) {
                     return Ok(result);
                 }
             }
         }
-        let fs = self.fs.borrow();
-        fuse_getattr::project_inode(&fs, inode.get(), |record| {
-            let acl = PoolDatasetOwner::project_xattr(record, Self::POSIX_ACL_ACCESS_XATTR);
-            (fs.with_allocated_blocks(fs.visible_attr(record)), acl)
-        })
-        .map_err(|error| error.to_errno())
+        fuse_getattr::project_inode(&self.fs.borrow(), inode.get(), project)
+            .map_err(|error| error.to_errno())
     }
 
     fn setattr(
@@ -15068,8 +15066,8 @@ mod tests {
         let root = engine.get_root_inode(&ctx()).unwrap();
         // getattr via ROOT_INODE_ID resolves through root_path() to /ds1
         let attr = engine.getattr(root, None, &ctx()).unwrap();
-        let (opened, acl) = engine.open_access_metadata(root, &ctx()).unwrap();
-        assert_eq!(opened, attr);
+        let (opened, acl) = engine.inode_access_metadata(root, &ctx()).unwrap();
+        assert_eq!(opened, InodeAccessAttrs::from(&attr));
         assert_eq!(acl, engine.getxattr(root, b"system.posix_acl_access", &ctx()).ok());
         assert_eq!(
             attr.kind,
@@ -17853,8 +17851,8 @@ mod tests {
         assert_eq!(fs.read_from_write_buffer(id, 1 << 20, 4).as_deref(), Some(&b"tail"[..]));
         drop(fs);
         assert_eq!(engine.getattr(id, Some(&fh), &ctx()).unwrap(), mounted);
-        assert_eq!(engine.open_access_metadata(id, &ctx()).unwrap(), (mounted, None));
-        assert_eq!(engine.open_access_metadata(InodeId::new(0), &ctx()), Err(Errno::ENOENT));
+        assert_eq!(engine.inode_access_metadata(id, &ctx()).unwrap(), (InodeAccessAttrs::from(&mounted), None));
+        assert_eq!(engine.inode_access_metadata(InodeId::new(0), &ctx()), Err(Errno::ENOENT));
         assert_eq!(engine.lookup(root, b"alias", &ctx()).unwrap(), mounted);
         assert_eq!(engine.lookup(root, b"sparse", &ctx()).unwrap(), mounted);
     }

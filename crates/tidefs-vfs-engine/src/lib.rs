@@ -80,6 +80,21 @@ pub use pool_core::{
 };
 pub use txg::{CommittedRoot, TxgHandle, TxgId, TxgPrepareResult};
 
+/// The inode attributes used for a POSIX access decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InodeAccessAttrs {
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl From<&InodeAttr> for InodeAccessAttrs {
+    fn from(attr: &InodeAttr) -> Self {
+        let PosixAttrs { mode, uid, gid, .. } = attr.posix;
+        Self { mode, uid, gid }
+    }
+}
+
 /// A single plain directory page from an already validated, immutable view.
 /// Walking it does not call the engine or create kernel lookup references.
 pub struct PreparedDirectoryPage {
@@ -667,17 +682,17 @@ pub trait VfsEngine {
         ctx: &RequestCtx,
     ) -> Result<InodeAttr, Errno>;
 
-    /// Return the metadata for one file-open permission check, not an
-    /// authorization decision. Engines with both fields in one inode may
-    /// project them together. Preserve the adapter's optional ACL lookup
-    /// and propagate the attribute error if the inode is unavailable.
-    fn open_access_metadata(
+    /// Return mode, ownership, and an optional access ACL, not a permission
+    /// decision or a stat result. Engines can project both from one inode
+    /// record. Preserve the attribute error if the inode is unavailable.
+    fn inode_access_metadata(
         &self,
         inode: InodeId,
         ctx: &RequestCtx,
-    ) -> Result<(InodeAttr, Option<Vec<u8>>), Errno> {
+    ) -> Result<(InodeAccessAttrs, Option<Vec<u8>>), Errno> {
         let acl = self.getxattr(inode, b"system.posix_acl_access", ctx).ok();
-        Ok((self.getattr(inode, None, ctx)?, acl))
+        let attr = self.getattr(inode, None, ctx)?;
+        Ok((InodeAccessAttrs::from(&attr), acl))
     }
 
     /// Set attributes on `inode`.

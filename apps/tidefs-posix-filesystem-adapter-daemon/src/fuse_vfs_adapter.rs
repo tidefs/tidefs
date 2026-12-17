@@ -81,7 +81,7 @@ use tidefs_types_vfs_core::{
     S_ISGID, S_ISUID,
 };
 use tidefs_vfs_engine::{
-    LivePoolAdminRequest, LivePoolAdminResponse, LockSpec, LseekDataRange, VfsEngine,
+    InodeAccessAttrs, LivePoolAdminRequest, LivePoolAdminResponse, LockSpec, LseekDataRange, VfsEngine,
     VfsEngineStatFs,
 };
 
@@ -1803,21 +1803,19 @@ fn classify_vfs_ioctl_command(cmd: u32) -> Result<VfsIoctlCommand, Errno> {
     }
 }
 
-struct AccessAttrView<'a> {
-    attr: &'a InodeAttr,
-}
+struct AccessAttrView(InodeAccessAttrs);
 
-impl PermissionInodeAttr for AccessAttrView<'_> {
+impl PermissionInodeAttr for AccessAttrView {
     fn uid(&self) -> u32 {
-        self.attr.posix.uid
+        self.0.uid
     }
 
     fn gid(&self) -> u32 {
-        self.attr.posix.gid
+        self.0.gid
     }
 
     fn mode(&self) -> u32 {
-        self.attr.posix.mode
+        self.0.mode
     }
 }
 
@@ -1890,7 +1888,7 @@ fn mount_identity_from_dataset_id(dataset_id: tidefs_dataset_catalog::DatasetId)
 }
 
 fn plan_fuse_access_decision(
-    attr: &InodeAttr,
+    attr: impl Into<InodeAccessAttrs>,
     ctx: &RequestCtx,
     requested: u8,
     acl: Option<&[PosixAclEntry]>,
@@ -1903,7 +1901,7 @@ fn plan_fuse_access_decision(
         return Ok(());
     }
 
-    let view = AccessAttrView { attr };
+    let view = AccessAttrView(attr.into());
     if check_access(
         &view,
         acl,
@@ -1931,7 +1929,7 @@ fn plan_fuse_access_result(
 }
 
 fn plan_fuse_open_access(
-    attr_result: Result<InodeAttr, Errno>,
+    attr_result: Result<InodeAccessAttrs, Errno>,
     ctx: &RequestCtx,
     open_flags: u32,
     acl: Option<&[PosixAclEntry]>,
@@ -1939,7 +1937,7 @@ fn plan_fuse_open_access(
 ) -> Result<(), Errno> {
     let attr = attr_result?;
     plan_fuse_access_decision(
-        &attr,
+        attr,
         ctx,
         fuse_open_requested_access(open_flags),
         acl,
@@ -8718,9 +8716,9 @@ impl FuseVfsAdapter {
         let mount_identity = self.permission_mount_identity()?;
         let engine = self.engine.lock().unwrap();
         let check_access = |ino, requested| {
-            let (attr, raw_acl) = engine.open_access_metadata(ino, ctx)?;
+            let (attr, raw_acl) = engine.inode_access_metadata(ino, ctx)?;
             let acl = raw_acl.as_deref().and_then(|value| tidefs_permission::decode_posix_acl_xattr(value).ok());
-            plan_fuse_access_decision(&attr, ctx, requested, acl.as_deref(), &mount_identity)
+            plan_fuse_access_decision(attr, ctx, requested, acl.as_deref(), &mount_identity)
         };
 
         let mut pending = vec![InodeId::new(input.ino)];
@@ -9581,7 +9579,7 @@ impl FuseVfsAdapter {
         let mount_identity = self.permission_mount_identity()?;
         let engine_fh = {
             let e = self.engine.lock().unwrap();
-            let (attr, raw_acl) = e.open_access_metadata(InodeId::new(ino), ctx)?;
+            let (attr, raw_acl) = e.inode_access_metadata(InodeId::new(ino), ctx)?;
             let acl = raw_acl.as_deref().and_then(|data| tidefs_permission::decode_posix_acl_xattr(data).ok());
             plan_fuse_open_access(
                 Ok(attr),
@@ -22596,7 +22594,7 @@ mod tests {
 
     #[test]
     fn open_access_plan_checks_read_and_write_permissions() {
-        let attr = test_attr_with_mode(42, 7, 0o640, 1000, 1001);
+        let attr = InodeAccessAttrs::from(&test_attr_with_mode(42, 7, 0o640, 1000, 1001));
         let owner = access_ctx(1000, 2000, &[2000]);
         let group = access_ctx(2000, 1001, &[1001]);
         let other = access_ctx(3000, 3001, &[3001]);
@@ -22625,7 +22623,7 @@ mod tests {
 
     #[test]
     fn open_access_plan_checks_execute_for_fmode_exec() {
-        let executable = test_attr_with_mode(42, 7, 0o111, 1000, 1001);
+        let executable = InodeAccessAttrs::from(&test_attr_with_mode(42, 7, 0o111, 1000, 1001));
         let non_readable_user = access_ctx(3000, 3001, &[3001]);
 
         assert_eq!(
@@ -22649,7 +22647,7 @@ mod tests {
             Err(Errno::EACCES)
         );
 
-        let not_executable = test_attr_with_mode(43, 7, 0o444, 1000, 1001);
+        let not_executable = InodeAccessAttrs::from(&test_attr_with_mode(43, 7, 0o444, 1000, 1001));
         assert_eq!(
             plan_fuse_open_access(
                 Ok(not_executable),

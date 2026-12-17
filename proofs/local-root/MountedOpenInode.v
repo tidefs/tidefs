@@ -247,3 +247,49 @@ Proof. reflexivity. Qed.
 Theorem release_fences_only_last_unlinked_ref refs unlinked :
   snd (retire_handle true refs unlinked) = true <-> refs = 1 /\ unlinked = true.
 Proof. destruct refs as [|[|rest]], unlinked; simpl; intuition discriminate. Qed.
+
+(* The adapter checks access using mode, UID, GID and the current ACL.
+   The metadata source and credential rules are unchanged. Stat-only
+   fields do not affect that check, and failure never calls engine OPEN. *)
+Record permission_fields := {
+  access_mode : nat;
+  access_uid : nat;
+  access_gid : nat;
+  access_acl : option (list nat)
+}.
+Record full_open_stat := {
+  stat_permissions : permission_fields;
+  stat_size : nat;
+  stat_allocated : nat
+}.
+Inductive metadata_result (A : Type) :=
+| MetadataError (errno : nat)
+| MetadataFound (value : A).
+Arguments MetadataError {A} _.
+Arguments MetadataFound {A} _.
+
+Inductive open_permission_step := RefuseMetadata (errno : nat) | RefuseAccess | CheckAndOpen.
+Definition open_permission_gate (decide : permission_fields -> bool)
+    (metadata : metadata_result permission_fields) : open_permission_step :=
+  match metadata with
+  | MetadataError errno => RefuseMetadata errno
+  | MetadataFound fields => if decide fields then CheckAndOpen else RefuseAccess
+  end.
+Definition project_open_stat (metadata : metadata_result full_open_stat) :=
+  match metadata with
+  | MetadataError errno => MetadataError errno
+  | MetadataFound stat => MetadataFound (stat_permissions stat)
+  end.
+Definition open_full_stat_gate (decide : permission_fields -> bool)
+    (metadata : metadata_result full_open_stat) : open_permission_step :=
+  match metadata with
+  | MetadataError errno => RefuseMetadata errno
+  | MetadataFound stat => if decide (stat_permissions stat) then CheckAndOpen else RefuseAccess
+  end.
+
+Theorem same_open_permission_step decide stat projected :
+  projected = project_open_stat stat ->
+  open_permission_gate decide projected = open_full_stat_gate decide stat.
+Proof. intros ->. now destruct stat. Qed.
+
+Print Assumptions same_open_permission_step.
