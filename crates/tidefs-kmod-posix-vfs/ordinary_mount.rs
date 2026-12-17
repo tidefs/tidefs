@@ -375,12 +375,17 @@ fn select_mount<'a>(
     stream_clean_reads: bool,
     mut started: Option<&mut bool>,
 ) -> Result<KBox<SelectedMount<'a>>> {
+    // SAFETY: the exported monotonic clock has no caller preconditions.
+    let now = || unsafe { kernel::bindings::ktime_get() };
+    let profile = !writable && owned && stream_clean_reads;
+    let start = if profile { now() } else { 0 };
     let (pool, name) = split_target(target)?;
     let mut held = if writable {
         admit_filesystem_writer(member, pool)?
     } else {
         admit_pool_root(member, pool, false)?
     };
+    let pool_ready = if profile { now() } else { 0 };
     let (row, reference) = ordinary::catalog::resolve(
         held.bytes.as_slice(),
         name,
@@ -404,7 +409,9 @@ fn select_mount<'a>(
         return Err(ordinary::unsupported());
     }
     let stream_chunks = stream_clean_reads && !writable && head == 0;
+    let fs_ready = if profile { now() } else { 0 };
     let state = envelope::verify(&objects, reference.id, &root, auth, None, stream_chunks)?;
+    let envelope_ready = if profile { now() } else { 0 };
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     let selected = KBox::new_uninit(GFP_KERNEL)?;
@@ -432,6 +439,12 @@ fn select_mount<'a>(
         }
         let started = started.ok_or_else(ordinary::unsupported)?;
         held = ordinary::rollover::promote_serial(held, pool, row, reference, started)?;
+    }
+    if profile && head == 0 {
+        let end = now();
+        pr_info!("tidefs-qa native-ro-select-ns {} {} {} {}\n",
+                 pool_ready - start, fs_ready - pool_ready,
+                 envelope_ready - fs_ready, end - envelope_ready);
     }
     Ok(selected.write(SelectedMount {
         held,
