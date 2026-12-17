@@ -33880,10 +33880,11 @@ that reversed direction put 219 of 768 returns within the cutoff
 needed to admit all hot files. Linux also hid some reads from the
 owner. No admission change.
 
-**Taken — session 1550, remove idle wait from live-owner status.**
-Wake the existing admin listener when a connection is ready while
-keeping its shutdown observation bound. Compare cache-counter polls
-with the idle sleep baseline. Verify export, drain, and reimport.
+**Wake the live-owner listener when a connection is ready.**
+The [mounted poll comparison](../validation/owner-cache-scan/README.md#measure-cache-polls-with-a-ready-listener)
+cut median idle `--cache-activity-only` CLI time from 33–34 ms to
+4.2–4.5 ms. The listener still checks for shutdown after an idle tick.
+Export, detached drain, and reimport kept the same status contract.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes

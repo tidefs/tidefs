@@ -1106,6 +1106,55 @@ was 39.0% and 38.1%. These end-to-end CLI timings include process launch
 and owner scheduling. They do not establish a poll-latency or reader
 speedup. The narrower route skips the residency walk and charge lookup.
 
+### Measure cache polls with a ready listener
+
+The live owner waits for socket readiness instead of sleeping after an
+empty nonblocking accept. The 50 ms idle timeout still lets it observe
+shutdown sources that do not wake the socket. This changes neither
+request admission nor how the owner samples or reports cache counters.
+
+Compare two release builds that differ only in the listener wait. Use
+the same sealed read-only FUSE image within each run, with 128 resident
+8 KiB files. For each of four paired rounds, alternate which build runs
+first. Repeat with the order reversed. Test 20 idle samples per route
+per import, with randomized delays between 58 and 112 ms. Send the same
+activity-only request through the CLI and through a fresh Unix socket.
+The socket measurement skips CLI launch and discovery.
+
+The table gives timings from the first run / repeat. The loaded CLI
+rows include only complete polls overlapping a stream of exact warm
+owner-cache reads at a target poll interval of 100 ms.
+
+| Request | Median, sleep → readiness (ms) | p95, sleep → readiness (ms) |
+| --- | ---: | ---: |
+| Idle socket | 21.07 → 0.52 / 16.69 → 0.52 | 48.48 → 1.33 / 45.00 → 1.54 |
+| Idle CLI | 32.87 → 4.54 / 34.10 → 4.25 | 52.72 → 9.13 / 57.86 → 9.61 |
+| Loaded CLI | 42.31 → 5.34 / 40.77 → 6.32 | 47.43 → 11.99 / 42.60 → 8.84 |
+
+Both idle routes improved in all eight matched pairs. Under load, the
+sleep build gave 31 complete read-cache samples and withheld one
+incomplete aggregate. The readiness build gave 32 complete samples.
+There were no owner-busy replies. Per-round warm-read p95 medians were
+119 → 107 µs and 113 → 105 µs; the run had no no-poll control and does
+not establish a foreground read speedup.
+
+All 49,152 timed warm reads returned exact bytes, with matching owner
+hit and hit-byte counts and unchanged charge. The owners refused wrong
+Pool UUIDs, removed the socket on export, and reported the Pool as
+unavailable until reimport. The Pool UUID stayed the same across
+imports; the cache import IDs changed. Fresh imports checked 256 files
+and the exported images stayed unchanged. The separate detached-drain
+check also verified three files, three retired mounts, two exported
+refusals, and one refused drain. The measurements cover mounted Linux
+FUSE, not other carriers or host-wide polling at scale.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Sleep baseline CLI | `09e7c6de2c112c779410114727dbe278f3a7ce53b744c52d30aaa5340dac7581` |
+| Readiness CLI | `fc0943ed05b0fee133987c8a4731ebff7c63f8a7cdefbb3be3969dee6bcb582c` |
+| First run | `7a27178d4b4916925dd46ce3dd4e52eb1d5ca8444d56c2efcab2c9848fc2881c` |
+| Repeat run | `9d4c9c7e1ed614371bb819478f0c629fb5c176f365df429c07b53fad5f2cd222` |
+
 ### Check the import identity of cache counters
 
 The same `cache_lifecycle.py` fixture checks `mounted_read_cache.import_id`
