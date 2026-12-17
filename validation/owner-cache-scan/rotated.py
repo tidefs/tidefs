@@ -131,7 +131,7 @@ def measure_overlap(root, carrier, trial, mode, stats):
                           counters=counters, before=before, after=after)), flush=True)
 
 
-def run(cli, runtime, rounds, compare_overlap):
+def run(cli, runtime, rounds, compare_overlap, reverse):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -154,8 +154,9 @@ def run(cli, runtime, rounds, compare_overlap):
         with reference.ceph_mount(runtime, fuse_point, kernel=False, writable=True) as mounted:
             scan.seed(mounted / 'scan')
         modes = OVERLAP_MODES if compare_overlap else LENGTHS
+        carriers = CARRIERS[::-1] if reverse else CARRIERS
         for trial in range(rounds):
-            order = modes if trial % 2 == 0 else modes[::-1]
+            order = modes[::-1] if bool(trial % 2) != reverse else modes
             for i, mode in enumerate(order):
                 slot = modes.index(mode) if compare_overlap else i
                 shift = (trial + 2 * slot) % len(CARRIERS)
@@ -167,7 +168,7 @@ def run(cli, runtime, rounds, compare_overlap):
                         scan.measure(root / 'scan', carrier, trial, mode, stats,
                                      verify_protection=carrier == 'tidefs', verify_reuse=False)
 
-                for carrier in CARRIERS[shift:] + CARRIERS[:shift]:
+                for carrier in carriers[shift:] + carriers[:shift]:
                     if carrier == 'tidefs':
                         with tidefs_mount(pool, f'{trial}-{mode}') as mounted:
                             def stats():
@@ -209,6 +210,9 @@ if __name__ == '__main__':
     parser.add_argument('ceph_runtime', type=Path)
     parser.add_argument('--rounds', type=int, choices=range(1, 9), default=4)
     parser.add_argument('--overlap', action='store_true', help='compare an idle warm reader with a concurrent scan')
+    parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
     args = parser.parse_args()
+    if args.reverse and not args.overlap:
+        parser.error('--reverse requires --overlap')
     assert __debug__
-    run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True), args.rounds, args.overlap)
+    run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True), args.rounds, args.overlap, args.reverse)
