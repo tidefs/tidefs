@@ -15357,33 +15357,33 @@ fn block_device_reopen_refuses_missing_transaction_metadata_receipt() {
 }
 
 #[test]
-fn block_device_mounted_diagnostics_accept_off_primary_committed_content() {
+fn block_device_canonical_diagnostics_accept_off_primary_committed_content() {
     let (root, devices) = two_device_block_fixture("pool-diagnostics-off-primary");
     let mut fs =
         open_two_device_block_filesystem(&root, &devices, LocalStorageAllocatorPolicy::default());
+    fs.stop_background_scheduler();
     let committed = commit_off_primary_file_version(&mut fs, "diagnostic");
-
-    let probe = fs
-        .recovery_probe_report()
-        .expect("probe off-primary committed root");
-    assert_eq!(probe.outcome, RecoveryProbeOutcome::SelectedCommittedRoot);
-    assert_eq!(
-        probe.selected_transaction_id,
-        Some(committed.root.transaction_id)
-    );
+    let before = fs.store.pool().raw_member_next_records();
 
     let audit = fs
         .recovery_audit()
         .expect("audit off-primary committed root");
     assert_eq!(audit.outcome, RecoveryAuditOutcome::SelectedCommittedRoot);
     assert_eq!(audit.selected_root.as_ref(), Some(&committed.root));
+    assert_eq!(
+        audit.valid_committed_roots.as_slice(),
+        std::slice::from_ref(&committed.root)
+    );
 
     let verifier = fs
-        .online_verifier_report()
+        .canonical_dataset_online_verifier_report()
         .expect("verify off-primary committed root");
     assert_eq!(verifier.outcome, OnlineVerifierOutcome::Clean);
     assert_eq!(verifier.selected_root.as_ref(), Some(&committed.root));
+    assert_eq!(verifier.verified_committed_roots.len(), 1);
+    assert_eq!(verifier.checked_transaction_manifests, 1);
     assert!(verifier.checked_content_objects > 0);
+    assert!(verifier.checked_content_chunks > 0);
     assert!(verifier.issues.is_empty());
     assert_eq!(
         fs.read_file(&committed.path)
@@ -15391,6 +15391,8 @@ fn block_device_mounted_diagnostics_accept_off_primary_committed_content() {
         committed.payload
     );
 
+    assert_eq!(fs.selected_current_root_summary().unwrap(), committed.root);
+    assert_eq!(fs.store.pool().raw_member_next_records(), before);
     drop(fs);
     cleanup_two_device_block_fixture(&root, &devices);
 }
@@ -15592,11 +15594,18 @@ fn block_device_capacity_growth_accepts_off_primary_retained_root() {
 }
 
 #[test]
-fn block_device_mounted_diagnostics_reject_receiptless_raw_substitute() {
+fn block_device_canonical_diagnostics_reject_receiptless_raw_substitute() {
     let (root, devices) = two_device_block_fixture("pool-diagnostics-receiptless");
     let mut fs =
         open_two_device_block_filesystem(&root, &devices, LocalStorageAllocatorPolicy::default());
+    fs.stop_background_scheduler();
     let committed = commit_off_primary_file_version(&mut fs, "receiptless-diagnostic");
+    let bytes = fs
+        .store
+        .pool()
+        .get(DeviceIoClass::Data, committed.key)
+        .unwrap()
+        .unwrap();
     stage_receiptless_raw_object_substitute(&mut fs, committed.key);
 
     let generation_before = fs.filesystem.state.generation;
@@ -15608,14 +15617,12 @@ fn block_device_mounted_diagnostics_reject_receiptless_raw_substitute() {
         .pool()
         .placement_receipts(DeviceIoClass::Data)
         .expect("capture receipts after staging substitute");
-    let root_locations_before: Vec<_> = (0..FILESYSTEM_ROOT_SLOT_COUNT)
-        .map(|slot| {
-            fs.store
-                .pool()
-                .raw_primary_store()
-                .version_locations_of(root_slot_object_key(slot))
-        })
-        .collect();
+    let frontier = fs.store.pool().raw_member_next_records();
+    let selected = fs
+        .store
+        .dataset_root(DatasetId::from_bytes(fs.mounted_dataset_id))
+        .unwrap()
+        .clone();
     let raw_substitute_before = fs
         .store
         .pool()
@@ -15623,50 +15630,39 @@ fn block_device_mounted_diagnostics_reject_receiptless_raw_substitute() {
         .get(committed.key)
         .expect("read staged raw substitute");
 
-    let probe = fs
-        .recovery_probe_report()
-        .expect("probe must report an older valid root or explicit failure");
-    assert_ne!(
-        probe.selected_transaction_id,
-        Some(committed.root.transaction_id),
-        "receiptless current root must not be selected"
-    );
+    assert_eq!(raw_substitute_before.as_deref(), Some(bytes.as_slice()));
 
     let audit = fs
         .recovery_audit()
-        .expect("audit must classify the receiptless candidate");
-    assert!(
-        !audit.valid_committed_roots.contains(&committed.root),
-        "receiptless current root must not be audited as valid"
-    );
-
+        .expect_err("canonical audit must refuse the selected root");
+    assert!(audit.to_string().contains("receipt"), "{audit}");
     let verifier = fs
-        .online_verifier_report()
-        .expect("verifier must report the receiptless candidate");
-    assert!(
-        verifier
-            .verified_committed_roots
-            .iter()
-            .all(|report| report.root != committed.root),
-        "receiptless current root must not be verified"
-    );
-    assert!(
-        verifier.issues.iter().any(|issue| {
-            issue.transaction_id == Some(committed.root.transaction_id)
-                && issue.reason.contains("receipt")
-        }),
-        "receiptless current root must produce an explicit verifier issue: {:?}",
-        verifier.issues
-    );
+        .canonical_dataset_online_verifier_report()
+        .expect_err("canonical verifier must refuse the selected root without searching raw slots");
+    assert!(verifier.to_string().contains("receipt"), "{verifier}");
 
     let allocation_error = fs
         .allocator_report()
         .expect_err("receiptless content must not authorize capacity accounting");
     assert!(allocation_error.to_string().contains("receipt"));
+    // Exercise cold admission separately from canonical inspection. The fault
+    // bypassed the filesystem owner and its allocation cache invalidation.
+    let inode = fs
+        .resolve_parts(
+            &parse_absolute_path(&committed.path).unwrap(),
+            &committed.path,
+        )
+        .expect("resolve the damaged file without reading its payload");
+    fs.filesystem
+        .authenticated_content_allocation_cache
+        .forget_live_inode(inode);
     let growth_error = fs
         .replace_file(&committed.path, &[0x77; 256])
-        .expect_err("receiptless content must not authorize capacity growth");
-    assert!(growth_error.to_string().contains("receipt"));
+        .expect_err("a cold allocation audit must refuse the receiptless predecessor");
+    assert!(
+        growth_error.to_string().contains("receipt"),
+        "{growth_error}"
+    );
 
     assert_eq!(fs.filesystem.state.generation, generation_before);
     assert_eq!(fs.filesystem.state.inodes.as_ref(), inodes_before.as_ref());
@@ -15682,16 +15678,11 @@ fn block_device_mounted_diagnostics_reject_receiptless_raw_substitute() {
             .expect("inspect receipts after refused diagnostics and growth"),
         receipts_before
     );
+    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
     assert_eq!(
-        (0..FILESYSTEM_ROOT_SLOT_COUNT)
-            .map(|slot| {
-                fs.store
-                    .pool()
-                    .raw_primary_store()
-                    .version_locations_of(root_slot_object_key(slot))
-            })
-            .collect::<Vec<_>>(),
-        root_locations_before
+        fs.store
+            .dataset_root(DatasetId::from_bytes(fs.mounted_dataset_id)),
+        Some(&selected)
     );
     assert_eq!(
         fs.store
