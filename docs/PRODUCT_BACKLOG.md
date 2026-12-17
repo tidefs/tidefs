@@ -43587,10 +43587,13 @@ passed. The Linux release daemon suite reported 2,586 passed, 22 failed,
 and 8 ignored; only the two targeted failures cleared. No production
 writeback code or mounted policy changed.
 
-**Taken — snajpagent a013, correct invalid-write classifier tests.**
-Three tests expect acceptance for invalid inputs despite the existing
-`EINVAL` classification. Verify the rejection and request identity without
-changing the standalone classifier or the live FUSE receiver.
+**The invalid-write classifier tests check `EINVAL` and request identity.**
+The old assertions expected acceptance for an overflowing range, a payload
+size mismatch, and an unsupported flag. Each test now checks the existing
+rejection and original request ID. The valid write-cache flag remains a
+separate success control. All 114 ingress tests passed; the Linux release
+daemon suite reported 2,589 passed, 19 failed, and 8 ignored. Only the three
+targeted failures cleared. No live FUSE receiver behavior changed.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
