@@ -43595,6 +43595,11 @@ separate success control. All 114 ingress tests passed; the Linux release
 daemon suite reported 2,589 passed, 19 failed, and 8 ignored. Only the three
 targeted failures cleared. No live FUSE receiver behavior changed.
 
+**Taken — snajpagent a013, require a current duration for a local xfstests pass.**
+An interrupted `check` row can contain only its historical timing prefix.
+Do not count that row as passed. Verify completed rows and current timing
+without changing guest verdicts, selection, or mount policy.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
