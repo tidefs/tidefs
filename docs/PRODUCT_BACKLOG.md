@@ -50613,6 +50613,13 @@ were still five writes and two flushes per overwrite vs two and one.
 This was a reduced-optimization diagnosis, not release-speed or power-cut
 evidence. [Per-run results and settings](../validation/standalone-zvol-read/README.md#repeat-on-05fb3e847f).
 
+The [paired repeat after retained-volume refill](../validation/standalone-zvol-read/README.md#repeat-after-retained-volume-refill)
+kept the same two flushes and 25,109 bytes of loop writes per synced
+4 KiB overwrite. Both mounted profiles again delivered less than half
+of reference throughput and remained behind through export.
+All 16 fresh attachments read back the exact volume. The comparison
+was noisy and does not qualify small changes or release performance.
+
 **Measured — shared-owner named overwrite misses equal-durability OpenZFS.**
 With free space on fresh 256 MiB loop members on the same Linux guest,
 ordinary FUSE-owned ublk completed 192 sequential 4 KiB direct overwrites

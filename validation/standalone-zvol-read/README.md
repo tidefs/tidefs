@@ -690,6 +690,36 @@ qualify parity or small changes.
 | Strict log | `e9042f17a4cb588b2e144ffba4ff06b39aceeda3134f3a346e711c52c7b0da07` |
 | Writeback log | `0441577c3b98ad92176f80c602ced3412021cc00ed9bfcb2057d13cefd5e9447` |
 
+### Repeat after retained-volume refill
+
+Built `294c7473f3` with the same storage optimization level 2 and
+single-threaded linker as the [optimized repeat](#repeat-with-optimized-storage-crates-on-f33af3c099).
+On Linux `7.0.0-44-generic`, OpenZFS userspace `2.4.1-1` and kernel
+`2.4.1-1ubuntu5.1`, ran four alternating pairs per mounted profile on
+fresh ext4-backed loop members. Each arm synced 192 direct 4 KiB
+overwrites and verified all 8 MiB after reopening on a fresh attachment.
+The two profiles and both carriers returned identical bytes.
+
+| Profile | TideFS IOPS / p95 | OpenZFS IOPS / p95 | IOPS through export, TideFS / OpenZFS |
+| --- | ---: | ---: | ---: |
+| Strict | 664 / 1.674 ms | 1,453 / 0.787 ms | 489 / 1,189 |
+| Writeback | 702 / 1.604 ms | 1,653 / 0.646 ms | 509 / 1,302 |
+
+Every TideFS batch issued 960 loop writes and 384 loop flushes, writing
+4,820,992 bytes. Each reference batch issued 384 loop writes and 192
+flushes, writing 1,572,864 bytes. Median TideFS withdrawal was about
+103–105 ms, versus 31 ms for OpenZFS. The two sides within this run used
+the same backing; the earlier tmpfs-backed repeats are not a paired
+comparison with these timings. Both reference profiles and TideFS
+Writeback exceeded the 5% noise limit. This shows a substantial remaining
+gap, not a release-speed qualification, physical cut, or small regression.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `8b8948e329504467bb9439032d95e2f789cc826ddbe116c89d3a2cf3a02ef08a` |
+| Strict log | `3c4e6b2e93772e38656b1a21b5906c5fec4c23fb28032d94dcfd17f4754a51d2` |
+| Writeback log | `a0b0200ba328792c57fdadf0c54f79bfa9125e7cc470545ee86077438f94b434` |
+
 ### Wake the attach client reader
 
 The live owner used to join the attach socket reader after the block
