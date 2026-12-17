@@ -241,6 +241,53 @@ its rules.
 | Focused Linux test log | `38e7e87f327d6b02f22b3b4c0c901db31c94b87ae9e5a13c5c4640c3de87c192` |
 | Rocq 9.3 compile and kernel check | `34a7a665604341dac9b2d5f157cc2faddd9d43e7a05bf4e29c0325b8615487c9` |
 
+#### Select one digest-bound mixed span offline
+
+A Linux library test used the existing signed filesystem publisher on a
+private 64 MiB raw member. The predecessor contained a dense 128 KiB file
+and a snapshot. The candidate kept the original frame for both unchanged
+slices and staged a new 4 KiB frame for the second page. The test decoder
+recognizes this one layout; the ordinary decoder refuses its pointer.
+
+The file's versioned content key names a fixed-size pointer. The signed
+transaction also names the map by a dataset-scoped key derived from its
+full digest. The map binds the unit offsets and both exact frame births.
+Recovery recomputes the map key, verifies both frames, and compares the
+expected row list with the signed transaction. A 64-bit framing checksum
+alone does not bind the map's contents to the selected root.
+
+| Offline case | Result |
+| --- | --- |
+| Wrong map key, no seal barrier credit, or one byte short of the append quote | Refused before the raw append frontier moved |
+| Sealed prepare, no root selection | Cold reopen returned the original root, file and snapshot |
+| Existing publisher selected the staged root | Cold reopen returned the exact changed file and unchanged snapshot; the retained data frame had not moved |
+| Selected map, new frame, or retained frame damaged in turn | Read-only reopen refused; restoring the bytes restored the exact successor |
+| Writable reopen of the experimental selected root | Refused with the test decoder's read-only policy |
+
+The leaf carries 4,096 data bytes in a 4,140-byte content record before
+outer framing. The funded prefix cost 11,608 bytes with one charged
+positioned write and one charged data barrier. This is the seal quote,
+not the full publication cost or a count of physical writes. The existing
+whole-frame checkpoint test also passed with a 137,711-byte seal quote.
+That control uses a two-span file and a different map shape; the numbers
+are diagnostic, not a matched comparison.
+
+The fixture calls the Pool publisher and normal cold-open path with a
+Linux test-only decoder. It does not expose a product format, exercise a
+mounted `fsync`, or simulate a power cut during a selector write. Before
+carrying this into a writable path, prove that replacement plus retirement
+spends bounded credit across repeated edits. Share the authenticated map
+with allocation and recovery; do not make a second writable layout. The
+first mounted comparison must check exact snapshots and replay, then
+repeat the paired append census under the same guarantee as OpenZFS.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Test-only fixture | `9b63ac5a68e79950f0aa6fb3bfb39f2e1036b0b8` |
+| Linux test executable | `b50405f7d4ea8c2c44b4a5bbfde521a8c1d27404185e4683163d026dedb3caed` |
+| Mixed-span tests | `c05bb3d8183f2bcbae5b5934977877ad811d99a80722717cc45f1274cf6b8a67` |
+| Whole-frame checkpoint control | `cfe5b37b13f4635da48c4b92285cc28097870d03ab02100f0b3e6aeee570dfc5` |
+
 ## Native vacant rename on the current publication path
 
 The installed native `generic/001` row reached `mv small.5 small.last`

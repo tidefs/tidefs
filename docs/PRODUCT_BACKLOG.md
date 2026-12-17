@@ -22102,11 +22102,12 @@ first-sync median. The [copy-free verifier trial](../validation/performance/host
 kept the retained-leaf damage check but did not show a repeatable speedup.
 Keep it off `master`. The new-format overwrite and reuse gate stays open.
 
-**Taken — snajpagent, select one dense mixed span on an offline singleton.**
-Use the existing signed filesystem checkpoint and one raw Pool selector.
-Bind the exact map and frame dependencies, then check cold reopen before
-and after selection. Limit the experiment to the test library and disposable
-media. Leave mounted publication and selected allocation unchanged.
+**Measured — cold reopen selects one digest-bound mixed span.**
+The [offline selection test](design/bounded-metadata-publication.md#select-one-digest-bound-mixed-span-offline)
+kept the predecessor when the existing publisher only sealed the successor.
+After selection it reopened the exact edit and retained snapshot. The
+experimental decoder is test-only. Repeated edits, space reuse, mounted
+publication and matched performance remain open.
 
 **Measured — verify mixed-span reads against raw Pool births.**
 The [offline singleton test](design/bounded-metadata-publication.md#read-mixed-slices-from-exact-singleton-frames)
