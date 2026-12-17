@@ -17575,6 +17575,13 @@ native publications the slow writes, creates and removals share before
 choosing a new unit of work. Do not remove a barrier, hide settlement
 work or trade successful calls for earlier no-space refusals.
 
+**Taken — session b851, attribute the shared native publication in the
+pinned copy-and-cleanup row.** Use the exact installed `aaf6e1b43` native
+module. Distinguish grow, create and remove calls at the filesystem
+boundary and price their shared admission, publication and readback.
+Reject missing, unpaired or dropped probes. This is diagnostic only;
+no product code or durability changes.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
