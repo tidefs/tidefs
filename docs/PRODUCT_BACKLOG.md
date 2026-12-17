@@ -22463,9 +22463,11 @@ retained nine of ten maps and verified exact rollback and cold recovery.
 The inode index and written inode map still copy. Concurrent reader
 progress and publication work remain separate gates.
 
-**Taken — snajpagent 62fe, check mounted retained reads across a write.**
-Hold an admitted direct read before its reply and verify how the live
-owner revalidates it across writes to the same or another inode.
+**Verified — a retained direct read revalidates after a mounted write.**
+The [mounted reply trial](design/foreground-storage-redesign.md#revalidate-a-retained-direct-read-after-a-write)
+completed a write and sync after the read's member lease ended but before
+its reply. Same-inode writes forced a live read. The disjoint case kept
+the retained reply. Active-pin overlap and host-wide routing remain open.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

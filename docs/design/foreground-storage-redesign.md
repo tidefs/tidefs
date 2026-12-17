@@ -5590,6 +5590,43 @@ publication and replay.
 | Native extent-map suite | `ac0eb5dc1c531515b906e5fa9dcc4a1d53f48be248859db5432e36b26db6f7b9` |
 | Rocq map replacement model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Revalidate a retained direct read after a write
+
+A mounted 128 KiB direct read reached the existing asynchronous
+retained-read path. The probe held its reply after member reads and
+verification, before it reacquired the Pool owner. A 4 KiB overwrite
+and `fsync()` completed on that mount while the read was still held.
+The completion check distinguished two cases:
+
+| Write while the read waits | Result on release |
+| --- | --- |
+| Overlap in the same inode | The write withdrew the retained open view. The read returned the new 4 KiB plus the unchanged remainder from the live file. |
+| Another inode | The retained open view still matched. The read returned the verified bytes without fetching the live file again. |
+
+A no-write control returned the original bytes. A negative control
+skipped the check only for an armed read on disposable media. It
+returned the stale bytes for the overlapping overwrite, and the fixture
+detected the difference. All four runs recovered the exact live files
+and old snapshot after owner loss and read-only import. The abstract
+Rocq model checks reply selection when the binding changes.
+
+The fixture used a writable singleton mount with `noatime`, a per-handle
+`O_DIRECT` read, kernel writeback disabled, and configured Pool and host
+worker limits. It used the existing Pool-local read executor. The hold
+began **after** the raw member lease ended; this does not establish write
+progress while a read pins member space, read progress during a held
+publication, or shared execution across Pools. Preserve the completion
+check when moving this path to a shared host executor. Test active pins
+with the real host-wide lanes before widening the route.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private instrumentation | `2f99126baa6c4a06c875c5af577967316b54500b`, `b7dbb1256050c37f3ff7d70bece9453bae500386` |
+| Mounted Linux executable | `3914d28d36510e0fd4854617cc77bfa3876f4264e5c7253c3b53a4275880a3bb` |
+| Mounted fixture and runner | `5790b3773fb25250a0ea38039eec0b5c6dfb6ad97e474559bca6254bdf6080bf`, `7423aa57ca7dd9d6ae811a15be85d673c2b7b47ee6702fc1f545cf0422fbcc1a` |
+| Four mounted read and recovery runs | `a2526d22fb187b42ff2a046432cdb28f70c4142c3bb21488c8df26adfd0cf945` |
+| Rocq reply selection model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 #### Reuse the ordinary allocation index for retirement candidates
 
 The ordinary receipt-producing rewrite already records the successor's
