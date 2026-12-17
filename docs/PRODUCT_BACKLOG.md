@@ -43990,6 +43990,13 @@ injected nonzero hole byte failed the exact comparison. Rocq checked the
 retained prefix, zero gap, replacement extent and new EOF. This changes
 no runtime behavior and does not qualify the full upstream row.
 
+**Taken — snajpagent a013, separate local Linux FUSE advisory lock families.**
+Check BSD `flock` and POSIX record locks on the same inode from separate
+processes. On an ordinary local mount they must not conflict with each
+other, but each must keep excluding conflicting holders of its own kind.
+Limit the work to local Linux mounts; leave guest and clustered lock
+policy unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
