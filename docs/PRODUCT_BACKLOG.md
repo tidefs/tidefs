@@ -43128,10 +43128,14 @@ rows, or current content receipts. Three focused Linux checks passed; the
 full library run had 31 failures, down from 32, with no new failing tests.
 Drain limits, mounted idle scheduling, and physical retirement are unchanged.
 
-**Taken — snajpagent a013, verify reclaim refuses an unreadable selected dedup redirect.**
-Fault the exact receipt-selected redirect on an ordinary disposable member.
-Verify the queue obligation and canonical refcount survive refusal. Keep
-receipt selection, dedup refcount policy, and raw retirement unchanged.
+The ordinary dedup reclaim test now damages the receipt-selected redirect
+frame rather than appending an unselected replacement. Reclaim declines the
+handoff without appending or changing the exact queue row, receipt, selected
+root, canonical content, or refcount. Restoring the frame byte makes the
+original redirect readable again. All three focused Linux checks passed.
+The full library run removed the obsolete redirect failure but exposed a
+separate write-patch property-test oracle error at exact EOF. Runtime
+receipt selection and reclaim policy are unchanged.
 
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
