@@ -60,7 +60,11 @@ fn read_inline_predecessor(
 fn signed_mixed_span_selection_cold_reopens_exact_root() {
     const UNIT: usize = 4096;
     const SPAN: usize = 32 * UNIT;
-    for (select, occupied) in [(false, None), (true, None), (false, Some(true)), (false, Some(false))] {
+    let mut measured: Option<ReplacementCommitCredit> = None;
+    for (select, occupied, split_under_claim) in [
+        (false, None, true), (true, None, false), (true, None, false),
+        (false, Some(true), false), (false, Some(false), false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("member.img");
         let devices = [path.clone()];
@@ -422,13 +426,86 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
             .unwrap().expect("exact combined dense-source funding");
         assert_eq!(funded_source, retained);
         assert_eq!(funding, exact);
-        let staged = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
-            &mut funding, |birth| mixed_span_trial::encode_candidate(keyspace, &next, &funded_source, birth).0,
-            |pool, birth, wire, reads| plan_checkpoint(&candidate, Some(&funded_prior), &funded_source, pool, birth, wire, reads),
-        ).unwrap().expect("funded signed mixed prefix");
-        assert_eq!(funding, ReplacementCommitCredit::default());
-        eprintln!("mixed envelope and stage: quoted={combined:?}");
-        assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+        let funded_pointer = |birth| mixed_span_trial::encode_candidate(keyspace, &next, &funded_source, birth).0;
+        let funded_checkpoint = |pool: &Pool, birth, wire: &[u8], reads: &mut ReplacementDependencyReader<'_>| {
+            plan_checkpoint(&candidate, Some(&funded_prior), &funded_source, pool, birth, wire, reads)
+        };
+        let offer = measured.unwrap_or(ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 128, bytes: 1 << 20 },
+            writes: 5, write_bytes: 256 << 10, data_barriers: 3,
+        });
+        // Leave only a fractional selector allowance above a real claim.
+        let stage_prefix = price - 96; // the selector overwrites the stop header
+        let free = runtime.pool().raw_data_append_credit().unwrap().unwrap();
+        let root_price = runtime.canonical_root_append_cost();
+        let hold = free - stage_prefix - root_price / 2;
+        let mut claim = runtime.payload_claim();
+        claim.replace(runtime, hold, hold).unwrap();
+        let mut denied = offer;
+        assert!(runtime.select_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+            &mut denied, funded_pointer, funded_checkpoint).unwrap().is_none());
+        assert_eq!(claim.reserved_bytes(), hold);
+        assert_eq!((denied.writes, denied.write_bytes, denied.data_barriers), (offer.writes, offer.write_bytes, offer.data_barriers));
+        assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        let selected = if select {
+            drop(claim);
+            let mut denied = exact;
+            assert!(runtime.select_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut denied, funded_pointer, funded_checkpoint).unwrap().is_none());
+            no_write(&denied);
+            if measured.is_some() {
+                for short in [
+                    ReplacementCommitCredit { writes: offer.writes - 1, ..offer },
+                    ReplacementCommitCredit { write_bytes: offer.write_bytes - 1, ..offer },
+                    ReplacementCommitCredit { data_barriers: offer.data_barriers - 1, ..offer },
+                    ReplacementCommitCredit { read: ReplacementReadCredit { reads: offer.read.reads - 1, ..offer.read }, ..offer },
+                    ReplacementCommitCredit { read: ReplacementReadCredit { bytes: offer.read.bytes - 1, ..offer.read }, ..offer },
+                ] {
+                    let mut denied = short;
+                    assert!(runtime.select_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                        &mut denied, funded_pointer, funded_checkpoint).unwrap().is_none());
+                    assert_eq!((denied.writes, denied.write_bytes, denied.data_barriers), (short.writes, short.write_bytes, short.data_barriers));
+                    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                }
+            }
+            assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+            assert!(runtime.pool().raw_primary_store().location_of(leaf_key).is_none());
+            let mut funded = offer;
+            let selected = runtime.select_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut funded, funded_pointer, funded_checkpoint).unwrap().expect("funded selection");
+            let consumed = ReplacementCommitCredit { read: subtract(offer.read, funded.read),
+                writes: offer.writes - funded.writes, write_bytes: offer.write_bytes - funded.write_bytes,
+                data_barriers: offer.data_barriers - funded.data_barriers };
+            if let Some(exact_selection) = measured {
+                assert_eq!(consumed, exact_selection);
+                assert_eq!(funded, ReplacementCommitCredit::default());
+            }
+            measured = Some(consumed);
+            eprintln!("mixed funded selection: held={hold} staging={price} canonical={root_price} consumed={consumed:?}");
+            assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&selected));
+            selected
+        } else {
+            let staged = runtime.stage_filesystem_replacement_with_mapping(&captured, (leaf_key, &leaf), mapping,
+                &mut funding, funded_pointer, funded_checkpoint,
+            ).unwrap().expect("funded signed mixed prefix");
+            assert_eq!(funding, ReplacementCommitCredit::default());
+            assert!(split_under_claim);
+            let after_prefix = runtime.pool().raw_member_next_records();
+            assert_ne!(after_prefix, frontier);
+            let mut read = runtime.quote_filesystem_replacement_read(&captured, &staged).unwrap();
+            let mut commit = offer;
+            assert_eq!(runtime.publish_filesystem_root_replacement_with_credit(
+                &captured, &staged, &mut read, &mut commit,
+            ).unwrap(), FilesystemReplacementOutcome::CommitNotAdmitted);
+            assert_eq!(commit, offer);
+            assert_eq!(runtime.pool().raw_member_next_records(), after_prefix);
+            assert_eq!(claim.reserved_bytes(), hold);
+            drop(claim);
+            eprintln!("mixed funded selection: split control sealed under the same held space but could not select");
+            assert_eq!(runtime.dataset_root(ROOT_DATASET_ID), Some(&old));
+            eprintln!("mixed envelope and stage: quoted={combined:?}");
+            old
+        };
         assert_eq!(runtime.pool().raw_primary_store().location_of(leaf_key).unwrap().payload_len, leaf.len() as u64);
         let pointer_bytes = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, pointer_key)
             .unwrap().unwrap().0;
@@ -439,13 +516,6 @@ fn signed_mixed_span_selection_cold_reopens_exact_root() {
         let short = runtime.pool().raw_primary_store().location_of(leaf_key).unwrap();
         assert_eq!(runtime.pool().raw_primary_store().location_of(retained_key).unwrap().payload_offset,
             retained_offset);
-        let selected = if select {
-            let mut commit = ReplacementCommitCredit { writes: 8, write_bytes: 64 << 10, data_barriers: 2, ..full };
-            assert_eq!(runtime.publish_filesystem_root_replacement_with_credit(
-                &captured, &staged, &mut { full.read }, &mut commit,
-            ).unwrap(), FilesystemReplacementOutcome::Selected);
-            staged.reference()
-        } else { old };
         eprintln!("mixed checkpoint: body={} prefix_quote={price} select={select}", leaf.len());
         if select {
             eprintln!("mixed draft preflight: exact {} metadata-object quote and next-inode {} selected",
