@@ -2735,3 +2735,41 @@ intermittent read error remains unexplained. Keep this runtime private.
 | Predecessor mounted refusal | `5938eae25ba23c6e681d7f9824e7fd71716d26e764701bd25994fde298690868` |
 | Mounted transition, kill before fsync, and regressions | `f5a227fd57e4968944bdf0d6153f2e188e852c855c0dfae8ad93eab5ad2df327` |
 | Rotated mixed runs | `f86cbe25edae6dae08f78b64a016e47d0b73148e6888776680975b0ef77058d3` |
+
+### Move cold write layout reads off the receiver
+
+A 4 KiB overwrite of a cold file in the preceding trial read its
+committed manifest on the FUSE receiver. Holding that member read
+stalled a `stat()` of another file on the same mount. Both calls
+completed after release, and the edited file and snapshot were exact
+on cold reopen.
+
+The follow-up posted the bounded manifest and receipt to the existing
+host READ service. The mounted trace put the held manifest read on a
+`tidefs-read-*` thread. The `stat()` finished before release.
+The original `pwrite()` completed after the Pool checked the returned
+layout against the live identity. Neither selector nor the witness
+changed before `fsync()`. The edit survived a cold reopen, and the
+snapshot kept the original bytes. Interrupted, expired, corrupt, and
+lost-worker variants returned errors and kept the old contents.
+
+Keep this runtime private. Each of four hosted rounds returned
+`EBUSY` to at least one `pwrite()` in the mixed comparison. All twelve
+control runs completed byte-exact. The prototype treats a pending
+layout read as a mount-wide guard and refuses another ordinary write.
+It improves progress for `stat()` under a held worker but does not
+establish ordinary write concurrency or matched performance. Give
+pending preparation its own bounded admission instead of making it a
+publication boundary. Preserve the earlier unexplained `pread()` error
+as a separate finding.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial runtime | `891ace4c3cd8561a6441b6e52db09b0ecae36be7` |
+| Checked rejoin model | `4f3dc9274e832976cdb0d64e096f23bf8896a4b27c6fc97c8762d31033dc01ae` |
+| Held receiver read | `c7b7b7566d3d31f69ed315e36d74338ea6082fb7e47d10af494b0daaca3161cf` |
+| Held worker read | `acf5b98f5e597a6d481286d313ca0557b991051c6463ff861a498684f72d00ec` |
+| Interrupted, expired, and corrupted dependency rows | `0b5f94769f89eb31f1d91175844aa8954170cc58b4a960ae980e13fd2fe65174` |
+| Lost-worker row | `75df7c28d1192b6f2f11699cb3614b0f9d0abe9f9f6e81c288aa5138aed805fb` |
+| Ordered sync and READ lifetime regressions | `349405e193f7ee03532432f62a822a8ff601d0ab3c7b60c2060a2a0cce80bd4d` |
+| Rotated mixed runs | `94faf08b15fc4380b5acb42d7b9752fcf9b621ffbc6e0466e39aee4fa31e2e98` |

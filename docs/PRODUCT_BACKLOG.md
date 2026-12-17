@@ -25204,9 +25204,11 @@ served four same-mount requests with one pin at a time. A follow-up
 [admitted existing-file opens during that pin](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#open-existing-files-during-a-read-pin).
 A [first disjoint overwrite can enter the dirty group](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#ingest-a-first-buffered-overwrite-during-a-read-pin)
 without publishing through the pin. Repeat writes and selecting credit
-retries remain outside that path. Move cold layout preparation off the
-receiver, then qualify ordinary admission and attribute the earlier
-read error before accepting the runtime.
+retries remain outside that path. A [hosted layout read](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#move-cold-write-layout-reads-off-the-receiver)
+let `stat()` finish during a held dependency, but concurrent writes
+returned `EBUSY` in all four mixed runs. Separate preparation admission
+from publication. Attribute the earlier READ error before accepting the
+runtime.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)
