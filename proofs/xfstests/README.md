@@ -64,7 +64,7 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **78 rows to partial models** and leaves **1,812 unmapped**.
+The TSV maps **79 rows to partial models** and leaves **1,811 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
@@ -1349,6 +1349,22 @@ profiles recovered the precise punched image after file-only fsync of
 the punches, with unchanged EOF and both mutation times newer than
 before the punches. This does not qualify the pinned `dm-flakey` write
 drop, a whole-machine power cut, or native K7.
+
+## Timestamp permissions: generic/087
+
+`Atime.v` distinguishes current-time requests from explicit timestamps for
+an unprivileged owner, a nonowner without write access, and a nonowner with
+write access. A refusal keeps all three timestamps.
+
+As root in a disposable Linux guest, mount a fresh writable Pool with
+`noatime,allow_other`, make its mount root traversable by the two test users,
+and run `python3 -B proofs/xfstests/observe_utime_permissions.py SOURCE MOUNT`.
+The companion creates six files and uses different unprivileged callers with
+the same primary group and no supplementary groups. It checks exact errno,
+explicit timestamp values, a bounded window for current timestamps, and
+unchanged inode, ownership, mode, size and file bytes. Rejected requests must
+leave atime, mtime and ctime unchanged. This check does not run the upstream
+row or qualify ACLs, privileged callers, native K7, or recovery.
 
 ## Linked file extension: generic/090
 

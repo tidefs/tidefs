@@ -90,6 +90,7 @@ MODELS = {
     "generic/079": "InodeFlags.v",
     "generic/080": "MappedTime.v",
     "generic/081": "SnapshotOverflow.v",
+    "generic/087": "Atime.v",
     "generic/090": "DataRecovery.v",
     "generic/097": "Xattr.v",
     "generic/098": "DataRecovery.v",

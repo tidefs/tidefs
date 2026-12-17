@@ -245,6 +245,38 @@ Print Assumptions equal_mounted_setter_advances_ctime.
 Print Assumptions both_omitted_mounted_setter_keeps_times.
 Print Assumptions explicit_mounted_ctime_wins.
 
+(* generic/087: this local mount case has no privilege bypass, ACL,
+   immutable flag, or traversal refusal. The caller supplies owner status
+   and effective write access; the check does not derive permissions. *)
+Inductive time_request := CurrentTime | ExplicitTimes.
+Inductive time_decision := TimeAllowed | WriteDenied | OwnerRequired.
+
+Definition admit_times (owner may_write : bool) (request : time_request) :=
+  if owner then TimeAllowed
+  else match request with
+       | CurrentTime => if may_write then TimeAllowed else WriteDenied
+       | ExplicitTimes => OwnerRequired
+       end.
+
+Definition apply_times (decision : time_decision) (before proposed : @stamp Z) :=
+  match decision with TimeAllowed => proposed | _ => before end.
+
+Theorem utime_permission_matrix :
+  map (fun '(owner, write, request) => admit_times owner write request)
+    [(true, true, CurrentTime); (true, true, ExplicitTimes);
+     (false, false, CurrentTime); (false, false, ExplicitTimes);
+     (false, true, CurrentTime); (false, true, ExplicitTimes)] =
+  [TimeAllowed; TimeAllowed; WriteDenied; OwnerRequired; TimeAllowed; OwnerRequired].
+Proof. reflexivity. Qed.
+
+Theorem denied_utime_keeps_times owner write request before proposed :
+  admit_times owner write request <> TimeAllowed ->
+  apply_times (admit_times owner write request) before proposed = before.
+Proof. destruct (admit_times owner write request); intuition. Qed.
+
+Print Assumptions utime_permission_matrix.
+Print Assumptions denied_utime_keeps_times.
+
 Lemma content_or_entry_change (now : Z) t : modify t <> now -> change t <> now ->
   delta Z.eqb t (write_time now t) = changes WriteTimes.
 Proof.
