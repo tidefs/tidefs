@@ -181,3 +181,23 @@ Proof. unfold owner_cut_choice. rewrite andb_true_r, andb_true_iff. auto. Qed.
 
 Print Assumptions no_normal_no_selection.
 Print Assumptions visible_successor_requires_preparation.
+
+(* One unit changes owner. An old frame remains live if any unchanged
+   unit still refers to it; this says nothing about snapshot custody. *)
+From Stdlib Require Import Lists.List.
+Import ListNotations.
+Definition kept_units (before after : list nat) := before ++ after.
+Definition old_frame_unused frame before after :=
+  negb (existsb (Nat.eqb frame) (kept_units before after)).
+
+Theorem removed_old_frame_has_no_unchanged_unit frame before after :
+  old_frame_unused frame before after = true ->
+  ~ In frame (kept_units before after).
+Proof.
+  unfold old_frame_unused. intros H I. apply negb_true_iff in H.
+  assert (E : existsb (Nat.eqb frame) (kept_units before after) = true).
+  { apply existsb_exists. exists frame. split; auto using Nat.eqb_refl. }
+  rewrite E in H. discriminate.
+Qed.
+
+Print Assumptions removed_old_frame_has_no_unchanged_unit.

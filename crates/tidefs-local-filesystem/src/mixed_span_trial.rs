@@ -10,6 +10,7 @@ use tidefs_local_object_store::{checksum64, DeviceIoClass, ObjectKey, Pool, Stor
 use tidefs_pool_runtime::ROOT_DATASET_ID;
 use tidefs_types_vfs_core::InodeId;
 
+use crate::content::ContentOverlayPatch;
 use crate::encoding::{chunk_wire_len, decode_content_chunk_frame, decode_content_manifest,
     encode_content_chunk, encode_content_manifest_sparse, root_authentication_digest};
 use crate::object_keys::FilesystemObjectKeyspace;
@@ -166,13 +167,61 @@ pub(super) fn encode_candidate(keys: FilesystemObjectKeyspace, inode: &InodeReco
     Span::dense(retained.clone()).encode_edit(keys, inode, 1, new)
 }
 
+/// An aligned full-unit patch does not need the overwritten bytes. The
+/// frames that survive still need strict verification at the seal.
+pub(super) struct PatchPlan<'a> {
+    source: &'a Span,
+    inode: &'a InodeRecord,
+    unit: usize,
+    bytes: &'a [u8],
+}
+
+impl PatchPlan<'_> {
+    pub(super) fn leaf(&self) -> Result<Vec<u8>> {
+        encode_content_chunk(self.inode, 0, self.bytes, &ContentCompressionPolicy::off())
+    }
+
+    pub(super) fn encode(
+        &self, keys: FilesystemObjectKeyspace, birth: tidefs_local_object_store::pool::RawDependencyBirth,
+    ) -> (Vec<u8>, Vec<u8>) {
+        self.source.encode_edit(keys, self.inode, self.unit, birth)
+    }
+
+    /// Candidate removed from this file's next live map, not authority to
+    /// delete it. Snapshot and transfer reachability are checked separately.
+    pub(super) fn removed_from_live(&self, keys: FilesystemObjectKeyspace) -> Option<ObjectKey> {
+        let overwritten = self.source.units[self.unit].frame;
+        let survives = self.source.units.iter().enumerate()
+            .any(|(i, unit)| i != self.unit && unit.frame == overwritten);
+        let row = &self.source.frames[usize::from(overwritten)];
+        (!survives).then(|| keys.content_chunk(self.inode.inode_id, row.data_version, row.chunk_index))
+    }
+}
+
 impl Span {
+    pub(super) fn plan_patch<'a>(
+        &'a self, old: &InodeRecord, next: &'a InodeRecord, patches: &[ContentOverlayPatch<'a>],
+    ) -> Option<PatchPlan<'a>> {
+        let [patch] = patches else { return None; };
+        let offset = usize::try_from(patch.offset).ok()?;
+        if old.kind() != tidefs_types_vfs_core::NodeKind::File
+            || next.kind() != old.kind() || old.inode_id != next.inode_id
+            || old.size != SPAN as u64 || next.size != old.size
+            || old.data_version >= next.data_version
+            || self.frames.iter().any(|frame| frame.data_version > old.data_version)
+            || patch.bytes.len() != UNIT || offset >= SPAN || offset % UNIT != 0
+        {
+            return None;
+        }
+        Some(PatchPlan { source: self, inode: next, unit: offset / UNIT, bytes: patch.bytes })
+    }
+
     pub(super) fn dense(row: ContentChunkRef) -> Self {
         let units = std::array::from_fn(|i| Unit { frame: 0, source: i as u8 });
         Self::new(vec![row], units, 0).expect("validated dense predecessor")
     }
 
-    pub(super) fn encode_edit(&self, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
+    fn encode_edit(&self, keys: FilesystemObjectKeyspace, inode: &InodeRecord,
         pos: usize, new: tidefs_local_object_store::pool::RawDependencyBirth,
     ) -> (Vec<u8>, Vec<u8>) {
         assert!(pos < UNITS);
