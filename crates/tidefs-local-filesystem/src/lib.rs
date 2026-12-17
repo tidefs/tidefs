@@ -27615,10 +27615,7 @@ mod orphan_index_integration_tests {
 #[cfg(test)]
 mod recovery_integration_tests {
     use super::*;
-    use std::io::{Read, Seek, SeekFrom, Write};
-    use std::path::{Path, PathBuf};
     use tempfile::TempDir;
-    use tidefs_local_object_store::segment_file_name;
 
     fn test_options() -> StoreOptions {
         StoreOptions::test_fast()
@@ -27730,46 +27727,6 @@ mod recovery_integration_tests {
         inode.posix_time = crate::types::PosixTimeRecord::new(11, 22, 33, 44);
         inode.subtree_rev = 3;
         inode
-    }
-
-    fn segment_path(segments_dir: &Path, segment_id: u64) -> PathBuf {
-        if segments_dir.is_file() || (segments_dir.exists() && !segments_dir.is_dir()) {
-            segments_dir.to_path_buf()
-        } else {
-            segments_dir.join(segment_file_name(segment_id))
-        }
-    }
-
-    fn object_record_path(store: &LocalObjectStore, loc: ObjectLocation) -> PathBuf {
-        segment_path(store.segments_dir(), loc.segment_id)
-    }
-
-    fn corrupt_bytes(path: &Path, offset: u64, len: u64) {
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .expect("open segment for corruption");
-        file.seek(SeekFrom::Start(offset))
-            .expect("seek to corrupt offset");
-        let mut buf = vec![0_u8; len as usize];
-        file.read_exact(&mut buf).expect("read bytes to corrupt");
-        for byte in &mut buf {
-            *byte ^= 0xFF;
-        }
-        file.seek(SeekFrom::Start(offset)).expect("seek back");
-        file.write_all(&buf).expect("write corrupted bytes");
-    }
-
-    fn corrupt_root_slot_payload(store: &LocalObjectStore, slot: u64) {
-        let key = crate::object_keys::root_slot_object_key(slot);
-        let loc = store
-            .version_locations_of(key)
-            .into_iter()
-            .next()
-            .expect("root slot must have at least one version");
-        let path = object_record_path(store, loc);
-        corrupt_bytes(&path, loc.payload_offset, 1);
     }
 
     /// Fresh filesystem open runs CommitGroupRecovery internally without error.
@@ -28268,57 +28225,91 @@ mod recovery_integration_tests {
     }
 
     #[test]
-    fn required_recovery_error_fails_closed_when_root_slots_are_corrupt() {
-        let tmp = TempDir::new().expect("tempdir");
-        let root = tmp.path().to_path_buf();
-        let auth_key = crate::default_root_authentication_key().expect("auth key");
-
-        {
-            let fs = LocalFileSystem::open_with_options(&root, integrity_test_options())
-                .expect("open filesystem");
-            drop(fs);
-        }
-
-        {
-            let pool = LocalFileSystem::default_development_pool(
-                &root,
-                &integrity_test_options(),
-                None,
-                None,
+    fn required_recovery_refuses_invalid_authentication_on_the_selected_root() {
+        let tmp = TempDir::new().expect("temporary Pool");
+        let root = tmp.path();
+        let auth_key = default_root_authentication_key().expect("auth key");
+        let id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let kind = DatasetRootKind::Filesystem;
+        let reason = "root authentication code does not validate root commit";
+        let (reference, invalid_bytes, raw_slot, valid_bytes, frontier) = {
+            let mut fs = LocalFileSystem::open_with_root_authentication_key(
+                root,
+                integrity_test_options(),
+                auth_key,
             )
-            .expect("open development pool");
-            let store = pool.raw_primary_store();
-            let mut corrupted = 0;
-            for slot in 0..FILESYSTEM_ROOT_SLOT_COUNT {
-                let key = crate::object_keys::root_slot_object_key(slot);
-                if store.version_locations_of(key).is_empty() {
-                    continue;
-                }
-                corrupt_root_slot_payload(store, slot);
-                corrupted += 1;
-            }
-            assert!(corrupted > 0, "expected at least one populated root slot");
+            .expect("open filesystem");
+            fs.stop_background_scheduler();
+            fs.create_file("/stable", 0o644).unwrap();
+            fs.write_file("/stable", 0, b"stable committed bytes")
+                .unwrap();
+            fs.sync_all().unwrap();
+            let valid_bytes = fs.store.load_dataset_root(id, kind).unwrap();
+            let mut invalid_root = decode_root_commit(&valid_bytes).unwrap();
+            validate_root_authentication_record(&invalid_root, auth_key).unwrap();
+            let raw_slot = root_slot_object_key(invalid_root.slot);
+            fs.store
+                .pool_mut()
+                .put(DeviceIoClass::Data, raw_slot, &valid_bytes)
+                .expect("seed a valid legacy root candidate");
+            let auth = invalid_root
+                .root_authentication
+                .as_mut()
+                .expect("authenticated root");
+            let mut code = auth.authentication_code.as_bytes32();
+            code[0] ^= 1;
+            auth.authentication_code = crate::types::RootAuthenticationCode::from_bytes32(code);
+            let invalid_bytes = crate::encoding::encode_root_commit(&invalid_root);
+            let reference = fs
+                .store
+                .publish_dataset_root(id, kind, invalid_root.generation, &invalid_bytes)
+                .expect("select the exact semantically invalid root through Pool authority");
+            fs.store.pool_mut().sync_all().unwrap();
+            let frontier = fs.store.pool().raw_member_next_records();
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            (reference, invalid_bytes, raw_slot, valid_bytes, frontier)
+        };
+
+        let inspect = || {
+            let (runtime, root_id) = open_cold_recovery_runtime(root, &integrity_test_options())
+                .expect("Pool can read the exact selected object");
+            assert_eq!(root_id, Some(id));
+            assert_eq!(runtime.dataset_root(id), Some(&reference));
+            assert_eq!(runtime.load_dataset_root(id, kind).unwrap(), invalid_bytes);
+            let raw_bytes = runtime
+                .pool()
+                .get_with_current_receipt(DeviceIoClass::Data, raw_slot)
+                .unwrap()
+                .expect("legacy fallback candidate stays readable")
+                .0;
+            assert_eq!(raw_bytes, valid_bytes);
+            let raw_root = decode_root_commit(&raw_bytes).unwrap();
+            recovery::load_state_from_transaction_pool(runtime.pool(), &raw_root, auth_key)
+                .expect("legacy candidate is fully recoverable on its own");
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+        };
+        inspect();
+        for recovery_policy in [RecoveryPolicy::ReadOnly, RecoveryPolicy::ReplayOnly] {
+            let opened = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+                root,
+                LocalFileSystemOpenConfig {
+                    options: integrity_test_options(),
+                    allocator_policy: LocalStorageAllocatorPolicy::default(),
+                    root_authentication_key: auth_key,
+                    encryption: None,
+                    compression: None,
+                    log_device_device_path: None,
+                    recovery_policy,
+                    block_devices: None,
+                },
+            );
+            let error = opened.expect_err("mount must refuse the selected filesystem root");
+            assert!(
+                matches!(error, FileSystemError::CorruptState {reason: actual} if actual == reason),
+                "{recovery_policy:?}: {error:?}"
+            );
+            inspect();
         }
-
-        let opened = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
-            &root,
-            LocalFileSystemOpenConfig {
-                options: integrity_test_options(),
-                allocator_policy: LocalStorageAllocatorPolicy::default(),
-                root_authentication_key: auth_key,
-                encryption: None,
-                compression: None,
-                log_device_device_path: None,
-                recovery_policy: RecoveryPolicy::default(),
-                block_devices: None,
-            },
-        );
-
-        assert!(matches!(
-            opened,
-            Err(FileSystemError::CorruptState { reason })
-                if reason == "root slots exist but no Pool-authorized committed root could be selected"
-        ));
     }
 
     /// Verify that RecoveryPolicy::ReplayOnly (default) allows intent-log
