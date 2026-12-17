@@ -38,6 +38,7 @@ MODELS = {
     "generic/023": "Rename.v",
     "generic/024": "Rename.v",
     "generic/025": "Rename.v",
+    "generic/026": "AclCount.v",
     "generic/028": "CwdStable.v",
     "generic/029": "MmapTruncate.v",
     "generic/030": "MmapTruncate.v",

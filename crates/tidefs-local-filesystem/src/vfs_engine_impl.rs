@@ -23210,6 +23210,76 @@ mod tests {
     }
 
     #[test]
+    fn access_acl_count_boundary_preserves_selected_acl() {
+        use tidefs_posix_acl::{
+            encode_posix_acl_xattr, PosixAclEntry, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER,
+            ACL_UNDEFINED_ID, ACL_USER, ACL_USER_OBJ, MAX_ACL_ENTRIES,
+        };
+
+        fn acl(count: usize, first_uid: u32) -> Vec<u8> {
+            let base = |tag| PosixAclEntry {
+                tag,
+                perm: 7,
+                id: ACL_UNDEFINED_ID,
+            };
+            let mut entries = vec![base(ACL_USER_OBJ)];
+            entries.extend((0..count - 4).map(|offset| PosixAclEntry {
+                tag: ACL_USER,
+                perm: 7,
+                id: first_uid + offset as u32,
+            }));
+            entries.extend([base(ACL_GROUP_OBJ), base(ACL_MASK), base(ACL_OTHER)]);
+            encode_posix_acl_xattr(&entries)
+        }
+
+        const ACCESS: &[u8] = b"system.posix_acl_access";
+        let (engine, dir) = temp_fs();
+        let ctx = root_ctx();
+        let inode = create_xattr_file(&engine, b"acl-count");
+        let limit = usize::from(MAX_ACL_ENTRIES);
+        let below = acl(limit - 1, 1000);
+        let at_limit = acl(limit, 2000);
+        let oversized = acl(limit + 1, 3000);
+        for candidate in [&below, &at_limit] {
+            engine.setxattr(inode, ACCESS, candidate, 0, &ctx).unwrap();
+            assert_eq!(engine.getxattr(inode, ACCESS, &ctx).unwrap(), *candidate);
+        }
+        let dataset_id = tidefs_pool_runtime::ROOT_DATASET_ID;
+        let selected = {
+            let mut fs = engine.fs.borrow_mut();
+            fs.stop_background_scheduler();
+            fs.sync_all().unwrap();
+            *fs.store.dataset_root(dataset_id).unwrap()
+        };
+        assert_eq!(
+            engine.setxattr(inode, ACCESS, &oversized, 0, &ctx),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(engine.getxattr(inode, ACCESS, &ctx).unwrap(), at_limit);
+        {
+            let mut fs = engine.fs.borrow_mut();
+            fs.sync_all().unwrap();
+            assert_eq!(fs.store.dataset_root(dataset_id), Some(&selected));
+            fs.recovery_policy = crate::RecoveryPolicy::ReadOnly;
+        }
+        drop(engine);
+
+        let reopened = VfsLocalFileSystem::new(PoolDatasetOwner::open(dir.path()).unwrap());
+        assert_eq!(
+            reopened.fs.borrow().store.dataset_root(dataset_id),
+            Some(&selected)
+        );
+        assert_eq!(reopened.getxattr(inode, ACCESS, &ctx).unwrap(), at_limit);
+        for count in [16, 17] {
+            let candidate = acl(count, 4000);
+            reopened
+                .setxattr(inode, ACCESS, &candidate, 0, &ctx)
+                .unwrap();
+            assert_eq!(reopened.getxattr(inode, ACCESS, &ctx).unwrap(), candidate);
+        }
+    }
+
+    #[test]
     fn setxattr_empty_default_acl_removes_default_acl() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&root_ctx()).unwrap();

@@ -64,13 +64,28 @@ not change the literal gate or row selection, say which prerequisite the
 runner will reach first, or imply support if no gap is listed. Indirect,
 conditional and argument-dependent requirements need separate checks.
 
-The TSV maps **74 rows to partial models** and leaves **1,816 unmapped**.
+The TSV maps **75 rows to partial models** and leaves **1,815 unmapped**.
 An observation mapping is not full syscall coverage. `RowRun.v` covers the
 separate result-accounting contract and does not model filesystem behavior
 for the other rows. Prove operation families once where the contract really
 is shared, then connect each row's observed success, refusal and recovery
 conditions to the relevant properties. Keep mounted evidence separate for
 each carrier and do not infer it from static admission.
+
+## Access ACL count: generic/026
+
+`AclCount.v` models replacing one structurally valid access ACL. At or
+below the configured limit the whole candidate is selected. An oversized
+candidate leaves the exact previous entries selected, not just the same
+entry count. Permission checks, ACL shape, and error codes are outside the
+model.
+
+The pinned row tries one below its filesystem-specific limit, the limit,
+one above, and then 16 and 17 entries. Its helper defines no limit for
+`fuse` or `tidefs`, so the unmodified row skips. The local VFS companion
+uses TideFS's 32-entry limit and compares exact xattr bytes across the
+same sequence, including reopen after refusal. It does not change the
+upstream gate or qualify either mounted carrier.
 
 ## Working-directory stability: generic/028
 
