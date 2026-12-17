@@ -5658,6 +5658,70 @@ scratch space. Retest small writes and append-span transitions as controls.
 | Second diagnostic source diff | `a63206fc6184b30f2ec0c6d2a5afcb81895871ab9e19fa8bb349ea869b8e66fd` |
 | Second paired sample | `8266e33a111dc582c2b875357d9579b52f821eee5386bccd671bc989bf7a4a31` |
 
+#### Keep the write digest domains distinct
+
+The plain singleton write path runs five digest passes over each new
+encoded leaf before the data barrier. `prepare_prepublication_batch`
+already computes the compact checksum once for both the filesystem
+manifest and the plain Store record header. The replicated target also
+reuses the Pool receipt's logical payload digest. Neither is a second
+hash of the same input under the same domain.
+
+| Result | Input and ownership |
+| --- | --- |
+| Compact checksum | The Pool hashes the encoded chunk in the payload-checksum domain. The manifest and the plain Store header carry the same result. |
+| Placement digest | The Pool hashes the logical object in the unkeyed domain. A replicated target carries the same result; an erasure shard would need its own digest. |
+| Store trailer payload digest | The Store hashes the stored payload under a prefix that binds format, record kind, sequence, length, checksum and key. |
+| Store trailer record digest | The Store hashes the stored payload again, with that prefix, the payload digest, header and footer. This binds the record framing. |
+| Live read verification digest | The Store hashes the submitted logical bytes in the separate `ReadVerify` domain. Preserve the digest and its original input even when a test fault changes the effective bytes sent to the member. |
+
+A diagnostic follow-up split the pre-barrier batch on the same
+cache-admitted Linux singleton. In each measured 1 MiB overwrite, the
+Pool prepared eight new leaves and one content manifest. The Store
+framed those nine objects and their nine placement receipts. Median
+owner-thread CPU per overwrite for the measured phases was:
+
+| Phase | CPU |
+| --- | ---: |
+| Pool input checks and compact checksums | 1.69 ms |
+| Pool placement plan | 0.06 ms |
+| Placement digests | 1.77 ms |
+| Both Store trailer digests, including receipt frames | 6.12 ms |
+| Copy encoded records into the append buffer | 0.20 ms |
+| Live read verification digests | 1.68 ms |
+
+Each row aggregates its calls before the data barrier, then takes the
+median across the 18 samples of that shape. The live-read row excludes
+two samples with a thread-CPU interval larger than its corresponding
+elapsed interval. These are nested measurements, not additive totals
+for the callback. The 54 trace-on and 54 trace-off syncs used one
+instrumented binary. All 18 runs verified the exact live file, peer
+file, and retained snapshot after clean export and read-only import.
+The paired elapsed results were noisy and do not establish an overhead
+estimate, a speedup, or performance against OpenZFS.
+
+Use the existing [frame preparation boundary](#host-execution-and-ownership)
+for the next trial. The first handoff can compute digests that depend
+only on immutable submitted bytes. The larger framing cost needs a
+second handoff after the Store assigns the exact sequence and header
+fields. Keep both in the same bounded primitive service; do not create
+a per-mount executor or let a preparation worker reserve a range, post
+member I/O, or select a root. Compare the exact frame bytes before and
+after the change. Reject stale, changed, or canceled work before post,
+retain buffer credit until collection, and preserve independent strict
+readback of the actual member. Check corruption before readback, refusal
+on substituted input, ordinary span transitions, and exact recovery.
+Charge any extra copy or owner-side recomputation and compare the real
+mounted writer, with two Pool processes and an untraced control. Moving
+CPU off the owner helps only if the resulting handoff enables useful
+progress or improves measured latency.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Diagnostic CLI | `ff9468a9f4b4435ed3e39de30a2a393412f459bae82f07fb0a0c5090d5a5d7d5` |
+| Diagnostic source diff from `e058220011` | `a16b404b4fbf95f9028567221512317c8525008285214f44d4d2a95a64f4aaa6` |
+| Paired samples | `431d68fa4b8de1a59d32eb3dc6ef9c0119007ac9d32632ef061351fff8e248e7` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

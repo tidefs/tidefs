@@ -22186,8 +22186,11 @@ combined prepare under the existing mapped-checkpoint claim and retain
 the current verification and recovery checks. The
 [owner CPU trace](design/foreground-storage-redesign.md#separate-owner-cpu-time-from-elapsed-sync-time)
 found more work in pre-barrier content preparation and selected reclaim
-page verification than in signing or successor queue encoding. Audit the
-content passes before changing verification or adding more workers.
+page verification than in signing or successor queue encoding. The
+[digest audit](design/foreground-storage-redesign.md#keep-the-write-digest-domains-distinct)
+found distinct integrity domains. Store trailer framing was the largest
+measured digest cost for 1 MiB overwrites. Keep strict readback; test
+bounded preparation before and after the Store assigns record identity.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
