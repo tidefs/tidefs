@@ -15270,105 +15270,109 @@ fn block_device_reopen_after_sync_persists_file_data() {
 }
 
 #[test]
-fn block_device_reopen_survives_primary_transaction_metadata_loss() {
-    let (root, devices) = two_device_block_fixture("pool-metadata-receipt-reopen");
-    let redundancy_policy = PoolRedundancyPolicy::replicated(2);
-    let payload = b"receipt-backed filesystem transaction metadata";
+fn block_device_reopen_refuses_missing_transaction_metadata_copy() {
+    use tidefs_local_object_store::pool::ReplicatedTargetReadOutcome;
 
-    {
-        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+    let (root, devices) = two_device_block_fixture("pool-metadata-copy-missing");
+    let policy = PoolRedundancyPolicy::replicated(2);
+    let key = RootAuthenticationKey::demo_key();
+    let open = |recovery| {
+        LocalFileSystem::open_with_block_devices_and_recovery_policy(
             &root,
             &devices,
             "tidefs",
-            redundancy_policy,
+            policy,
             options(),
-            RootAuthenticationKey::demo_key(),
-            RecoveryPolicy::default(),
+            key,
+            recovery,
         )
-        .expect("open mirrored block-device filesystem");
+    };
+    let (manifest_key, receipt, manifest_bytes, selected, frontier) = {
+        let mut fs = open(RecoveryPolicy::default()).expect("open mirrored filesystem");
+        fs.stop_background_scheduler();
         fs.create_file("/survivor", DEFAULT_FILE_PERMISSIONS)
-            .expect("create survivor file");
-        fs.replace_file("/survivor", payload)
-            .expect("write survivor file");
-        fs.sync_all().expect("commit survivor file");
+            .unwrap();
+        fs.replace_file("/survivor", b"receipt-backed metadata")
+            .unwrap();
+        fs.sync_all().expect("commit mirrored filesystem");
 
         let committed = fs
             .selected_committed_root_summary()
-            .expect("load canonical committed filesystem root");
-        let keyspace = FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID);
-        let manifest_key = keyspace.transaction_manifest(committed.transaction_id);
-        let manifest_bytes = fs
-            .store
-            .pool()
-            .get(DeviceIoClass::Metadata, manifest_key)
-            .expect("read transaction manifest through Pool")
-            .expect("transaction manifest exists");
-        let manifest = decode_transaction_manifest(&manifest_bytes)
-            .expect("decode committed transaction manifest");
-
-        let mut metadata_keys = vec![
-            keyspace.transaction_superblock(committed.transaction_id),
+            .expect("authenticate selected root");
+        let manifest_key = fs
+            .object_keyspace()
+            .transaction_manifest(committed.transaction_id);
+        let pool = fs.store.pool_mut();
+        let (manifest_bytes, receipt) = pool
+            .read_current_mirror_copies(DeviceIoClass::Metadata, manifest_key)
+            .expect("verify both exact metadata copies")
+            .expect("selected manifest has a placement receipt");
+        assert_eq!(receipt.policy, policy);
+        assert!(pool
+            .raw_primary_store_mut()
+            .delete(manifest_key)
+            .expect("remove only the primary manifest copy"));
+        pool.sync_all().expect("sync missing primary copy");
+        let (selected, pending) = pool.read_canonical_root_for_open().unwrap();
+        assert!(pending.is_none());
+        let frontier = pool.raw_member_next_records();
+        assert_eq!(frontier.len(), 2);
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        (
             manifest_key,
-        ];
-        metadata_keys.extend(manifest.entries.iter().filter_map(|entry| {
-            matches!(
-                entry.role,
-                TransactionManifestObjectRole::TransactionInode
-                    | TransactionManifestObjectRole::TransactionDirectory
-                    | TransactionManifestObjectRole::DirectoryPage
-                    | TransactionManifestObjectRole::TransactionSnapshotCatalogEntry
-                    | TransactionManifestObjectRole::TransactionExtentMap
-            )
-            .then_some(entry.object_key)
-        }));
-        metadata_keys.sort_unstable();
-        metadata_keys.dedup();
+            receipt,
+            manifest_bytes,
+            selected.expect("selected Pool root"),
+            frontier,
+        )
+    };
 
-        for key in &metadata_keys {
-            let receipt = fs
-                .store
-                .pool()
-                .placement_receipt_for_key(DeviceIoClass::Metadata, *key)
-                .expect("inspect transaction metadata receipt")
-                .expect("transaction metadata must have a placement receipt");
-            assert_eq!(receipt.policy, redundancy_policy);
-            assert_eq!(receipt.targets.len(), 2);
-            assert!(
-                fs.store
-                    .pool_mut()
-                    .raw_primary_store_mut()
-                    .delete(*key)
-                    .expect("remove primary transaction metadata copy"),
-                "primary member should contain receipt-backed transaction metadata"
-            );
-        }
-        fs.store
-            .pool_mut()
-            .sync_all()
-            .expect("sync primary metadata loss");
+    for recovery in [RecoveryPolicy::ReadOnly, RecoveryPolicy::default()] {
+        let error =
+            open(recovery).expect_err("reopen must refuse a missing copy on a present member");
+        assert!(
+            matches!(
+                error,
+                FileSystemError::Store(StoreError::InvalidOptions {
+                    reason: "strict read found a missing replicated placement target"
+                })
+            ),
+            "unexpected reopen refusal: {error}"
+        );
     }
 
-    let mut reopened = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+    let pool = LocalFileSystem::block_device_pool_with_recovery_policy(
         &root,
         &devices,
         "tidefs",
-        redundancy_policy,
-        options(),
-        RootAuthenticationKey::demo_key(),
-        RecoveryPolicy::default(),
+        policy,
+        None,
+        None,
+        &options(),
+        RecoveryPolicy::ReadOnly,
     )
-    .expect("reopen from surviving transaction metadata replica");
-    reopened
-        .safe_root_retention_plan()
-        .expect("retain the canonical graph through surviving metadata receipts");
-    assert_eq!(
-        reopened
-            .read_file("/survivor")
-            .expect("read file after primary transaction metadata loss"),
-        payload
-    );
-
-    drop(reopened);
+    .expect("open both members without loading the filesystem");
+    assert_eq!(pool.raw_member_next_records(), frontier);
+    let (bytes, pending) = pool.read_canonical_root_for_open().unwrap();
+    assert!(pending.is_none());
+    assert_eq!(bytes.as_deref(), Some(selected.as_slice()));
+    let evidence = pool
+        .replicated_receipt_evidence(DeviceIoClass::Metadata, manifest_key)
+        .expect("inspect selected receipt after refusal")
+        .expect("receipt remains selected");
+    assert_eq!(evidence.receipt, receipt);
+    let [first, second] = evidence.targets.as_slice() else {
+        panic!("expected two targets");
+    };
+    let (missing, survivor) = if first.outcome == ReplicatedTargetReadOutcome::Missing {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(missing.outcome, ReplicatedTargetReadOutcome::Missing);
+    assert_eq!(survivor.outcome, ReplicatedTargetReadOutcome::Clean);
+    assert_eq!(survivor.payload(), Some(manifest_bytes.as_slice()));
+    drop(pool);
     cleanup_two_device_block_fixture(&root, &devices);
 }
 
