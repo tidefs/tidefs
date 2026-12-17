@@ -6008,9 +6008,8 @@ path but duplicates framing work. Neither the per-leaf memory and socket
 costs nor end-to-end allocation and copy totals are qualified. The trial
 covers an optional write-side primitive, not general foreground read or
 write dispatch, demand scaling, graceful export while held, or a power
-cut. It supplies no matched OpenZFS performance result. Next, measure the
-whole handoff against the unchanged writer and matched OpenZFS, and
-redesign it if verification and custody cost more than the work it saves.
+cut. The [matched timing runs](#keep-per-leaf-framing-transport-off-the-ordinary-write-path)
+measure the handoff against the unchanged writer and OpenZFS.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -6028,6 +6027,91 @@ redesign it if verification and custody cost more than the work it saves.
 | Linux FUSE tests: 1,756 passed, one mount-only test ignored | `c8b4392beb5b2d5e226ec8760420fb10781578c84646b9241da272c589349b2e` |
 | Adapter sync tests: 68 passed; block-volume image test returned `EINVAL` on both revisions | Candidate `a30a533da1a5bea5ed3dedf75c31873d6ec6bf6ff9134bd8e16de6357411e34f`; stock `88aad410e68392237e7f07241587ee02de69039c635a7a745b8d58d286418342` |
 | Rocq models | `b36f3ee7b0d653aec94c680bb8ed02afe2ec998c70d1489545bac5473ca1f102` |
+
+#### Keep per-leaf framing transport off the ordinary write path
+
+The shared frame worker did not improve median run time for synchronous
+128 KiB overwrites. Keep it off `master`. Retain the mounted evidence
+that the FUSE receiver can keep serving requests while independent work
+uses a shared pool. The worker does not need to own the wire frame to
+preserve that property.
+
+The Linux comparison used four runs per configuration, rotating the
+order. Each caller overwrote the same 16 aligned leaves in a pre-existing
+2 MiB file and called `fsync` after each write. The concurrent runs used
+two independent mounted Pools with one caller each. Each Pool used a
+fresh 128 MiB regular-file member. TideFS used ordinary FUSE writeback
+with 128 KiB leaves. OpenZFS used a 128 KiB record size, `ashift=12`, and
+`sync=standard`. Both used no atime updates, no compression, and a
+retained pre-write snapshot. All 32 timing runs passed the byte checks
+on the live file, guard, and retained file version after export and
+read-only reopen or exported snapshot extraction.
+
+| Mounts | Carrier | Median run span | Per-operation median / p95 | Process minor faults, median per run |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Stock TideFS | 1,183 ms | 31.18 / 266.32 ms | 282 |
+| 1 | Experiment, service off | 1,043 ms | 49.28 / 197.39 ms | 270 |
+| 1 | Experiment, service on | 1,215 ms | 37.20 / 193.28 ms | 876 |
+| 1 | OpenZFS | 584 ms | 8.82 / 177.70 ms | — |
+| 2 | Stock TideFS | 1,091 ms | 46.58 / 175.19 ms | 557 |
+| 2 | Experiment, service off | 718 ms | 33.73 / 156.23 ms | 548 |
+| 2 | Experiment, service on | 1,174 ms | 54.20 / 175.33 ms | 1,749 |
+| 2 | OpenZFS | 281 ms | 10.70 / 86.75 ms | — |
+
+Run span covers the first submit to the last completion. Per-operation
+latency includes `pwrite` and `fsync`. The service-on and service-off
+arms used the same executable. The fixture used neither tracing nor
+worker holds in the timing runs. Separate traced runs confirmed that
+all 48 eligible appends used their worker frames with no stale quotes.
+The worker lost two of four run-span pairs against service-off with one
+mount and three of four with two. The guest had substantial timing
+variation. Use these results to reject a speedup claim, not to predict
+an exact regression on physical storage. The OpenZFS comparison matches
+the caller workload, not the engines' on-disk integrity formats or
+process accounting. Minor faults count owner and service processes;
+they do not measure heap allocations, copy bytes, or physical I/O.
+
+The diagnostic build timed 16 qualified operations on one mount and
+32 across two. Median owner-thread CPU per operation was 0.49–1.79 ms to
+create, populate, seal, and remap the leaf, 0.11–0.15 ms to post it, and
+0.56–0.71 ms to check returned fields against the same bytes. In these
+runs the owner also spent 14–16 ms of thread CPU on the hosted preflush
+and still ran the ordinary final sync. The first span includes the
+encoding into the mapped allocation. The others measure isolated
+substeps, not the total handoff. The traced and untraced arms use
+different binaries; the phase results rank costs and do not apportion
+the run-span difference.
+
+The current wire format computes a compact checksum, a payload digest,
+and a record digest over the body and its frame. The trial does this
+work at the service and again before append in the owner. The Pool's
+independent post-barrier readback is a third check on the bytes it will
+select. Keep that readback. A seal binds the allocation; it does not
+prove the worker computed the right fields. The next design should hand
+off larger, immutable work before sequence and offset are chosen, and
+select one owner-side consumer for the checked result. Move replay and
+publication work off the repeated full-file path where the existing
+exact evidence permits it. Before promotion, show that the matched
+ordinary workload uses less owner CPU and improves median and tail
+latency without increasing allocations or copies per acknowledged write.
+Repeat byte-exact reopen, damaged-tail refusal, and cut tests on that
+same route. The hosted frame trial did not cover those promotion gates.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock TideFS source | `0ecc1525975a02f660720d71cd85f3b43c37d0ce` |
+| Stock executable | `99d4aca21fc177bc599a2fff69640a326b333f110f2c771509bb2729ee08e4f6` |
+| Experimental TideFS source | `9ed2bcecaa172ad36ad8707d54641b870c9e7e2a` |
+| Experimental executable | `8db67e05296f9ef18970a69faa2010c9be93168c3a7eb5bcdf1f6b74306526f9` |
+| Frame service executable | `4b66693065784a8a8872c8b41ae3d2a15be47921a07b0784cd1155768f06caeb` |
+| QA guest | Linux `7.0.0-44-generic`; OpenZFS module `2.4.1-1ubuntu5.1`, tools `2.2.2-0ubuntu9.5` |
+| Matched workload | `f6a5f182677245d240e5aaaa0ecc24a0ae380790f9e43a19e72c903674e18183` |
+| Traced routing control | `9b8d8d36d608c4824b952789ba66fd9d145ced2fadb0e5b38a5380bb9a495cd4` |
+| Untraced timing rows | `75cb23941eb02079ddd0da3a970fc15cbafa14c08d4d1aec62542cf262fe05f6` |
+| Phase instrumentation and workloads | `d333e0429826ed8c1b116526f7381ef2d0f98283` |
+| Phase diagnostic mounted CLI | `1d2aa1005dfdf4dc08fbe7ef36771d833222412b16e3f5c0ec2c974fd54b4ce1` |
+| Phase diagnostic service | `1bac060377302dc835a0d6801fe4cd30658026ff026f2556343fec773328a4f3` |
+| Phase observations | `8fd6292488995ad64ae2099b484dd9254dff3eb4b3e8f29950710adbfa5c12d6` |
 
 #### A granted file that still cannot finish
 

@@ -22265,8 +22265,10 @@ The [mounted trial](design/foreground-storage-redesign.md#join-shared-framing-on
 connected ordinary buffered `fsync` to the same service. It verified
 same-mount progress, shared worker capacity across two Pool processes,
 stale quote fallback, and process-cut recovery for one aligned leaf.
-Keep the runtime off `master`: qualify the cost of owner revalidation,
-allocation, and data movement against the unchanged writer and OpenZFS.
+The [matched timing runs](design/foreground-storage-redesign.md#keep-per-leaf-framing-transport-off-the-ordinary-write-path)
+showed no median run-time gain. Keep the per-leaf transport off `master`.
+Preserve the completion and credit contract. Address the larger
+publication costs before another worker trial.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
