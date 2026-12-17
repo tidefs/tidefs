@@ -22434,6 +22434,10 @@ reduced filesystem body requests from 65 to 33 after the same native
 checkpoint. Replay work remained. Relocation, interrupted selection,
 and mounted allocation remain open.
 
+**Taken — snajpagent 62fe, check custody at inventory selection cuts.**
+Use the signed range fixture and disposable media. Prove what happens to
+placement evidence across record movement and incomplete selection.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
