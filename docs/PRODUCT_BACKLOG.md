@@ -22404,6 +22404,11 @@ predecessor frames. It refused short credit, expired proofs, and damage
 at capture. Moving the full walk out of the ordinary write requires a
 mounted lifetime for authenticated placement evidence.
 
+**Taken — snajpagent 62fe, check mounted placement evidence across writers.**
+Use disjoint foreground writers and a changed retained-frame observation
+on a disposable raw singleton. Count actual verification work and keep
+the signed range format out of product mounts and writes.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
