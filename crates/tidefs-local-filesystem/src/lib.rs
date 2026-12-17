@@ -1264,6 +1264,7 @@ struct MutationDelta {
     old_obligation_ledger: Box<ObligationLedger>,
     old_dirty_pages: BTreeMap<InodeId, Vec<DirtyRange>>,
     old_extent_allocator: Arc<ExtentAllocator>,
+    old_direct_replacement_maps: BTreeMap<InodeId, (bool, Option<tidefs_extent_map::ExtentMap>)>,
     old_reclaim_queue: BPlusTreeReclaimQueue,
     old_deferred_rewrite_trims: Vec<(ObjectKey, ObjectKey)>,
     intent_log_seq_at_begin: u64,
@@ -4869,6 +4870,13 @@ struct RewriteTrimPlan {
     trimmable: Vec<ObjectKey>,
     deferred: Vec<(ObjectKey, ObjectKey)>,
     replaced_data_bytes: u64,
+}
+
+struct DirectFileReplacement {
+    extents: ExtentAllocator,
+    accounting: SpaceAccounting,
+    growth: u64,
+    release: u64,
 }
 
 struct UnwrittenReservation<'a> {
@@ -13540,18 +13548,103 @@ impl PoolDatasetOwner {
                 kind: record.kind(),
             });
         }
-        let content_len = bytes.len() as u64;
-        let blake3_hash = blake3::hash(&bytes);
-        let result = self.replace_content(inode_id, record, bytes.to_vec())?;
-        let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator).finalize_data_extent(
-            inode_id.0,
-            0,
-            content_len,
-            *blake3_hash.as_bytes(),
-            birth_txg,
-        );
-        Ok(result)
+        let replacement = self.prepare_direct_file_replacement(inode_id, bytes)?;
+        self.replace_content(inode_id, record, bytes.to_vec(), Some(replacement))
+    }
+
+    fn prepare_direct_file_replacement(
+        &self,
+        inode_id: InodeId,
+        bytes: &[u8],
+    ) -> Result<DirectFileReplacement> {
+        let size = u64::try_from(bytes.len()).map_err(|_| FileSystemError::SizeOverflow {
+            requested: u64::MAX,
+        })?;
+        let (old_data, old_reserved) = self.accounted_extent_bytes(inode_id, 0, u64::MAX);
+        let old_charge =
+            old_data
+                .checked_add(old_reserved)
+                .ok_or(FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                })?;
+        let delta = SpaceDelta {
+            logical_used_delta: i64::try_from(i128::from(size) - i128::from(old_data)).map_err(
+                |_| FileSystemError::SizeOverflow {
+                    requested: size.max(old_data),
+                },
+            )?,
+            reserved_delta: -i64::try_from(old_reserved).map_err(|_| {
+                FileSystemError::SizeOverflow {
+                    requested: old_reserved,
+                }
+            })?,
+            ..SpaceDelta::ZERO
+        };
+        let mut accounting = self.filesystem.state.space_accounting.clone();
+        accounting
+            .accumulate_exact_delta(delta)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "direct replacement usage does not fit the pending space ledger",
+            })?;
+
+        // Like ordinary writes, track the net materialized data bytes, not
+        // the encoded Pool cost or the released unwritten reservations.
+        accounting.track_physical_write(size.saturating_sub(old_data));
+        accounting.track_physical_free(old_data.saturating_sub(size));
+
+        // This is a whole image, not a range edit. Keep the allocator's
+        // identity floors without copying any of the predecessor's extents.
+        let mut extents = self.filesystem.extent_allocator.prepare_inode_edits([]);
+        if size != 0 {
+            extents
+                .allocate_extent(inode_id.get(), 0, size, None)
+                .map_err(|_| FileSystemError::SizeOverflow { requested: size })?;
+            let birth = self.filesystem.commit_group.current_commit_group().0;
+            extents
+                .finalize_data_extent(
+                    inode_id.get(),
+                    0,
+                    size,
+                    *blake3::hash(bytes).as_bytes(),
+                    birth,
+                )
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "could not finalize the direct replacement extent",
+                })?;
+        }
+        Ok(DirectFileReplacement {
+            extents,
+            accounting,
+            growth: size.saturating_sub(old_charge),
+            release: old_charge.saturating_sub(size),
+        })
+    }
+
+    fn install_direct_file_replacement(
+        &mut self,
+        inode: InodeId,
+        replacement: DirectFileReplacement,
+    ) {
+        let state = &mut self.filesystem.state;
+        let delta = self
+            .filesystem
+            .mutation_delta
+            .as_mut()
+            .expect("replacement mutation");
+        delta
+            .old_direct_replacement_maps
+            .entry(inode)
+            .or_insert_with(|| {
+                let old = state.extent_maps.lock().unwrap().get(&inode).cloned();
+                (state.dirty_extent_maps.contains(&inode), old)
+            });
+        Arc::make_mut(&mut self.filesystem.extent_allocator)
+            .install_inode_edits(replacement.extents, [inode.get()]);
+        state.dirty_extent_maps.insert(inode);
+        state.space_accounting = replacement.accounting;
+        self.filesystem
+            .dataset_capacity
+            .record_free(replacement.release);
     }
 
     // ── Write-buffer management ───────────────────────────────
@@ -16992,7 +17085,7 @@ impl PoolDatasetOwner {
         // Accumulate space delta: collapse_range frees data bytes
         self.record_reclaim_delta(inode_id, effective_length);
         // collapse_range is a shrinking operation: no capacity reservation needed.
-        let result = self.replace_content(inode_id, record, new_content)?;
+        let result = self.replace_content(inode_id, record, new_content, None)?;
         let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
             .free_extent(inode_id.0, offset, effective_length);
         self.filesystem.state.dirty_extent_maps.insert(inode_id);
@@ -17132,7 +17225,7 @@ impl PoolDatasetOwner {
         }
         // Compute BLAKE3 hash before content is moved into replace_content.
         let insert_hash = blake3::hash(&new_content);
-        let result = self.replace_content(inode_id, record, new_content)?;
+        let result = self.replace_content(inode_id, record, new_content, None)?;
         // Apply quota delta
         if delta_bytes > 0 {
             self.filesystem
@@ -18726,6 +18819,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         mut record: InodeRecord,
         content: Vec<u8>,
+        direct: Option<DirectFileReplacement>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("replace file content")?;
         let size = u64::try_from(content.len()).map_err(|_| FileSystemError::SizeOverflow {
@@ -18750,7 +18844,11 @@ impl PoolDatasetOwner {
         }
         self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries.clone())?;
 
-        self.begin_mutation("replace file content")?; // was: let previous_state = self.filesystem.state.clone()
+        if let Some(replacement) = &direct {
+            self.begin_range_mutation("replace file content", replacement.growth, 0)?;
+        } else {
+            self.begin_mutation("replace file content")?;
+        }
         let tick = self.bump_generation();
         debug_assert_eq!(tick, planned_tick);
         record.size = size;
@@ -18808,6 +18906,9 @@ impl PoolDatasetOwner {
             .inode_cache
             .borrow_mut()
             .invalidate(inode_id);
+        if let Some(replacement) = direct {
+            self.install_direct_file_replacement(inode_id, replacement);
+        }
         self.mark_inode_content_dirty(inode_id);
         let committed = self.commit_content_rewrite(record, rewrite_trim_plan)?;
         if let Some(entries) = receipted_allocation_entries {
@@ -21241,6 +21342,7 @@ impl PoolDatasetOwner {
                 old_obligation_ledger: self.filesystem.obligation_ledger.clone(),
                 old_dirty_pages,
                 old_extent_allocator: self.filesystem.extent_allocator.clone(),
+                old_direct_replacement_maps: BTreeMap::new(),
                 old_reclaim_queue: self.filesystem.reclaim_queue.lock().unwrap().clone(),
                 old_deferred_rewrite_trims: self.filesystem.deferred_rewrite_trims.clone(),
                 intent_log_seq_at_begin: self.filesystem.intent_log.next_entry_id(),
@@ -21331,6 +21433,22 @@ impl PoolDatasetOwner {
                 self.filesystem.obligation_ledger = delta.old_obligation_ledger;
             }
             self.filesystem.extent_allocator = delta.old_extent_allocator;
+            if !delta.old_direct_replacement_maps.is_empty() {
+                let state = &mut self.filesystem.state;
+                let mut maps = state.extent_maps.lock().unwrap();
+                for (inode, (was_dirty, old)) in delta.old_direct_replacement_maps {
+                    if let Some(map) = old {
+                        maps.insert(inode, map);
+                    } else {
+                        maps.remove(&inode);
+                    }
+                    if was_dirty {
+                        state.dirty_extent_maps.insert(inode);
+                    } else {
+                        state.dirty_extent_maps.remove(&inode);
+                    }
+                }
+            }
             // Restore dirty-page tracker ranges.
             if let Ok(mut tracker) = self.filesystem.writeback_range_tracker.lock() {
                 tracker.restore_ranges(delta.old_dirty_pages);
@@ -28233,7 +28351,7 @@ mod recovery_integration_tests {
         let created = fs.create_file("/rewrite-me", 0o644).expect("create_file");
         let old_content = b"stable old content".to_vec();
         let committed = fs
-            .replace_content(created.inode_id, created, old_content.clone())
+            .replace_content(created.inode_id, created, old_content.clone(), None)
             .expect("write old content");
         fs.tick_background_services()
             .expect("tick background services");
@@ -28248,6 +28366,7 @@ mod recovery_integration_tests {
             committed.inode_id,
             committed.clone(),
             b"rolled back content".to_vec(),
+            None,
         )
         .expect("rewrite inside transaction");
 

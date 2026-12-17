@@ -3872,6 +3872,123 @@ fn unlink_last_link_after_fallocate_releases_reserved_space() {
 }
 
 #[test]
+fn direct_replace_file_selects_bytes_extents_and_logical_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let path = "/image";
+    let original = b"initial image";
+    let replacement = b"new";
+    let inode = {
+        let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+        let inode = fs.create_file(path, 0o600).unwrap().inode_id;
+        fs.replace_file(path, original).unwrap();
+        assert_eq!(fs.read_file(path).unwrap(), original);
+        assert_eq!(
+            fs.space_counters().logical_used_bytes,
+            original.len() as u64
+        );
+        assert_eq!(fs.lookup_extents(inode.get(), 0, u64::MAX).len(), 1);
+        inode
+    };
+    {
+        let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+        let before = fs.selected_committed_root_summary().unwrap();
+        let extents = fs.lookup_extents(inode.get(), 0, u64::MAX);
+        assert_eq!(extents.len(), 1);
+        assert!(extents[0].is_data());
+        assert_eq!(extents[0].length, original.len() as u64);
+        assert_eq!(fs.capacity_authority().used_bytes(), original.len() as u64);
+
+        crate::persistence::inject_next_sync_failure_after_boundary(
+            crate::types::FilesystemCommitBoundary::TransactionObjectsWritten,
+        );
+        let error = fs.replace_file(path, replacement).unwrap_err();
+        assert!(
+            matches!(error, FileSystemError::Store(StoreError::Io { .. })),
+            "{error:?}"
+        );
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        assert_eq!(fs.read_file(path).unwrap(), original);
+        assert_eq!(
+            fs.space_counters().logical_used_bytes,
+            original.len() as u64
+        );
+        assert_eq!(fs.lookup_extents(inode.get(), 0, u64::MAX), extents);
+        // A later unrelated selection must not pick up the failed map.
+        fs.create_file("/peer", 0o600).unwrap();
+    }
+    {
+        let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+        assert_eq!(fs.read_file(path).unwrap(), original);
+        assert_eq!(fs.capacity_authority().used_bytes(), original.len() as u64);
+        let extents = fs.lookup_extents(inode.get(), 0, u64::MAX);
+        assert_eq!(extents.len(), 1);
+        assert_eq!(extents[0].length, original.len() as u64);
+        fs.replace_file(path, replacement).unwrap();
+        assert_eq!(
+            fs.space_counters().logical_used_bytes,
+            replacement.len() as u64
+        );
+    }
+    let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+    assert_eq!(fs.read_file(path).unwrap(), replacement);
+    assert_eq!(
+        fs.capacity_authority().used_bytes(),
+        replacement.len() as u64
+    );
+    let extents = fs.lookup_extents(inode.get(), 0, u64::MAX);
+    assert_eq!(extents.len(), 1);
+    assert!(extents[0].is_data());
+    assert_eq!(extents[0].length, replacement.len() as u64);
+    fs.replace_file(path, b"").unwrap();
+    drop(fs);
+
+    let fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+    assert!(fs.read_file(path).unwrap().is_empty());
+    assert_eq!(fs.space_counters().logical_used_bytes, 0);
+    assert!(fs.lookup_extents(inode.get(), 0, u64::MAX).is_empty());
+}
+
+#[test]
+fn direct_replace_file_releases_only_its_own_reservation() {
+    let root = tempfile::tempdir().unwrap();
+    let path = "/image";
+    let (inode, peer) = {
+        let mut fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+        let inode = fs.create_file(path, 0o600).unwrap().inode_id;
+        let peer = fs.create_file("/peer", 0o600).unwrap().inode_id;
+        fs.write_file(path, 32, b"old").unwrap();
+        fs.sync_all().unwrap();
+        fs.reserve_unwritten_by_inode(inode, 64, 16, None).unwrap();
+        fs.fallocate_file("/peer", 0, 7).unwrap();
+        fs.sync_all().unwrap();
+        assert_eq!(fs.space_counters().logical_used_bytes, 3);
+        assert_eq!(fs.space_counters().reserved_bytes, 23);
+
+        fs.set_auto_commit(false).unwrap();
+        fs.replace_file(path, b"fresh").unwrap();
+        assert_eq!(fs.read_file(path).unwrap(), b"fresh");
+        assert_eq!(fs.space_counters().reserved_bytes, 23, "not yet selected");
+        fs.sync_all().unwrap();
+        assert_eq!(fs.space_counters().logical_used_bytes, 5);
+        assert_eq!(fs.space_counters().reserved_bytes, 7);
+        (inode, peer)
+    };
+    let fs = LocalFileSystem::open_with_options(root.path(), options()).unwrap();
+    assert_eq!(fs.read_file(path).unwrap(), b"fresh");
+    assert_eq!(fs.space_counters().logical_used_bytes, 5);
+    assert_eq!(fs.space_counters().reserved_bytes, 7);
+    assert_eq!(fs.capacity_authority().used_bytes(), 12);
+    let extents = fs.lookup_extents(inode.get(), 0, u64::MAX);
+    assert_eq!(extents.len(), 1);
+    assert!(extents[0].is_data());
+    assert_eq!((extents[0].logical_offset, extents[0].length), (0, 5));
+    let peer = fs.lookup_extents(peer.get(), 0, u64::MAX);
+    assert_eq!(peer.len(), 1);
+    assert!(peer[0].is_unwritten());
+    assert_eq!(peer[0].length, 7);
+}
+
+#[test]
 fn sparse_reservation_counter_tracks_split_across_commit_and_reopen() {
     let root = temp_root("sparse-reservation-counter-split");
     let path = "/file";
@@ -15290,8 +15407,8 @@ fn block_device_startup_accounting_accepts_off_primary_committed_content() {
     let mut reopened = open_two_device_block_filesystem(&root, &devices, policy);
     assert_eq!(
         reopened.capacity_authority().used_bytes(),
-        u64::from(content_chunk_size()),
-        "startup accounting must count the committed content grain, not raw pool bytes"
+        committed.payload.len() as u64,
+        "startup capacity must retain logical bytes, not the physical content grain"
     );
     let report = reopened
         .allocator_report()
