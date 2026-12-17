@@ -70,3 +70,27 @@ Proof. simpl. intros H. now rewrite successful_fallback_selects_both. Qed.
 Theorem uncertain_move_stops_before_publisher before nr nq body selector reserve held :
   fallback_after_move before nr nq body selector reserve held Uncertain = None.
 Proof. reflexivity. Qed.
+
+(* The recovered inventory may be used before the file's next selecting
+   checkpoint. An inventory-only move therefore also preserves the old
+   file grant and its conversion workspace even when the new grant is zero.
+   The successor append is re-priced under the same owner. *)
+Definition conversion_carry_demand predecessor workspace successor held closure :=
+  held + Nat.max (predecessor + workspace) (successor + closure).
+
+Theorem conversion_carry_funds_predecessor_and_checkpoint
+    before next_root next_queue old_grant workspace new_grant held body selector reserve available :
+  0 < old_grant ->
+  reserve + conversion_carry_demand old_grant workspace new_grant held (body + selector) <= available ->
+  reserve + held + old_grant + workspace <= available /\
+  fallback_after_move before next_root next_queue body selector reserve (held + new_grant)
+    (Carried available) =
+  Some (true, {| root := next_root; queue := next_queue; tail := available - (body + selector) |}).
+Proof.
+  unfold conversion_carry_demand. intros _ H.
+  pose proof (Nat.le_max_l (old_grant + workspace) (new_grant + (body + selector))).
+  pose proof (Nat.le_max_r (old_grant + workspace) (new_grant + (body + selector))).
+  split; [lia|]. apply carried_publishes_only_the_repriced_pair.
+  unfold room. destruct (held + new_grant =? 0); lia.
+Qed.
+Print Assumptions conversion_carry_funds_predecessor_and_checkpoint.
