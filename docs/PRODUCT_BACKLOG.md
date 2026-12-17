@@ -46755,13 +46755,30 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, publish private mapped resize dependencies through Pool.**
-Make mounted growth/fallocate establish an unwritten reservation on the
-private singleton placement carrier. Use the existing immutable Pool
-publication with the recovery floor and all held claims protected. Do not
-change native EOF, the semantic filesystem publisher, or the serial path.
-Compare the same binary on real mounted growth, durable FUSE allocation,
-conversion, and cold recovery; keep the private layout disabled.
+**Verified privately — mapped Pool resize can preserve a mounted unwritten grant.**
+Route immutable resize dependencies through the mapped Pool publisher,
+not the forbidden serial append. It keeps both the old file and the
+other accepted claims while funding the prospective grant. The semantic
+file checkpoint still decides visibility. On a real Linux loop member,
+the same CLI build returned `EIO` with this route off and successfully
+allocated and synced a 128 KiB unwritten file with it on.
+
+Four 64 MiB mounted FUSE and ublk runs (Strict and Writeback, with the
+experimental named control workspace on and off) grew a sparse file to
+64 KiB, allocated and synced the 128 KiB grant, and filled 63,700,992
+bytes across 15 complete files and a partial file. The held grant
+converted and synced all its bytes after the named write refusal in
+all four runs. After killing the owner, the files, converted data,
+and full volume recovered exactly; read-only import did not write.
+The named `pwrite` still returned `ENOSPC` before accepting data in all
+four runs. Quotes of 2,326,528–2,334,720 bytes with the workspace enabled
+could not fund 2,079,744 recovery bytes plus 285,088 bytes held for the
+file. There is no mounted refill pass or production change here.
+The checked model establishes the reserve inequality at both modeled
+cuts; the tests exercise real I/O after a process kill, not power loss.
+VM log SHA-256, allocation control and pressure respectively:
+`daa9ecf531c112ff75ceedbd9db8ee52445bccf5ce63cac596490a935b8765f6` /
+`92d35cdc5ced22e369d9a98bae72b8efafd1210ec426db3f93019c5dfaaa2dcc`.
 
 **Rejected — separating a complete named write from the selecting workspace did not restore the reserve.**
 Four matched runs on a 64 MiB Linux loop/FUSE and ublk carrier reached
