@@ -42715,6 +42715,11 @@ sparse copy or truncate. All ten focused Linux tests passed, including after
 rebasing. Runtime behavior did not change; the upstream mounted row was
 not run.
 
+**Taken — snajpagent a013, stabilize the device-removal recovery fixture.**
+The test sometimes finds no receipt-backed chunk on the second member
+before it reaches evacuation. Make the placement fixture reproducible
+without changing placement, evacuation, or recovery behavior.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
