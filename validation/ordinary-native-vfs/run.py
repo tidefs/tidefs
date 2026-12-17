@@ -18,6 +18,7 @@ FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
 symlink_unlink_only = sys.argv[-1] == '--symlink-unlink-only'
 times_only = sys.argv[-1] == '--explicit-times-only'
 symlink_only = sys.argv[-1] == '--symlink-only'
+admission_only = sys.argv[-1] == '--read-only-admission-only'
 live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
@@ -28,10 +29,10 @@ full_sync_only = sys.argv[-1] == '--full-sync-only'
 read_only_covered_only = sys.argv[-1] == '--read-only-covered-only'
 read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
+if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -2131,9 +2132,10 @@ for shape in (() if cross_only or link_only or unlink_only else ('inline', 'inde
     boot(disk, shape, 'seed')
     boot(disk, shape, 'native')
     if shape == 'inline':
-        damage_mounted_chunk(disk)
+        if not admission_only:
+            damage_mounted_chunk(disk)
         boot(disk, shape, 'owned')
-        if block is not None:
+        if block is not None and not admission_only:
             native_block_publication(disk)
             prepared_pool_root(disk)
     with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
@@ -2152,6 +2154,8 @@ for shape in (() if cross_only or link_only or unlink_only else ('inline', 'inde
                 os.fsync(fh.fileno())
             assert hashlib.sha256(image).digest() == original
     boot(disk, shape, 'reopen')
+    if admission_only:
+        continue
 
     if shape == 'inline':
         native_whole_fold(disk)
@@ -2189,6 +2193,9 @@ for shape in (() if cross_only or link_only or unlink_only else ('inline', 'inde
                 selected_before_retirement(changed)
             boot(changed, shape, 'replay', phase + '-replay')
             boot(changed, shape, 'folded', phase + '-folded')
+
+if admission_only:
+    raise SystemExit(0)
 
 if not link_only and not unlink_only:
     for replace in (False, True):

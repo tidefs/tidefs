@@ -39,8 +39,14 @@ import() {
     tidefsctl pool import "$p" --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
     pid=$!
     i=0
-    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
-        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then $bb cat /owner.log; return 1; fi
+    # FUSE can appear before the Pool owner answers control requests.
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo &&
+          $bb timeout 3 tidefsctl pool status "$p" --json >/ready.log 2>&1; do
+        i=$((i+1)); if ! kill -0 "$pid" || [ "$i" -ge 400 ]; then
+            $bb cat /owner.log
+            if [ -f /ready.log ]; then $bb cat /ready.log; fi
+            return 1
+        fi
         $bb sleep 0.05
     done
     tidefsctl filesystem mount "$target" /child

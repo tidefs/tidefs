@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+export PATH=/bin LC_ALL=C
+bb=/bin/busybox
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$($bb printf '%064d' 0 | $bb sed 's/00/42/g')
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "END $rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tfs-fixed-ro-qa ]
+[ "$($bb cat /sys/block/vda/size)" = 524288 ]
+$bb mkdir -p /run/tidefs/cache-ram
+printf '1\n' > /run/tidefs/cache-ram/limit
+: > /run/tidefs/cache-ram/slot-0
+printf 'user_allow_other\n' >/etc/fuse.conf
+p=fixedqa
+f=/dev/vda
+m=/mnt
+arm=$($bb sed -n 's/.* tidefs_arm=\([a-z-]*\).*/\1/p' /proc/cmdline)
+order=$($bb sed -n 's/.* tidefs_order=\([a-z0-9]*\).*/\1/p' /proc/cmdline)
+export_fuse() {
+    tidefsctl pool export "$p"
+    wait "$owner"
+    ! $bb grep -q " $m " /proc/self/mountinfo
+}
+mount_fuse() {
+    tidefsctl pool import "$p" --owner userspace --foreground --mountpoint "$m" --devices "$f" "$@" > /owner.log 2>&1 &
+    owner=$!
+    i=0
+    # FUSE can appear before the Pool owner answers control requests.
+    until $bb awk '$5 == "/mnt" && $0 ~ / - fuse([ .])/ { found=1 } END { exit !found }' /proc/self/mountinfo &&
+          $bb timeout 3 tidefsctl pool status "$p" --json >/ready.log 2>&1; do
+        i=$((i + 1))
+        if ! kill -0 "$owner" || [ "$i" -ge 400 ]; then
+            $bb cat /owner.log
+            if [ -f /ready.log ]; then $bb cat /ready.log; fi
+            return 1
+        fi
+        $bb sleep 0.02
+    done
+}
+status() {
+    printf 'STATUS %s\n' "$1"
+    tidefsctl pool status "$p" --json
+    echo STATUS-END
+}
+measure() {
+    printf 'PHASE %s before ' "$1"
+    $bb awk '/^cpu / { print; exit }' /proc/stat
+    printf 'MEMBER %s before ' "$1"
+    $bb cat /sys/block/vda/stat
+    /bin/probe "$1" "$m" "$order"
+    printf 'MEMBER %s after ' "$1"
+    $bb cat /sys/block/vda/stat
+    printf 'PHASE %s after ' "$1"
+    $bb awk '/^cpu / { print; exit }' /proc/stat
+}
+case "$arm" in
+    seed|seed-acl)
+        tidefsctl pool create --zero "$p" --no-mount --devices "$f"
+        mount_fuse --options noatime
+        /bin/probe "$arm" "$m"
+        export_fuse
+        exit 0;;
+    fuse-acl)
+        mount_fuse --read-only --options noatime,allow_other
+        /bin/probe authority-acl "$m"
+        export_fuse
+        exit 0;;
+    native-acl)
+        $bb insmod /vfs.ko
+        tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+        if tidefsctl filesystem mount "$p/root" "$m" --owner kernel --read-only >/refusal 2>&1; then
+            echo 'Native mount accepted an ACL-bearing inode' >&2
+            exit 1
+        fi
+        $bb grep -F 'Operation not supported (os error 95)' /refusal
+        if $bb grep -q " $m " /proc/self/mountinfo; then exit 1; fi
+        tidefsctl pool export "$p" --owner kernel
+        /bin/probe released "$f"
+        $bb rmmod tidefs_posix_vfs
+        exit 0;;
+esac
+[ "${#order}" -eq 32 ]
+if [ "$arm" = native ]; then $bb insmod /vfs.ko; fi
+printf 'MEMBER mount before '
+$bb cat /sys/block/vda/stat
+start=$(/bin/probe now)
+case "$arm" in
+    fuse)
+        mount_fuse --read-only --options noatime,allow_other;;
+    native)
+        tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+        tidefsctl filesystem mount "$p/root" "$m" --owner kernel --read-only;;
+    *) exit 2;;
+esac
+end=$(/bin/probe now)
+echo "MOUNT $arm $((end-start))"
+printf 'MEMBER mount after '
+$bb cat /sys/block/vda/stat
+$bb grep " $m " /proc/self/mountinfo
+if [ "$arm" = fuse ]; then status cold-before; fi
+measure cold
+if [ "$arm" = fuse ]; then status cold-after; fi
+/bin/probe "authority-$arm" "$m"
+if [ "$arm" = fuse ]; then status warm-before; fi
+measure warm
+if [ "$arm" = fuse ]; then
+    status warm-after
+    /bin/probe eof "$m"
+    export_fuse
+else
+    /bin/probe eof "$m"
+    # The kernel owner must still exclude a second opener while mounted.
+    /bin/probe held "$f"
+    $bb umount "$m"
+    ! $bb grep -q " $m " /proc/self/mountinfo
+    tidefsctl pool export "$p" --owner kernel
+    /bin/probe released "$f"
+    $bb rmmod tidefs_posix_vfs
+fi

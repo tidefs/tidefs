@@ -1,6 +1,6 @@
 # Ordinary native VFS root admission
 
-Run this fixture with a packaged TideFS CLI, Linux 7.0 kernel with built-in
+Run this fixture with a packaged TideFS CLI, its Linux kernel with built-in
 FUSE, the matching TideFS VFS module, and a static BusyBox:
 
 ```sh
@@ -45,6 +45,11 @@ selected branch and a selected leaf of that directory. Each damaged image
 must refuse the mount without changing the member. The fixture restores
 the bytes between boots. A final boot for each layout reopens that member
 through FUSE and checks the names, file bytes and modes.
+
+Pass `--read-only-admission-only` to run the clean admission, custody,
+selected-record damage, and FUSE handback checks without the write and
+recovery suite. Run `--live-read-damage-only` separately for damage after
+a mount has already succeeded.
 
 Pass `--symlink-only` to run the ordinary symbolic link handoff on a
 128 MiB disposable member. Cold native VFS and FUSE reads check exact

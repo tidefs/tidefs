@@ -33685,9 +33685,12 @@ both alternating scans retained all 112 warm copies at the original
 charge. Returning scans could still take over. Each incurred 16 extra
 refills on its next pass, with fewer total fills across the trial.
 
-**Taken — session 1550, compare fixed native and FUSE read-only reopens.**
-Use a matched kernel, module, and CLI on the owned QA guest. Check
-authority and cold readback before measuring the warm workload.
+**Compare fixed native and FUSE read-only reopens.**
+The [matched comparison](../validation/owner-cache-scan/README.md#compare-native-and-fuse-read-only-reopens)
+found native ahead on both warm metrics in 15 of 16 pairs, with roughly
+four times the import and mount latency. Both preserved the member and
+returned exact bytes. Native refused the ACL-bearing image. Keep the
+default carrier and qualify cold start and wider authority separately.
 
 **Retest fixed warm reopens with less host contention.**
 The [repeat comparison](../validation/owner-cache-scan/README.md#repeat-the-comparison-with-less-host-contention)

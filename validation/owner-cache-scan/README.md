@@ -1979,3 +1979,65 @@ The median trial p95 for the warm return was 36.40 → 18.62 ms and
 advice. Guest CPU steal was about 38%, and the uniform control also
 varied. This comparison does not establish a portable latency gain or
 rank TideFS against other filesystems.
+
+
+## Compare native and FUSE read-only reopens
+
+Use a KVM host with Python 3, a static C toolchain, `readelf`, `cpio`,
+`gzip`, QEMU, and static BusyBox. Use the `default`, `linuxKernelStable`,
+and `tidefsPosixVfsKmod` outputs from the same locked TideFS revision.
+Pass the paths to `tidefsctl`, `bzImage`, `tidefs_posix_vfs.ko`, and
+BusyBox. Use an empty scratch directory for each run.
+
+```sh
+python3 -B validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
+  "$vfs" "$busybox" "$admission_scratch" "$evidence" --read-only-admission-only
+python3 -B validation/owner-cache-scan/native-fixed-reopen/run.py "$PWD" \
+  "$cli" "$kernel" "$vfs" "$busybox" "$pilot_scratch" --check-acl-refusal
+python3 -B validation/owner-cache-scan/native-fixed-reopen/run.py "$PWD" \
+  "$cli" "$kernel" "$vfs" "$busybox" "$timed_scratch" --pairs 8
+```
+
+Use `--native-first` for the repeat with reversed starting order. Each
+run uses one exported 256 MiB singleton image for both carriers and
+checks that neither read-only carrier changes its bytes. Each boot uses
+the same two vCPUs and 768 MiB RAM. It reads 32 files of 128 KiB once
+after mounting, then times four warm passes using open, read, and close.
+Each pair checks file contents and final EOF, visible inode identity,
+Unix-mode access for an allowed and an excluded user, and read-only
+write refusal. It also checks native custody through export. The fixture
+advises discard of one file's clean pages and repeats the access checks.
+Only FUSE measures residency with `mincore`; the ordinary native file
+refuses `mmap`, so advice alone does not establish a native cache miss.
+
+The ACL check uses a separate image. FUSE enforced the named-reader
+ACL; the ordinary native reader refused the ACL-bearing root with
+`EOPNOTSUPP`, without changing the member. The timed image uses Unix
+mode bits on both carriers. The native admission run covered 20 boots,
+including 10 selected-record damage refusals across inline, indexed,
+and sparse layouts.
+
+Two runs on December 17, 2026 used TideFS `tidefs/tidefs@c5b6622d1e`,
+Linux 7.3.8, and QEMU 8.2 with nested KVM. The host idle load was paused
+for each run and restored afterward. Outer guest CPU steal was below 1%
+for each carrier's aggregate boot intervals. The table shows medians of
+eight trials per carrier and run.
+
+| Run | Carrier | Import and mount (ms) | First pass reads/s | First pass p95 (ms) | Warm reopens/s | Warm p95 (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | FUSE | 180 | 518 | 2.532 | 4,364 | 0.365 |
+| 1 | Native | 649 | 766 | 1.679 | 14,165 | 0.212 |
+| 2 | FUSE | 204 | 440 | 3.071 | 3,348 | 0.476 |
+| 2 | Native | 785 | 538 | 2.597 | 5,742 | 0.353 |
+
+Native led on both warm metrics in 15 of 16 pairs and on both first-pass
+metrics in 11 pairs. The 5,120 timed reads returned exact bytes. FUSE
+reported 32 owner payload misses and fills on the first pass of each boot
+and no payload activity during warm reopens. Neither carrier read the
+virtual member during either timed pass. Import and mount had already
+read 39,424 member sectors for FUSE and 10,400–10,408 for native. Those
+are virtual block counts, not physical I/O. The first pass is cold at the
+file-page layer, not a cold-media result. Native spent more time before
+serving reads despite fewer sectors read. This result does not qualify
+ACL-bearing data, native mappings, a default carrier switch, or parity
+with OpenZFS or CephFS.
