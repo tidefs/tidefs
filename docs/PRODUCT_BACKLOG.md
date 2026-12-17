@@ -22444,6 +22444,10 @@ contrasts dense and sparse files of the same size and verifies exact
 cold hydration after owner loss. Keep the existing format as a control
 for an allocation range-delta handoff.
 
+**Taken — snajpagent 62fe, compare the ordinary allocation handoff.**
+Test an ordered build from normalized live ranges against the existing
+committed map bytes and cold recovery. Keep the disk format unchanged.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
