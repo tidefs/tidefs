@@ -33462,9 +33462,11 @@ with default advice and 64 KiB with `MADV_RANDOM`. OpenZFS led the median
 of both modes. Keep the existing defaults; this comparison does not match
 cache budgets or durability costs.
 
-**Taken — session 1550, retain complete owner copies after bounded hole punches.**
-Zero the proven in-file range on the ordinary writable local FUSE root.
-Keep fill revocation, charged bytes, EOF, and kernel invalidation exact.
+**Retain complete owner copies after bounded hole punches.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#check-complete-read-copy-retention-after-a-bounded-hole-punch)
+replaced the first 128 KiB refill with a hit after aligned and unaligned
+small punches. Oversized and beyond-EOF punches still evict. The mapped
+alias and read-only reimport returned exact bytes. No latency gain claimed.
 
 **Check mapped reads across an alias hole punch.**
 The [mounted mapping check](../validation/owner-cache-scan/README.md#check-a-live-mapping-after-an-alias-hole-punch)

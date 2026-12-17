@@ -1577,6 +1577,8 @@ or foreground read throughput.
 
 ### Measure the mirror walk after a large hole punch
 
+Use the historical control and candidate described below. This fixture
+expects eviction for the small-punch arm as well as the large ones.
 Run `python3 -B validation/owner-cache-scan/sparse_punch_walk.py CONTROL CANDIDATE SCRATCH`
 in the [private mount namespace](#run-the-workload). Each arm opens an
 8 KiB file on an ordinary writable local FUSE mount with `noatime`. It
@@ -1605,8 +1607,42 @@ the 32 GiB range showed a clear drop in wall time in both runs. Guest
 CPU steal was 36.8% and 37.1%. These results do not measure throughput
 or compare against OpenZFS or CephFS.
 
+### Check complete read-copy retention after a bounded hole punch
+
+Run this paired check in the [private mount namespace](#run-the-workload)
+with tracefs. Use an eviction build for `CONTROL` and a build with bounded
+punch retention for `CANDIDATE`:
+
+```sh
+python3 -B validation/owner-cache-scan/complete_cache_punch.py CONTROL CANDIDATE SCRATCH
+```
+
+Two four-round runs on Linux `7.0.0-44-generic` used matching release
+builds from `tidefs/tidefs@a9e641c150`. Only the adapter's complete-copy
+publication differed. Each build punched through a hard link to a warm
+128 KiB file on the ordinary writable local FUSE root. The fixture
+verified 144 paths after reimport across the two runs.
+
+For both bounded cases (an aligned 4 KiB punch and an unaligned 17-byte
+punch), each first buffered reread changed from a miss and 128 KiB refill
+to an owner hit. Cache charge stayed unchanged, and the refresh counters
+recorded the exact zeroed byte count. Oversized and beyond-EOF punches
+still evicted and refilled. An unrelated inode still hit. A read-only
+handle could not punch. The held shared mapping read the new zeroes after
+a FUSE refill without page-drop advice. Before measuring the buffered
+reread, the fixture closed the mapping so clean-page advice could expose
+the owner path.
+
+First buffered reread medians for the 4 KiB punch were 23.64 → 33.16 ms
+and 17.87 → 10.98 ms. For the 17-byte punch they were 9.00 → 5.52 ms and
+45.65 → 15.44 ms. These timings include page-drop advice and byte checks.
+Punch timings varied, and guest CPU steal was about 38% in both runs.
+These results establish avoided refills, not a repeatable overall speedup.
+
 ### Check owner cache invalidation through a hard link
 
+This fixture expects the earlier eviction behavior. For current builds,
+use the [bounded-punch comparison](#check-complete-read-copy-retention-after-a-bounded-hole-punch).
 Run `python3 -B validation/owner-cache-scan/alias_punch.py TIDEFSCTL SCRATCH`
 in the [private mount namespace](#run-the-workload). The fixture uses an
 ordinary writable local FUSE mount with `noatime`. It warms two 128 KiB
@@ -1630,6 +1666,8 @@ reads racing a punch, failed punches, or writeback-cache mounts.
 
 ### Check a live mapping after an alias hole punch
 
+This fixture expects a build that evicts its owner copy. For current builds,
+use the [bounded-punch comparison](#check-complete-read-copy-retention-after-a-bounded-hole-punch).
 Run `python3 -B validation/owner-cache-scan/mapped_alias_punch.py TIDEFSCTL SCRATCH`
 in the [private mount namespace](#run-the-workload) with tracefs available.
 The fixture keeps a read-only `MAP_SHARED` mapping and both hard-link

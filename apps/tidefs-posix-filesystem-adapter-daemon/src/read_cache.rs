@@ -32,7 +32,7 @@ const PAGE_BYTES: usize = WINDOW_UNIT as usize;
 const MAX_CLUSTER_PAYLOAD: usize = 1 << 20;
 // Limit work under the cache and engine locks. Larger disjoint writes
 // still preserve the entry without touching its payload.
-const MAX_OVERWRITE_REFRESH: usize = 16 * 1024;
+pub(super) const MAX_OVERWRITE_REFRESH: usize = 16 * 1024;
 
 // Bitmap positions cover whole, naturally aligned requests. Keep all
 // absolute addresses and displacement history in 4 KiB file pages.
@@ -3089,6 +3089,30 @@ impl ReadCache {
         }
     }
 
+    /// Publish an engine-accepted, bounded keep-size punch, or evict the copy.
+    pub(super) fn publish_punch(&mut self, ino: u64, start: u64, len: u64, eof: u64) {
+        self.revoke_fills(Some(ino));
+        let refreshed = self.data.get_mut(&ino).is_some_and(|entry| {
+            if entry.layout != CopyLayout::Complete || entry.bytes.len() as u64 != eof
+                || len == 0 || len > MAX_OVERWRITE_REFRESH as u64
+            {
+                return false;
+            }
+            let Ok(start) = usize::try_from(start) else { return false; };
+            let Some(end) = start.checked_add(len as usize) else { return false; };
+            let Some(slice) = entry.bytes.get_mut(start..end) else { return false; };
+            slice.fill(0);
+            true
+        });
+        if refreshed {
+            self.stats.file_refreshes = self.stats.file_refreshes.saturating_add(1);
+            self.stats.file_refresh_bytes = self.stats.file_refresh_bytes.saturating_add(len);
+            self.forget_inode_demand(ino);
+        } else {
+            self.evict_inode(ino);
+        }
+    }
+
     fn forget_inode_demand(&mut self, ino: u64) {
         self.forget_window_hint(ino);
         self.denied.forget(ino);
@@ -5533,6 +5557,44 @@ mod tests {
         };
         let total = full.plus(cache.stats);
         assert_eq!((total.window_refreshes, total.window_refresh_bytes), (u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn bounded_punch_reuses_complete_storage_and_revokes_only_target_fills() {
+        let mut cache = ReadCache::new(2);
+        let original = vec![0x42; MAX_OVERWRITE_REFRESH + 2];
+        cache.insert(1, &original, 0);
+        cache.insert(2, b"neighbor", 0);
+        let target = cache.reserve_fill(1).unwrap();
+        let neighbor = cache.reserve_fill(2).unwrap();
+        let ptr = cache.data[&1].bytes.as_ptr();
+        let used = cache.used_bytes();
+        cache.publish_punch(1, 1, MAX_OVERWRITE_REFRESH as u64, original.len() as u64);
+        assert_eq!(cache.used_bytes(), used);
+        assert_eq!(cache.data[&1].bytes.as_ptr(), ptr);
+        assert!(cache.pending_fills[target].unwrap().revoked);
+        assert!(!cache.pending_fills[neighbor].unwrap().revoked);
+        let mut expected = original.clone();
+        expected[1..original.len() - 1].fill(0);
+        assert_eq!(cache.get_through_eof(1, 0, u32::MAX, 0), Some(expected));
+        assert_eq!(cache.get_through_eof(1, original.len() as u64, 1, 0), Some(vec![]));
+        assert_eq!(cache.get_range(2, 0, 8, 0).as_deref(), Some(&b"neighbor"[..]));
+        assert_eq!((cache.stats.file_refreshes, cache.stats.file_refresh_bytes), (1, MAX_OVERWRITE_REFRESH as u64));
+        assert_eq!(cache.stats.invalidations, 0);
+    }
+
+    #[test]
+    fn bounded_punch_evicts_if_extent_or_range_is_not_proven() {
+        let mut cache = ReadCache::new(1);
+        let file = vec![0x42; MAX_OVERWRITE_REFRESH + 2];
+        let eof = file.len() as u64;
+        for (start, width, visible) in [(0, 1, eof + 1), (eof - 1, 2, eof),
+                                         (0, eof - 1, eof), (u64::MAX, 1, eof)] {
+            cache.insert(1, &file, 0);
+            cache.publish_punch(1, start, width, visible);
+            assert!(cache.get(1).is_none());
+        }
+        assert_eq!((cache.stats.file_refreshes, cache.stats.invalidations), (0, 4));
     }
 
     #[test]

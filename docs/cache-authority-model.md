@@ -1003,6 +1003,32 @@ whole-entry invalidation, and cache fills. `file_refreshes` and
 All four counters saturate at the maximum unsigned 64-bit value and
 follow the Pool's activity-since-import lifetime.
 
+### Keep a complete read copy after a bounded hole punch
+
+A successful `PUNCH_HOLE | KEEP_SIZE` changes bytes in the selected range
+without moving EOF. On the ordinary writable Linux FUSE root with `noatime`,
+keep a complete owner read copy for an in-file punch of at most 16 KiB.
+Use the visible file kind and size obtained under the engine lock and match
+the entire cached extent to that size. On success, zero the bounded slice
+and revoke pending fills while publication still holds the engine lock.
+The cache reuses its allocation and clears demand history. Count the
+bytes zeroed in `file_refresh_bytes`. Keep dirty-mirror reconciliation,
+attribute invalidation, and kernel page invalidation on their existing paths.
+
+Use the existing eviction policy for incomplete copies, ranges beyond EOF,
+larger punches, and unsupported carriers. Failed punches do not refresh.
+Keep writeback, handles opened for direct I/O, attached filesystems,
+guest transport, and block mirrors out of scope. An old kernel page is not authority for this refresh;
+the engine must have accepted the punch first.
+
+`CachedWholeFileRead.v` checks unchanged EOF, exact zeroes, unchanged
+surrounding bytes, and refusal of a size mismatch. On mounted FUSE, compare
+held reads after an alias punch against eviction and refill, check a
+still-open shared mapping without page-drop advice, and verify exact files
+after reimport. Include beyond-EOF and oversized controls. Do not retain a
+copy if the engine cannot prove the same bounded range or the mounted
+control changes bytes outside it.
+
 ### Carry visible EOF with the owner read
 
 At `tidefs/tidefs@e33e1a1de`, a miss at offset zero needs both the

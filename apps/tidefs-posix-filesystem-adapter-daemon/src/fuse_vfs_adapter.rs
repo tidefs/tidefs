@@ -8346,6 +8346,18 @@ impl FuseVfsAdapter {
             Ok(true) => {}
             Ok(false) | Err(_) => return Err(Errno::EBADF),
         }
+        let may_refresh_complete = op == Op::Punch && host_callback
+            && self.local_linux_request_flags
+            && self.local_read_retention == LocalReadRetention::Daemon
+            && self.dataset_id == Some(ROOT_DATASET_ID)
+            && self.timestamp_policy == TimestampPolicy::NoAtime
+            && !self.force_direct_io
+            && !self.guest_transport
+            && !self.writeback_cache_enabled
+            && self.writeback_page_cache.is_none()
+            && efh.open_flags & libc::O_DIRECT as u32 == 0
+            && length <= crate::read_cache::MAX_OVERWRITE_REFRESH as u64
+            && self.block_volume.lock().is_ok_and(|volume| volume.is_none());
         let e = self.engine.lock().unwrap();
         // POSIX: immutable files reject all fallocate operations.
         // Append-only files reject PUNCH_HOLE, the reachable shrinking mode.
@@ -8381,6 +8393,15 @@ impl FuseVfsAdapter {
                 result.as_ref().err(),
                 engine_start.elapsed().as_millis()
             );
+        }
+        let publish_punch = result.is_ok() && may_refresh_complete
+            && attr.kind == NodeKind::File && end <= old_size;
+        if publish_punch {
+            // Share the publication lock with dataset replacement. The
+            // accepted punch kept the file extent and changed only this slice.
+            if let Ok(mut cache) = self.page_cache.lock() {
+                cache.publish_punch(ino, offset, length, old_size);
+            }
         }
         drop(e);
         if result.is_ok() {
@@ -8421,7 +8442,14 @@ impl FuseVfsAdapter {
                         clear_start.elapsed().as_millis()
                     );
                 }
-                self.invalidate_caches_after_engine_data_mutation(ino, offset, length);
+                if publish_punch {
+                    self.invalidate_write_pages(ino, offset, length);
+                    self.invalidate_inode_metadata_local(ino);
+                    self.try_inval_inode_attrs(ino);
+                    self.try_inval_inode_range(ino, offset, length);
+                } else {
+                    self.invalidate_caches_after_engine_data_mutation(ino, offset, length);
+                }
             } else if op == Op::Allocate {
                 if end > old_size {
                     self.invalidate_caches_after_engine_data_mutation(

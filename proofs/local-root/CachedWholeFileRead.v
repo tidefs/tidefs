@@ -2240,6 +2240,34 @@ Qed.
 
 Print Assumptions complete_refresh_preserves_extent_and_replaces_exact_range.
 
+(* A successful keep-size punch selects zeroes, not a new extent. The
+   engine-locked old extent must match the complete cached length. *)
+Definition refresh_punched_copy cached visible offset width cap : option (list nat) :=
+  if length cached =? visible then
+    refresh_complete_copy cached (repeat 0 width) offset cap
+  else None.
+
+Theorem punched_copy_exact cached visible offset width cap next :
+  refresh_punched_copy cached visible offset width cap = Some next ->
+  length next = visible /\
+  firstn offset next = firstn offset cached /\
+  range next offset width = repeat 0 width /\
+  skipn (offset + width) next = skipn (offset + width) cached /\
+  range next visible 1 = [].
+Proof.
+  unfold refresh_punched_copy. destruct (length cached =? visible) eqn:Size; [|discriminate].
+  apply Nat.eqb_eq in Size. intro Kept.
+  apply complete_refresh_preserves_extent_and_replaces_exact_range in Kept.
+  now rewrite repeat_length, Size in Kept.
+Qed.
+
+Theorem punched_copy_refuses_different_extent cached visible offset width cap :
+  length cached <> visible -> refresh_punched_copy cached visible offset width cap = None.
+Proof. intro Wrong. unfold refresh_punched_copy. now rewrite (proj2 (Nat.eqb_neq _ _) Wrong). Qed.
+
+Print Assumptions punched_copy_exact.
+Print Assumptions punched_copy_refuses_different_extent.
+
 (* The initial observation is not a write witness. A resize can run
    before the writer takes the owner lock for its accepted write. *)
 Definition refresh_extent_witness (seen current offset accepted requested : nat) : bool :=
