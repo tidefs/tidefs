@@ -435,3 +435,37 @@ Theorem failed_resize_refusal_preserves_reason
 Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions failed_resize_refusal_preserves_reason.
+
+(* The live singleton may use the existing bounded named-retirement turn
+   between validating the request and trying its normal publication. The
+   checkpoint preserves the selected logical root, even if it changes its
+   physical inventory; that is the obligation of PoolCheckpointRetention.
+   Revalidate under the same owner. A failed turn returns no resize result. *)
+Definition resize_retirement_due valid eligible quiescent :=
+  valid && eligible && quiescent.
+
+Definition resize_after_retirement valid eligible quiescent settled :=
+  valid && (negb (resize_retirement_due valid eligible quiescent) || settled).
+
+Theorem invalid_resize_never_attempts_retirement eligible quiescent :
+  resize_retirement_due false eligible quiescent = false.
+Proof. reflexivity. Qed.
+
+Theorem resize_retirement_needs_eligible_quiescent_owner valid eligible quiescent :
+  resize_retirement_due valid eligible quiescent = true ->
+  valid = true /\ eligible = true /\ quiescent = true.
+Proof. unfold resize_retirement_due. repeat rewrite andb_true_iff. intuition. Qed.
+
+Theorem failed_resize_retirement_does_not_append_resize
+    valid eligible quiescent credit protected maps semantic root revalidated selected :
+  resize_retirement_due valid eligible quiescent = true ->
+  appended (step credit protected maps semantic root
+    (resize_after_retirement valid eligible quiescent false && revalidated) selected) = false.
+Proof.
+  intro H. unfold step, resize_after_retirement. rewrite H.
+  destruct valid, revalidated; cbn; now rewrite ?andb_false_r.
+Qed.
+
+Print Assumptions invalid_resize_never_attempts_retirement.
+Print Assumptions resize_retirement_needs_eligible_quiescent_owner.
+Print Assumptions failed_resize_retirement_does_not_append_resize.

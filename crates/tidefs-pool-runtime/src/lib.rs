@@ -3934,10 +3934,9 @@ impl PoolRuntime {
         Ok(self.pool.consolidate_idle_raw_window(expected, repack)?)
     }
 
-    /// Only a new named write can offer an early mounted singleton turn.
-    /// Nothing has earned the incoming claim yet; held claims or file
-    /// reservations retain their existing placement and ownership.
-    pub fn mounted_singleton_before_volume_write_due(&self) -> bool {
+    /// A named mutation may offer an early mounted singleton turn before
+    /// appending. Held claims and file reservations keep their placement.
+    pub fn mounted_singleton_named_history_due(&self) -> bool {
         self.may_drain_mounted_volume()
             && self.pending_payload.total() == 0
             && self.root.file_reservations.total == 0

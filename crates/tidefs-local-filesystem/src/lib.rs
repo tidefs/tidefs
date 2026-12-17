@@ -3199,7 +3199,7 @@ impl SharedPoolOwnerGuard<'_> {
             if !owner.store.has_mounted_raw_checkpoint_work() {
                 return Ok(());
             }
-        } else if !owner.store.mounted_singleton_before_volume_write_due() {
+        } else if !owner.store.mounted_singleton_named_history_due() {
             return Ok(());
         }
         if owner.mounted_mutation_quiescence_failure().is_some() {
@@ -6379,6 +6379,21 @@ impl PoolDatasetOwner {
         capacity_bytes: u64,
     ) -> Result<tidefs_pool_runtime::VolumeResizeResult> {
         self.ensure_mutation_allowed("resize Pool volume")?;
+        if self.idle_reclaim
+            && !has_raw_filesystem_root_slots(self.store.pool())
+            && self.store.mounted_singleton_named_history_due()
+            && self.mounted_mutation_quiescence_failure().is_none()
+        {
+            // Refuse invalid requests without maintenance writes. The mounted
+            // owner guard has withdrawn cached reads; detached pins still
+            // protect their roots. Resize will authenticate the target again.
+            self.store.check_volume_resize(path, capacity_bytes)?;
+            let checkpoint = self.store.checkpoint_mounted_raw_retirement(None, &[], |_, _| false, true);
+            if self.store.publication_requires_reopen() {
+                self.arm_mutation_reopen_fence();
+            }
+            checkpoint?;
+        }
         let result = self.store.resize_volume(path, capacity_bytes);
         if matches!(
             &result,
@@ -9494,7 +9509,7 @@ impl PoolDatasetOwner {
     fn has_raw_checkpoint_work_for(&self, trigger: IdleReclaimTrigger) -> bool {
         self.store.has_mounted_raw_checkpoint_work()
             || (matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
-                && self.store.mounted_singleton_before_volume_write_due())
+                && self.store.mounted_singleton_named_history_due())
     }
 
     /// Advance the authenticated protection plan or hand off a small batch.

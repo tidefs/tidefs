@@ -218,7 +218,7 @@ pub(super) fn checkpoint(
         return Ok((0, Vec::new()));
     }
     let early_singleton = matches!(caller, CheckpointCaller::Mounted { before_volume_write: true })
-        && runtime.mounted_singleton_before_volume_write_due();
+        && runtime.mounted_singleton_named_history_due();
     let ordinary_due = match caller {
         CheckpointCaller::Mounted { .. } => early_singleton || runtime.has_mounted_raw_checkpoint_work(),
         CheckpointCaller::Standalone => runtime.pool.has_raw_online_checkpoint_work()
