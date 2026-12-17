@@ -34414,6 +34414,14 @@ the probe accounted for 12.5% of summed application read time. The
 trace split the read time around the FUSE request interval. It did not
 separate scheduling or kernel work within those intervals.
 
+**Taken — session 1550, test bounded work off the writable scan dispatcher.**
+Use the existing host read credit and pin on the standalone noatime
+root mount. First target the scan-bypassed cold reads that hold the
+receiver; leave warm hits and payload admission alone. Qualify races
+with write, truncate and replacement before production use. Compare
+warm latency and scan rate against the same mounted baseline. This
+claim does not cover hosted work, attached datasets or WRITE dispatch.
+
 **Warm FUSE hits wait behind a cold dispatch on the same thread.**
 The [mounted dispatcher trace](../validation/owner-cache-scan/README.md#split-the-wait-by-cold-dispatch-and-scheduler-state)
 places about 95% of the overlapping send-to-receive wait inside a
