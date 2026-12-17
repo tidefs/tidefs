@@ -43501,6 +43501,11 @@ focused adapter tests and the Linux mounted `removexattr` smoke test passed.
 The existing refusal model checked without axioms. Runtime behavior did not
 change; this does not account for the other daemon suite failures.
 
+**Taken — snajpagent a013, correct the readdir worker's EOF test.**
+The test expects an unversioned nonzero offset to resume a listing. Check
+that a valid final cookie returns EOF and an unversioned or stale cookie
+returns the existing refusal. Leave runtime and the native cursor path unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
