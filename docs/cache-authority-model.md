@@ -541,8 +541,11 @@ Kernel hits do not enter the owner or increment its payload hit counters.
 In the [scoped reader reclaim test](../validation/mounted-ram-admission/README.md#measure-retention-after-reader-cgroup-reclaim),
 the retained owner copies served the repeat reads after Linux reclaimed
 the file pages. The test did not reclaim the owner's memory or change
-admission. Do not use the reclaim result to assume a benefit when Linux
-can serve the pages itself.
+admission. In the [shared-threshold test](../validation/mounted-ram-admission/README.md#compare-retention-under-a-shared-memory-threshold),
+retention pushed the reader and owner into reclaim while bypass let
+Linux keep the working set. Retention slowed the reads even though the
+owner served the refills from its cache. A proposed admission change
+must account for Linux residency and reclaim as well as owner hits.
 
 Select this policy at import. Opening one file read-only, setting a
 dataset property or disabling writes later does not establish a fixed

@@ -3124,6 +3124,67 @@ policy.
 | First run | `dbc10eaa2a27a6bdbf9f6422eff342566ab4f35fbc299f30477a2d21c5849650` |
 | Repeat run | `3fbce17a50167584231762dec0b15070df8161ce69c1908a107e2a177189b4a0` |
 
+### Compare retention under a shared memory threshold
+
+With the same Linux and release CLI as the reader-only reclaim test,
+put the read-only FUSE owner and the reader in one fresh cgroup before
+opening 128 files of 64 KiB each. Compare the same 8 MiB working set
+with and without an owner cache slot. Import the same exported member
+for each arm of a run. Within each arm, prime once and repeat three
+times on the same descriptors. Check exact bytes in the batch and EOF
+outside it. Keep the timed range and file order identical within each
+matched round.
+
+Set `memory.high` after the import and descriptor opens. Use 22 MiB
+for the constrained arms and `max` for the control. A pilot at 32 MiB
+produced no reclaim events. The timed threshold sits between the
+unlimited bypass and reserved footprints on this fixture. It is not
+a hard memory cap: `memory.max` stayed unlimited, and the test did
+not ask Linux to drop file pages or change host pressure settings.
+The slot changes both inode and payload retention.
+
+The table shows medians of the 12 repeat batches per arm in each run.
+Each cell gives the first run / repeat. Both runs alternated conditions
+across four matched rounds; the second run reversed the starting order.
+
+| `memory.high` | Owner slot | 128-read batch (ms) | `pread` p95 (ms) |
+| --- | --- | ---: | ---: |
+| Unlimited | Bypassed | 56.49 / 54.26 | 0.336 / 0.309 |
+| Unlimited | Reserved | 61.75 / 68.50 | 0.360 / 0.403 |
+| 22 MiB | Bypassed | 44.08 / 70.28 | 0.274 / 0.437 |
+| 22 MiB | Reserved | 101.10 / 104.51 | 0.910 / 0.991 |
+
+At 22 MiB, the reserved arm had higher repeat batch time and p95 in
+all eight matched pairs, comparing the median of each arm's three
+repeats. Median paired ratios for batch time were 1.72 and 1.42;
+for p95 they were 2.32 and 2.25. The unlimited arms did not establish
+a repeatable timing difference. Guest CPU steal across timed batches,
+including priming, was 0.94% and 0.35%.
+
+The unlimited arms and the constrained bypass arm had all 2,048 file
+pages before each repeat, no `memory.high` events, and no owner payload
+probes. Constrained retention left 433–717 file pages resident before
+repeats, kept 8,400,144 bytes of owner payload and table charge, and
+reported 3,067 hits across 3,072 application repeat reads. FUSE request
+sizes can differ from application reads. Linux recorded 661 high events
+and 49,058 file refaults in those reserved repeat batches. Those
+cgroup-wide counts include any file page in the domain, not only
+TideFS payload. No arm recorded an OOM event.
+
+All 16,384 priming and repeat reads returned exact bytes. Fresh
+read-only imports checked 256 files, and each exported member stayed
+unchanged. Reader-only reclaim had shown a benefit when the owner was
+outside the pressured group. Here the owner and reader shared the
+threshold, and bypass kept the faster Linux copies resident. Keep
+admission unchanged. This test does not qualify pressure behavior with
+writers, other cache budgets, or parity with OpenZFS or CephFS.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `74a1ec78687082533763200b41218d50c637e6869dfe279f5c1f581362756c6b` |
+| First run | `7e3cdd11c1d04c85df331b26883dd441633c5e4f5d3737e2eab6643642e547cf` |
+| Repeat run | `e181554790cc449bc5e0d497207759a64659082e36a6f605936389d52f711147` |
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

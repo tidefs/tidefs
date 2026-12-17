@@ -33786,10 +33786,12 @@ Retention lowered batch time and p95 in all eight reclaimed pairs.
 Resident Linux pages produced no owner-cache probes. Keep the existing
 admission policy; this test does not measure host-wide memory pressure.
 
-**Taken — session 1550, compare owner retention in a shared memory domain.**
-Put a disposable read-only FUSE owner and its reader under one cgroup
-threshold. Compare reserved and bypassed on the same members, with an
-unlimited reference. Do not change runtime admission or host settings.
+**Measure owner retention in a shared memory domain.**
+At a shared 22 MiB reclaim threshold, the [mounted comparison](../validation/mounted-ram-admission/README.md#compare-retention-under-a-shared-memory-threshold)
+found slower repeat batches and higher p95 with retention in all eight
+pairs. The bypassed owner and reader stayed below the threshold and
+kept their Linux file pages. Do not count owner hits alone as a gain
+or change admission on the strength of the reader-only reclaim test.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
