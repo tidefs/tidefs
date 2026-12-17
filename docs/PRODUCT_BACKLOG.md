@@ -42844,7 +42844,11 @@ appending to the member. In matched Linux library runs the two former
 fallback expectations were the only failures removed (44 to 42). Recovery
 policy and raw history inspection are unchanged.
 
-**Open — idle reclaim refusal test after singleton queue publication.**
+**Taken — snajpagent a013, verify idle reclaim refusal on the selected indexed queue.**
+Use an ordinary mounted singleton checkpoint, not a synthetic raw fallback
+slot. Prove a refused idle queue completion leaves the exact queue for
+replay. Preserve mirror coverage and leave the publisher, pressure policy,
+and held-writer budget unchanged.
 `mounted_idle_inline_cleanup_refusal_retains_the_exact_replay_queue` fails
 before exercising refusal: the fixture expects an unindexed queue, but the
 Pool already has a reclaim index. The same assertion fails on stock
