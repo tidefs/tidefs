@@ -822,6 +822,61 @@ Use it to separate warm-copy retention from foreground read time,
 not to infer a physical-I/O count or a production performance ranking.
 
 
+### Locate the delay on an overlapping warm hit
+
+Overlapping reads spend most of their time waiting for the TideFS
+daemon to receive the FUSE request. The owner cache serves every warm
+read, and the scan does not evict the warm files.
+
+Use the [private mount namespace](#run-the-workload) on a Linux guest
+with the FUSE send and end events in tracefs. Run both orders:
+
+```sh
+python3 -B validation/owner-cache-scan/warm_scan_delivery.py TIDEFSCTL SCRATCH --rounds 4
+python3 -B validation/owner-cache-scan/warm_scan_delivery.py TIDEFSCTL SCRATCH --rounds 4 --reverse
+```
+
+Each arm starts with a fresh writable import and the same 127 warm
+128 KiB copies. The scan arm also reads 381 different files once.
+The fixture alternates traced and untraced arms. It samples cache status
+before and after timing, and drops clean Linux pages before each `pread`.
+Overlap requires intersecting `pread` intervals. The trace joins the
+warm send and completion by connection and request ID, then matches
+the inline reply write and the preceding receive on that thread.
+Matching only by receive length between send and completion is
+ambiguous when the daemon handles a cold request first. The initial
+pilot exposed that ambiguity and does not contribute timing samples.
+
+Two four-round runs on Linux `7.0.0-44-generic` used the same
+`tidefs/tidefs@8c8a96b5f4` release binary. The fixture checked 36,576
+warm reads, 6,096 scan reads, and 1,016 files after read-only reimport.
+Every warm read hit the owner cache. Each scan arm recorded 381 misses
+and 381 bypasses, without a fill or eviction. The cache held 16,657,680
+charged bytes. The timing trace joined 18,288 warm reads, of which
+3,251 overlapped the scan. The original delivery fixture also passed
+its owner-hit and Linux-page-hit controls.
+
+The table gives medians of the four per-trial p95s in µs. Each cell
+lists run 1 / run 2. Percentiles from separate intervals do not add up.
+
+| Traced interval | Idle warm reader | Warm reads overlapping the scan |
+| --- | ---: | ---: |
+| Application `pread` | 398 / 479 | 1,170 / 1,316 |
+| FUSE send to daemon receive | 58 / 84 | 684 / 716 |
+| Daemon receive to reply submission | 197 / 226 | 314 / 382 |
+| Reply submission to FUSE completion | 27 / 30 | 36 / 38 |
+| FUSE completion to `pread` return | 61 / 64 | 151 / 161 |
+
+FUSE send to daemon receive accounted for 52.0% and 51.2% of summed
+traced overlap time, compared with 11.8% and 11.5% at idle. Untraced
+`pread` p95 was 452 / 473 µs at idle and 1,153 / 1,234 µs on
+overlapping reads. Guest-wide CPU steal was at most 1.4% in any arm.
+These intervals do not distinguish time behind other requests from
+scheduler delay. This is a TideFS-only trace on a different kernel
+from the [four-carrier comparison](#compare-foreground-reads-during-a-scan).
+It does not explain the entire gap to OpenZFS or test a runtime change.
+
+
 ### Compare cache-only and full Pool status
 
 Use `tidefsctl pool status POOL --cache-only --json` when you need the
