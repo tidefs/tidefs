@@ -235,6 +235,10 @@ capacity or durability, or does not yield useful mounted capacity or
 write savings. Removing padding cannot by itself fund an arbitrary
 future commit or establish OpenZFS throughput.
 
+The matched 256 MiB trial gained only one 128 KiB chunk on first fill,
+regressed later refills, and restored no named writes. Keep the current
+layout; the change did not restore physical turnover.
+
 #### Repack the selected placement tree during an existing truncate turn
 
 A whole-sector census of the private mapped singleton on VM 104 verified

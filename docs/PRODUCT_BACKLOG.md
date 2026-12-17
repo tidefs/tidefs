@@ -49152,15 +49152,17 @@ not cover the whole prepared filesystem checkpoint. No six-copy, retained
 snapshot, native-reader, or power-cut qualification follows from this.
 Capture: `linux-runtime-placement-mounted-selected-discharge.tar.gz`.
 
-**Taken — session three, remove final-page padding in committed B-tree extent maps.**
-Try shortening the final serialized leaf to its authenticated row count on
-the shipped filesystem path. Keep fixed pages for their block-page consumers
-and the same allocator rows, digest checks, signed manifest, and recovery
-reserve. Cut over userspace and native ordinary FUSE-handoff read/write
-consumers together, without a format revision or a fallback decoder. This
-is not grouped small-map storage or another mounted retry. Measure the
-matched uncapped first fill and refill; also require exact grow/fold and
-cold reads, with damaged leaf refusal, before shipping the layout.
+**Not shipped — short final extent-map leaves gained one chunk, not refill.**
+Keeping the same authenticated rows but removing final serialized leaf
+padding raised the first 256 MiB mixed copy by 131,072 bytes in both
+Strict and Writeback (253,362,176 vs. 253,231,104; 60 full files in every
+arm). Later copies regressed: Strict's fourth copy fell from 108,920,832
+to 88,211,456 bytes and Writeback's third from 143,130,624 to 59,637,760.
+All four arms refused the first concurrent named write and recovered the
+accepted files and unchanged named volume exactly after owner loss.
+Keep the shorter layout private; native carrier validation was not run.
+Fix repeatable physical reuse instead of treating smaller metadata records
+as equivalent to an available selecting turn.
 
 **December 12: compact extent maps help; selecting space still runs out.**
 The raw singleton trace confirmed that truncate released all large frames
