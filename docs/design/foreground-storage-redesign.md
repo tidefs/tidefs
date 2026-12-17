@@ -11139,3 +11139,51 @@ and replay, not further tuning of this check.
 | Mounted results | `2fcdd7a2c0ddf1cce119f5a7af0596a90f89d4644b93a93d25ca3177bca8013f` |
 | Extent-map test log | `18a638b9ccdd9783ea7345a43736530b6d6c190ae309cfd19c45e81398c10838` |
 | Model compile and check | `35c752bee262c7fd989b2bb94a7dc3512ee9168fb5bb32ca98c4d76c1c4ae053` |
+
+### Measure selected content verification during mounted reopen
+
+For the dense 96 MiB image, TideFS spent 453 ms checking the selected
+transaction against file content during a 519 ms read-only reopen.
+The raw member scan took 13 ms and live allocator hydration took less
+than 0.1 ms. The two 32 MiB logical files show why file size alone is
+not a useful predictor: the dense file took 158 ms for the content
+check, while the sparse file took 11 ms.
+
+| Image | Mount ready (ms) | Pool open (ms) | Raw scan within Pool open (ms) | Manifest content check (ms) | Allocator hydration (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 MiB dense | 43.7 | 4.6 | 0.8 | 12.7 | 0.028 |
+| 32 MiB dense | 221.9 | 21.3 | 5.1 | 157.8 | 0.036 |
+| 32 MiB sparse | 37.3 | 3.8 | 0.7 | 10.5 | 0.028 |
+| 96 MiB dense | 518.7 | 29.0 | 13.0 | 453.4 | 0.086 |
+
+Each row reports the median of three read-only mounts following an
+owner kill after acknowledged writes. These are warm host-cache
+reopens with a new TideFS owner, not uncached device latency. Each
+96 MiB read-only reopen replayed 3,369 raw frames with 1,850 framed
+scan reads requesting 14.9 MB. The counters exclude later payload
+verification. The writable follow-up on each image scanned the member
+twice: once to probe mount access and again for the actual writable
+open. The read-only path scanned once.
+
+All 96 bounded payload verification waves ran on the 96 MiB image.
+None declined or fell back. In a separate instrumented repeat, the
+sums across those waves were 13.5–14.4 ms for planning and 406–516 ms
+for reading, verifying, and joining; these are wall-clock phases, not
+physical media latency. Both passes and the split-phase repeat verified
+live bytes, block counts, and prior snapshots after the process cut.
+
+Keep fresh receipt and payload validation at the recovery admission
+boundary. A narrower next test can compare the current wave against
+one that reuses the compact checksum already verified by the raw
+frame reader. Preserve the independent receipt digest, chunk identity,
+length, and strict ordered refusal behavior. Test wrong receipts and
+corrupt selected chunks before claiming a mount improvement. This
+census does not establish a performance result against OpenZFS.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private phase diagnostics | `9c32448abed1bd6d8c8c97f4feb2892f516dfa02` |
+| Four-image mounted recovery | `d2b5c0e57d596f9236a773a50f711ef46acd4ca7b4e46fa00976608f7f74cc22` |
+| Verification wave counts | `e3c9a36c30ab2de25ad61868e4ae52d724a82105fd0f3d21837fbb941e7dae78` |
+| Wave planning and worker join | `12ca77213736f83728ffc80e14b05499340517d282bf7d158d327a39ac8844d0` |
+| Private split-phase diagnostics | `bfc22fa0fe8d7c9a694db2a88f5bd444450c9548` |

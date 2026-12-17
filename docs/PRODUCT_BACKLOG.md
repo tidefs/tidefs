@@ -22713,6 +22713,10 @@ reservation. The trial removes pairwise overlap checks but leaves the
 full-map rebuild and replay in place. A [V2 recovery comparison](design/foreground-storage-redesign.md#measure-the-extent-overlap-check-during-mounted-recovery)
 saved tens of microseconds at the overlap check without demonstrating
 an end-to-end recovery speedup. Keep that patch private.
+The [mounted recovery breakdown](design/foreground-storage-redesign.md#measure-selected-content-verification-during-mounted-reopen)
+found that selected-content verification dominated the dense image even
+when all bounded verification waves completed. Preserve fresh payload
+checks while reducing work inside the wave.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
