@@ -5549,6 +5549,47 @@ publication; saving a live-tree rebuild alone does not meet that gate.
 | Native extent-map suite | `73e3033680615054040164e1f1a21ecbec743cfcd5d50897fd5d2a1231ab375f` |
 | Rocq replacement model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Share unchanged inode maps across write admission
+
+On a disposable singleton with ten populated inode maps, a mounted
+4 KiB overwrite reused nine map instances containing 257 rows. The
+control cloned all ten maps. Both arms retained the rollback predecessor
+and an immutable allocator handle while the write updated the target
+inode. The trial shares unchanged maps by reference and copies the
+written inode's map on mutation. It still copies the top-level inode
+index; it does not bound work within the written inode.
+
+The strict FUSE comparison used two fixtures: a target and a guard, and
+the same pair plus eight fragmented peer files. In all four runs an
+injected pre-stage error invoked the existing rollback. The caller saw
+`EIO`; the exact predecessor allocator, selected root, and append
+frontier stayed intact. The harness retried the write on the same
+mount and checked the file, guard, peers, block counts, and old snapshot
+after owner loss and read-only import. The receipt selectors were
+unchanged by read-only recovery.
+
+The retained handle checks the allocation view used by mounted
+namespace readers. The test did not park or route a concurrent FUSE
+read. It also kept the legacy extent-map bytes, publication order, and
+replay path, so it does not qualify a throughput improvement. The
+native extent-map suite passed 442 tests, including a detached edit and
+retry that preserved the old view.
+
+Keep the prototype private. Adopt this boundary only if supported
+reader lifetimes and an untraced comparison justify the remaining
+index copy and inode-level copy. A design that bounds work on a large
+written inode still needs to retain unchanged range pages through
+publication and replay.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private prototype | `e1b0ee062ff66de397411e62d15768764de73c7d`, `e83ef3636c25cbb9a6cd7ee60869bcd95e807990` |
+| Mounted Linux executable | `689fe2f26c6bdc0df4a4925e8b6573694341d7ddf0f8665f6d57e1fdabe83ad5` |
+| Mounted fixture and runner | `3ed0873db11b9512f04d69b6d85462494a3d9a029d195baf995a0000f7599e80`, `5f7fc99b8127f77349ef3be599d1c4763d07538bb83b78eff639b865c3fbbac6` |
+| Four mounted rollback and recovery runs | `38a90a3bdc994dc41e9ecae951f24c7c05de52abddd663253a5f84df1084abbb` |
+| Native extent-map suite | `ac0eb5dc1c531515b906e5fa9dcc4a1d53f48be248859db5432e36b26db6f7b9` |
+| Rocq map replacement model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### Reuse the ordinary allocation index for retirement candidates
 
 The ordinary receipt-producing rewrite already records the successor's

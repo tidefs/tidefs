@@ -22457,9 +22457,11 @@ Write admission still cloned the allocator, and publication still
 rebuilt the committed map. Preserve rollback and reader ownership when
 moving that boundary.
 
-**Taken — snajpagent 62fe, scope allocator copies to the written inode.**
-Compare shared per-inode maps with the existing mounted allocator clone.
-Check rollback and a retained allocation view; leave the wire unchanged.
+**Measured — write admission can share unchanged inode maps.**
+The [mounted ownership trial](design/foreground-storage-redesign.md#share-unchanged-inode-maps-across-write-admission)
+retained nine of ten maps and verified exact rollback and cold recovery.
+The inode index and written inode map still copy. Concurrent reader
+progress and publication work remain separate gates.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
