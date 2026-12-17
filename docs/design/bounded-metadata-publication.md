@@ -307,18 +307,50 @@ then found the old map and short frame in the durable reclaim queue.
 The original dense frame and the current short frames were still
 protected. The obsolete short frame was still present on the member.
 
-This test establishes when an object can enter the reclaim queue. It
-does not show physical retirement, reusable space, or sustained progress.
-The next test must drain these exact entries through the existing reclaim
-path, verify both surviving roots, and show that a later append can
-spend the recovered space. The writer also needs a shared admission
-budget for the retained-frame reads before a mounted comparison.
+This test establishes when an object can enter the reclaim queue. A
+[separate drain and checkpoint test](#drain-released-objects-before-reopening-the-append-window)
+distinguishes that step from reuse.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Test-only fixture | `1c16d1aa87c1651717bcd92381e25e4a596dcb7f` |
 | Linux test executable | `cf480895aa73ab3ddaf03be1db7271ea3989d777665a21bc2840f91cc8e3ab43` |
 | Three focused Linux tests | `cfd6cb5d4db0dd92b4eeb90897bb346a06975cc64b36ca53d98c46ec3d53e0c3` |
+
+#### Drain released objects before reopening the append window
+
+On the same disposable singleton fixture, bounded idle reclaim removed
+the released short frame and map from the raw index. Cold reopen found
+neither object nor its queue entry. The live file and surviving snapshot
+read back exactly. Keeping the snapshot instead preserved both objects
+and its exact file data. The idle drain used no raw span checkpoint.
+
+| Idle drain arm | Entries completed | Data append credit before and after |
+| --- | ---: | ---: |
+| Snapshot retained | 0 | 64,242,701 → 64,242,701 bytes |
+| Snapshot deleted | 3 | 64,225,674 → 64,217,312 bytes |
+
+A separate pressure test filled and retired 21 fixture-owned Data
+objects, then tried the same 1 MiB append in both arms. With 485,838
+bytes of credit, the Pool refused the 1,049,293-byte demand without
+moving the raw record frontier. The existing idle checkpoint raised
+credit above 61 million bytes in both arms. The retry wrote into a range
+that overlapped a retired fixture payload. The physical-range check
+and exact cold read confirm that the new window was spendable. The
+released short frame did not supply the tested space by itself.
+
+This test covers one checkpoint on synthetic pressure in a Linux test
+library. It does not show bounded turnover under ordinary mixed-span
+writes. Before comparing mounted performance, charge retained-frame
+verification to the same admission budget as the prefix seal. Then
+require repeated checkpoints and exact recovery under real file and
+snapshot churn, without relying on fixture-owned filler.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Test-only fixture | `bccf485efc242bf4baccb88f428e9fd3692c89ed` |
+| Linux test executable | `208b9f3b15a0d518fdc931db5f27fd95e6088c649851f5622fec8cf5ec351930` |
+| Five focused Linux tests | `b0bfb147f8fe74c20304c403b5efd7d50a343d21263b4db428ed6da574e1b4fe` |
 
 ## Native vacant rename on the current publication path
 
