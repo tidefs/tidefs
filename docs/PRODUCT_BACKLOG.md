@@ -42799,7 +42799,11 @@ bytes. Neither result appends to either member or selects a different root.
 The two fixtures and three neighboring verifier and raw-history tests passed
 on Linux. No diagnostic or recovery policy changed.
 
-**Open — warm direct replacement after placement authority changes.**
+**Taken — snajpagent a013, require current evidence for direct replacement.**
+Make public local `replace_file` refuse an unreadable predecessor regardless
+of allocation-cache warmth, including after a caller mutates Pool placement
+through the public runtime borrow. Retain the checked root and leave mounted
+write, copy, range edits, receipt relocation, and repair policy unchanged.
 A two-device fixture removed the selected file chunk's receipt through Pool,
 then staged identical bytes on the raw primary. Canonical verification,
 allocation reporting, and cold direct replacement refused. With the old
