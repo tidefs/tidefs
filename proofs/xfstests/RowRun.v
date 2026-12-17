@@ -244,3 +244,25 @@ Proof. reflexivity. Qed.
 
 Print Assumptions completed_time_exact.
 Print Assumptions historical_time_cannot_pass.
+
+(* The launcher selects which runner the daemon discovers. Prepared mode
+   requires a mount and must not reach the Nix-package checker. *)
+Inductive checkout_mode := Prepared (has_mount : bool) | NixPackage.
+Inductive checker_route := PreparedRunner | NixRunner.
+Definition local_checker_route mode :=
+  match mode with
+  | Prepared true => Some PreparedRunner
+  | Prepared false => None
+  | NixPackage => Some NixRunner
+  end.
+
+Theorem prepared_route_exact has_mount :
+  local_checker_route (Prepared has_mount) = Some PreparedRunner <-> has_mount = true.
+Proof. destruct has_mount; simpl; intuition discriminate. Qed.
+
+Theorem prepared_never_uses_nix has_mount :
+  local_checker_route (Prepared has_mount) <> Some NixRunner.
+Proof. destruct has_mount; discriminate. Qed.
+
+Print Assumptions prepared_route_exact.
+Print Assumptions prepared_never_uses_nix.

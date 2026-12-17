@@ -14,7 +14,8 @@ xfstests modes:
       TIDEFS_SCOREBOARD_MOUNT set to the live TideFS mount path.
 
   TIDEFS_XFSTESTS_DIR=<prepared-checkout>
-      Generate an xfstests command from a prepared checkout. Optional knobs:
+      Run check from a prepared checkout. Set TIDEFS_SCOREBOARD_MOUNT to
+      the live TideFS mount path. Optional knobs:
         TIDEFS_XFSTESTS_TESTS       tests to run, default: generic/001
         TIDEFS_XFSTESTS_EXCLUDE     path to exclude file (-E), default: unset
         TIDEFS_XFSTESTS_CHECK_ARGS  extra ./check arguments
@@ -184,6 +185,10 @@ EOF
   export TIDEFS_SCOREBOARD_XFSTESTS_CMD="$scoreboard_dir/run-xfstests.sh"
 elif [ -n "${TIDEFS_XFSTESTS_DIR:-}" ]; then
   xfstests_mode="prepared-checkout"
+  if [ -z "${TIDEFS_SCOREBOARD_MOUNT:-}" ]; then
+    echo "TIDEFS_XFSTESTS_DIR requires TIDEFS_SCOREBOARD_MOUNT" >&2
+    exit 2
+  fi
 
   # Install mount.fuse helper so xfstests can mount tidefs via mount -t fuse.
   mount_helper_dir="$scoreboard_dir/mount-helper"
@@ -191,10 +196,6 @@ elif [ -n "${TIDEFS_XFSTESTS_DIR:-}" ]; then
   ln -sf "$repo_root/scripts/tidefs-xfstests-mount" "$mount_helper_dir/mount.fuse"
   ln -sf "$repo_root/scripts/tidefs-xfstests-mount" "$mount_helper_dir/tidefs-preview"
   ln -sf "$repo_root/scripts/tidefs-mount-wrapper" "$mount_helper_dir/mount"
-  ln -sf "$repo_root/scripts/tidefs-xfstests-check-wrapper" "$mount_helper_dir/tidefs-xfstests-check-wrapper"
-  # Also make the wrapper findable as xfstests-check so the daemon's
-  # from_scoreboard_env picks it up via which("xfstests-check").
-  ln -sf "$repo_root/scripts/tidefs-xfstests-check-wrapper" "$mount_helper_dir/xfstests-check"
   export TIDEFS_XFSTESTS_MOUNT_HELPER_DIR="$mount_helper_dir"
 
   xfstests_dir="$(cd "$TIDEFS_XFSTESTS_DIR" && pwd -P)"
@@ -266,6 +267,9 @@ cd "$TIDEFS_XFSTESTS_DIR"
 exec "$TIDEFS_XFSTESTS_CHECK" "${check_args[@]}" "${tests[@]}"
 EOF
   chmod +x "$scoreboard_dir/run-xfstests.sh"
+  # score-posix discovers xfstests-check on PATH. Select this runner, not
+  # the Nix wrapper. The runner reads the checker arguments from the environment.
+  ln -sf "$scoreboard_dir/run-xfstests.sh" "$mount_helper_dir/xfstests-check"
   export TIDEFS_SCOREBOARD_XFSTESTS_CMD="$scoreboard_dir/run-xfstests.sh"
 fi
 
