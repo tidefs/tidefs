@@ -9802,6 +9802,7 @@ fn safe_reclamation_fails_closed_and_reopens_with_retained_roots() {
         .unwrap()
     };
     let mut fs = open();
+    fs.stop_background_scheduler();
     fs.create_file("/data.bin", 0o644).unwrap();
     let payload = |round: u8| vec![round; content_chunk_size() as usize];
     let mut snapshots = Vec::new();
@@ -9840,14 +9841,22 @@ fn safe_reclamation_fails_closed_and_reopens_with_retained_roots() {
 
     let report = fs.safe_reclaim_unprotected_objects().unwrap();
     assert_eq!(report.spec, SAFE_LOCAL_RECLAMATION_GC_SPEC);
-    assert!(report.mutates_storage());
+    assert!(report.store.raw_checkpoint_bytes > 0, "{report:?}");
+    assert!(std::fs::read(&image).unwrap() != before, "checkpoint did not change the member");
+    assert!(report.mutates_storage(), "a written inventory is a storage mutation");
     assert!(!report.production_recovery_requires_operator_repair());
-    assert!(report.store.tombstoned_unprotected_keys > 0);
+    assert_eq!(report.store.tombstoned_unprotected_keys, 0);
     assert_eq!(
         report.protected_committed_roots_preserved,
         plan.protected_committed_roots.len()
     );
     assert_eq!(report.protected_root_slot_locations_preserved, 0);
+    let after_checkpoint = std::fs::read(&image).unwrap();
+    let repeated = fs.safe_reclaim_unprotected_objects().unwrap();
+    assert_eq!(repeated.store.raw_checkpoint_bytes, 0);
+    assert!(!repeated.mutates_storage());
+    assert!(std::fs::read(&image).unwrap() == after_checkpoint, "unchanged inventory was rewritten");
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
     drop(fs);
 
     let mut reopened = open();
@@ -9861,12 +9870,12 @@ fn safe_reclamation_fails_closed_and_reopens_with_retained_roots() {
         .protected_committed_roots
         .iter()
         .all(|root| after.protected_committed_roots.contains(root)));
-    // Check the reopened index, not just the compactor's report of discarded keys.
+    // A raw inventory checkpoint does not retire otherwise live keys.
     let live_keys = reopened.store.pool().raw_primary_store().list_keys();
     assert!(plan
         .reclaimable_live_object_keys
         .iter()
-        .any(|key| !live_keys.contains(key)));
+        .all(|key| live_keys.contains(key)));
     assert_eq!(reopened.read_file("/data.bin").unwrap(), payload(19));
     for (name, round, _) in snapshots {
         assert_eq!(
