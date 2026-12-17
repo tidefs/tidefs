@@ -33845,11 +33845,13 @@ bypass in all eight rounds, but paid for one extra cold pass. A fixed
 workload. Keep the existing default. Check mixed workloads before
 choosing a production rule.
 
-**Taken — session 1550, test second-read admission on mixed hot and scan demand.**
-Compare bypass, first-fill, and second-completion on the fixed read-only
-FUSE owner with hot-file reads and a first-touch scan. Revisit the scan
-with and without verified file-page discard under the same shared
-threshold. Measure hot and scan latency separately; no default change.
+**Keep first-fill defaults after the mixed scan trial.**
+The [mixed demand comparison](../validation/mounted-ram-admission/README.md#mix-hot-files-with-a-returning-scan)
+kept the first-touch scan out of the owner cache with second-completion
+admission. After verified scan-page discard, the next pass admitted all
+96 scan files and brought shared reclaim back. The hot files remained
+available from the owner. A second completion alone cannot distinguish
+hot files from a returning scan.
 
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes

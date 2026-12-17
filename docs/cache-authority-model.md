@@ -553,7 +553,11 @@ waiting for a second completed owner read kept Linux's copy resident
 under shared pressure. After independent reader reclaim, the owner
 needed an extra cold pass before it could serve hits. A fixed byte cap
 avoided shared reclaim but did not serve hits under repeated independent
-reclaim on the same scan. Test mixed demand before changing admission.
+reclaim on the same scan. The [mixed demand trial](../validation/mounted-ram-admission/README.md#mix-hot-files-with-a-returning-scan)
+kept first-touch scan files out of the owner cache but admitted them
+on their second owner read. That restored shared reclaim even though
+the hot set still hit. A production gate needs evidence beyond a single
+return to distinguish hot reuse from a returning scan.
 
 Select this policy at import. Opening one file read-only, setting a
 dataset property or disabling writes later does not establish a fixed

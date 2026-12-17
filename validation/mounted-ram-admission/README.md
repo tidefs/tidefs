@@ -3299,6 +3299,72 @@ the existing admission default.
 | First run | `ced9db18ff95b4d4b01b5c64dffd0762bdcbd945b19cf33366cf7114cacaad69` |
 | Repeat run | `aa0ac458f022314ad33be7e1ff14afac6736b93f263485d9c9dd59857370869d` |
 
+### Mix hot files with a returning scan
+
+Use the diagnostic build from the early admission trial on Linux
+`7.0.0-44-generic`. Compare bypass, first completion, and second completion
+on a fixed read-only FUSE mount. The owner and reader share the same
+22 MiB `memory.high` threshold. Each arm uses the same exported image
+within the run and keeps its 128 file descriptors open across all phases.
+
+Read 32 hot files of 64 KiB each, discard their Linux pages, and read
+them again to establish owner demand. Interleave those files with
+96 first-touch scan files, then repeat the same interleaving three
+times. In the natural arm, leave Linux residency alone for those
+repeats. In the scan-discard arm, ask Linux to drop only the scan files'
+pages before each repeat, and verify zero resident scan pages with
+`mincore`. Finish by discarding only the hot files' Linux pages and
+reading them again. This tests hot-set retention separately from Linux
+serving resident pages. The explicit discards control residency; they
+do not simulate host-wide reclaim.
+
+Each run rotates admission order across four matched rounds; the second
+run reverses the order. The table shows first run / repeat. Whole-run
+time sums the seven read batches, including priming and the final hot
+check. It includes byte checks but excludes requests to discard pages,
+EOF checks, and import and export. The p95 columns give the median batch
+p95 for each read class over the three interleaved repeat batches.
+
+| Scan repeats | Admission | Whole-run time (ms) | Hot read p95 (ms) | Scan read p95 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Natural | Bypass | 400 / 251 | 0.247 / 0.181 | 0.250 / 0.180 |
+| Natural | First completion | 591 / 330 | 0.595 / 0.406 | 0.920 / 0.436 |
+| Natural | Second completion | 397 / 287 | 0.264 / 0.200 | 0.258 / 0.197 |
+| Scan pages discarded | Bypass | 527 / 424 | 0.324 / 0.221 | 1.129 / 0.831 |
+| Scan pages discarded | First completion | 538 / 394 | 0.699 / 0.425 | 0.993 / 0.485 |
+| Scan pages discarded | Second completion | 547 / 448 | 0.565 / 0.514 | 0.934 / 0.582 |
+
+Second completion admitted none of the first-touch scan. In the
+natural repeats it retained only the 32 hot files, charged 2,100,048
+bytes for payload and tables, and recorded no `memory.high` events.
+It beat first completion on whole-run time in all eight natural
+rounds, but did not beat bypass in both runs. First completion admitted
+all scan files at first touch and recorded 634 high events during the
+natural repeats across the two runs.
+
+After the first scan discard, second completion admitted all 96 scan
+files in the next pass and grew to 8,400,144 bytes of payload and table
+charge. It recorded 486 high events over the three discard repeats and
+did not establish a timing gain over first completion or bypass. Neither
+retention arm evicted a file from the owner cache. Each retention
+policy served all 512 of its final hot reads from the owner cache after
+the hot-only page discard. The rule delayed shared reclaim until the
+scan returned; it did not prevent that reclaim.
+
+All 29,184 timed reads returned exact bytes. Fresh read-only imports
+checked 256 files, and both exported members stayed unchanged.
+Aggregate guest CPU steal during measured batches was 2.06% and 0.40%.
+Keep the existing admission defaults. This fixture uses adjacent inode
+groups, a working set within the owner limit, and no competing writer.
+It does not qualify inode-history collision handling, cache pressure
+from other Pools, or parity with OpenZFS or CephFS.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| QA CLI (diagnostic revision `62fdee38`, not merged) | `49af857fc202bd81b4fcf102052af89d337849ebf615063528b3485adad549b0` |
+| First run | `b9eef1eccfaeec2e4444b411cb4178abba5ac9eb1892504f67f3eba8bc97c824` |
+| Repeat run | `8f46b31da7a5d604ef2d1f37b89dc96a0d778f1001faf5dc312dd592c7490d83` |
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an
