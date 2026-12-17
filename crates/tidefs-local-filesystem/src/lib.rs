@@ -602,6 +602,16 @@ fn require_no_raw_filesystem_root_slots(pool: &Pool) -> Result<()> {
     Ok(())
 }
 
+fn require_no_raw_filesystem_bootstrap_evidence(pool: &Pool) -> Result<()> {
+    require_no_raw_filesystem_root_slots(pool)?;
+    if pool.any_member_has_raw_history([retired_v0390_fixed_superblock_object_key()]) {
+        return Err(FileSystemError::CorruptState {
+            reason: RETIRED_V0390_FIXED_SUPERBLOCK_REFUSAL_REASON,
+        });
+    }
+    Ok(())
+}
+
 fn checkpoint_retirement_enabled(pool: &Pool) -> bool {
     pool.has_single_raw_checkpoint_inventory() && !has_raw_filesystem_root_slots(pool)
 }
@@ -829,7 +839,7 @@ fn authenticate_catalog_filesystem_roots(
 /// Raw slots are not authority, and an existing named filesystem must not be stranded
 /// by publishing a canonical root with a different key.
 pub fn check_canonical_root_bootstrap(runtime: &PoolRuntime, key: RootAuthenticationKey) -> Result<()> {
-    require_no_raw_filesystem_root_slots(runtime.pool())?;
+    require_no_raw_filesystem_bootstrap_evidence(runtime.pool())?;
     authenticate_catalog_filesystem_roots(runtime, key)
 }
 
@@ -7729,7 +7739,7 @@ impl PoolDatasetOwner {
         }
         let missing_root = dataset_path == "root" && !runtime.dataset_catalog().contains("root");
         if missing_root {
-            require_no_raw_filesystem_root_slots(runtime.pool())?;
+            require_no_raw_filesystem_bootstrap_evidence(runtime.pool())?;
         }
         if runtime.is_unpublished() {
             return Ok(MountedAccessReadonlyProbe::NoPublishedCatalog);
@@ -7973,7 +7983,7 @@ impl PoolDatasetOwner {
                     reason: "named filesystem dataset is absent from an unpublished Pool",
                 });
             }
-            require_no_raw_filesystem_root_slots(store.pool())?;
+            require_no_raw_filesystem_bootstrap_evidence(store.pool())?;
             if !recovery_policy.allows_any_mutation() {
                 return Err(FileSystemError::CorruptState {
                     reason: "read-only open requires an existing canonical filesystem root",

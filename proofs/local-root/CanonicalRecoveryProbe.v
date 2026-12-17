@@ -38,6 +38,21 @@ Theorem initializes_only_without_selection_or_raw_evidence selected raw_slots :
   selected = Absent /\ raw_slots = nil.
 Proof. destruct selected, raw_slots; simpl; split; intuition discriminate. Qed.
 
+(* A retired format marker is refusal evidence, not a root candidate.
+   Check it only when assessing bootstrap, never when opening a verified
+   canonical selection. The Pool supplies the raw evidence observations. *)
+Definition may_bootstrap selected raw_slots (retired_marker : bool) :=
+  if retired_marker then false else may_initialize selected raw_slots.
+
+Theorem bootstrap_requires_no_retired_or_slot_evidence selected raw_slots retired_marker :
+  may_bootstrap selected raw_slots retired_marker = true <->
+  selected = Absent /\ raw_slots = nil /\ retired_marker = false.
+Proof.
+  destruct retired_marker; simpl; [split; intuition discriminate |].
+  rewrite initializes_only_without_selection_or_raw_evidence. intuition.
+Qed.
+
 Print Assumptions reports_only_verified_selection.
 Print Assumptions does_not_fall_back_after_selected_failure.
 Print Assumptions initializes_only_without_selection_or_raw_evidence.
+Print Assumptions bootstrap_requires_no_retired_or_slot_evidence.
