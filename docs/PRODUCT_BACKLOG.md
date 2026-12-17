@@ -38617,6 +38617,13 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, reproduce clustered virtiofs with the packaged guest kernel.**
+Use the signed `67ddb6080` x86-64 kernel as well as its CLI for the
+clustered virtiofs fixture, without privately staged ARM64 kernel or
+module inputs. Check committed lost-reply recovery and recall with
+separate voter processes. This owns the reproducible x86-64 QA history,
+not the ARM64 profile, block, FUSE advisory locks, or physical fencing.
+
 **The `aaf6e1b43` QA package reproduced from source.** The same QA guest
 rebuilt all four product roots without substitutes for those outputs.
 All 42 verified closure entries matched the QA-signed bundle. See the
