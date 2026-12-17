@@ -4,7 +4,7 @@
 
 import argparse
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -31,10 +31,27 @@ def stats(pool):
                                                            'fixed_reads_inline_busy', 'fixed_reads_inline_unavailable')}
 
 
-def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options):
-    with tide_mount(pool, f'{trial}-{mode}-{traced}', *options) as root, ExitStack() as stack:
+@contextmanager
+def stage_arm(pool, path):
+    if path is not None:
+        assert not path.exists()
+        pool.env['TIDEFS_QA_SCAN_STAGES'] = str(path)
+    try:
+        yield
+    finally:
+        if path is not None:
+            del pool.env['TIDEFS_QA_SCAN_STAGES']
+
+
+def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir):
+    stage_path = stage_dir / f'{trial}.stages' if stage_dir and mode == 'scan' else None
+    with stage_arm(pool, stage_path), tide_mount(pool, f'{trial}-{mode}-{traced}', *options) as root, ExitStack() as stack:
         fds = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0)).fileno()
                for i in range(len(bodies) if mode == 'scan' else HOT)]
+        if stage_path is not None:
+            inodes = [os.fstat(fd).st_ino for fd in fds[HOT:]]
+            assert len(set(inodes)) == MAX_SCAN
+            stage_path.with_suffix('.inodes').write_text('\n'.join(map(str, inodes)) + '\n')
         for fd in fds:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
         hot = random.Random(420 + trial).sample(range(HOT), HOT)
@@ -101,10 +118,14 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options):
                 (scratch / f'failed-{trial}-{mode}.trace').write_text(raw)
                 (scratch / f'failed-{trial}-{mode}.json').write_text(json.dumps(dict(warm=warm, cold=cold)))
                 raise
+        if stage_path is not None:
+            row['scan_application'] = summary(stop - start for start, stop in cold)
         print(json.dumps(row), flush=True)
+    if stage_path is not None:
+        assert stage_path.is_file(), stage_path
 
 
-def run(cli, scratch, rounds, reverse, dispatch, worker_comparison):
+def run(cli, scratch, rounds, reverse, dispatch, worker_comparison, stage_dir):
     scan.require_private_runtime()
     scan.configure('one')
     options = ()
@@ -127,7 +148,7 @@ def run(cli, scratch, rounds, reverse, dispatch, worker_comparison):
                 for mode in order:
                     flags = (True, False) if bool((trial + MODES.index(mode)) % 2) != reverse else (False, True)
                     for traced in ((False,) if worker_comparison else flags):
-                        measure(pool, bodies, trial, mode, traced, scratch, dispatch, options)
+                        measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 for i, body in enumerate(bodies):
                     assert (mounted / f'entry-{i}').read_bytes() == body
@@ -145,6 +166,11 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--dispatch', action='store_true', help='join competing inline dispatch and scheduler state')
     modes.add_argument('--worker-comparison', action='store_true', help='use identical worker credit without inline-only tracing')
+    parser.add_argument('--stage-dir', type=Path, help='existing empty QA timing directory')
     args = parser.parse_args()
+    if args.stage_dir is not None:
+        assert args.worker_comparison
+        args.stage_dir = args.stage_dir.resolve(strict=True)
+        assert args.stage_dir.is_dir() and not any(args.stage_dir.iterdir())
     assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch, args.worker_comparison)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch, args.worker_comparison, args.stage_dir)
