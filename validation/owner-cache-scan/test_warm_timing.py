@@ -46,10 +46,12 @@ class TimelineTest(unittest.TestCase):
 class DeliveryTest(unittest.TestCase):
     def test_select_foreground_overlap_with_other_reply_in_trace(self):
         trace = (
-            '# entries-in-buffer/entries-written: 9/9\n'
+            '# entries-in-buffer/entries-written: 11/11\n'
             'reader-10 [001] .... 1.000020: fuse_request_send: connection 25 req 1 opcode 15 (FUSE_READ) len 80\n'
             'daemon-11 [002] .... 1.000030: sys_exit_read: 0x50\n'
-            'daemon-12 [003] .... 1.000035: fuse_request_end: connection 25 req 2 len 131088 error 0\n'
+            'daemon-11 [002] .... 1.000032: sys_enter_writev: fd: 0x3\n'
+            'daemon-11 [002] .... 1.000035: fuse_request_end: connection 25 req 2 len 131088 error 0\n'
+            'daemon-11 [002] .... 1.000036: sys_exit_read: 0x50\n'
             'daemon-11 [002] .... 1.000040: sys_enter_writev: fd: 0x3\n'
             'daemon-11 [002] .... 1.000050: fuse_request_end: connection 25 req 1 len 131088 error 0\n'
             'reader-10 [001] .... 1.000070: fuse_request_send: connection 25 req 3 opcode 15 (FUSE_READ) len 80\n'
@@ -60,7 +62,7 @@ class DeliveryTest(unittest.TestCase):
         calls = [(1_000_010_000, 1_000_060_000), (1_000_060_000, 1_000_160_000)]
         row = attribute(trace, calls, 10, {3}, False, subset={calls[1]})
         self.assertEqual(row['requests'], 2)
-        self.assertEqual(row['stages']['send_to_daemon']['sum_ns'], 30_000)
+        self.assertEqual(row['stages']['send_to_daemon']['sum_ns'], 36_000)
         self.assertEqual(row['overlap_stages']['send_to_daemon']['sum_ns'], 20_000)
         self.assertEqual(row['overlap_stages']['daemon_receive_to_reply']['sum_ns'], 30_000)
         with self.assertRaises(AssertionError):

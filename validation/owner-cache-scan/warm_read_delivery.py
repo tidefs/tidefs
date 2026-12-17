@@ -3,6 +3,7 @@
 """Split confirmed warm FUSE read hits at daemon receive and reply."""
 
 import argparse
+from bisect import bisect_right
 from collections import defaultdict
 from contextlib import ExitStack, nullcontext
 import importlib.util
@@ -28,7 +29,7 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
     sends, ends = [], {}
-    reads, writes = defaultdict(list), defaultdict(list)
+    reads, writes, completions = defaultdict(list), defaultdict(list), defaultdict(list)
     for tid, sec, frac, name, extra in events:
         stamp = int(sec) * 10**9 + int(frac.ljust(9, '0'))
         if name in ('fuse_request_send', 'fuse_request_end'):
@@ -42,10 +43,11 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
             else:
                 assert key not in ends, key
                 ends[key] = stamp, tid, request[3]
+                completions[tid].append(stamp)
         elif name in ('sys_exit_read', 'sys_read'):
             result = stage.RESULT.search(extra)
             assert result, extra
-            reads[tid, int(result[1], 16)].append(stamp)
+            reads[tid].append((stamp, int(result[1], 16)))
         elif name in ('sys_enter_writev', 'sys_writev'):
             fd = stage.FD.search(extra)
             assert fd and int(fd[1], 0) in channel_fds, extra
@@ -63,8 +65,20 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None):
     for (sent, key, length), (start, stop) in zip(sends, calls, strict=True):
         end, tid, result = ends[key]
         assert result == f'len {WIDTH + 16} error 0', result
-        received, = stage.in_window(reads[tid, length], sent, end)
-        reply, = stage.in_window(writes[tid], received, end)
+        # A cold request can be dispatched after the warm send. Anchor
+        # the inline warm reply to its exact completion, then match the
+        # receive since the previous FUSE write on that same dispatcher.
+        limit = bisect_right(writes[tid], end)
+        assert limit, (key, tid, 'missing reply write')
+        reply = writes[tid][limit - 1]
+        assert stage.in_window(completions[tid], reply, end) == [end], (key, tid, 'ambiguous reply write')
+        prior_reply = writes[tid][limit - 2] if limit > 1 else 0
+        first = bisect_right(reads[tid], (max(prior_reply, sent - 1), 2**64))
+        last = bisect_right(reads[tid], (end, 2**64))
+        # A reply on a different worker or a deferred reply must not be
+        # attributed as if it were the receiver's current request.
+        assert last == first + 1 and reads[tid][first][1] == length, (key, tid, reads[tid][first:last])
+        received = reads[tid][first][0]
         assert start - 999 <= sent <= received <= reply <= end <= stop + 999, (key, start, sent, received, reply, end, stop)
         intervals = dict(before_send=max(0, sent - start), send_to_daemon=received - sent,
                          daemon_receive_to_reply=reply - received, reply_to_completion=end - reply,
