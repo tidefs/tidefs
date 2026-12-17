@@ -34064,11 +34064,12 @@ charge lookup. The [paired mounted runs](../validation/owner-cache-scan/README.m
 matched the cache-only counters and cut complete replies by 66%. Poll and
 warm-read timings did not show a repeatable gain.
 
-**Taken — session 1550, protect a mixed-width warm head from a cold scan.**
-Try the bounded byte allowance when complete warm files have different
-widths and the cold tail is smaller than the incoming file. Preserve
-ordinary admission outside that shape. Check hot-set survival and whether
-the returning scan set can take over without raising the cache budget.
+**Keep mixed-width warm-head scan protection experimental.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#scan-past-warm-files-of-different-sizes)
+cut owner fills by 59% through scan reuse and kept all 112 warm files in
+the cache. The first reuse of the scan set needed 20 refills and took
+about twice as long at p95. The full sequence did not get faster in both
+runs. Keep the existing admission policy.
 
 **Protect warm copies from alternating file sizes at the byte limit.**
 In the [matched scan comparison](../validation/owner-cache-scan/README.md#scan-alternating-file-sizes-at-the-byte-limit),

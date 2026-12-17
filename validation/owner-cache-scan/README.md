@@ -2283,6 +2283,66 @@ varied. This comparison does not establish a portable latency gain or
 rank TideFS against other filesystems.
 
 
+### Scan past warm files of different sizes
+
+Keep the current policy. An experimental byte allowance protected all
+warm files during the first scan, but the scan set needed another pass
+to reach all hits. The full sequence showed no repeatable speedup.
+
+Run the comparison in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/mixed_hot_head.py CONTROL CANDIDATE SCRATCH
+python3 -B validation/owner-cache-scan/mixed_hot_head.py CONTROL CANDIDATE SCRATCH --reverse
+```
+
+Each trial warms 112 complete files. The uniform layout uses 128 KiB
+files and leaves 30 untouched 64 KiB copies in the cache. The mixed
+layout alternates 128 and 120 KiB warm files and leaves 37 untouched
+64 KiB copies. Both layouts start with 16,658,704 charged bytes under
+the same 16 MiB dataset limit. The scan reads 135 new 120 KiB files.
+The candidate lets the scan spend the same bounded byte allowance
+when the smallest warm copy is at least as large as the incoming copy.
+The candidate does not change victim order or raise the cache budget.
+
+Two runs of three pairs per layout on Linux `6.8.0-147-generic`
+compared control `tidefs/tidefs@a613ba3c46` against candidate
+`tidefs/tidefs@2b8e31904f` using separate Rust 1.88 release builds.
+Each pair used the same mounted Pool image. The fixture alternated
+build order within each layout and reversed the starting order in
+the second run. It checked 27,756 reads and 2,244 file comparisons
+after read-only reimport. It dropped clean Linux pages before each
+timed read and checked Pool and dataset counters against each other.
+Timing excludes page-drop advice and status sampling.
+
+For the mixed layout, both builds missed on all 135 first scan reads.
+The control filled every miss; the candidate bypassed all 135 fills and
+made no evictions. Across six trials the warm return hit 18 of 672 reads
+on the control and all 672 on the candidate. The candidate then admitted
+all 135 returning scan files per trial and refilled 20 on the next pass.
+The control needed no refills on that next pass. Both builds hit every
+read on the last two passes. From the first scan through the final pass,
+owner fills fell from 2,272 to 930. These counts do not measure physical
+I/O. The uniform layout's counters and charges matched in both builds.
+
+The table shows the median of the three paired candidate/control ratios
+in each run for the mixed layout. Below 1.00 favors the candidate.
+
+| Metric | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| First scan `pread` p95 | 0.83 | 0.72 |
+| Warm return `pread` p95 | 0.73 | 0.54 |
+| First pass after admitting the returning scan, `pread` p95 | 2.07 | 2.06 |
+| Sum of timed `pread` intervals from scan through final pass | 0.85 | 1.01 |
+
+Timing also varied in the uniform control. This comparison shows where
+the candidate changes owner work; it does not rank filesystems or
+establish a throughput improvement. The candidate passed 142 focused
+Rust tests. The Rocq check proves that a skipped request fits every warm
+copy's width bound and spends the full request width from the allowance.
+No runtime code from this trial ships.
+
+
 ## Compare native and FUSE read-only reopens
 
 Use a KVM host with Python 3, a static C toolchain, `readelf`, `cpio`,
