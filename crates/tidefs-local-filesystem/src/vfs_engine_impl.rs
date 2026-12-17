@@ -23379,6 +23379,131 @@ mod tests {
     }
 
     #[test]
+    fn zero_link_source_cannot_republish_a_detached_named_inode() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (old, held) = engine
+            .create(root, b"source", 0o600, O_RDWR, &ctx())
+            .unwrap();
+        engine
+            .write(&held, 0, b"retained original", &ctx())
+            .unwrap();
+        engine.unlink(root, b"source", &ctx()).unwrap();
+        let (new, replacement) = engine
+            .create(root, b"source", 0o600, O_RDWR, &ctx())
+            .unwrap();
+        engine
+            .write(&replacement, 0, b"replacement", &ctx())
+            .unwrap();
+        assert_ne!(old.inode_id, new.inode_id);
+        assert_eq!(
+            engine
+                .link(old.inode_id, root, b"unexpected", &ctx())
+                .unwrap_err(),
+            Errno::ENOENT
+        );
+        assert_eq!(
+            engine.lookup(root, b"unexpected", &ctx()).unwrap_err(),
+            Errno::ENOENT
+        );
+        assert_eq!(
+            engine.lookup(root, b"source", &ctx()).unwrap().inode_id,
+            new.inode_id
+        );
+        assert_eq!(
+            engine
+                .getattr(old.inode_id, Some(&held), &ctx())
+                .unwrap()
+                .posix
+                .nlink,
+            0
+        );
+        assert_eq!(
+            engine.read(&held, 0, 64, &ctx()).unwrap(),
+            b"retained original"
+        );
+        assert_eq!(
+            engine.read(&replacement, 0, 64, &ctx()).unwrap(),
+            b"replacement"
+        );
+        let alias = engine.link(new.inode_id, root, b"alias", &ctx()).unwrap();
+        assert_eq!((alias.inode_id, alias.posix.nlink), (new.inode_id, 2));
+        engine.release(&held).unwrap();
+        engine.release(&replacement).unwrap();
+    }
+
+    #[test]
+    fn tmpfile_publication_is_consumed_only_on_success() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (_, occupied) = engine
+            .create(root, b"occupied", 0o600, O_RDWR, &ctx())
+            .unwrap();
+        let (anon, held) = engine.tmpfile(root, 0o600, O_RDWR, &ctx()).unwrap();
+        engine.write(&held, 0, b"anonymous bytes", &ctx()).unwrap();
+        assert_eq!(
+            engine
+                .link(anon.inode_id, root, b"occupied", &ctx())
+                .unwrap_err(),
+            Errno::EEXIST
+        );
+        let linked = engine
+            .link(anon.inode_id, root, b"published", &ctx())
+            .unwrap();
+        assert_eq!((linked.inode_id, linked.posix.nlink), (anon.inode_id, 1));
+        engine.unlink(root, b"published", &ctx()).unwrap();
+        assert_eq!(
+            engine
+                .link(anon.inode_id, root, b"again", &ctx())
+                .unwrap_err(),
+            Errno::ENOENT
+        );
+        assert_eq!(
+            engine.lookup(root, b"again", &ctx()).unwrap_err(),
+            Errno::ENOENT
+        );
+        assert_eq!(
+            engine.read(&held, 0, 64, &ctx()).unwrap(),
+            b"anonymous bytes"
+        );
+        engine.release(&held).unwrap();
+        engine.release(&occupied).unwrap();
+    }
+
+    #[test]
+    fn tmpfile_exclusive_is_not_linkable() {
+        let (engine, _td) = temp_fs();
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (anon, held) = engine
+            .tmpfile(root, 0o600, O_RDWR | O_EXCL, &ctx())
+            .unwrap();
+        engine.write(&held, 0, b"exclusive bytes", &ctx()).unwrap();
+        assert_eq!(
+            engine
+                .link(anon.inode_id, root, b"unexpected", &ctx())
+                .unwrap_err(),
+            Errno::ENOENT
+        );
+        assert_eq!(
+            engine.lookup(root, b"unexpected", &ctx()).unwrap_err(),
+            Errno::ENOENT
+        );
+        assert_eq!(
+            engine
+                .getattr(anon.inode_id, Some(&held), &ctx())
+                .unwrap()
+                .posix
+                .nlink,
+            0
+        );
+        assert_eq!(
+            engine.read(&held, 0, 64, &ctx()).unwrap(),
+            b"exclusive bytes"
+        );
+        engine.release(&held).unwrap();
+    }
+
+    #[test]
     fn tmpfile_link_duplicate_name_returns_eexist() {
         let (engine, _td) = temp_fs();
         let root = engine.get_root_inode(&ctx()).unwrap();
