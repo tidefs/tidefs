@@ -43522,6 +43522,11 @@ mode, ownership, size, and bytes. The proof suite passed and only the
 `generic/087` model mapping changed. No upstream row or authorization
 policy changed; ACL, K7, and recovery were not tested.
 
+**Taken — snajpagent a013, verify the `generic/101` truncate and regrowth images.**
+Check the exact nonzero prefix and zero suffix after file fsync, FUSE owner
+loss, and read-only import. Keep runtime policy, near-capacity admission,
+and upstream row selection out of this observation.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 79 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
