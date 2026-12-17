@@ -38635,11 +38635,11 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, packaged NVMe recovery rehearsal on `a28e9a6d7`.**
-Run the existing external-boot recovery cases from its disconnected QA
-installation. Check durable FUSE rename and ublk flush, torn-write refusal,
-and wrong scratch identity. No physical power cut, near-full allocation,
-or new FUSE and ublk behavior is part of this claim.
+**Emulated NVMe recovery passed on `a28e9a6d7`.** The [disconnected
+install ran two whole-QEMU cuts](../validation/offline-transfer/README.md#emulated-nvme-recovery-on-a28e9a6d7).
+Cold recovery returned the acknowledged FUSE rename and ublk bytes,
+corrupt reads returned `EIO`, and five bad scratch selections left the
+images unchanged. Physical power-cut acceptance remains open.
 
 **Disconnected QA installation passed on `a28e9a6d7`.** The workspace
 compiled offline with its output absent from the store before building.

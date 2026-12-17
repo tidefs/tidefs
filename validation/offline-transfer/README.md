@@ -2972,3 +2972,29 @@ store import. The disposable QA signer is not an approved release signer.
 This records only package production and installation. The older proof and
 carrier evidence is not evidence for this revision, and runtime changes
 after this revision are not in the bundle.
+
+#### Emulated NVMe recovery on `a28e9a6d7`
+
+A fresh, disconnected install used the exact QA bundle above. The
+fixture came from the same unmodified source archive; the CLI and Linux
+7.3.8 kernel hashes matched the receiver record. The existing external
+boot runner killed the whole QEMU process after the durable FUSE rename
+and ublk flush, and again after persisting partial filesystem and volume
+records. A cold boot recovered the acknowledged directory entry and
+verified the file and volume bytes. In a separate corruption control,
+both reads returned `EIO` and the corrupted volume refused writable
+admission. Five wrong or missing scratch-identity inputs refused before
+modifying the emulated media.
+
+The QA disk retains the boot image, serial logs, and checksummed copies
+of the two captured images. Check list SHA-256:
+`b721da291facddb2c7b66eb70ff8d1de318d2ee42884b9f516c952584a0c1219`.
+Boot image SHA-256:
+`c202150b215143f61e00d4108087bf280cfa6efc97e7e0a05245b8e5483c774f`.
+QA-disk manifest SHA-256:
+`6b0d45082e60dea071decfbe97c27f7244ca9fe615dbcc2548fb0cb6a86ad291`.
+
+This used a QEMU NVMe device, not a physical power cut. The [physical
+procedure](../power-cut/PHYSICAL.md) still needs an approved scratch NVMe
+namespace with recorded device identity, a relay cutting host and device
+power, independent serial capture, and custody of the post-cut media.
