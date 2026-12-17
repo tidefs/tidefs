@@ -17567,6 +17567,12 @@ still needs profile evidence on the installed path before choosing a
 performance change; fixing rename alone is not demonstrated to make
 this broader workload pass.
 
+**Taken — session b851, price the full native `generic/001` workload.**
+Use the exact installed `aaf6e1b43` carrier and pinned row. Separate
+elapsed time and traced syscall time from lower-device accounting.
+Check whether copy, namespace changes or cleanup are the first costs
+worth addressing. No format or durability changes in this slice.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
