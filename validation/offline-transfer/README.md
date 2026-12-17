@@ -2741,3 +2741,24 @@ POSIX or hardware fencing.
 
 Clustered native owner-loss, STOP, recall and cursor check list SHA-256:
 `1daa8f5674f062ee6be9a413cc21faabea85ecb352a38ae6fc7a776064a2eba2`.
+
+#### Clustered native block on `67ddb6080`
+
+A fresh empty disconnected store installed the same signed QA bundle.
+After native block writes and committed grant return, the runner cut and
+reopened all three voter VMs. The ublk successor verified both writes
+and the hole, synced a third block, and returned its grant. A fresh
+native holder verified the final state. The direct-only origin row also
+verified refusals and exact split I/O across voter cuts.
+
+The native holder returned `EIO` for both minority reads and minority
+writes. After quorum returned, the read row allowed a committed grant
+return; the unresolved write kept its grant and refused a replacement.
+Killing the live controller left the consumer buffer unchanged on `EIO`
+and also refused a replacement. Authenticating recall before releasing a
+staged read prevented its completion and preserved the buffer before
+committed return. The lost-reply election row and standalone ublk
+restart are not part of this run. All voter VMs shared one physical host.
+
+Clustered native block check list SHA-256:
+`072532101100f92fa4e16ae906b31b0d4e24dd721fd4452b345420fbbef8e85e`.
