@@ -25221,8 +25221,9 @@ retries remain outside that path. A [hosted layout read](../validation/performan
 let `stat()` finish during a held dependency, but concurrent writes
 returned `EBUSY` in all four mixed runs. A [bounded write queue](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#retain-writes-behind-an-active-layout-read)
 completed all four hosted reruns but still serializes layout reads.
-Move ordinary preparation onto the shared WRITE pool, and attribute
-the earlier READ error before accepting the runtime.
+A [disposable body preparation client shares WRITE capacity with mounted append](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#share-one-write-lane-between-body-preparation-and-append).
+Route original mounted writes through that preparation and verify owner
+rejoin. Attribute the earlier READ error before accepting the runtime.
 
 **Measured — hosted direct READ rechecks a withdrawn view.**
 The [mounted rejoin trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#rejoin-a-hosted-read-after-its-open-view-changes)

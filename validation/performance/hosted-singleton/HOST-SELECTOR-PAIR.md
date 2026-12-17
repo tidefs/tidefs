@@ -2806,3 +2806,35 @@ preparation through the shared WRITE pool or establish a speedup.
 | Predecessor mounted refusal | `3f642787ae983af3d0b932b383aaf0713c87d5c4a127ed643439f848ccaf65db` |
 | Mounted queue, interruption, expiry, and sync regression | `f1af50e24edba1c04130c709fcd39490eaeeab0bf746e4094a0a098de20af2ec` |
 | Rotated mixed runs | `06dd1baaa35f8d14baefbccae3ff493aac8c2b0bd45158cc12af91455de5fb76` |
+
+### Share one WRITE lane between body preparation and append
+
+The disposable service accepts one complete 128 KiB body on the same
+workers that perform funded append transfers. The preparation handler
+receives two memory descriptors and no member or import descriptor.
+It runs the filesystem content codec. For an uncompressed body, the
+result refers to the original input instead of returning another copy.
+The caller checks the output against the original bytes before use.
+
+On Linux, two workers let an LZ4 preparation finish while the other
+worker held a Zstd request. Both results matched the local encoder.
+The client rejected an altered compressed result. A mounted test then
+held the codec request while an ordinary `fsync()` needed a funded
+append. With one worker, the sync and both normal selectors waited.
+With two, the sync completed and the normal selectors advanced before
+the test released the codec request. Both runs recovered the exact
+synced edit and the original snapshot on cold reopen.
+
+The codec request came from a disposable client. The mounted
+`pwrite()` still used the preceding admission path. This tests that
+codec work and mounted append draw from the same WRITE capacity; it
+does not show ordinary mounted body preparation, cross-Pool fairness,
+or an end-to-end speedup. Keep the transport experimental until it
+carries the original write through verified owner rejoin.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Trial transport | `2158c947f6c69a6197fc7fa9e3a22ed826c9459f` |
+| Disposable consumer | `74cae3ef636867bf4b8c845e6e773a9059992012` |
+| Checked authority model | `7387aa790bc932be90027bbf43f82b13682a921a289f6f8eaa9bb16366609f96` |
+| Linux mounted width control | `951f69d027b3cc5167b0d97faf961307745ed3368c1c8641e638d28c261e2e33` |
