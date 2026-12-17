@@ -189,6 +189,27 @@ Example short_member_cannot_borrow :
   ~ fits 20 9 2 2 6 2 /\ fits 20 10 2 2 6 2.
 Proof. unfold fits, limit; cbn; lia. Qed.
 
+(* A selected file grant is a promise even when no dirty writer exists.
+   Optional maintenance cannot turn an append intent into grant credit. *)
+Definition funded (dirty backing : nat) : bool :=
+  negb (Nat.eqb dirty 0 && Nat.eqb backing 0).
+
+Theorem grant_alone_requires_funding backing :
+  0 < backing -> funded 0 backing = true.
+Proof. destruct backing; intro H; [lia | reflexivity]. Qed.
+
+Theorem no_claim_reclaim_does_not_spend_grant free successor backing spent prefix :
+  fits_member free successor backing spent -> prefix <= spent ->
+  backing <= free - prefix.
+Proof. intros F P. pose proof (member_prefix _ _ _ _ _ F P). lia. Qed.
+
+Example dirty_only_is_not_a_valid_gate :
+  fits_member 25 0 0 4 /\ ~ fits_member 25 0 24 4.
+Proof. rewrite !member_admission. lia. Qed.
+
+Print Assumptions grant_alone_requires_funding.
+Print Assumptions no_claim_reclaim_does_not_spend_grant.
+Print Assumptions dirty_only_is_not_a_valid_gate.
 Print Assumptions member_admission.
 Print Assumptions member_prefix.
 Print Assumptions mirror_admission.
