@@ -461,7 +461,25 @@ and only 0.010 s of their 1.519 s of residence. Reusing the frontier took
 figures price the running code in the diagnostic guest, not physical
 storage wait, and nested entries are not additive. The namespace span
 includes selected inode and directory frame reads, page reconstruction,
-and file-layout and content handling; it does not separate them.
+and file-layout and content handling. Replaying all 8,856 paired
+namespace spans from the raw trace lets the final graph check mark the
+boundary. Source and module disassembly agree: selected inode and
+directory loading precede that check, and file-layout, content and
+symlink handling follow it. The intervals include their loop and
+allocation overhead, so they are not timings for member I/O alone.
+
+| Namespace segment | Before selection (s) | After selection (s) |
+| --- | ---: | ---: |
+| Entry through the start of the final graph check | 8.901 | 9.036 |
+| Final graph check | 0.034 | 0.034 |
+| Graph-check return through namespace return | 16.930 | 19.289 |
+
+The latter span occupied 36.219 s. Grow showed the largest increase
+across selection (7.418 s before, 9.761 s after); create, remove and
+rename kept paying for these checks even without growing file data.
+This split uses existing probe boundaries; no extra run or speedup is
+claimed. It does not distinguish file layout reads, placement receipts,
+actual body reads or reuse of checked resident content from each other.
 
 | Guest artifact | SHA-256 |
 | --- | --- |

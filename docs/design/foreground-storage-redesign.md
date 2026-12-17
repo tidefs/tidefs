@@ -8656,7 +8656,20 @@ reuse. The final consistency helper is not the expensive part. First
 separate those frame reads and file-content admission, count member
 reads and bytes on both sides, and compare the current full check with
 a canonical physical representation that reduces independent frames
-without skipping required observations.
+without skipping required observations. The same trace places 17.937 s
+before the final graph check and 36.219 s after its return. A plan aimed
+only at inode and directory records leaves the larger post-check span
+untouched. Price layouts and body placement together: a warm cached
+body is bound to the exact selected record and does not eliminate the
+fresh layout and receipt observations. The prior adjacent-read trial
+covers small metadata pairs, not this whole namespace route. Before
+reusing any layout verdict, test damage to an untouched selected layout
+and its placement receipt with its body already warm; distinguish this
+from damage to the resident file body itself. A no-format-change
+alternative may schedule the same required reads in bounded windows
+under the held root. Such a schedule must parse only checked ranges,
+keep work and buffers bounded, and preserve the selected error before
+and after publication rather than accepting a deferred scrub.
 
 Eighteen rotations took 7.899 s of publication time, with a 0.784 s
 maximum. Treat rotation as a second cost, not a cheap constant per
