@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixDatagram;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const BYTES: &[u8] = b"independent FUSE reply";
@@ -16,6 +16,8 @@ struct MountedReplyFixture {
     parked: SyncSender<u64>,
     completed: Receiver<Result<(), i32>>,
     wake: UnixDatagram,
+    deadline: Option<Instant>,
+    sync_timeout: Option<Duration>,
 }
 
 impl MountedReplyFixture {
@@ -50,12 +52,19 @@ impl Filesystem for MountedReplyFixture {
     fn completion_sources(&self) -> CompletionSources<'_> {
         CompletionSources {
             read: None,
-            write: self.pending.as_ref().map(|_| self.wake.as_fd()),
+            write: self.pending.as_ref().and_then(|_| self.sync_timeout.is_none().then(|| self.wake.as_fd())),
+            deadline: self.deadline,
         }
     }
 
     fn complete_ready(&mut self, ready: CompletionReady) -> io::Result<()> {
-        assert_eq!(ready, CompletionReady { read: false, write: true });
+        if ready.expired {
+            assert_eq!(ready, CompletionReady { read: false, write: false, expired: true });
+            assert!(self.deadline.take().is_some_and(|deadline| Instant::now() >= deadline));
+            self.pending.take().expect("deadline without a parked reply").error(libc::ETIMEDOUT);
+            return Ok(());
+        }
+        assert_eq!(ready, CompletionReady { read: false, write: true, expired: false });
         self.wake.recv(&mut [0])?;
         let result = self.completed.try_recv().map_err(io::Error::other)?;
         let reply = self.pending.take().expect("completion without a parked reply");
@@ -118,6 +127,7 @@ impl Filesystem for MountedReplyFixture {
             reply.error(libc::EBUSY);
         } else {
             self.pending = Some(reply);
+            self.deadline = self.sync_timeout.map(|timeout| Instant::now() + timeout);
             self.parked.try_send(req.unique()).unwrap();
         }
     }
@@ -136,6 +146,8 @@ fn mounted_owner_collects_a_lone_parked_sync() {
         pending: None,
         parked,
         completed,
+        deadline: None,
+        sync_timeout: None,
     };
     let mut session = Session::new(fixture, mount.path(), &[]).expect("mount fixture");
     let readiness = Arc::clone(&session.dispatch.readiness);
@@ -207,7 +219,7 @@ fn mounted_stop_cancels_the_parked_sync_without_waiting_for_its_worker() {
     let (stop, signal_stop) = UnixDatagram::pair().unwrap();
     let (parked, pending) = mpsc::sync_channel(1);
     let (_worker_result, completed) = mpsc::sync_channel(1);
-    let fixture = MountedReplyFixture { wake, pending: None, parked, completed };
+    let fixture = MountedReplyFixture { wake, pending: None, parked, completed, deadline: None, sync_timeout: None };
     let mut session = Session::new(fixture, mount.path(), &[]).expect("mount fixture");
     let readiness = Arc::clone(&session.dispatch.readiness);
     let mounted = Arc::clone(&session.mount);
@@ -224,4 +236,37 @@ fn mounted_stop_cancels_the_parked_sync_without_waiting_for_its_worker() {
     owner.join().unwrap().unwrap();
     // The test client has released its open file; unmount after the stop.
     drop(mounted.lock().unwrap().take());
+}
+
+#[test]
+#[ignore = "requires a private Linux mount namespace with /dev/fuse"]
+fn mounted_deadline_wakes_a_lone_parked_sync() {
+    let mount = tempfile::tempdir().unwrap();
+    let (wake, _silent_worker) = UnixDatagram::pair().unwrap();
+    let (parked, pending) = mpsc::sync_channel(1);
+    let (_worker_result, completed) = mpsc::sync_channel(1);
+    let fixture = MountedReplyFixture {
+        wake,
+        pending: None,
+        parked,
+        completed,
+        deadline: None,
+        sync_timeout: Some(Duration::from_millis(100)),
+    };
+    let mut session = Session::new(fixture, mount.path(), &[]).expect("mount fixture");
+    let readiness = Arc::clone(&session.dispatch.readiness);
+    let mounted = Arc::clone(&session.mount);
+    let owner = thread::spawn(move || session.run());
+    assert!(readiness.wait_until_initialized(TIMEOUT).unwrap());
+
+    let file = std::fs::OpenOptions::new().write(true).open(mount.path().join("sync")).unwrap();
+    let (done, result) = mpsc::sync_channel(1);
+    let waiter = thread::spawn(move || done.send(file.sync_all()).unwrap());
+    pending.recv_timeout(TIMEOUT).expect("kernel fsync parked");
+    // No completion descriptor, worker signal, or second FUSE request.
+    let outcome = result.recv_timeout(TIMEOUT);
+    drop(mounted.lock().unwrap().take());
+    owner.join().unwrap().unwrap();
+    waiter.join().unwrap();
+    assert_eq!(outcome.unwrap().unwrap_err().raw_os_error(), Some(libc::ETIMEDOUT));
 }

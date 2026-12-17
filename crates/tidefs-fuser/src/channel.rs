@@ -211,4 +211,25 @@ mod tests {
         signal_stop.write_all(b"stop").unwrap();
         assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false).unwrap(), SessionEvent::Stop);
     }
+
+    #[test]
+    fn poll_combines_expiration_and_completion_but_stop_wins() {
+        let (device, _kernel) = UnixStream::pair().unwrap();
+        let (stop, mut signal_stop) = UnixStream::pair().unwrap();
+        let (write, _silent_worker) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
+        let sources = || CompletionSources {
+            write: Some(write.as_fd()),
+            deadline: Some(Instant::now()),
+            ..CompletionSources::default()
+        };
+        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(),
+            SessionEvent::Completion(CompletionReady { read: false, write: false, expired: true }));
+        drop(_silent_worker);
+        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(),
+            SessionEvent::Completion(CompletionReady { read: false, write: true, expired: true }));
+        signal_stop.write_all(b"stop").unwrap();
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false).unwrap(), SessionEvent::Stop);
+    }
+
 }
