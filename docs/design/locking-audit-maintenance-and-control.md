@@ -253,6 +253,56 @@ on the owner can block both, even if the READ would retry correctly.
 Keep both operations on the same admission rule. The following mount
 and cut tests remain independent requirements.
 
+#### Reuse the fallback publisher's checked view
+
+A matched trace of installed `86a8e9fb` and `96076eebf` on the same
+regular-file FUSE workload reproduced the regression. The three paced
+runs took about 874–875 ms and 1,025–1,027 ms, respectively, from rebuild
+start to the first durable write after reimport. On the newer build, the
+receipt rebuild and content relocation durations stayed within about
+2 ms of the baseline, but four re-arms each spent about 25–26 ms in full
+transaction validation. Rereading the authenticated manifest took under
+0.2 ms per call. Removing that extra read did not improve time to the
+first durable write in a separate debug build. Neither experiment is an
+OpenZFS comparison. `first-write-investigation/checks.sha256`:
+`a531ea11dc5198a659c62123d8d00793334675f9675dfd8d71f987c511315813`.
+
+Test a short-lived publication witness instead of a second full content
+walk after an unchanged-namespace fallback publication. Keep the first
+full re-arm after receipt relocation: the logical namespace or content
+paths can have changed there. For each later rotation, let the same owner
+carry authority only from its own successful checked publication into its
+next re-arm. Bind the witness to the dataset, exact typed immutable root
+reference, signed root bytes, and exact in-memory inode, directory and
+allocator identities. The witness requires a freshly verified selected
+root which matches that reference and those bytes, a matching authenticated
+manifest from the new root, a quiescent mount and a fresh joined raw read
+lease. Readers still check selected placement, physical birth and payload
+bytes for every admitted object. A failed or uncertain publication cannot
+return a witness. Stale, malformed or missing evidence never authorizes
+reuse; use the existing full re-arm or refuse it as appropriate. Never
+carry a witness to a cold owner, raw unsupported route, or a different
+rebuild; this changes neither on-disk recovery nor the three fallback
+publications. A repaired or resumed owner still checks the full closure.
+
+Do not promote the authenticated manifest alone, a filesystem generation
+or `sealed_metadata` to a namespace proof. Do not retain decoded content
+or add a second index. The witness holds one bounded envelope and Arc
+references for one owner turn; it saves full content walks on a small
+machine without consuming another worker slot. Larger mirrors can still
+saturate at receipt rebuild and the first necessary full walk; it does not
+bound those stages or solve raw-carrier read progress.
+
+Reject the change if the same-source optimized pair cannot eliminate
+repeated content walks and materially improve rebuild-to-first-durable
+write without worse paced read tails. Check both foreground operations
+across two selector holds, exact live and retained readback, both missing
+slots under near-full refusal, candidate substitution and sync errors,
+and the cold before/after/repair cuts. Include a mismatch case for each
+witness binding and an uncertain publication that yields no witness. Keep
+the older installed baseline and the equal-guarantee reference gates
+separate; faster local re-arm alone cannot pass either.
+
 #### Cold retry after root reconciliation starts
 
 Fresh rebuild, partial receipt rebuild, and root reconciliation are not
