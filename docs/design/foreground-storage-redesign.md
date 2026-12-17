@@ -11187,3 +11187,40 @@ census does not establish a performance result against OpenZFS.
 | Verification wave counts | `e3c9a36c30ab2de25ad61868e4ae52d724a82105fd0f3d21837fbb941e7dae78` |
 | Wave planning and worker join | `12ca77213736f83728ffc80e14b05499340517d282bf7d158d327a39ac8844d0` |
 | Private split-phase diagnostics | `bfc22fa0fe8d7c9a694db2a88f5bd444450c9548` |
+
+### Reuse the verified compact checksum on recovery waves
+
+The candidate compares the compact checksum from the raw frame reader
+with the signed chunk reference instead of hashing the same stored bytes
+again. The wave still reads and verifies the raw frame, checks the
+independent placement receipt and payload digest, then decodes and
+checks the chunk identity. An unsupported or failed wave still goes
+through the strict reader in manifest order.
+
+The same-binary comparison alternated both paths on the same images.
+All 32 read-only mounts recovered exact live bytes, block counts, and
+snapshots. The 96 MiB image completed all 96 waves on both paths. Its
+median reopen fell from 568 to 514 ms; the reading, verification, and
+join phase fell from 431 to 377 ms. Three of the four paired 96 MiB
+reopens were faster. The other images did not establish a repeatable
+mount gain, and the 2 MiB image was below the wave threshold.
+
+A flipped byte in an inherited payload blocked both mounts during
+selected-content validation. In a separate cut, a flipped byte in the
+same chunk's placement receipt blocked both mounts during Pool open.
+Neither cut changed the selectors or witness. After restoring the test
+byte, a read-only mount recovered exact live bytes and the old snapshot.
+The receipt cut tests rejection of a damaged record, not substitution of
+a different, well-formed receipt. The Rocq model checks equivalence for
+the same verified bytes and keeps the receipt and signed-row checks
+independent. Keep the candidate private pending broader acceptance and
+a matched OpenZFS comparison.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private checksum change and model | `63ca4ef309081844d15227b6c507b2827865f5f7` |
+| Private same-binary diagnostic control | `dbd983fc4e1a2072a9cb6c70d008fad925d0cfbc` |
+| Four-image mounted recovery | `b209a8dd5b384a376e2198a45a3c2ebcd0505df12088ef43221452bd53746e40` |
+| Selected payload refusal | `0b6035f7e557e957b5d2c1357c717f45762e82392e24926f7cc89f08e0daa1e7` |
+| Selected receipt refusal | `08326286e73a6ed94f14cc19e42fa1d5dffaea4e73c06fc7b4613f67916fda89` |
+| Model compile and check | `fb540cfe222af8a7cc007d136a3c77059f5be70cc8925003ae58cd02557a2644` |

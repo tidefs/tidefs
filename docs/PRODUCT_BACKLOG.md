@@ -22715,8 +22715,10 @@ saved tens of microseconds at the overlap check without demonstrating
 an end-to-end recovery speedup. Keep that patch private.
 The [mounted recovery breakdown](design/foreground-storage-redesign.md#measure-selected-content-verification-during-mounted-reopen)
 found that selected-content verification dominated the dense image even
-when all bounded verification waves completed. Preserve fresh payload
-checks while reducing work inside the wave.
+when all bounded verification waves completed. The [checksum reuse trial](design/foreground-storage-redesign.md#reuse-the-verified-compact-checksum-on-recovery-waves)
+retained fresh payload checks and refused damage. It cut the dense
+96 MiB median reopen from 568 to 514 ms. Keep the runtime private
+until broader recovery and matched OpenZFS tests qualify it.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
