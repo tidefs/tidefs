@@ -34428,6 +34428,12 @@ lock used only by the exclusive-create guard. Exclusive opens still
 reject an already-open inode. The [mounted remount check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
 confirmed unchanged read-cache activity and exact bytes.
 
+**Taken — session 1550, remove stat accounting from the open permission check.**
+Project only mode, UID, GID, and the current ACL for the FUSE open
+and recursive defrag permission checks. Preserve credential checks,
+refusals, handle lifetime, and the complete stat result. Measure fresh
+opens on the mounted read-only carrier before choosing whether to land.
+
 **Compare warm held and reopened files across local carriers.**
 In the [four-carrier comparison](../validation/owner-cache-scan/README.md#separate-held-reads-from-fresh-opens),
 TideFS led OpenZFS on held 4 KiB reads in all 16 rounds, but trailed
