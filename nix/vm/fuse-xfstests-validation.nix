@@ -2134,16 +2134,25 @@ CRASHCMDS
     TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     ACCEL_MODE="tcg"; if [ "$HAS_KVM" -eq 1 ]; then ACCEL_MODE="kvm"; fi
 
+    json_string() {
+      ${pkgs.python3}/bin/python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
+    }
+
+    JSON_COMMIT=$(json_string "$COMMIT")
+    JSON_KERNEL_VER=$(json_string "$KERNEL_VER")
+    JSON_KERNEL_IMG=$(json_string "$(basename "$KERNEL_IMG")")
+    JSON_KERNEL_VMLINUX=$(json_string "$KERNEL_VMLINUX")
+
     JSON_FILE="$RUN_DIR/validation.json"
     cat > "$JSON_FILE" << JSONEOF
 {
   "run_id": "$RUN_ID",
-  "commit": "$COMMIT",
+  "commit": $JSON_COMMIT,
   "timestamp": "$TIMESTAMP",
-  "kernel_version": "$KERNEL_VER",
+  "kernel_version": $JSON_KERNEL_VER,
   "qemu_binary": "qemu-system-x86_64",
-  "kernel_image": "$(basename "$KERNEL_IMG")",
-  "kernel_vmlinux": "$KERNEL_VMLINUX",
+  "kernel_image": $JSON_KERNEL_IMG,
+  "kernel_vmlinux": $JSON_KERNEL_VMLINUX,
   "panic_on_warn": "$PANIC_ON_WARN_MODE",
   "crashdump": "$CRASHDUMP_MODE",
   "backend": "file",
@@ -2189,6 +2198,13 @@ ROWEOF
 
     if [ -n "$JSON_OUT" ]; then
       OUT_DIR="$(dirname "$JSON_OUT")"
+      JSON_ARTIFACT=$(json_string "$JSON_OUT")
+      JSON_LOG=$(json_string "$OUT_DIR/qemu-boot.log")
+      JSON_SCOPE=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke tranche")
+      JSON_SUMMARY=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke validation from a pinned stable Linux QEMU guest launched outside the Nix build sandbox.")
+      JSON_COVERAGE=$(json_string "upstream xfstests $TEST_SCOPE requested rows")
+      printf -v report_command 'nix run .#fuse-xfstests-validation -- --tests %q --output %q' "$TEST_LIST" "$JSON_OUT"
+      JSON_COMMAND=$(json_string "$report_command")
       mkdir -p "$OUT_DIR"
       cp "$JSON_FILE" "$JSON_OUT"
       cp "$VAL_LOG" "$OUT_DIR/qemu-boot.log"
@@ -2253,20 +2269,20 @@ SUMMARYEOF
 {
   "schema": "tidefs.validation.validation_manifest.v1",
   "worker_slot": "foreground-codex",
-  "summary": "FUSE userspace xfstests $TEST_SCOPE smoke validation from a pinned stable Linux QEMU guest launched outside the Nix build sandbox.",
+  "summary": $JSON_SUMMARY,
   "generated_at": "$TIMESTAMP",
-  "source_anchor": "$COMMIT",
+  "source_anchor": $JSON_COMMIT,
   "verdict": "$MANIFEST_VERDICT",
-  "scope": "FUSE userspace xfstests $TEST_SCOPE smoke tranche",
-  "primary_artifact": "$JSON_OUT",
-  "log": "$OUT_DIR/qemu-boot.log",
+  "scope": $JSON_SCOPE,
+  "primary_artifact": $JSON_ARTIFACT,
+  "log": $JSON_LOG,
   "qemu_memory_mb": $QEMU_MEMORY_MB,
   "store_image_mb": $STORE_IMAGE_MB,
   "validation": [
     {
-      "command": "nix run .#fuse-xfstests-validation -- --tests \"$TEST_LIST\" --output $JSON_OUT",
+      "command": $JSON_COMMAND,
       "result": "$MANIFEST_RESULT",
-      "log": "$OUT_DIR/qemu-boot.log"
+      "log": $JSON_LOG
     }
   ],
   "counters": {
@@ -2283,7 +2299,7 @@ SUMMARYEOF
     "FUSE device availability inside guest",
     "TideFS userspace FUSE mount",
     "basic mkdir/write/read/unlink sanity",
-    "upstream xfstests $TEST_SCOPE requested rows",
+    $JSON_COVERAGE,
     "unmount and exact mount-owner stop rows recorded"
   ],
   "limitations": [

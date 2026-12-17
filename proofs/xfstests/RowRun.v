@@ -118,3 +118,28 @@ Proof.
   - reflexivity.
   - cbn [reported fst]. now rewrite (proj2 (Nat.eqb_neq host row) (not_eq_sym H)).
 Qed.
+
+(* JSON string payloads are data, not structure. Abstract the concrete
+   spellings of escape sequences; each quotes exactly one character. *)
+Inductive json_char := Literal (c : nat) | Escaped (c : nat).
+Definition needs_json_escape c := (c <? 32) || (c =? 34) || (c =? 92).
+Definition encode_json_char c :=
+  if needs_json_escape c then Escaped c else Literal c.
+Definition decode_json_char u := match u with Literal c | Escaped c => c end.
+
+Theorem json_string_round_trip text :
+  map decode_json_char (map encode_json_char text) = text.
+Proof.
+  induction text as [|c rest IH]; simpl; [reflexivity|].
+  rewrite IH. unfold encode_json_char. now destruct (needs_json_escape c).
+Qed.
+
+Theorem json_string_never_exposes_unescaped_structure c text :
+  needs_json_escape c = true -> ~ In (Literal c) (map encode_json_char text).
+Proof.
+  intros Escape. induction text as [|d rest IH]; simpl; [tauto|].
+  intros [First|Later]; [|now apply IH].
+  unfold encode_json_char in First.
+  destruct (needs_json_escape d) eqn:Test; [discriminate|].
+  injection First as ->. congruence.
+Qed.
