@@ -38635,13 +38635,13 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, refresh the exact master QA package.**
-Build the locked `a28e9a6d7` workspace and install its QA-signed package
-in an empty disconnected store. Reuse native outputs only if the exact
-revision evaluates to the same kernel and module derivations and the
-retained artifacts verify. Keep earlier proofs and carrier results tied
-to their original revision. This takes packaging, not changes to FUSE,
-Pool allocation, independent build approval, or release signing.
+**Disconnected QA installation passed on `a28e9a6d7`.** The workspace
+compiled offline with its output absent from the store before building.
+The three unchanged native derivations selected the same verified binaries.
+The [QA receiver](../validation/offline-transfer/README.md#offline-verified-a28e9a6d7)
+verified all 42 paths and refused unsigned and wrong-revision inputs before
+import. This is package evidence for that revision only; it does not carry
+forward the earlier carrier and proof results or cover later FUSE fixes.
 
 **Independent rebuild comparison procedure rehearsed.** The signed
 `67ddb6080` QA archive produced identical four-root and closure records

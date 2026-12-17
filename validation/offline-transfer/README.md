@@ -2939,3 +2939,36 @@ independent failure domains.
 | --- | --- |
 | Packaged-kernel virtiofs check list | `a8c68004253e087685b4a6b32307b3254a7e33803f552ab243c6e9e1a848bcff` |
 | QA-disk virtiofs copy manifest | `d04eb516a00a5a3714a71ad9f878c431ef775c3b33e27317cba00f0e216f8cb8` |
+
+### Offline-verified `a28e9a6d7`
+
+The producer used revision `a28e9a6d7a3354d61fd2d4526cff092ca2a5aa53`,
+tree `b7caffefa0c3c07fd7ed59dbbce553bff3fdda7f`, and an unmodified Git
+archive (`1c83f7c9136616d23eb8864a102fa676350dbac2da46d0e56488f9910693022e`
+SHA-256). The workspace path was absent and unregistered before compilation.
+The build used locked, prestaged dependencies in a network namespace with
+only loopback and no substitutes during compilation. All three native
+outputs had the same derivation and output paths as `67ddb6080`; their
+recursive contents verified and the native export matched byte for byte.
+They were reused, not independently rebuilt.
+
+The first packaging attempt stopped at its memory preflight before import.
+The retry ran without build jobs. The repository producer prepared the
+canonical bundle, and a disconnected empty-store receiver verified 42 paths
+(410,752,584 NAR bytes), ran `tidefsctl`, and matched both native modules to
+Linux 7.3.8. Both the unsigned input and the valid QA signature for a
+revision other than the one selected by the receiver were refused before
+store import. The disposable QA signer is not an approved release signer.
+
+| Record | SHA-256 |
+| --- | --- |
+| Manifest | `98b921f4d733c64ecbccbe9bde53f73ce759a0619b11add3a2a2874c1a72dad7` |
+| Compressed transfer | `03df50551dcc70208f26f9496f07169dfaad8934c0ed7c89276626031279bdf6` |
+| Installed `tidefsctl` | `8eeecec3138fdc6d396087f48c42abb96f6f02019277c390b1f0244711e24bdf` |
+| Bundle check list | `c4946eb6b5860436ffc75bd704b6068f25b67b6ea09f71efa5b193762ccacc72` |
+| Receiver evidence check list | `9320df8014e7cd4ff45279e588fe1cb6df0dc0493b447a210f3b84ce01e55491` |
+| QA-disk metadata manifest | `3353c2745139912de18f79aafa3099b9065f55edb1a186ace93b2409b9b4946b` |
+
+This records only package production and installation. The older proof and
+carrier evidence is not evidence for this revision, and runtime changes
+after this revision are not in the bundle.
