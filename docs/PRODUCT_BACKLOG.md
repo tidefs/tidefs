@@ -43409,13 +43409,17 @@ when that owner exited. The guest lacked the built xfstests helpers, so
 this checks startup and cleanup, not an upstream row pass. Pinned inputs,
 row selection and verdict handling are unchanged.
 
-**Taken — snajpagent a013, verify the clean-remount observation from generic/098.**
-Check the exact truncated EOF and zero suffix with and without a file
-barrier after the distant write. Do not change mounted refill admission,
-upstream dispatch, or the runtime truncate contract.
+The `generic/098` companion checked truncation into a hole on Linux
+`6.8.0-147-generic`. Strict and Writeback FUSE preserved the original
+inode, exact 160 KiB EOF, 128 KiB data prefix and 32 KiB zero suffix
+through clean export and read-only import. All four arms passed, with
+and without syncing the distant write first. The proof suite passed;
+the inventory changed only this row's model mapping. This is not an
+upstream scratch-harness pass, an eviction test, or a power-loss result.
+Runtime truncate and row admission are unchanged.
 
 The pinned inventory has 1,890 registered rows, including 727 generic. The
-76 current model mappings cover selected observations; the remaining rows
+77 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
 literal FUSE scoreboard exclusions separately from the two VM guest default
 requests and static applicability. The pinned Linux comparison found all
