@@ -22348,11 +22348,12 @@ damaged off-path data; the strict retained-body check refused it. Keep
 the test format off the ordinary writer and price those reads separately
 before comparing any mounted format candidate.
 
-**Taken — snajpagent 62fe, measure ordinary mounted retained-body checks.**
-Trace fresh reads, just-sealed evidence, and same-owner reuse during
-ordinary `fsync`. Compare first and later overwrites and damage a
-retained frame on disposable Linux media. Do not change publication,
-recovery, routing, or the mounted integrity contract in this slice.
+**Measured — distinguish mounted evidence reuse from a retained-body read.**
+The [singleton Linux census](design/foreground-storage-redesign.md#distinguish-mounted-evidence-reuse-from-a-fresh-retained-body-read)
+found that warm `fsync` reused exact prior observations. A warm sync
+selected successfully with silent damage in an untouched frame. A first
+sync, a read of that frame, and damaged cold import refused in the tested
+cases. Keep those guarantees separate in the range format comparison.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)

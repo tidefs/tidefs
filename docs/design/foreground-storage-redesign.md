@@ -6360,6 +6360,68 @@ against OpenZFS once both arms perform the agreed work.
 | Linux fixture and existing late-manifest refusal test | `1cddf1df76e1d4d30f2d184c9b38415253908afcfc74c7d85bc62e95f5a93693` |
 | Rocq path preservation and admission model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Distinguish mounted evidence reuse from a fresh retained-body read
+
+Ordinary mounted `fsync` on a raw singleton does not always re-read
+retained frames. The checkpoint writer compares each retained chunk's
+signed predecessor row, full content reference, and current raw payload
+and receipt locations with evidence held by the same Pool owner. A
+matching entry can skip the body read. The location check consults the
+live inventory; it does not read the member. New plain chunks can reuse
+the strict readback from their just-sealed batch. A dedup redirect does
+not enter the retained evidence cache through this check.
+
+| Dense file | First sync: retained body checks | Next sync: same-owner evidence hits | First sync after owner restart: retained body checks |
+| --- | ---: | ---: | ---: |
+| 2 MiB | 15 | 15 | 15 |
+| 32 MiB | 255 | 255 | 255 |
+
+Each operation replaced the first aligned 128 KiB frame through ordinary
+FUSE writeback. Each publication consumed one just-sealed receipt. The
+first sync and the sync after restart submitted 1,966,080 or 33,423,360
+logical bytes to the traced retained-body checks. The warm sync made no
+fresh retained-body calls at this site. These counts exclude preflush,
+metadata, Pool receipt and readback traffic, and cold-open recovery. They
+are not whole-`fsync` read totals. The clean cases reopened with the live
+file, retained snapshot and guard byte-exact.
+
+On separate 2 MiB fixtures, the test flipped a byte in the last frame
+between `pwrite` and `fsync`. It never read that range through the mount
+before injecting damage. The warm owner had checked that frame during
+the preceding sync. The corruption changed neither its key nor the
+in-memory birth evidence.
+
+| Owner state | `fsync` of the first frame | Selector records | Live read of damaged range | Damaged cold read-only import |
+| --- | --- | --- | --- | --- |
+| First overwrite after mount | `EIO` before the traced publication check | Unchanged | `EIO` | Refused |
+| After one successful overwrite and sync | Success; reused 15 retained observations | Advanced | `EIO` | Refused |
+
+The pair reproduced with tracing disabled. After killing the disposable
+owner and restoring the one damaged byte, a read-only reopen recovered
+the exact last acknowledged file and guard in both cases. Neither arm
+repaired damaged data. The test did not simulate a physical power cut.
+
+A successful warm sync therefore establishes the new selection and its
+write, but does not certify fresh health of every inherited body. The
+read path and tested cold recovery retain strict checks. Treat this as
+the observed behavior of the qualified path, not a decision to extend
+that policy to newly reachable data, cold recovery, repair or reclaim.
+In particular, the offline path-copy fixture's all-retained check is
+stronger than the observed warm behavior. Report warm and cold costs
+separately. For the next file-range experiment, pin the same checks for
+fresh and retained data, stale or reborn placement, and cold reopen.
+Count any work moved into import or scrub before comparing `fsync` with
+OpenZFS. This census changes no production code or integrity policy.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private trace | `772b6b178679dd0d4480acfd8d6fedb6c2788f85`, `6edb24ec01c9fadc93b950c15a6968f5151fbde7` |
+| Private mounted fixtures | `a8411cfd65ad6aefdf373ceffb743581faabb00e` |
+| Linux executable (trace off and on) | `59ad5cd14191fe3fa6936ea4df364808862dd8206f79541a96c14b13ac8eb60f` |
+| Mounted first, warm, and reopened counts | `48f41a528b7abb633171e44062c6ee03aa580bf4122c02242f8283acfe16921d` |
+| Mounted damage and read-only recovery, traced | `d9a13f96fa2bb0e423e126db558b92b900930cea86a766c790bff7e354eacfc8` |
+| Mounted damage and read-only recovery, trace off | `807f606ceb8fb120bc151f38cc75d631d06c6bb5699de79e7bf3a347ee613c05` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a
