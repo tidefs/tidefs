@@ -43112,6 +43112,11 @@ rows, or current content receipts. Three focused Linux checks passed; the
 full library run had 31 failures, down from 32, with no new failing tests.
 Drain limits, mounted idle scheduling, and physical retirement are unchanged.
 
+**Taken — snajpagent a013, verify reclaim refuses an unreadable selected dedup redirect.**
+Fault the exact receipt-selected redirect on an ordinary disposable member.
+Verify the queue obligation and canonical refcount survive refusal. Keep
+receipt selection, dedup refcount policy, and raw retirement unchanged.
+
 Direct local `replace_file` now selects the new bytes, extent map, and
 logical usage together. Previously a readable replacement could reopen
 with zero usage. The Linux tests preserved the predecessor through a fault
