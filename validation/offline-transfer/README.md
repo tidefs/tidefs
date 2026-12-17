@@ -1845,3 +1845,43 @@ quorum fencing or durability across independent power and data domains.
 | `m5-userspace/results.sha256` | `917d0454bfd351bf6e28f4d1f88a15f0b869d856c78a639b3b913e72a9fd90ba` |
 | `m5-native/results.sha256` | `8ba85f6e15d7c76ad34061d0a6b1799b9fe616ad44ab20c9f5063ab369da47aa` |
 | `m5-virtiofs-voter-vms/checks.sha256` | `3cbbbcff206585ac76093c34a43971f616474c65e4e58b1c1366e84e195f7d96` |
+
+<a id="offline-verified-db0f1a7c"></a>
+
+### Offline-verified `db0f1a7c`
+
+Revision `db0f1a7cbec1658c347fe6dd6c34823ee896af5a`, tree
+`69db92b62d57166b37cb4884d36fd97d34228946`, installed into an empty,
+network-isolated Nix store on December 17, 2026 UTC. The bundle carried
+42 paths and the Linux 7.3.8 kernel and modules. The receiver verified the
+QA signature, refused unsigned and wrong-revision inputs before import,
+and re-exported the workspace byte-for-byte. This package includes
+[reuse of the fallback publisher's checked view](../../docs/design/locking-audit-maintenance-and-control.md#reuse-the-fallback-publishers-checked-view).
+The receiver did not substitute a development binary.
+
+The 20-row raw-loop capacity sweep passed. In the before- and after-first
+raw inventory selector rows, the VM cuts left the prior acknowledged data
+intact. Recovery retried the same replacement GUID and verified the rebuilt
+pair and the retained file and volume data. Separate canonical-receipt cuts
+ran before and after the first selector, then with a second VM kill during
+selector repair for each missing-member slot. Cold retry refused the wrong
+target without modifying it, completed the pending replacement on the
+same GUID, and verified the live and retained contents on a fresh open.
+The emulated-NVMe two-cut rehearsal also passed. All seven manifests below
+are from this install; none is a physical power-cut result.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| `bundle.sha256` | `20fa12f8ad957459ae5cf1e8a858eae5cc4b4f4dd260fada3cebbef195fe7a73` |
+| `checks.sha256` (offline install) | `d17864be34b168d47d7f8d47730cf645893fa7cd59627c7951ddc80d3805421a` |
+| `loop-capacity-sweep/checks.sha256` | `95b2560a6e720052babca4b790440849958225057b94dafaeb0bbfd6e66844a0` |
+| `grant-selector-cut/checks.sha256` | `86fe8acaa8e73d702b23caecbc4237703a06c52125a9e35f17061c6dd3cccce6` |
+| `grant-before-selector-retry/checks.sha256` | `5af798d90f07226af0c8269396aa9e43b3cacd21230dbbd1dc095fcc5b06aeb3` |
+| `canonical-selector-vm-retry/checks.sha256` | `18b61d7abdb5b67328b4cc95f8ec158271e4687b926b126df06c757005ffd651` |
+| `canonical-repair-vm/checks.sha256` | `00a634865619a07b4e1154c735db2936690c7af39b050e9e5bb8611c4c4d964c` |
+| `canonical-repair-vm-first-slot/checks.sha256` | `2234cbfad6ddd46d46c51016412c91abb101280a0330a27904799fe802448ba1` |
+| `recovery/checks.sha256` | `54a4fa3dc22e1c4ddea778bb6f5bdceadd6de63c54374797b13280a387ecb724` |
+
+This is QA installation and guest recovery evidence on a historical
+`master` revision. It is not independent release signing, a comparison
+against OpenZFS, or M1–M7 acceptance.
