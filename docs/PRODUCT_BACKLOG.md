@@ -33815,6 +33815,12 @@ the first refill made the short run slower overall than fixed retention.
 Keep the existing policy and leave the diagnostic control out of the
 product.
 
+**Taken — session 1550, compare early clean payload admission.**
+Compare a second completed owner read and a fixed payload allowance
+chosen from measured headroom against first-fill retention and bypass.
+Use the fixed read-only FUSE mount under shared and reader-only reclaim.
+No automatic pressure policy or production default change.
+
 **Sample GETATTR reply counters without a Pool data turn.**
 `pool status POOL --cache-activity-only --json` includes
 `mounted_getattr_cache.activity` and its own `sampling` coverage. A
