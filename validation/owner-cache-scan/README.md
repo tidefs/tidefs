@@ -924,6 +924,53 @@ cold work on the receiver, but does not identify the expensive stage
 inside that read or predict the speedup from moving it to a worker.
 
 
+### Compare a bounded worker for writable buffered reads
+
+The worker cut overlapping warm-read p95 by about half, but the scan
+slowed in both runs. Keep the runtime prototype off `master`.
+
+Run `warm_scan_delivery.py TIDEFSCTL SCRATCH --worker-comparison --rounds 4`
+in the [private mount namespace](#run-the-workload). Repeat with
+`--reverse` and reverse the build order. The option gives both builds
+the same worker credits and turns off the inline-only FUSE tracer.
+The scan rate covers the first scan `pread` through the last return,
+including the advice and byte checks between requests. The table gives
+medians of four trial results per build in each order.
+
+Linux `7.0.0-44-generic` ran matching release builds of
+`tidefs/tidefs@81cd91cc00` (inline) and `tidefs/tidefs@385081a73f`
+(worker). The worker used one optional job for a clean, pinned 128 KiB
+buffered read on a writable standalone `noatime` mount. It rechecked the
+binding and selected view before replying and kept the existing fill
+policy. No new manifest residency, worker limits or on-disk state.
+
+| Order | Overlapping warm-read p95, inline → worker | Scan MiB/s, inline → worker |
+| --- | ---: | ---: |
+| Inline first | 1.595 → 0.731 ms | 75.85 → 70.29 |
+| Worker first | 1.540 → 0.727 ms | 81.35 → 66.45 |
+
+Across the four batches, the fixture checked 36,576 warm reads and
+6,096 cold reads, then verified 2,032 files after read-only reimport.
+Every warm read hit the owner; every timed cold read bypassed the fill.
+Neither build evicted a warm file, and both held 16,657,680 charged
+payload-cache bytes. The worker dispatched all 3,048 of its scan reads.
+Guest CPU steal peaked at 10.26% in a measured arm. A separate pilot
+used the same fixture but does not contribute to the table.
+
+With the member read held, a warm hit finished before release with
+worker credit, but not on the inline build or with zero credit. A
+rollback tried during the held buffered reply refused before kernel
+invalidation; it succeeded on retry after release and reopened with
+exact snapshot bytes. The fixed buffered and writable direct controls
+also passed. The same-file buffered overwrite and truncate did not
+finish during the hold. A repeat found the writer waiting on a folio
+before its FUSE WRITE and found truncate waiting in page-cache cleanup
+after its FUSE SETATTR submission. Those runs do not establish that
+all concurrent mutable reads revalidate correctly. This comparison
+neither identifies the cost added to each cold read nor measures a
+gain against another filesystem.
+
+
 ### Compare cache-only and full Pool status
 
 Use `tidefsctl pool status POOL --cache-only --json` when you need the
