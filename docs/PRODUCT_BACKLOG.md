@@ -49372,13 +49372,27 @@ the refusal. Keep stock scheduling; the later quote did not deliver
 reuse under this pressure. Driver SHA-256:
 `a07169d0747021c78216ca148035a3e2579cbd7d97f8313c21ede2dccbd4bfaf`.
 
-**Taken — session three, batch writable singleton reopen without a file grant.**
-After a large retained graph exhausts the foreground protection scan,
-compare the existing serial reopen handoff with the bounded funded
-publisher. Do not change mounted polling, the exact held graph, the
-meaning of pending work, or the on-disk format. Require the same
-retired candidates, exact read-only recovery, and a lower reopen cost
-on real members. This does not claim mirror or hot-FLUSH performance.
+**Landed — batch writable singleton reopen without a file grant.**
+When the foreground protection scan is too small, writable raw
+singleton import tries the existing larger bounded scan before falling
+back to serial deletion. A complete view funds the same retirement
+batches and cursor checkpoints. Live polling, mirror admission, held
+credit and the on-disk format are unchanged.
+
+On 128 MiB Linux loop members, a cut left 138 selected release
+candidates pending. Two alternating pairs per profile retired all
+138 on either path. Writable FUSE import took 551–571 ms using serial
+deletion and 248–249 ms using batches; the backing loop issued
+1,541–1,542 flushes versus 73. Both uninstrumented reruns cleared the
+same backlog, synced a new FUSE file and recovered it, the guard xattr,
+and all 12 MiB of the surviving named ublk volume byte-exact. Read-only
+FUSE imports did not write the member. Rocq checked the abstract
+admission and funded-prefix rules, not the implementation or storage
+barriers. This is a recovery result, not an OpenZFS overwrite baseline
+or a physical power-loss check.
+Matched and uninstrumented log SHA-256:
+`600b976865e88aeac6791263f586645b10e1b0aa8651ab27081947b3d2e3bd28` /
+`6f98fee26771e8695f548256c4ae152ca6a781d2adbb4565cddb13986aed9027`.
 
 **Funded raw volume release can resume after a large protection scan.**
 Writable reopen tries a larger bounded scan when a live file reservation
