@@ -126,12 +126,12 @@ impl ParityRaid1 {
 
         let col_len = buf.len().div_ceil(n_data);
 
-        let mut data: Vec<Vec<u8>> = Vec::with_capacity(n_data);
-        for i in 0..n_data {
-            let start = i * col_len;
-            let end = (start + col_len).min(buf.len());
+        let mut chunks = buf.chunks(col_len);
+        let mut data: Vec<Vec<u8>> = Vec::with_capacity(n_data + 1);
+        for _ in 0..n_data {
+            let chunk = chunks.next().unwrap_or_default();
             let mut col = vec![0u8; col_len];
-            col[..end - start].copy_from_slice(&buf[start..end]);
+            col[..chunk.len()].copy_from_slice(chunk);
             data.push(col);
         }
 
@@ -400,6 +400,29 @@ mod tests {
         assert_eq!(stripes[0], vec![0x42]);
         assert_eq!(stripes[1], vec![0x00]);
         assert_eq!(stripes[2], vec![0x42]); // parity = 0x42 XOR 0x00 = 0x42
+    }
+
+    #[test]
+    fn stripe_write_zero_pads_empty_trailing_columns() {
+        let short = ParityRaid1::stripe_write(&[0x42], 4).unwrap();
+        assert_eq!(short, [[0x42], [0], [0], [0], [0x42]]);
+
+        let uneven = ParityRaid1::stripe_write(&[1, 2, 4, 8, 16], 4).unwrap();
+        assert_eq!(uneven, [[1, 2], [4, 8], [16, 0], [0, 0], [21, 10]]);
+
+        for stripes in [short, uneven] {
+            for (missing, expected) in stripes.iter().enumerate() {
+                let survivors: Vec<_> = stripes
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != missing)
+                    .map(|(_, stripe)| stripe.as_slice())
+                    .collect();
+                let rebuilt =
+                    ParityRaid1::stripe_reconstruct(missing, &survivors, stripes.len()).unwrap();
+                assert_eq!(&rebuilt, expected, "missing column {missing}");
+            }
+        }
     }
 
     // ── reconstruct_from_survivors ───────────────────────────────────
