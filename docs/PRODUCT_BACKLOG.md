@@ -42559,6 +42559,11 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
+**Taken — snajpagent a013, preserve literal paths in FUSE xfstests JSON reports.**
+A supported output path or kernel override with quotation marks must not
+produce unreadable validation JSON. Keep report fields, row verdicts and
+exit policy unchanged. No guest or K7 changes.
+
 The FUSE xfstests host report no longer passes a run after QEMU times out
 or exits nonzero. It records a separate blocked VM result without replacing
 completed guest rows. An existing row failure still takes precedence.
