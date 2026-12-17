@@ -46534,6 +46534,20 @@ write with short and funded deletion on a mounted singleton, then read
 both siblings cold. Do not change inventory placement, grant admission,
 or the distinct mirror scheduling rule. This is not a refill fix.
 
+**Confirmed on `aaf6e1b433` — mixed near-full refill still fails.** On VM
+104 the uninstrumented functional build ran the six-copy FUSE and named
+ublk [gate](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)
+against fresh 256 MiB loop members in Strict and Writeback. Both first
+fills stopped at 253,231,104 bytes (60 full files, below the 257,687,552
+floor). The first named `pwrite` refused before accepting data in both
+profiles. Both accepted 181,141,504 bytes on pass two and no bytes on
+passes five and six. Both verified exact accepted file data and metadata,
+guard and named volume after owner loss; both failed the refill gate.
+This is the shipped singleton geometry, not the private mapped result or
+an OpenZFS timing comparison. CLI SHA-256 `9b2bb5e66575531bcc3d6c96d5c3404a5d3d9103b0a39fb78825cc8594909a2b`;
+Strict and Writeback log SHA-256 `6c7d5e0649d29abb25d28a89dd9c2dca17d49e39a97a91354ec37719ad5af86f`
+and `080e7a27b6975e70def84c74ce31c563b9a8b7071b89550758401bb1f9cfd3de`.
+
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
 for the raw singleton. Pool/Store owns the exact body/receipt release and
