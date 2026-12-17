@@ -12,7 +12,7 @@
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
@@ -531,7 +531,9 @@ pub fn run_xfstests(config: &XfstestsConfig) -> Result<XfstestsScoreboard, Strin
     cmd.args(&config.check_args);
     cmd.args(&config.test_list);
     cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
+    // Only stdout is row evidence. Discard diagnostics without opening a
+    // second pipe that can block the checker while we wait for stdout EOF.
+    cmd.stderr(Stdio::null());
 
     for (key, val) in &config.env_vars {
         cmd.env(key, val);
@@ -543,26 +545,15 @@ pub fn run_xfstests(config: &XfstestsConfig) -> Result<XfstestsScoreboard, Strin
 
     let start = Instant::now();
 
-    let mut child = cmd
+    let output = cmd
         .spawn()
-        .map_err(|e| format!("failed to spawn xfstests: {e}"))?;
-
-    let mut stdout = Vec::new();
-    if let Some(ref mut pipe) = child.stdout {
-        io::copy(&mut BufReader::new(pipe), &mut stdout)
-            .map_err(|e| format!("read xfstests stdout: {e}"))?;
-    }
-
-    let mut stderr = Vec::new();
-    if let Some(ref mut pipe) = child.stderr {
-        io::copy(&mut BufReader::new(pipe), &mut stderr)
-            .map_err(|e| format!("read xfstests stderr: {e}"))?;
-    }
-
-    let status = child.wait().map_err(|e| format!("wait xfstests: {e}"))?;
+        .map_err(|e| format!("failed to spawn xfstests: {e}"))?
+        .wait_with_output()
+        .map_err(|e| format!("collect xfstests stdout and status: {e}"))?;
 
     let elapsed = start.elapsed();
-    let stdout_str = String::from_utf8_lossy(&stdout);
+    let status = output.status;
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
 
     let mut results = parse_xfstests_output(&stdout_str, &config.test_list);
 

@@ -166,6 +166,23 @@ Qed.
 
 Print Assumptions admitted_requests_exact.
 
+(* The local scoreboard consumes only stdout. An unread diagnostic pipe
+   has finite capacity; the discard sink places no such limit on a writer.
+   This models that one source of blocking, not process termination. *)
+Inductive diagnostic_sink := UnreadPipe (capacity : nat) | Discard.
+Definition diagnostics_fit sink bytes :=
+  match sink with UnreadPipe capacity => bytes <=? capacity | Discard => true end.
+
+Theorem unread_diagnostic_pipe_blocks capacity bytes :
+  capacity < bytes -> diagnostics_fit (UnreadPipe capacity) bytes = false.
+Proof. apply Nat.leb_gt. Qed.
+
+Theorem discarded_diagnostics_do_not_block bytes : diagnostics_fit Discard bytes = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions unread_diagnostic_pipe_blocks.
+Print Assumptions discarded_diagnostics_do_not_block.
+
 (* JSON string payloads are data, not structure. Abstract the concrete
    spellings of escape sequences; each quotes exactly one character. *)
 Inductive json_char := Literal (c : nat) | Escaped (c : nat).
