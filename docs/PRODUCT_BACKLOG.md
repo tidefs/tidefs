@@ -22200,6 +22200,13 @@ verified exact reopen and kept strict readback. Small-write medians fell,
 but their sample tails worsened, and the 1 MiB control did not hold steady.
 Keep the trial off `master`. This did not route work to the host frame service.
 
+**Taken — foreground redesign, prepare one raw record without holding the frontier.**
+Test a read-only record quote on the plain raw singleton and consume it in
+the existing Store append. Only the exact immutable input and the actual
+record header may reuse prepared framing; a stale frame gets no write
+authority. Keep allocation, barriers, and selection unchanged. This first
+slice does not claim mapped checkpoint batching or shared worker routing.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
