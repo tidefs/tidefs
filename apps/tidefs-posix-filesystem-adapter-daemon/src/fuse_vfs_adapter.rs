@@ -33857,6 +33857,32 @@ mod tests {
         (fixture, bv)
     }
 
+    fn assert_flushed_volume_bytes(
+        adapter: &FuseVfsAdapter,
+        volume: &Mutex<MockBlockVolume>,
+        inode: InodeId,
+        expected: &[u8],
+    ) {
+        let extents = adapter
+            .engine
+            .lock()
+            .unwrap()
+            .lookup_extents(inode, 0, expected.len() as u64);
+        let volume = volume.lock().unwrap();
+        let mut start = 0;
+        for extent in extents {
+            assert!(extent.is_data());
+            assert_eq!(extent.logical_offset, start as u64);
+            let end = usize::try_from(extent.end_offset()).unwrap();
+            assert_eq!(
+                volume.stored(extent.locator_id.0, extent.length),
+                expected[start..end],
+            );
+            start = end;
+        }
+        assert_eq!(start, expected.len());
+    }
+
     #[test]
     fn writeback_flush_marks_dirty_state_after_write() {
         let fixture = adapter_fixture();
@@ -33888,9 +33914,10 @@ mod tests {
             b"writeback-flush.txt",
             libc::O_RDWR as u32,
         );
+        let payload = b"to be flushed";
         fixture
             .adapter
-            .dispatch_write(&ctx, inode.get(), adapter_fh, 0, b"to be flushed", 0)
+            .dispatch_write(&ctx, inode.get(), adapter_fh, 0, payload, 0)
             .expect("write dispatch");
         {
             let bv_guard = bv.lock().unwrap();
@@ -33900,10 +33927,7 @@ mod tests {
             .adapter
             .dispatch_fsync(&ctx, inode.get(), adapter_fh)
             .expect("fsync dispatch");
-        {
-            let bv_guard = bv.lock().unwrap();
-            assert_eq!(bv_guard.stored(0, 13), b"to be flushed");
-        }
+        assert_flushed_volume_bytes(&fixture.adapter, &bv, inode, payload);
         {
             let ds = fixture.adapter.dirty_state.lock().unwrap();
             assert!(!ds.contains_key(&inode.get()));
@@ -33911,9 +33935,9 @@ mod tests {
         {
             let engine = fixture.adapter.engine.lock().unwrap();
             let readback = engine
-                .read(&engine_fh, 0, 13, &ctx)
+                .read(&engine_fh, 0, payload.len() as u32, &ctx)
                 .expect("read after fsync");
-            assert_eq!(readback, b"to be flushed");
+            assert_eq!(readback, payload);
         }
     }
 
@@ -33976,6 +34000,7 @@ mod tests {
             b"double-write.txt",
             libc::O_RDWR as u32,
         );
+        let payload = b"first-second";
         fixture
             .adapter
             .dispatch_write(&ctx, inode.get(), adapter_fh, 0, b"first-", 0)
@@ -33987,21 +34012,21 @@ mod tests {
         {
             let ds = fixture.adapter.dirty_state.lock().unwrap();
             let dr = ds.get(&inode.get()).unwrap();
-            assert_eq!(dr.ranges(), &[(0, 12)]);
+            assert_eq!(dr.ranges(), &[(0, payload.len() as u64)]);
         }
         fixture
             .adapter
             .dispatch_fsync(&ctx, inode.get(), adapter_fh)
             .expect("fsync");
-        {
-            let bv_guard = bv.lock().unwrap();
-            assert_eq!(bv_guard.stored(0, 12), b"first-second");
-        }
+        assert_flushed_volume_bytes(&fixture.adapter, &bv, inode, payload);
+        assert!(!fixture.adapter.dirty_state.lock().unwrap().contains_key(&inode.get()));
         {
             let engine = fixture.adapter.engine.lock().unwrap();
             assert_eq!(
-                engine.read(&engine_fh, 0, 12, &ctx).expect("read"),
-                b"first-second"
+                engine
+                    .read(&engine_fh, 0, payload.len() as u32, &ctx)
+                    .expect("read"),
+                payload
             );
         }
     }
