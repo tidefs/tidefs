@@ -198,8 +198,10 @@ def guest_ram(size=RAM):
 
 def scrub_ram(ram):
     zero = bytes(1 << 20)
-    for offset in range(0, RAM, len(zero)):
-        if os.pwrite(ram, zero, offset) != len(zero):
+    size = os.fstat(ram).st_size
+    for offset in range(0, size, len(zero)):
+        part = zero[:size - offset]
+        if os.pwrite(ram, part, offset) != len(part):
             raise RuntimeError('short scrub of stopped guest RAM')
 
 

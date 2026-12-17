@@ -6,6 +6,8 @@ $bb mount -t devtmpfs dev /dev
 exec </dev/console >/dev/console 2>&1
 trap 'rc=$?; echo "m4:init-exit=$rc"; $bb poweroff -f' EXIT
 if [ -f /virtiofs.ko ]; then $bb insmod /virtiofs.ko; fi
+# The x86 firmware can leave a partial line on serial.
+$bb printf '\n'
 echo 'm4:linux-online'
 read -r action
 $bb mount -t virtiofs tidefs-named /mnt

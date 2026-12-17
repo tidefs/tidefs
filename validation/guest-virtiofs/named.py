@@ -22,6 +22,7 @@ parser.add_argument('guest_kernel', type=Path)
 parser.add_argument('guest_busybox', type=Path)
 parser.add_argument('out', type=Path)
 parser.add_argument('--guest-virtiofs', type=Path)
+parser.add_argument('--guest-x86-kvm', action='store_true', help='boot the packaged x86-64 kernel under KVM')
 parser.add_argument('--inflight-reset', action='store_true')
 parser.add_argument('--scratch', type=Path, default=Path('/dev/shm'))
 opts = parser.parse_args()
@@ -30,6 +31,8 @@ logs = opts.out.resolve()
 logs.mkdir(mode=0o700)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 vm = runpy.run_path(str(fixture / 'reset.py'))
+ram_bytes = 768 << 20 if opts.guest_x86_kvm else vm['RAM']
+guest_base = 0 if opts.guest_x86_kvm else 0x40000000
 
 
 def ctl(*args, expected=0):
@@ -67,22 +70,27 @@ def reset_held(qmp, console, workerlog, guest, backend, gate):
 
 
 def attach(devs, target, pool, mount, mode, supplied_ram=None):
-    ram_scope = vm['guest_ram']() if supplied_ram is None else nullcontext(supplied_ram)
+    ram_scope = vm['guest_ram'](ram_bytes) if supplied_ram is None else nullcontext(supplied_ram)
     with tempfile.TemporaryDirectory(dir=opts.scratch, prefix='named-vf-') as name, ram_scope as ram:
         work = Path(name)
         tree = work / 'init'
         vm['stage'](tree, opts.guest_busybox, 'named-init')
         if opts.guest_virtiofs:
             vm['install'](tree, 'virtiofs.ko', opts.guest_virtiofs)
-        sp.run([os.environ.get('GUEST_CC', 'aarch64-linux-gnu-gcc'), '-std=c11', '-O2', '-static', '-Wall', '-Wextra', '-Werror', fixture/'named.c', '-o', tree/'bin/probe'], check=True)
+        cc = os.environ.get('GUEST_CC', 'cc' if opts.guest_x86_kvm else 'aarch64-linux-gnu-gcc')
+        sp.run([cc, '-std=c11', '-O2', '-static', '-Wall', '-Wextra', '-Werror', fixture/'named.c', '-o', tree/'bin/probe'], check=True)
         initrd = vm['archive'](tree, work/'guest.cpio')
         path = work / 'socket'
-        size = vm['RAM']
         console, workerlog = logs / f'{mode}.console', logs / f'{mode}.worker'
-        cmd = ['qemu-system-aarch64', '-machine', 'virt,accel=tcg,memory-backend=ram', '-cpu', 'cortex-a57',
-               '-m', '192M', '-smp', '1', '-nodefaults', '-nic', 'none', '-nographic', '-monitor', 'none', '-serial', 'stdio',
-               '-object', f'memory-backend-file,id=ram,share=on,size={size},mem-path=/proc/{os.getpid()}/fd/{ram}',
-               '-kernel', opts.guest_kernel, '-initrd', initrd, '-append', 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4',
+        if opts.guest_x86_kvm:
+            cmd = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm,memory-backend=ram', '-cpu', 'host']
+            boot = 'console=ttyS0,115200 quiet nokaslr rdinit=/init panic=-1'
+        else:
+            cmd = ['qemu-system-aarch64', '-machine', 'virt,accel=tcg,memory-backend=ram', '-cpu', 'cortex-a57']
+            boot = 'console=ttyAMA0 rdinit=/init panic=-1 loglevel=4'
+        cmd += ['-m', f'{ram_bytes >> 20}M', '-smp', '1', '-nodefaults', '-nic', 'none', '-nographic', '-monitor', 'none', '-serial', 'stdio',
+               '-object', f'memory-backend-file,id=ram,share=on,size={ram_bytes},mem-path=/proc/{os.getpid()}/fd/{ram}',
+               '-kernel', opts.guest_kernel, '-initrd', initrd, '-append', boot,
                '-chardev', f'socket,id=fs,path={path}', '-device', 'vhost-user-fs-pci,chardev=fs,queue-size=16,tag=tidefs-named']
         owner_env = env
         if mode == 'reset':
@@ -100,7 +108,7 @@ def attach(devs, target, pool, mount, mode, supplied_ram=None):
                 tx, rx = socket.socketpair(type=socket.SOCK_SEQPACKET)
                 with tx, rx, listen.accept()[0] as peer:
                     tx.sendmsg([b'TFS1'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [peer.fileno(), ram]))])
-                    args = [cli, 'filesystem', 'guest', target, *devs, '--vmm-pid', str(guest.pid), '--guest-base', str(0x40000000), '--ram-bytes', str(size)]
+                    args = [cli, 'filesystem', 'guest', target, *devs, '--vmm-pid', str(guest.pid), '--guest-base', str(guest_base), '--ram-bytes', str(ram_bytes)]
                     with vm['child'](args, workerlog, stdin=rx, env=owner_env) as backend:
                         peer.close(); tx.close(); rx.close()
                         try:
@@ -231,7 +239,7 @@ with tempfile.TemporaryDirectory(prefix='named-virtiofs-') as name:
                 ctl('pool', 'export', pool)
                 assert owner.wait(timeout=10) == 0
 
-        with vm['guest_ram']() as ram:
+        with vm['guest_ram'](ram_bytes) as ram:
             attach(devs, target, pool, mount, 'reset', ram)
             verify_reset_host('reset', active=True, replacement=False)
             vm['scrub_ram'](ram)

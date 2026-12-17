@@ -38629,12 +38629,11 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, local named virtiofs on the packaged guest kernel.**
-Run the ordinary local named-filesystem handback and held reset on the
-signed `67ddb6080` x86-64 kernel and CLI. Keep the existing ARM64 case
-and its assertions. First change only the test VM boot and build inputs;
-record any carrier failure rather than weaken a flag or custody check.
-This does not take clustered virtiofs, card attachment or FUSE locks.
+**Local named virtiofs on the installed x86-64 kernel.** The signed
+`67ddb6080` QA bundle ran the ordinary named-filesystem handback and
+held-reset checks with its own kernel and CLI. The same fixture passed
+with the separately staged ARM64 kernel and module. See the [x86-64
+reproduction and QA evidence](../validation/guest-virtiofs/README.md#repeat-with-the-packaged-x86-64-kernel).
 
 **Clustered virtiofs on the installed x86-64 kernel.** The signed
 `67ddb6080` QA bundle booted its own kernel as the guest and used its

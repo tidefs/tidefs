@@ -329,3 +329,35 @@ new one, then unmounts. A second host FUSE reopen checks both files.
 This covers fenced replacement, not same-connection restart or an injected
 post-stop callback. QEMU 8.2.2 reports vhost restart errors on the old
 connection after reset; the fixture does not expect it to remount there.
+
+### Repeat with the packaged x86-64 kernel
+
+Use the same isolated host and private ext4 test directory described
+above, with `/dev/kvm`, QEMU for x86-64, a static BusyBox and a native C
+compiler. Point at the CLI and kernel from the same installed QA profile:
+
+```sh
+python3 validation/guest-virtiofs/named.py \
+  "$profile/bin/tidefsctl" "$profile/bzImage" /usr/bin/busybox \
+  "$new_output_dir" --guest-x86-kvm --inflight-reset
+```
+
+Both this command and the ARM64 control passed using the signed
+`67ddb6080` runtime and the updated fixture. Tests checked exact bytes
+and modes after handback, unchanged media on inherited read-only,
+second-owner refusal, and exact cold FUSE recovery after VMM loss.
+When QMP reset met an in-flight write, neither queue acknowledged stop
+before it drained. The old backend refused clean export; a new guest
+using the scrubbed RAM verified the drained write, synced a new file,
+and handed the exact contents back to host FUSE.
+
+The first x86-64 boot appended the readiness marker to a partial
+firmware line. The fixture now starts the marker on its own line;
+the exact reset and readback assertions did not change. This covers
+local software reset, not physical DMA or power loss.
+
+| Retained evidence | SHA-256 |
+| --- | --- |
+| x86-64 and ARM64 check list | `6769c4ae0d6221ccfe23cec5701e6cb34ee15d9ff3c87379cf00f75b2422f79a` |
+| Tested fixture diff | `b37cecd6b75f164edf730f930b382138f3293c3560d88b2570b5e9e25ab9f661` |
+| QA-disk copy manifest | `8aea4589b8808dc914a35a9db5ae397d225cc0ac0f4276761306eb52755d0742` |
