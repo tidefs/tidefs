@@ -49761,13 +49761,27 @@ measured packing difference as usable mixed capacity.
 | First / second selector cuts | `f9a88193be2b8e676a3a07027691a99cf7a0e5503d73d1bc7e2660c741dba630` / `4a8d16a9fc0f2a4a7d3c34d2bd59499e2f34343569ae53636dacc8294ab4285a` |
 | Initial group-check failure | `a0e938d20995e10e274af8bbb6bb99a7f2f2bf8d9f02ca101fa1573ecf343739` |
 
-**Taken — session three, preserve a staged file checkpoint when a peer arrives.**
-On a raw singleton, stage mounted file data without selecting its filesystem,
-then test whether a new named ublk write can take the bounded checkpoint
-allowance already used for protected catalog edits. Reuse the Pool ledger
-for new claims and their selecting writes; do not change mounted scheduling,
-manifest encoding, placement, or the recovery reserve. Check refusal and
-both sync orders through the mounted owner before claiming delivery.
+**Delivered — keep checkpoint space for a staged file when a peer arrives.**
+`3619c7cadc` protects the existing 256 KiB preparation allowance when a new
+independent writer competes with a staged filesystem. Claim growth, flush
+admission and volume selection now respect that allowance, as catalog edits
+already did. The recovery reserve and on-disk layout are unchanged.
+
+On Linux VM 104, FUSE staged a 4 KiB overwrite via close while keeping its
+file descriptor open. With 1,228,800 bytes of reported free space, the
+control accepted a new 1 MiB write to a named ublk volume; the fix returned
+`ENOSPC` without accepting it. File `fsync` succeeded and a fresh import
+after killing the owner recovered the overwrite, guard and unchanged 8 MiB
+volume. With 1,495,040 bytes free, both builds accepted the volume write;
+file-first and block-first `fsync` runs recovered both writes exactly in
+Strict and Writeback. The control also recovered both writes at the tighter
+boundary; this shows an uncharged allowance, not a lost sync on that fixture.
+
+Rocq checked conservation for supplied turn bounds in either order. The
+Pool runtime tests passed 184 cases, with two ignored. The carrier runs
+cover bounded staging on a raw singleton backed by a regular file. They do
+not establish arbitrary serial checkpoint funding, sustained mixed refill,
+OpenZFS parity, or physical power-loss behavior.
 
 **Not shipped — shared singleton space for file bodies and ordinary control.**
 The private Store allocated exact detached file spans from the same gaps
