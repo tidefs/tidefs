@@ -2725,3 +2725,19 @@ power or storage domains.
 
 Clustered native mount and minority check list SHA-256:
 `df5f22c5d924771b101c838ed72af6bce4ce1a0b2a0f7b321739c89aae872703`.
+
+A second disconnected install passed the remaining six native VFS rows.
+An edit reply released after controller loss and a staged rename
+published after STOP did not produce successful old-mount observations.
+Recall handed back to FUSE after the descriptor drained; a descriptor
+retained past the deadline kept the old grant and excluded a replacement.
+With a fault stalled in the directory output buffer, recall detached
+before the fault completed and Linux refused without publishing stale
+entries. The directory-cursor row also refused enumeration in the
+minority and preserved the original cursor over a restart. In every row,
+the three reopened voters contained one committed rename at index 3.
+These checks cover the tested flat-root native carrier, not full clustered
+POSIX or hardware fencing.
+
+Clustered native owner-loss, STOP, recall and cursor check list SHA-256:
+`1daa8f5674f062ee6be9a413cc21faabea85ecb352a38ae6fc7a776064a2eba2`.
