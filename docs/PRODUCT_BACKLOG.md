@@ -41541,6 +41541,12 @@ The Ubuntu comparison module failed to build before boot. The matched
 repeat needs OpenZFS and TideFS on the same supported 7.3.8 kernel;
 do not compare the unmatched sample or remove a publication barrier.
 
+**Taken — session b851, installed native block publication faults.**
+Recheck lower reservation and receipt witness failures plus both span
+selector failures with a retained snapshot and clone on the exact signed
+`67ddb6080` QA bundle. Check Linux refusal and recovery through named ublk.
+This covers ordinary native block only, not allocator or FUSE changes.
+
 **Paired write-cost diagnostic.** The comparison kernel, both module
 sets, and userspace binaries matched the preceding run byte-for-byte.
 The diagnostic repeated each full workload and cold verification, adding
