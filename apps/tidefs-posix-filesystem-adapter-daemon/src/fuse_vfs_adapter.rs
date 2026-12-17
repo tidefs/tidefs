@@ -17432,7 +17432,7 @@ mod tests {
     }
 
     #[test]
-    fn vfs_adapter_dispatch_symlink_empty_target_returns_einval() {
+    fn vfs_adapter_dispatch_symlink_preserves_empty_raw_target() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let root = {
@@ -17440,20 +17440,19 @@ mod tests {
             engine.get_root_inode(&ctx).expect("root inode")
         };
 
+        // The daemon API takes raw bytes; this does not exercise symlink(2).
         let plan = fixture
             .adapter
             .dispatch_symlink_entry(&ctx, root.get(), b"empty-link", b"");
-
-        assert!(!plan.is_success());
-        assert_eq!(plan.error, Some(Errno::EINVAL));
-        assert!(plan.attr.is_none());
-
-        // Verify no entry was created.
-        let engine = fixture.adapter.engine.lock().unwrap();
-        assert_eq!(
-            engine.lookup(root, b"empty-link", &ctx).unwrap_err(),
-            Errno::ENOENT
-        );
+        assert_eq!(plan.error, None);
+        let attr = plan.attr.expect("symlink entry attributes");
+        assert_eq!(attr.kind, FileType::Symlink);
+        assert_eq!(attr.size, 0);
+        let target = fixture
+            .adapter
+            .dispatch_readlink(&ctx, attr.ino)
+            .expect("read empty target through dispatcher");
+        assert!(target.is_empty());
     }
 
     #[test]
@@ -17599,22 +17598,6 @@ mod tests {
         );
 
         assert_eq!(result, Err(Errno::ENOENT));
-    }
-
-    #[test]
-    fn vfs_adapter_dispatch_symlink_pub_empty_target_returns_einval() {
-        let fixture = adapter_fixture();
-        let ctx = root_ctx();
-        let root = {
-            let engine = fixture.adapter.engine.lock().unwrap();
-            engine.get_root_inode(&ctx).expect("root inode")
-        };
-
-        let result = fixture
-            .adapter
-            .dispatch_symlink(&ctx, root.get(), b"empty-link", b"");
-
-        assert_eq!(result, Err(Errno::EINVAL));
     }
 
     #[test]
@@ -29214,14 +29197,18 @@ mod tests {
     }
 
     #[test]
-    fn vfs_adapter_engine_symlink_empty_target_returns_einval() {
+    fn vfs_adapter_engine_symlink_round_trips_empty_raw_target() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
         let engine = fixture.adapter.engine.lock().unwrap();
         let root = engine.get_root_inode(&ctx).expect("root inode");
-
-        let result = engine.symlink(root, b"empty-link", b"", &ctx);
-        assert_eq!(result, Err(Errno::EINVAL));
+        let created = engine
+            .symlink(root, b"empty-link", b"", &ctx)
+            .expect("store empty target");
+        let found = engine.lookup(root, b"empty-link", &ctx).expect("lookup symlink");
+        assert_eq!(found.inode_id, created.inode_id);
+        assert_eq!(found.kind, NodeKind::Symlink);
+        assert!(engine.readlink(found.inode_id, &ctx).unwrap().is_empty());
     }
 
     #[test]
@@ -38812,19 +38799,6 @@ mod tests {
             .dispatch_readlink(&ctx, attr.inode_id.get())
             .expect("readlink");
         assert_eq!(target, b"/tmp/target");
-    }
-
-    #[test]
-    fn engine_dispatch_symlink_empty_target_returns_einval() {
-        let fixture = adapter_fixture();
-        let ctx = root_ctx();
-        let root_ino = 1u64;
-
-        let err = fixture
-            .adapter
-            .dispatch_symlink(&ctx, root_ino, b"badlink", b"")
-            .unwrap_err();
-        assert_eq!(err, Errno::EINVAL);
     }
 
     #[test]
