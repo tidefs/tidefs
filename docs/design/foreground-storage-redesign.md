@@ -5545,6 +5545,69 @@ Retain a labeled cache-disabled control for correctness and bounded work.
 | Corrected fixture | `c431fdfb1d20326cf198225943c1e240eb35f86c516fa001f5c801986ff8c7f1` |
 | Corrected runner | `373054f4756caefab3888383b27adc2eeae2d43350c3979cefc560f998bc8d20` |
 
+#### Count the durability calls on ordinary overwrite sync
+
+A cache-admitted Linux FUSE trace at `795d80e5cd` found three ordered
+member sync calls in all 36 small overwrites and 15 of 18 contiguous
+1 MiB overwrites. These are calls on a disposable file-backed raw
+singleton, not a count of physical device flushes. Tracing libc alone
+misses the two checkpoint calls: `RawPositionedIo::SingleAttempt` uses
+`rustix` to issue `fdatasync` directly on Linux. A diagnostic-only build
+timed that wrapper. The first run used member call stacks to identify
+the two direct calls; the repeat collected stacks only for libc syncs.
+All nine repeat runs verified exact live, peer, and snapshot bytes after
+clean export and read-only import. No product behavior changed.
+
+1. `sync_prepublication_batch` seals the data, content manifest, and
+   their placement receipts. The Pool then verifies the staged batch
+   against the submitted bytes and receipts.
+2. `sync_raw_checkpoint_with_receipt_witness` seals the filesystem
+   checkpoint prefix and the disjoint selector witness. The Pool checks
+   the tail, witness, and prefix before selection.
+3. `activate_prepared` rechecks the predecessor and witness. It writes
+   both ordinary selector copies, syncs them, and checks their readback.
+   The owner then completes the live file sync. The trace did not
+   observe another member sync after selection in these samples.
+
+| Overwrite | Samples on this route | Data barrier, median | Data barrier return to checkpoint barrier entry, median | Checkpoint barrier, median | Selector barrier, median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Aligned 4 KiB | 18 | 14.33 ms | 42.16 ms | 11.15 ms | 5.04 ms |
+| Cross-boundary 4 KiB | 18 | 11.40 ms | 16.64 ms | 10.02 ms | 3.29 ms |
+| Contiguous 1 MiB | 15 | 21.94 ms | 55.29 ms | 9.48 ms | 6.30 ms |
+
+The sixth 1 MiB overwrite in each repeat crossed an append span. Its
+content seal issued two additional syncs from the span selector path.
+Keep those three samples separate. All times are elapsed on an
+instrumented guest. Time between barriers includes readback, state and
+checkpoint construction, and delays the trace cannot attribute. It is
+not a CPU profile or a matched OpenZFS result.
+
+The dirty-file manifest check requested 1,902 bytes in three reads and
+spent 13–32 microseconds inside those read syscalls in the earlier
+cache-admitted trace. The staged batch already verifies its exact
+parent bytes, but the signer also checks filesystem identity and the
+successor dependency rows. The trace does not justify replacing the
+signer's current receipt read or its semantic checks.
+
+Use these counts as a baseline for the existing mapped-checkpoint work.
+The [bounded fresh-file trial](#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+does not qualify ordinary overwrites. A combined overwrite must account
+for all data and metadata before the first append, verify the whole
+prepared prefix, and retain ordered selector publication and exact
+recovery. Keep large files and span transitions on a measured fallback.
+Separately measure signed transaction and reclaim assembly between
+barriers before selecting another foreground optimization. Include an
+untraced control. Neither fewer calls nor lower wall time qualifies a
+change that drops the retained-damage refusal or cannot finish recovery.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Diagnostic CLI | `47efd9298b3afa5043d8bdd6b0e52c4abb9688c29857f1c7f52b86912bd56267` |
+| Diagnostic source diff | `79b97bbc752cab5a7e7d07d78cced4dd9f0df169cab930e1ce8b9afcc50480de` |
+| Barrier and member call stacks, 9 syncs | `9051136b1f5b34ffe8653c58acc594127ba1c3216bb838521708386d3a41407a` |
+| Sync-only call stacks, 54 syncs | `bcb2218fa02f21d656035c206d14217243d8b0b03ffba2ed7ff1ab4143737e6b` |
+| Repeat fixture | `e5dc5fd13d5a006cce346e1746d0960bbdff0f62675082cfa65e73bb4ddbd9b6` |
+
 #### A granted file that still cannot finish
 
 On a 96 MiB member, sync a 64 MiB sibling first, then allocate 16 MiB to a

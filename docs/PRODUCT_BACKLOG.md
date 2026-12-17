@@ -22164,6 +22164,14 @@ the extra capacity reads disappeared on unchanged code. The candidate's
 1 MiB median improved in the corrected run, but its aligned 4 KiB tail
 worsened. Keep it off `master`; allocation and copy costs remain unmeasured.
 
+**Measured — count the barriers on ordinary overwrite sync.**
+The [mounted trace](design/foreground-storage-redesign.md#count-the-durability-calls-on-ordinary-overwrite-sync)
+found three ordered member syncs for small overwrites. Span transition
+added two more in three 1 MiB samples. The manifest read was small;
+measure the work between data seal and checkpoint preparation. Keep
+combined prepare under the existing mapped-checkpoint claim and retain
+the current verification and recovery checks.
+
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
 separates logical coverage from frame custody and pins the write, replay,
