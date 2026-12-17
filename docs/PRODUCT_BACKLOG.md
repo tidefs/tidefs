@@ -43371,6 +43371,11 @@ failure reproduced on the same revision without this test: the idle
 handoff did not return the expected `NoSpace` after the selected-grant
 changes. The explicit-drain fix above resolves that separate failure.
 
+**Taken — snajpagent a013, verify the hard-link extension observed by generic/090.**
+Use an explicit file sync after extending a linked inode and check both
+names, inode identity, EOF, and bytes on fresh Linux FUSE import after
+owner exit. Keep the upstream dm-flakey verdict and runtime policy separate.
+
 The pinned inventory has 1,890 registered rows, including 727 generic. The
 75 current model mappings cover selected observations; the remaining rows
 are unmapped, not passed or declared unsupported. The inventory reports 75
