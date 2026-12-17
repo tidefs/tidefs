@@ -4,7 +4,7 @@
 #![allow(dead_code)] // Not all wire operations are used by both carriers.
 
 use crate::blake3;
-use core::{ffi::c_void, ptr::NonNull};
+use core::{ffi::c_void, ptr::NonNull, sync::atomic::{AtomicI64, Ordering::Relaxed}};
 use kernel::{
     error::{code, from_err_ptr},
     prelude::*,
@@ -62,9 +62,18 @@ unsafe extern "C" {
         -> i32;
 }
 
+// Only the diagnostic module includes these counters. The fixture admits
+// one filesystem on one member and performs no concurrent member reads.
+pub(crate) fn qa_now() -> i64 {
+    // SAFETY: this monotonic clock has no caller preconditions.
+    unsafe { kernel::bindings::ktime_get() }
+}
+
 pub(crate) struct Member {
     file: NonNull<c_void>,
     bytes: u64,
+    qa_read_ns: AtomicI64,
+    qa_read_calls: AtomicI64,
 }
 
 impl Drop for Member {
@@ -82,6 +91,8 @@ impl Member {
         Ok(Self {
             file: NonNull::new(file).ok_or(code::EIO)?,
             bytes,
+            qa_read_ns: AtomicI64::new(0),
+            qa_read_calls: AtomicI64::new(0),
         })
     }
 
@@ -93,7 +104,13 @@ impl Member {
         Ok(Self {
             file: NonNull::new(file).ok_or(code::EIO)?,
             bytes,
+            qa_read_ns: AtomicI64::new(0),
+            qa_read_calls: AtomicI64::new(0),
         })
+    }
+
+    pub(crate) fn qa_member_reads(&self) -> (i64, i64) {
+        (self.qa_read_ns.load(Relaxed), self.qa_read_calls.load(Relaxed))
     }
 
     pub(crate) fn read_exact(&self, at: u64, out: &mut [u8]) -> Result<()> {
@@ -103,10 +120,13 @@ impl Member {
         {
             return Err(code::EIO);
         }
+        let started = qa_now();
         // SAFETY: the live claim is borrowed; the checked slice may be filled once.
         let n = unsafe {
             tidefs_read_ordinary_member(self.file.as_ptr(), at, out.as_mut_ptr(), out.len())
         };
+        self.qa_read_ns.fetch_add(qa_now() - started, Relaxed);
+        self.qa_read_calls.fetch_add(1, Relaxed);
         if n != out.len() as isize {
             return Err(code::EIO);
         }
