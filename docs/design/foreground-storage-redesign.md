@@ -5502,6 +5502,53 @@ control.
 | Native extent-map suite | `b4ed7af2fec4b7f40d92e8f1bb82a95f4e505b5b775d4a5c5d4f30a64da5efe7` |
 | Rocq ordered non-overlap model | `188ff29b8a0705f491438ebf47623e533fe60658944f3f1f58e1f9b5badb1bcf` |
 
+#### Keep a narrow live allocation edit inside its tree
+
+On the dense 32 MiB fixture, a mounted 4 KiB overwrite installed three
+allocation rows and finalized one without rebuilding the live tree.
+The legacy edit collected all 32 predecessor rows, then the legacy
+finalization rebuilt the 34-row result to update one value. The trial
+uses the same allocator, with no change to receipt or disk formats.
+
+The local replacement accepts a write contained in one B-tree row.
+Its leftmost result keeps the old key. It inserts the replacement and
+any surviving fragments without changing the other rows. It falls
+back if the edit crosses a row boundary, would coalesce with another
+row, or needs a representation change. A separate bounded finalization
+changes only the selected pending values using the same checksum and
+birth as the control.
+
+At write admission, both arms still held two strong references to the
+allocator. `Arc::make_mut` therefore cloned the allocator, including
+its per-inode maps, before the local edit. At finalization the allocator
+had one strong reference. Publication still rebuilt and encoded all
+34 rows for the first 4 KiB overwrite. Read-only import hydrated all
+38 live rows after the third overwrite. The row counts describe those
+stages separately; they do not measure end-to-end speed.
+
+The eight mounted runs used dense and sparse files, including one with
+an unwritten reservation. The trial took the local path on six of its
+12 writes and nine finalizations. It compared each local edit's encoded
+rows against the legacy result. Both arms recovered the exact live
+file, guard, snapshot, and allocated-block count after owner loss.
+The 442 extent-map tests included a comparison across tree nodes and
+refusal outside the trial's bounds. The abstract model checks contained
+replacement keys and charged bytes, not the Rust tree or replay.
+
+Keep this trial private. Any next candidate must avoid cloning unrelated
+maps at write admission without losing the rollback predecessor or the
+reader's view. It must also bound the retained allocation work at
+publication; saving a live-tree rebuild alone does not meet that gate.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base and private prototype | `ac92d1027958aff71e917c820739bfa5eed853bd`, `69ce950ade33a3417cad5c8083fc944c2098c99f` |
+| Linux mounted executable | `c50587537997866323bb30c6159fa4aa6391de8ba8f3764f05985b124c7abb0d` |
+| Mounted fixture and runner | `27c55d0e2d3df5aab17df594864f5bd7d55162a90f5d389dc5286c9fce369bb1`, `e2512d7abdc74842e86ed7f0355f374779e600ea6a40d9ab349dd0aadd670cb9` |
+| Eight mounted write and recovery runs | `bc06af9ac37dbdae6c1fb0b1b372d31037ce9b95ffb9172efc1624a93eb6f918` |
+| Native extent-map suite | `73e3033680615054040164e1f1a21ecbec743cfcd5d50897fd5d2a1231ab375f` |
+| Rocq replacement model | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### Reuse the ordinary allocation index for retirement candidates
 
 The ordinary receipt-producing rewrite already records the successor's

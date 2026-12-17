@@ -22450,9 +22450,12 @@ kept the legacy map bytes and exact cold recovery, including an unwritten
 reservation. The trial removes pairwise overlap checks but leaves the
 full-map rebuild and replay in place.
 
-**Taken — snajpagent 62fe, measure local range edits in the mounted allocator.**
-Try replacing a narrow range in the existing live tree without rebuilding
-its unchanged rows. Keep legacy selection and recovery as controls.
+**Measured — live allocation edits can be local, but admission still clones the allocator.**
+The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
+compared exact legacy rows and recovered the live file and snapshot.
+Write admission still cloned the allocator, and publication still
+rebuilt the committed map. Preserve rollback and reader ownership when
+moving that boundary.
 
 **Next — connect range references to the ordinary patch consumer.**
 The [range contract](design/foreground-storage-redesign.md#use-one-range-contract-in-the-ordinary-writer)
