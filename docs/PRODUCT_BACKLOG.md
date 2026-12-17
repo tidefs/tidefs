@@ -34453,11 +34453,11 @@ the probe accounted for 12.5% of summed application read time. The
 trace split the read time around the FUSE request interval. It did not
 separate scheduling or kernel work within those intervals.
 
-**Taken — session 1550, remove redundant assembly of a complete inline read.**
-Try returning the existing verified buffer when one chunk supplies a
-whole file. Keep the mounted receipt checks and ordinary fallback.
-Test exact bytes, sparse and multi-chunk controls, and the same-mount
-scan with no change to dispatch or admission.
+**Not shipped — skip assembly when one verified chunk covers the file.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#reuse-the-decoded-buffer-for-a-complete-one-chunk-read)
+returned exact bytes but found no repeatable scan gain. Scan throughput
+rose when the baseline ran first and fell when the candidate ran first.
+Keep the current reader; the trial removed a copy, not member work.
 
 **Measured — writable scan offload adds cost before and after member work.**
 The [mounted stage comparison](../validation/owner-cache-scan/README.md#locate-the-extra-cost-of-writable-scan-offload)

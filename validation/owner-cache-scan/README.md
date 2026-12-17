@@ -1017,6 +1017,39 @@ Recording did not reverse the scan result; the runs do not establish
 an overhead bound. Keep the worker off the product path.
 
 
+### Reuse the decoded buffer for a complete one-chunk read
+
+Removing one allocation and copy did not improve the mounted scan in
+both build orders. Keep the candidate off `master`.
+
+On Linux `7.0.0-44-generic`, matched release builds used
+`tidefs/tidefs@dac9d9db35` (baseline) and `tidefs/tidefs@cec33d4a17`
+(candidate). The candidate returns the existing checked buffer when
+a single data chunk at offset zero covers the manifest EOF. It does
+not change receipt or checksum tests, sparse assembly, cache admission
+or dispatch. Use `inline_whole_chunk.py TIDEFSCTL SCRATCH` in the
+[private mount namespace](#run-the-workload) for the readback controls.
+Each build checked 40 reads of five files on writable and read-only
+imports, including partial reads, EOF, a short whole file, a dense
+multi-chunk file and holes.
+
+The [matched scan fixture](#compare-a-bounded-worker-for-writable-buffered-reads)
+checked 36,576 warm reads and 6,096 cold reads across the four batches.
+Every warm read hit the owner. Every cold read bypassed the fill, the
+cache stayed at 16,657,680 charged bytes, and neither build evicted a
+warm file or sent a read to a worker. The fixture verified 2,032 files
+on read-only reimport. Guest-wide CPU steal peaked at 2.63%.
+
+| Order | Overlapping warm-read p95, baseline → candidate | Scan MiB/s, baseline → candidate |
+| --- | ---: | ---: |
+| Baseline first | 1.711 → 1.338 ms | 75.79 → 90.96 |
+| Candidate first | 1.295 → 1.335 ms | 93.71 → 89.67 |
+
+Each entry is the median of four trial results. The order reversal does
+not establish that the copy helps or hurts performance. It does rule
+out a repeatable gain in these trials. No runtime change landed.
+
+
 ### Compare cache-only and full Pool status
 
 Use `tidefsctl pool status POOL --cache-only --json` when you need the
