@@ -2299,7 +2299,8 @@ impl PoolRuntime {
         let mut entries = Vec::with_capacity(update.pages.len() + 1);
         append_reclaim_update(&mut next, update, &mut entries)?;
         self.finish_reclaim_queue_omissions(update, &next, &entries)?;
-        if let Some(held) = self.protected_coupled_raw_root_bytes()? {
+        if self.can_protect_coupled_raw_root() {
+            let held = self.held_reclaim_payload_bytes(self.root.file_reservations.total)?;
             self.publish_root_with_required_dependencies(next, &entries, Some(held))
         } else {
             self.publish_with_dependencies(next, &entries, true)
@@ -2356,7 +2357,11 @@ impl PoolRuntime {
         let all: Vec<_> = old.iter().chain(&abandon).copied().collect();
         volume_retirement::verify_omissions_unreachable(self, &all)?;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
-        let held = self.held_payload_with_grants(floor)?;
+        let held = if next.file_reservations.total == self.root.file_reservations.total {
+            self.held_reclaim_payload_bytes(floor)?
+        } else {
+            self.held_payload_with_grants(floor)?
+        };
         let digest = *blake3::hash(&encode_pool_root(&self.root)).as_bytes();
         let result = (|| {
             self.pool.finish_raw_mirror_omissions(digest, &old, held)?;
@@ -2391,7 +2396,7 @@ impl PoolRuntime {
             return Ok(false);
         }
         self.ensure_publishable()?;
-        let protected = self.held_administrative_payload_bytes()?;
+        let protected = self.held_reclaim_payload_bytes(self.root.file_reservations.total)?;
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         let mut entries = Vec::with_capacity(update.pages.len() + 1);
@@ -3530,7 +3535,7 @@ impl PoolRuntime {
             staged_discard: false,
             export_pin: None,
             read_pin: VolumeReadPin::new(&self.volume_read_pins, reference)?,
-            claim: PayloadClaim::new(&self.pending_payload),
+            claim: PayloadClaim::new_volume(&self.pending_payload),
         })
     }
 
@@ -4369,6 +4374,14 @@ impl PoolRuntime {
             .and_then(|peers| peers.checked_add(local_floor)) else { return Ok(false) };
         let Some(required) = self.file_append_floor(logical)?.checked_add(demand) else { return Ok(false) };
         Ok(self.pool.make_raw_grant_append_room(required)?)
+    }
+
+    fn held_reclaim_payload_bytes(&self, unwritten: u64) -> Result<u64> {
+        let backing = self.file_append_floor(unwritten)?;
+        self.pending_payload
+            .maintenance_turn_floor(self.pool.file_conversion_workspace(unwritten))
+            .and_then(|held| held.checked_add(backing))
+            .ok_or_else(|| StoreError::NoSpace.into())
     }
 
     fn held_payload_with_grants(&self, floor: u64) -> Result<u64> {

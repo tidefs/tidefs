@@ -11,6 +11,7 @@ struct Ledger {
     fixed: u64,
     roots: u64,
     staged: u64,
+    volumes: u64,
     root_price: u64,
 }
 
@@ -32,7 +33,7 @@ impl Ledger {
 pub(super) struct PendingPayload(Mutex<Ledger>);
 impl PendingPayload {
     pub(super) fn new(root_price: u64) -> Self {
-        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, root_price }))
+        Self(Mutex::new(Ledger { fixed: 0, roots: 0, staged: 0, volumes: 0, root_price }))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Ledger> {
@@ -47,8 +48,15 @@ impl PendingPayload {
     // independent writer also owns a turn, keep the staged filesystem's
     // bounded preparation above that reserve until its exclusive selection.
     pub(super) fn protected_turn_floor(&self) -> Option<u64> {
+        self.maintenance_turn_floor(0)
+    }
+
+    /// An independent maintenance turn cannot convert the file grants.
+    /// Charge the shared workspace once if any volume publication is held.
+    pub(super) fn maintenance_turn_floor(&self, workspace: u64) -> Option<u64> {
         let ledger = self.lock();
-        ledger.total().checked_add(ledger.staged_preparation(ledger.roots)?)
+        ledger.total().checked_add(ledger.staged_preparation(ledger.roots)?)?
+            .checked_add(if ledger.volumes == 0 { 0 } else { workspace })
     }
 
     pub(super) fn root_price(&self) -> u64 {
@@ -77,6 +85,7 @@ pub struct PayloadClaim {
     owner: Arc<PendingPayload>,
     fixed: u64,
     rooted: bool,
+    volume: bool,
 }
 impl PayloadClaim {
     pub(super) fn new(owner: &Arc<PendingPayload>) -> Self {
@@ -84,8 +93,16 @@ impl PayloadClaim {
             owner: Arc::clone(owner),
             fixed: 0,
             rooted: false,
+            volume: false,
         }
     }
+
+    pub(super) fn new_volume(owner: &Arc<PendingPayload>) -> Self {
+        let mut claim = Self::new(owner);
+        claim.volume = true;
+        claim
+    }
+
     pub(super) fn check_owner(&self, runtime: &PoolRuntime, id: DatasetId) -> Result<()> {
         if Arc::ptr_eq(&self.owner, &runtime.pending_payload) {
             Ok(())
@@ -185,6 +202,9 @@ impl PayloadClaim {
         others.checked_add(next).ok_or(PoolRuntimeError::Bounds)?;
         ledger.fixed = ledger.fixed - self.fixed + fixed;
         ledger.roots = roots;
+        if self.volume {
+            ledger.volumes = ledger.volumes - u64::from(self.rooted) + u64::from(rooted);
+        }
         self.fixed = fixed;
         self.rooted = rooted;
         Ok(())
@@ -203,7 +223,7 @@ impl PayloadClaim {
 
     /// Transfer one buffered file's root to its filesystem's checkpoint.
     pub fn into_staged_checkpoint(mut self) -> StagedFileCheckpoint {
-        assert!(self.rooted);
+        assert!(self.rooted && !self.volume);
         let mut ledger = self.owner.lock();
         ledger.fixed -= self.fixed;
         ledger.staged += 1;
@@ -217,6 +237,9 @@ impl PayloadClaim {
             let mut ledger = self.owner.lock();
             ledger.fixed -= self.fixed;
             ledger.roots -= u64::from(self.rooted);
+            if self.volume && self.rooted {
+                ledger.volumes -= 1;
+            }
             self.fixed = 0;
             self.rooted = false;
         }
