@@ -2274,3 +2274,30 @@ No physical cut ran.
 | Staged initramfs | `b62f76724df240b6aa9582b8fcf60e943f305e55f543d160517fe07fa90133ab` |
 | Staged boot inputs manifest | `ca25e227a36368288b2a9941c218c8b3d490d2b888ee7337387a2b0752060ad1` |
 | Proof and circuit correspondence | `187d356da3ddc74ddff705b55938bb7debaa67bde2cfd1631993d1889da71e61` |
+
+#### M3 and M4 guest carriers on `aaf6e1b43`
+
+The packaged Linux 7.3.8 kernel ran the host and guest carrier checks.
+Pending FUSE and ublk operations failed when their owner died; a new
+owner recovered the acknowledged state. Native block refused a live
+owner and recovered all 2,048 blocks through ublk after the acknowledged
+native FLUSH and the VM cut. The ordinary native VFS suite passed all
+513 boots. The mounted mirror fixture rebuilt a missing member from its
+survivor, checked the retained snapshot, and wrote through a successor.
+The device lifecycle and all seven local virtiofs and vhost-user-blk
+cases passed, including reset, failed barrier, and failed selector.
+
+The FUSE handoff completed 125 paced exact reads and a fresh open while
+holding a fallback root. The selector hold blocked both paths, and an
+entry completed before the next release in the rearm test. These checks
+are not a sustained performance pass, a near-full refill pass, or
+physical power-loss evidence.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Native owner-loss, block and VFS | `0dae7c88cd4b3b4bad5995e0689bbe23c6618ed8a0ae7f4b218f6081a9c3518c` |
+| Mounted mirror rebuild | `36635164974625df3d87e325bcaf3d188a38cfbc85b910294ae52106e0ca0309` |
+| Local carrier plan | `1b0e8bab174763ec73755708098c916d93fb204a5e022d2a9dec6c3381b556f2` |
+| Device lifecycle | `b801928df05bf7c53ba4427c18f566c50decbf6d657485b035a301651f383a97` |
+| M4 seven-row result | `f11f56372cbd1135f7cfa72fe9225ee713c69db9ddfd851b6c13ce0dc8ed8027` |
+| Mounted FUSE handoff | `fe9450fc4484e6293c9dea49a51c03494c6bfe6aa4a4defe893448038522a09f` |
