@@ -48862,6 +48862,12 @@ omission and acknowledgment rules, not Rust or hardware writes. This is
 not a sustained refill, power-loss, or OpenZFS performance qualification.
 Evidence bundle: `d059db6a2448e195a0e1032e975df2ec4014c44f38ef400760275fa22a2d7be3`.
 
+**Taken — session three, convert a selected file grant after named overwrite pressure.**
+On a quiescent mounted singleton, test whether the first refused conversion
+can use the same exact named retirement already used by block admission.
+Keep the selected file reservation and its recovery workspace intact until
+ordinary admission retries. No new file lifecycle, caller or wire layout.
+
 **Landed — repeat named-volume refill with a mounted file reservation.**
 After a clean block admission refusal, a quiet raw singleton can select a
 larger append window through the existing authenticated named-retirement
