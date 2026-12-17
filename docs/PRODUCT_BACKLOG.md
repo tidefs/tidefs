@@ -46715,14 +46715,27 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
-**Taken — session three, keep named-write bodies out of the selecting workspace.**
-Use the actual Pool named-volume replacement closure: new bodies and
-receipts stay outside the workspace while the selecting records and
-placement pages use it. Preserve the recovery floor and independent file
-funding in the exact selected successor. Compare on a real Linux raw member
-with mounted files and ublk, including cold recovery and a funded file
-conversion. This is allocator work, not a change to FUSE admission, the
-named intent publisher, or native startup. Keep the private wire disabled.
+**Rejected — separating a complete named write from the selecting workspace did not restore the reserve.**
+Four matched runs on a 64 MiB Linux loop/FUSE and ublk carrier reached
+63,963,136 initial file bytes and 15 complete files in both profiles.
+The private Store quoted all eight dependency records, eight exact
+retirements, and a disjoint next control workspace. With no file claim,
+Strict would have left 2,076,672 bytes and Writeback 2,068,480, below the
+unchanged 2,079,744-byte recovery floor. Neither this layout nor its
+controls accepted the first post-fill `pwrite`. All four recovered the
+exact accepted files, guard, and whole volume after killing the owner;
+read-only import left the member unchanged. Keep this layout off `master`.
+The model checks exclusion between control and data sectors; it does not
+establish that a successor can pay the reserve.
+
+The held-file arm did not test a grant. A 128 KiB mounted `fallocate`
+returned `EIO` on the private layout even on a fresh member and with the
+workspace change disabled. The serial control completed and synced the
+same allocation. Do not treat this private-layout failure as a shipped
+regression or the unprotected post-fill run as a grant conversion test.
+VM log SHA-256, post-fill and serial allocation control, respectively:
+`56bf9aa380dfcd5fc342e2f4005347f983a693cc49aaafe0c08d9131695be18a` /
+`c378b89acc8fb67f32a69830ffab61a4f5c3a8e8cb2458be349da32393dfe8d5`.
 
 **Verified privately — two turns of a bounded raw selecting workspace.**
 A disposable 64 MiB Linux loop member on VM 104 had 259,072 bytes of
