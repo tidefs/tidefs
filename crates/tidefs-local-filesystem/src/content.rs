@@ -8203,23 +8203,29 @@ mod rewrite_extent_trimming_tests {
         let new_layout = ContentLayout::Chunked(ContentManifestObject {
             inode_id,
             data_version: 2,
-            file_size: u64::from(TEST_CHUNK_SIZE) * 2,
+            file_size: u64::from(TEST_CHUNK_SIZE) * 3,
             chunk_size: TEST_CHUNK_SIZE,
-            chunks: vec![old_chunk0, new_chunk1],
+            chunks: vec![old_chunk0, new_chunk1, ContentChunkRef::hole(2, TEST_CHUNK_SIZE)],
         });
 
-        let obsolete =
-            obsolete_extent_keys_after_receipted_full_replace(inode_id, &old_layout, &new_layout);
-        let retained_key = content_chunk_object_key_for_version(inode_id, 1, 0);
-        let replaced_key = content_chunk_object_key_for_version(inode_id, 1, 1);
-        let removed_key = content_chunk_object_key_for_version(inode_id, 1, 2);
-        let old_manifest_key = content_object_key_for_version(inode_id, 1);
-
-        assert!(!obsolete.contains(&retained_key));
-        assert!(obsolete.contains(&replaced_key));
-        assert!(obsolete.contains(&removed_key));
-        assert!(obsolete.contains(&old_manifest_key));
-        assert_eq!(obsolete.len(), 3);
+        for dataset in [tidefs_pool_runtime::ROOT_DATASET_ID, DatasetId::from_bytes([7; 16])] {
+            let keyspace = FilesystemObjectKeyspace::new(dataset);
+            let entries = crate::allocation::content_allocation_entries_for_layout(inode_id, &new_layout, keyspace).unwrap();
+            let retained = keyspace.content_chunk(inode_id, 1, 0);
+            let replacement = keyspace.content_chunk(inode_id, 2, 1);
+            assert_eq!(entries, BTreeMap::from([
+                (retained, u64::from(TEST_CHUNK_SIZE)),
+                (replacement, u64::from(TEST_CHUNK_SIZE)),
+            ]));
+            let obsolete = obsolete_extent_keys_after_receipted_full_replace(
+                inode_id, &old_layout, 2, &entries, keyspace,
+            );
+            assert_eq!(obsolete, [
+                keyspace.content_chunk(inode_id, 1, 1),
+                keyspace.content_chunk(inode_id, 1, 2),
+                keyspace.content(inode_id, 1),
+            ]);
+        }
     }
 
     #[test]
