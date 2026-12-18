@@ -124,7 +124,7 @@ impl Channel {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+    #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
     pub(crate) fn test_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         std::os::fd::AsFd::as_fd(&*self.0)
     }

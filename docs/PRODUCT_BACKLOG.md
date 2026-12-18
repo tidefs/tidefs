@@ -44193,10 +44193,14 @@ pre-epoch check also passed. The [model](../proofs/local-root/MountedSignedTime.
 checks the signed round trip and out-of-range saturation. This does not
 qualify native VFS, guest, clustered, crash, or automatic-atime behavior.
 
-**Taken — snajpagent a013, restore the standalone Linux FUSE unit tests.**
-Compile and run the FUSE crate tests with and without libfuse. Restore
-coverage of the timestamp wire conversion, receive gate, and direct mount
-without changing the production carrier or enabling test hooks by default.
+**Standalone Linux FUSE tests run with both mount backends.**
+Previously, the libfuse test build referenced a direct-backend mount type,
+and the test loop lacked its receive descriptor helper. The standalone
+suite now passes 1,760 tests per backend, including the minimum signed
+timestamp check. The three parked-reply tests also passed when run separately
+in private Linux mount namespaces on both backends. The direct backend's
+regular-file mount test ran without skipping. The explicit test feature
+still compiles; neither default production backend enables the test hook.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,

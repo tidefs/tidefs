@@ -708,6 +708,7 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::InvalidInput);
     }
 
+    #[cfg(not(feature = "libfuse"))]
     #[test]
     fn direct_mount_accepts_a_regular_file_target() {
         if !Path::new("/dev/fuse").exists() {
