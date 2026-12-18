@@ -39035,6 +39035,13 @@ clustered volume geometry model that imports the changed resize model.
 This does not establish a model-to-runtime refinement or replace the
 software-to-circuit correspondence check.
 
+**Taken — session b851, installed M3 host handoffs on `b347e143b`.**
+Use the unchanged cross-carrier fixtures after the shared receipt reader
+change. Check FUSE to native VFS and native block to ublk on the same
+members after VM cuts, plus the mounted mixed-I/O FUSE control. Keep the
+scope on stock installed software, not the device lifecycle matrix,
+clustered handback or native performance.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
