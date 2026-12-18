@@ -38735,11 +38735,11 @@ complete this pin's six-carrier same-host QA matrix. They checked exact
 reopen and retry, minority refusal, recall, and lost reply. Real independent
 failure domains, physical FPGA and release acceptance remain open.
 
-**Taken — session b851, installed proof and package delta on `64150fa37`.**
-Check the changed local-root proofs from this exact tree and the locked
-workspace and disconnected install where scratch permits. Keep the
-unchanged native roots and the complete `5c68cd976` QA baseline intact.
-No duplicate carrier development or physical acceptance is claimed.
+**Taken — session b851, exact package delta on `64150fa37`.**
+The [five changed proofs](../validation/offline-transfer/README.md#local-root-proof-delta-on-64150fa37)
+passed Rocq compilation and kernel checking. Build the locked workspace
+and check a disconnected install if scratch permits; preserve the complete
+`5c68cd976` QA baseline. The new proofs do not qualify a new install.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

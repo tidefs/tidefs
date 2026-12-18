@@ -3380,3 +3380,22 @@ The archive retains commands, tool versions, logs, and tested-input hashes,
 not the guest media or compiled simulator. This is a local simulation, not
 physical PCIe, calibrated DDR, real link or reset behavior, or mixed-cluster
 FPGA acceptance.
+
+### Local-root proof delta on `64150fa37`
+
+On December 18, 2026, Rocq 9.3.0 compiled and `rocqchk -silent` checked
+all five local-root proof files changed since `5c68cd976`: `LivePoolStatus`,
+`MountedSignedTime`, `RecoveredIngestDrain`, `SnapshotReclaimPublication`,
+and `VolumeResizePublication`. The run used revision
+`64150fa37d60b35e5e6381f3e25f66a1848aff64`, tree
+`8ea3d158fe56f1f3eeaa5bf9a8ac22dd212e2251`, and source archive SHA-256
+`4151c294133f779591f506581c7148402a5dde04899b6cf1755d6eeb94628b8a`.
+The first attempt exhausted its 600 MiB cgroup allowance; the same proof
+inputs passed in the retry with a bounded 1,700 MiB allowance (951 MiB peak).
+
+Run check list SHA-256:
+`42a02ba20c5345fd4d5337cfbe4e3d5b8df487dc16e489447f7a08e984f0f2a0`.
+QA-disk proof evidence manifest SHA-256:
+`e0a3dfb5ffd8dfb2e96df1f8b9b339bb02b298578db56091505da116bc0e8e66`.
+This is an exact-source proof check, not a package build, model-to-code
+refinement check, or rerun of the six-carrier baseline on the newer pin.
