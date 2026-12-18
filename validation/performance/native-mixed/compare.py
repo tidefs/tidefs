@@ -19,12 +19,15 @@ from concurrent.futures import ThreadPoolExecutor
 base, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count, repeats = sys.argv[3:7]
 count, repeats = int(count), int(repeats)
-assert arm in {'stock', 'inline', 'shared', 'openzfs', 'route', 'attribute', 'ordinary', 'ordinary-route'}
+pair_arms = ('pair-control', 'pair', 'pair-openzfs', 'pair-route')
+assert arm in {*pair_arms, 'stock', 'inline', 'shared', 'openzfs', 'route', 'attribute', 'ordinary', 'ordinary-route'}
 assert count in (1, 2) and 1 <= repeats <= 64
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert scratch.is_mount() and base.is_dir()
 cli = base / ('stock' if arm == 'stock' else 'trial')
-zfs = arm == 'openzfs'
+zfs = arm in ('openzfs', 'pair-openzfs')
+readers_per_pool = 2 if arm in pair_arms else 1
+traced_route = arm in ('route', 'ordinary-route', 'pair-route')
 
 
 def command(*args):
@@ -112,11 +115,13 @@ class Pool:
             if service:
                 env.update(TIDEFS_QA_NATIVE_CONTENT_FSYNC='1', TIDEFS_QA_HOST_WRITE_BATCH=str(service),
                            TIDEFS_QA_HOSTED_READ=str(service))
-                if arm in ('route', 'ordinary-route'):
+                if traced_route:
                     env['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
-                if arm in ('ordinary', 'ordinary-route'):
+                if arm in ('ordinary', 'ordinary-route', 'pair-control', 'pair', 'pair-route'):
                     env['TIDEFS_QA_NATIVE_ORDINARY_READ'] = '1'
-                elif arm == 'attribute':
+                if arm in ('pair', 'pair-route'):
+                    env['TIDEFS_QA_NATIVE_ORDINARY_READ_PAIR'] = '1'
+                if arm in ('attribute', 'pair-route'):
                     env['TIDEFS_QA_NATIVE_ATTRIBUTION'] = '1'
             ro = ['--read-only'] if readonly else []
             with self.log.open('ab') as log:
@@ -165,7 +170,7 @@ def guest_ticks():
 
 with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
     root = Path(root)
-    service = root / 'service' if arm in ('shared', 'route', 'attribute', 'ordinary', 'ordinary-route') else None
+    service = root / 'service' if arm in ('shared', 'route', 'attribute', 'ordinary', 'ordinary-route', 'pair', 'pair-control', 'pair-route') else None
     if service:
         service.mkdir(mode=0o700)
     pools = [Pool(root / str(i), i) for i in range(count)]
@@ -176,7 +181,7 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
         if service:
             for binary, socket in [('service', 'write'), ('reader', 'read')]:
                 env = os.environ.copy()
-                if arm in ('route', 'ordinary-route') and binary == 'reader':
+                if traced_route and binary == 'reader':
                     env.update(LD_PRELOAD=str(base / 'hold.so'), QA_READ_TRACE=str(root / 'read-trace'),
                                QA_HELD_MEMBER=str(pools[0].member))
                     if count == 2:
@@ -185,7 +190,8 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                 wait((service / socket).is_socket, workers[-1])
         for pool in pools:
             pool.start(service=service)
-        barrier = threading.Barrier(2 * count)
+        participants = (1 + readers_per_pool) * count
+        barrier = threading.Barrier(participants)
 
         def writer(pool, fd):
             result = []
@@ -197,17 +203,17 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                 result.append(time.perf_counter_ns() - start)
             return result
 
-        def reader(pool, fd):
+        def reader(fd, expected):
             result = []
             with mmap.mmap(-1, 65536) as buffer:
-                for _ in pool.edits:
+                for _ in range(repeats):
                     barrier.wait(timeout=15)
                     for i in range(8):
                         offset = 4096 * i
                         start = time.perf_counter_ns()
                         n = os.preadv(fd, [buffer], offset)
                         result.append(time.perf_counter_ns() - start)
-                        assert n == len(buffer) and buffer[:] == pool.clean[offset:offset + n]
+                        assert n == len(buffer) and buffer[:] == expected[offset:offset + n]
             return result
 
         def sample():
@@ -215,23 +221,26 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                     'worker': [p.pid for p in workers]}
             return {k: sum(process_ticks(pid) for pid in v) for k, v in pids.items()}
 
-        with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=2 * count) as jobs:
+        with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=participants) as jobs:
             fds = []
             for pool in pools:
                 write_fd = os.open(pool.mountpoint / 'data', os.O_RDWR)
                 stack.callback(os.close, write_fd)
-                read_fd = os.open(pool.mountpoint / 'clean', os.O_RDONLY | os.O_DIRECT)
-                stack.callback(os.close, read_fd)
-                fds.append((write_fd, read_fd))
+                read_fds = []
+                for name in ('clean', 'guard')[:readers_per_pool]:
+                    read_fd = os.open(pool.mountpoint / name, os.O_RDONLY | os.O_DIRECT)
+                    stack.callback(os.close, read_fd)
+                    read_fds.append((read_fd, getattr(pool, name)))
+                fds.append((write_fd, read_fds))
             cpu_start, system_start = sample(), guest_ticks()
             start = time.perf_counter_ns()
             writers = [jobs.submit(writer, pool, pair[0]) for pool, pair in zip(pools, fds)]
-            readers = [jobs.submit(reader, pool, pair[1]) for pool, pair in zip(pools, fds)]
+            readers = [jobs.submit(reader, fd, expected) for _, files in fds for fd, expected in files]
             write_time = [x for job in writers for x in job.result()]
             read_time = [x for job in readers for x in job.result()]
             elapsed = time.perf_counter_ns() - start
             cpu_end, system_end = sample(), guest_ticks()
-        if arm in ('route', 'ordinary-route'):
+        if traced_route:
             for pool in pools:
                 text = pool.log.read_text()
                 print('ROUTE', pool.name, 'parked content turns:', text.count('qa-ordinary-dependencies-posted '), flush=True)
@@ -240,7 +249,7 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
             print('ROUTE worker member preads:', len(physical), flush=True)
         for pool in pools:
             pool.close_mount()
-            if arm == 'attribute':
+            if arm in ('attribute', 'pair-route'):
                 rows = pool.log.read_text().splitlines()
                 intake, = [tuple(map(int, row.split()[1:])) for row in rows if row.startswith('qa-native-read-intake ')
                            and row != 'qa-native-read-intake 0 0 0']
@@ -249,7 +258,7 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                 detail = Counter(row.split(maxsplit=1)[1] for row in rows
                                  if row.startswith(('qa-native-read-view ', 'qa-native-read-engine ',
                                                     'qa-native-read-transport ')))
-                assert sum(intake) == 8 * repeats and sum(decisions.values()) == intake[1], (intake, decisions)
+                assert sum(intake) == readers_per_pool * 8 * repeats and sum(decisions.values()) == intake[1], (intake, decisions)
                 assert len(phases) == repeats and all(len(row) == 6 for row in phases), phases
                 print('ATTR', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
                     outside=intake[0], considered=intake[1], behind=intake[2], decisions=decisions,
