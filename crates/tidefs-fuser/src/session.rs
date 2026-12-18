@@ -387,6 +387,8 @@ impl<FS: Filesystem> Session<FS> {
         const FOLLOWERS: usize = 4;
         #[cfg(target_os = "linux")]
         let mut deferred: std::collections::VecDeque<Box<[u8]>> = Default::default();
+        #[cfg(target_os = "linux")]
+        let mut read_trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").map(|_| [0usize; 3]);
         loop {
             #[cfg(target_os = "linux")]
             {
@@ -452,6 +454,9 @@ impl<FS: Filesystem> Session<FS> {
                         let req = Request::new(self.ch.sender(), &buf[..size]).ok_or_else(|| {
                             io::Error::new(io::ErrorKind::InvalidData, "invalid FUSE request during owner turn")
                         })?;
+                        if let Some(counts) = read_trace.as_mut().filter(|_| req.is_native_read()) {
+                            counts[if deferred.is_empty() { 1 } else { 2 }] += 1;
+                        }
                         if !req.bypasses_native_owner_turn() {
                             if deferred.is_empty() {
                                 let _demand = demand.as_deref().map(DispatchDemand::enter);
@@ -467,6 +472,10 @@ impl<FS: Filesystem> Session<FS> {
                     match Request::from_receive_buffer(self.ch.sender(), buf, size) {
                     // Dispatch request
                     Some(req) => {
+                        #[cfg(target_os = "linux")]
+                        if let Some(counts) = read_trace.as_mut().filter(|_| req.is_native_read()) {
+                            counts[0] += 1;
+                        }
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
                         req.dispatch(&mut self.dispatch);
                     }
@@ -501,6 +510,10 @@ impl<FS: Filesystem> Session<FS> {
                     _ => return Err(err),
                 },
             }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some([outside, considered, behind]) = read_trace {
+            eprintln!("qa-native-read-intake {outside} {considered} {behind}");
         }
         Ok(())
     }

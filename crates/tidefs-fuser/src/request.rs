@@ -370,6 +370,11 @@ impl<'a> Request<'a> {
         matches!(self.request.operation(), Ok(ll::Operation::Interrupt(_) | ll::Operation::Destroy(_)))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_native_read(&self) -> bool {
+        matches!(self.request.operation(), Ok(ll::Operation::Read(_)))
+    }
+
     // READ and WRITE originate in the kernel and are allowed by the native
     // SessionACL. The callback still validates the exact live file handle.
     #[cfg(target_os = "linux")]

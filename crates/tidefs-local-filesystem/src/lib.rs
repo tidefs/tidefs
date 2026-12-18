@@ -3612,6 +3612,7 @@ pub struct SharedPoolDatasetOwner {
 #[must_use = "an unfinished content turn fences its Pool on drop"]
 pub struct ParkedContentTurn {
     shared: SharedPoolDatasetOwner,
+    timing: Option<(Instant, Instant)>,
     inode: Option<InodeId>,
     work: Option<HostedMaterialization>,
     pending: Option<tidefs_local_object_store::pool::PostedDependencyBatch>,
@@ -3629,6 +3630,7 @@ impl ParkedContentTurn {
     /// perform the ordinary full file sync in the same exclusive owner turn.
     /// Ok(false) does not consume any state or notify waiting owner callers.
     pub fn try_finish(&mut self) -> Result<bool> {
+        let resume = self.timing.map(|_| Instant::now());
         let inode = self.inode.expect("content turn already settled");
         let mut turn = self.shared.lock_owner();
         debug_assert!(turn.content_turn_parked);
@@ -3649,16 +3651,27 @@ impl ParkedContentTurn {
                 return Err(error);
             }
         };
+        let collected = resume.map(|_| Instant::now());
         let work = self.work.take().expect("only the posted owner resumes materialization");
         let result = turn.finish_hosted_materialization(work, receipts).inspect_err(|_| turn.arm_mutation_reopen_fence());
+        let installed = resume.map(|_| Instant::now());
         // Keep ordinary admission closed through both installation and selection.
         let result = result.and_then(|()| turn.sync_inode(inode));
+        let selected = resume.map(|_| Instant::now());
         self.shared.release_content_turn(&mut turn);
         self.inode = None;
         if result.is_err() {
             self.shared.open_file_reads.lock().unwrap().fill(None);
         } else {
             SharedPoolOwnerGuard { owner: turn, open_reads: &self.shared.open_file_reads }.serve_raw_file_checkpoint();
+        }
+        if let (Some((prepare, posted)), Some(resume), Some(collected), Some(installed), Some(selected)) =
+            (self.timing, resume, collected, installed, selected)
+        {
+            eprintln!("qa-native-write-phase {} {} {} {} {} {}",
+                (posted - prepare).as_micros(), (resume - posted).as_micros(),
+                (collected - resume).as_micros(), (installed - collected).as_micros(),
+                (selected - installed).as_micros(), selected.elapsed().as_micros());
         }
         result.map(|()| true)
     }
@@ -3786,6 +3799,7 @@ impl SharedPoolDatasetOwner {
     #[doc(hidden)]
     pub fn try_park_content_turn(&self, inode: InodeId) -> Result<Option<ParkedContentTurn>> {
         use tidefs_local_object_store::pool::HostedDependencyStart;
+        let prepare = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").map(|_| Instant::now());
         let mut owner = self.lock_selected();
         owner.ensure_mutation_allowed("start mounted content append")?;
         let Some((work, start)) = owner.start_hosted_materialization(inode)? else { return Ok(None); };
@@ -3802,7 +3816,8 @@ impl SharedPoolDatasetOwner {
             }
         }
         owner.content_turn_parked = true;
-        Ok(Some(ParkedContentTurn { shared: self.clone(), inode: Some(inode), work: Some(work), pending: Some(pending) }))
+        Ok(Some(ParkedContentTurn { shared: self.clone(), timing: prepare.map(|start| (start, Instant::now())),
+            inode: Some(inode), work: Some(work), pending: Some(pending) }))
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {

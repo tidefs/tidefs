@@ -10452,22 +10452,42 @@ impl Filesystem for FuseVfsAdapter {
         &mut self, _req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
         _flags: i32, lock_owner: Option<u64>, reply: &dyn Fn() -> ReplyData,
     ) -> bool {
-        let Some(sync) = self.native_sync.as_ref() else { return false; };
-        if sync.dirty.inode.get() == ino || self.native_clean_read.is_some()
-            || self.native_successor.as_ref().is_some_and(|body| body.request.is_some())
-            || self.timestamp_policy != TimestampPolicy::NoAtime || offset < 0
-        {
-            return false;
+        let trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some();
+        let refused = |why| {
+            if trace {
+                eprintln!("qa-native-read-decision {why}");
+            }
+            false
+        };
+        let Some(sync) = self.native_sync.as_ref() else { return refused("no-parked-write"); };
+        if sync.dirty.inode.get() == ino {
+            return refused("same-inode");
         }
-        let Ok(file) = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0)) else { return false; };
+        if self.native_clean_read.is_some() {
+            return refused("read-slot-occupied");
+        }
+        if self.native_successor.as_ref().is_some_and(|body| body.request.is_some()) {
+            return refused("older-write-body");
+        }
+        if self.timestamp_policy != TimestampPolicy::NoAtime || offset < 0 {
+            return refused("mount-or-offset");
+        }
+        let Ok(file) = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0)) else {
+            return refused("handle");
+        };
         // Governor checks may prune, including via the ordinary owner. Here
         // only attempt the already clean view when pressure is absent.
         if self.governor.global_backpressure() != BackpressureSignal::None {
-            return false;
+            return refused("pressure");
         }
-        let Some(work) = self.engine.try_lock().ok().and_then(|engine| {
-            engine.try_pinned_file_read(&file, offset as u64, size)
-        }) else { return false; };
+        let Ok(engine) = self.engine.try_lock() else { return refused("engine-busy"); };
+        let Some(work) = engine.try_pinned_file_read(&file, offset as u64, size) else {
+            return refused("engine-ineligible-or-post-error");
+        };
+        drop(engine);
+        if trace {
+            eprintln!("qa-native-read-decision posted");
+        }
         self.native_clean_read = Some(NativeCleanRead { work, reply: reply() });
         true
     }
