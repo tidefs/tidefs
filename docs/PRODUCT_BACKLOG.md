@@ -39210,6 +39210,11 @@ carrier gates. This is not a release-signed independent rebuild.
 [typed ingest completion and volume geometry](../validation/offline-transfer/README.md#recovery-model-delta-on-1ca86f8a9)
 from the selected source. This does not verify physical persistence.
 
+**Taken — session b851, installed local guest handback on `1ca86f8a9`.**
+After the offline install succeeds, run x86 guest virtiofs and
+vhost-user-blk reset/host readback and repeat the ARM64 virtiofs control
+and successor on the same installed runtime. This is local M4 coverage.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
