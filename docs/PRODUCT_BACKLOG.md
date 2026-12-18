@@ -25425,8 +25425,10 @@ ordinary batch. The [ordinary content transfer split](../validation/performance/
 verified nonblocking collection and import custody at the Store boundary.
 The [Pool continuation](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#retain-exact-dependencies-across-the-ordinary-content-append)
 retains exact dependencies and returns parent receipts after verification.
-The mounted caller still joins inline; pending file materialization and
-its dirty-buffer charge must cross the wait before releasing the Pool turn.
+The [file materialization trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#keep-the-dirty-buffer-through-the-content-append)
+retained the dirty buffer and its charge until verification in a mounted
+overwrite. The caller still joins inline. Park the original sync reply
+and release the Pool turn before retesting same-mount progress.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

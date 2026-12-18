@@ -304,10 +304,36 @@ prototype private; the filesystem still waits in the Pool turn.
 | Private abstract model and fixture | `df07ffaa3bf418208739a7679bd2bdff86a1269d`, `cea63fdc125c942ce956f325d7c799507b0de53a` |
 | Focused Linux tests, mounted hold, mounted controls | `11295c4644188bae4cd352b8c5415013cb085c273320b604ed688865101da6ff`, `2bc0ec71ff76a71b6588163a0ca2a3aa337c0a3532347e4b0f492c88e4c54b79`, `a007fd0abe5593ea2cc33c8804650346bb18c5d68c4976a46c798c907561c5ad` |
 
+## Keep the dirty buffer through the content append
+
+The owner pins the accepted bytes and keeps the existing dirty buffer and
+space claim in place. The private path covers one aligned, same-size
+buffered overwrite of at most 128 KiB in the singleton raw root mount. It
+carries the exact inode versions, predecessor layout, and commit group
+alongside the Pool's pending dependency. After strict verification it
+checks that the buffer and inode versions still match. Only then does it
+install the content layout and update allocation and reclaim. The normal
+file sync still owns root selection and the caller's durability reply.
+
+The mounted trial held a 132,738-byte member write. The owner retained the
+131,072-byte dirty buffer and its 133,753-byte space claim. All three
+selectors stayed unchanged in the hold, and no rewrite installed before
+release. The short-write and worker-loss arms refused both the original
+sync and retry. Each arm reopened with the expected file, peer and guard
+bytes. With two workers the second writer still waited on the first. The
+prototype stays private; this test does not qualify performance.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and fixture | `1f49868f3dd00cd006c48f539f88ece1233f043a`, `ce29ffc525d899dde7c5be784923a6700c61aef4` |
+| Kernel-checked abstract model | `2d4a8115a6a9d2c207ffd508c02c9b42ab9092d78e44e561725c7f53ec4508f4` |
+| Linux CLI and WRITE worker | `2aae066b5073cb8ad1e032ce50f85f074e7b2f35c5f8c1875c2f1356b9e22cc9`, `ee312e42f83f10b4e6838467f6c87fcf519e66d498d4d9c92b09eb485958aa2e` |
+| Mounted hold, route-off, short, lost and same-mount controls | `f808ded9b60ca4fe030336556dde16706a46877761694be175ff4eed50231949` |
+
 ## Next gate
 
-Carry pending file materialization and its dirty-buffer charge across the
-same wait. The original owner must resume the metadata update only after
+Carry the original native file-sync reply with the pending materialization
+and release the Pool turn. The original owner must resume only after
 verified dependencies. Keep common filesystem operations, including close
 and reclaim, away from the tentative Store index. A concurrent read needs
 a pinned committed view. Independent writers may prepare outside the
