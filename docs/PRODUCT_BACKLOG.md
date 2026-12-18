@@ -57590,6 +57590,13 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, exported clone deletion at append exhaustion.**
+VM104 reproduced `ENOSPC` without writes for an unpromoted volume clone
+with its own data. Promotion succeeded on a separate copy; leave that
+path unchanged. Bind the exact clone and retained lineage across bounded
+exported retirement. Check the existing deletion selector and reclaim
+with process cuts, through real ublk and FUSE recovery.
+
 **Verified — set a volume read-only on an exhausted exported singleton.**
 The predecessor refused `access.readonly=on` with `ENOSPC` on the same
 64 MiB Linux loop members. The candidate selected the property with
