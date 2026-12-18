@@ -19960,3 +19960,122 @@ fn detached_filesystem_destroy_refuses_a_selected_intent_head() {
     assert_eq!(fs.store.pool().raw_member_next_records(), before);
     assert_eq!(fs.pool_runtime().dataset_root(id), Some(&initial));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the private Linux WRITE provider and real member-I/O gate"]
+fn parked_content_turn_excludes_ordinary_pool_borrows() {
+    use std::{os::unix::fs::{FileExt, PermissionsExt}, process::{Child, Command}, sync::mpsc};
+    use tidefs_inode_attributes::timestamp::TimestampPolicy;
+
+    struct Provider(Child);
+    impl Drop for Provider {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn wait_for(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "waiting for {path:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn selector_bytes(image: &Path) -> [[u8; 216]; 3] {
+        let file = fs::File::open(image).unwrap();
+        // The two normal choice slots and the checkpoint choice slot from
+        // validation/host-ordinary-write-batch/mounted.py. The readiness
+        // query intentionally hides the in-memory predecessor while posted.
+        [282624, 286720, 290816].map(|offset| {
+            let mut slot = [0; 216];
+            file.read_exact_at(&mut slot, offset).unwrap();
+            slot
+        })
+    }
+    let worker = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_SERVICE").unwrap();
+    let hold = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_HOLD").unwrap();
+    let key = RootAuthenticationKey::demo_key();
+    let grain = content_chunk_size() as usize;
+    for mode in ["verify", "abandon", "worker-loss"] {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        let members = [image.clone()];
+        fs::File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let open = |recovery| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path(), &members, "parked-content-turn", PoolRedundancyPolicy::default(),
+            StoreOptions::default(), key, recovery,
+        ).unwrap();
+        let mut fs = open(RecoveryPolicy::default());
+        fs.stop_background_scheduler();
+        let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+        let original = vec![0x31; grain];
+        let overwrite = vec![0x62; grain];
+        fs.write_file_by_inode(inode, 0, &original).unwrap();
+        fs.sync_inode(inode).unwrap();
+        assert!(fs.store.pool().raw_canonical_selection().is_some());
+        let selected = selector_bytes(&image);
+        let socket = dir.path().join("write-service");
+        fs::create_dir(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o700)).unwrap();
+        let arm = dir.path().join("arm");
+        fs::File::create(&arm).unwrap();
+        let mut provider = Provider(Command::new(&worker).args([socket.as_os_str(), "1".as_ref()])
+            .env("LD_PRELOAD", &hold).env("QA_HELD_MEMBER", &image).env("QA_ARM", &arm)
+            .env("QA_PROVIDER_TRACE", dir.path().join("trace")).spawn().unwrap());
+        wait_for(&socket.join("write"));
+        let claim = fs::File::create(dir.path().join("claim")).unwrap();
+        fs.store.pool_mut().configure_host_write_batch(&socket, claim).unwrap();
+        let shared = SharedPoolDatasetOwner::new(fs);
+        shared.write_open_handle(inode, &mut 0, false, &overwrite, TimestampPolicy::Noatime).unwrap();
+        let mut posted = shared.try_park_content_turn(inode).unwrap().expect("ordinary hosted content posted");
+        wait_for(&arm.with_extension("entered"));
+        {
+            let owner = shared.owner.try_lock().expect("mutex released with append pending");
+            assert!(owner.content_turn_parked);
+            assert!(!owner.mutation_requires_reopen());
+            assert_eq!(owner.filesystem.write_buffers[&inode].buffered_bytes(), grain);
+        }
+        assert_eq!(selector_bytes(&image), selected);
+        assert!(shared.try_borrow_mut().is_none(), "idle/admin try-borrow entered tentative owner");
+        assert!(!posted.try_finish().unwrap(), "readiness cannot be assumed while held");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (finished_tx, finished_rx) = mpsc::channel();
+        let follower = shared.clone();
+        let follower = thread::spawn(move || {
+            entered_tx.send(()).unwrap();
+            let fs = follower.borrow();
+            finished_tx.send(fs.ensure_mutation_allowed("ordinary follower")).unwrap();
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(finished_rx.recv_timeout(Duration::from_millis(80)), Err(mpsc::RecvTimeoutError::Timeout)));
+        match mode {
+            "verify" => {
+                fs::File::create(arm.with_extension("release")).unwrap();
+                posted.pending.as_ref().unwrap().wait_ready().unwrap();
+                assert!(posted.try_finish().unwrap());
+            }
+            "worker-loss" => {
+                provider.0.kill().unwrap();
+                provider.0.wait().unwrap();
+                posted.pending.as_ref().unwrap().wait_ready().unwrap();
+                assert!(posted.try_finish().is_err());
+            }
+            "abandon" => (),
+            _ => unreachable!(),
+        }
+        drop(posted);
+        let admission = finished_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        follower.join().unwrap();
+        assert_eq!(admission.is_ok(), mode == "verify");
+        if mode != "verify" {
+            assert!(shared.borrow().mutation_requires_reopen());
+            assert_eq!(selector_bytes(&image), selected);
+        }
+        drop(provider);
+        drop(shared);
+        let cold = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(cold.read_file("/file").unwrap(), if mode == "verify" { overwrite } else { original });
+        eprintln!("{mode}: released mutex, gated followers, exact cold bytes");
+    }
+}
