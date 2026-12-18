@@ -39312,7 +39312,9 @@ does not cover independent failure domains or the FPGA.
 Pin the integrated ingest recovery and complete-mirror snapshot release
 changes. Build the exact workspace offline, check both module derivations,
 and install into an empty disconnected receiver. This is separate from the
-owners' runtime fixtures and does not qualify release signing.
+owners' runtime fixtures and does not qualify release signing. This claim
+also covers kernel-checking the two models changed since `1ca86f8a9`
+against the `6d39d4b8f` source archive.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
