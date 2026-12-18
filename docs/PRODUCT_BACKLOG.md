@@ -58054,6 +58054,12 @@ only changes the selected volume root. Keep both retained images, active
 writer credit, and exact cold ublk recovery; leave filesystem rollback,
 exclusive exported rollback, and degraded ownership outside this claim.
 
+**Taken — session b851, installed snapshot turnover on `6d39d4b8f`.**
+Run the existing complete-mirror Strict and Writeback create/destroy
+fixture on the disconnected package, through 4,096 cycles and exact
+cold FUSE and ublk readback. This does not cover rollback, raw body
+turnover, or power cuts.
+
 **Landed — bounded release keeps mounted volume snapshots turning over on a complete raw mirror.**
 After the operator selects a deletion, the Runtime uses the existing
 protected release batch even without a file grant. The batch accounts for
