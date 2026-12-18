@@ -9715,6 +9715,51 @@ meet that gate.
 | Mounted control and enabled logs | `e8d089dcade46e89180994b8802722148c1f3da604270064411e7e04bb8df991`, `bf8d1bac6b4b3f7b760ecdb30a4225084c2870fd7a95ec511fd22358b8bfda26` |
 | Mounted checkpoint census | `d76fde4ab227af44d6715b15c2af3c72bf5f133c86bc1722c78bd292d191fe6d` |
 
+#### Parallel sealed-span replay slowed the first inventory
+
+A seal authenticates span geometry. It does not attest to the framing
+inside that span. A private trial therefore had workers read and check
+sealed records after the predecessor barrier. The Pool owner checked
+sequence continuity across spans, applied records in physical order,
+and replayed the active span. The owner still required exact agreement
+with the live index and verified the selected receipt before staging.
+Workers could not write, publish, or change the index. The trial bounded
+admission to four spans of at most 16 MiB and 4,096 records each. This
+was checkpoint work, not shared foreground read or write execution.
+
+On an ordinary Strict Linux FUSE mount with a 64 MiB disposable member,
+three workers checked 1,871, 1,750, and 2,600 records at the first
+inventory. The original 512-record cap refused all three spans. A second
+run replaced one worker's returned header with zeros. The owner refused
+the checkpoint, left both span selectors unchanged, and returned `EIO`
+on a mounted `fsync`. After terminating the owner, read-only import
+recovered the last acknowledged overwrite and independent guard. This
+injection changed a read result, not member media.
+
+The same-binary timing used three rotated pairs with fresh disposable
+members. Both configurations recovered exact data and guard after owner
+loss. Enabling parallel replay slowed the predecessor check in each
+pair. These are elapsed times on a guest with 31.3–35.1% CPU steal over
+the workload. They are not a matched OpenZFS result.
+
+| First inventory median across three runs | Serial | Workers enabled |
+| --- | ---: | ---: |
+| Predecessor check | 49.88 ms | 163.57 ms |
+| Mounted `fsync` selecting the inventory | 382.73 ms | 697.56 ms |
+
+Keep the runtime private. Parallel framing left the same records to
+check and added a join and a second pass over the checked rows. A new
+layout must reduce the records read at first selection, preserve exact
+retirement evidence, and price the durable metadata it adds on earlier
+writes. Test that cost separately from the active append suffix.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime with corruption handling | `120272808f07ea363b8c7e6c0e8393aa89eeee30` |
+| Mounted routing | `8aa0901635a5ac807975359b6a5c4ee266e23d42f002cd27fae003483d59456b` |
+| Mounted worker readback fault | `fe8de51f913e882c6b57e007554805466baf3abab28ee0c4ece5fa108e3202da` |
+| Rotated timing | `7fd8cb9728f6cf6169487921e7ae545b8500cef2e06b25ab9577d857e2b6aaed` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

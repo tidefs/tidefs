@@ -28484,6 +28484,12 @@ mounted workload. The first inventory had to account for three sealed
 spans and a 7.8 MiB active span, without a prior inventory. Keep the
 prototype private and bound that first transition separately.
 
+A [parallel sealed-span trial](design/foreground-storage-redesign.md#parallel-sealed-span-replay-slowed-the-first-inventory)
+checked 6,221 mounted predecessor records without handing workers
+publication authority. It refused a worker readback fault, but enabling
+it made the predecessor check slower in all three pairs. Keep the
+prototype private and reduce the work at first selection.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the
