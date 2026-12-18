@@ -762,3 +762,43 @@ Print Assumptions exact_rename_requires_both_identities.
 Print Assumptions rename_retirement_requires_claim_and_exact_plan.
 Print Assumptions rename_before_selection_keeps_old_view.
 Print Assumptions rename_selected_keeps_stable_identity_and_dependencies.
+
+(* The serving owner uses the same catalog admission before and after a
+   bounded history turn. A complete mirror and quiescence permit the turn,
+   not a new rename authority or extra writer credit. *)
+Definition may_retire_for_mounted_rename mirror quiet due valid
+    source parent admitted_source admitted_parent :=
+  mirror && quiet &&
+  may_retire_for_rename true due valid source parent admitted_source admitted_parent.
+
+Theorem mounted_rename_history_requires_quiescence_and_exact_plan
+    mirror quiet due valid source parent admitted_source admitted_parent :
+  may_retire_for_mounted_rename mirror quiet due valid
+    source parent admitted_source admitted_parent = true ->
+  mirror = true /\ quiet = true /\ due = true /\ valid = true /\
+  source = admitted_source /\ parent = admitted_parent.
+Proof.
+  unfold may_retire_for_mounted_rename. repeat rewrite andb_true_iff.
+  intros [[Mirror Quiet] Plan].
+  apply rename_retirement_requires_claim_and_exact_plan in Plan. intuition.
+Qed.
+
+Theorem mounted_rename_rechecks_admission_after_history
+    credit protected root validated settled selected source parent observed_source observed_parent
+    old_name new_name payload :
+  (settled = false \/ source <> observed_source \/ parent <> observed_parent) ->
+  select_rename credit protected root validated settled selected
+    source parent observed_source observed_parent old_name new_name payload =
+  (old_name, source, payload).
+Proof.
+  intros Conflict. unfold select_rename.
+  destruct (validated && settled && exact_rename source parent observed_source observed_parent)
+    eqn:Checked.
+  - repeat rewrite andb_true_iff in Checked.
+    destruct Checked as [[_ Settled] Exact].
+    apply exact_rename_requires_both_identities in Exact. intuition congruence.
+  - unfold step. destruct (admission credit protected 0 0 root); reflexivity.
+Qed.
+
+Print Assumptions mounted_rename_history_requires_quiescence_and_exact_plan.
+Print Assumptions mounted_rename_rechecks_admission_after_history.

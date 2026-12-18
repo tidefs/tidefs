@@ -2842,8 +2842,18 @@ impl PoolRuntime {
     /// Atomically rename one cataloged dataset and every direct snapshot path.
     /// Stable dataset identities and typed semantic roots remain unchanged.
     pub fn rename_dataset(&mut self, old_path: &str, new_path: &str) -> Result<DatasetId> {
+        self.rename_checked_dataset(old_path, new_path, None)
+    }
+
+    /// Replan a mounted rename against the current catalog after a history turn.
+    pub fn rename_checked_dataset(
+        &mut self, old_path: &str, new_path: &str, admitted: Option<DatasetRenameAdmission>,
+    ) -> Result<DatasetId> {
         self.ensure_publishable()?;
         let (next, identities) = self.plan_dataset_rename(old_path, new_path)?;
+        if let Some(admitted) = admitted {
+            admitted.require_exact(identities)?;
+        }
         self.publish_administrative_root(next)?;
         Ok(identities.source)
     }

@@ -6511,7 +6511,16 @@ impl PoolDatasetOwner {
                 reason: "unmount the target filesystem and its children before renaming",
             });
         }
-        let result = self.store.rename_dataset(old_path, new_path);
+        let mut admission = None;
+        if self.store.pool().has_complete_raw_protection_mirror()
+            && self.store.dataset_catalog().dataset_type(old_path).ok() == Some(DatasetType::Volume)
+        {
+            self.retire_named_history_before_admin(|store| {
+                admission = Some(store.check_dataset_rename(old_path, new_path)?);
+                Ok(())
+            })?;
+        }
+        let result = self.store.rename_checked_dataset(old_path, new_path, admission);
         if matches!(
             &result,
             Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))
