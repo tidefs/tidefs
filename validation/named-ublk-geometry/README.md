@@ -292,6 +292,30 @@ state: after a refused destroy the temporary snapshot must still be listed.
 This covers mounted turnover and cold reopen, not physical power loss or
 an OpenZFS comparison.
 
+## Repeat mounted volume rollback on a mirror
+
+Use two disposable 16 MiB Linux loop members, mounted FUSE, real ublk,
+and the private mount namespace from the other tests. Run each profile on
+both the unfixed and fixed CLI. The first CLI argument owns the entire run;
+pass the same CLI for both arguments.
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -B -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CLI" "$CLI" "$SCRATCH" "$profile" --mounted-rollback --rounds 8192
+done
+```
+
+The two snapshots differ by one synced 4 KiB block. The test refuses a
+rollback while the volume is exported, then alternates the live volume
+between snapshots. Before the fix, both profiles refused restore 4,116
+with `ENOSPC` on VM104. After export, a fresh read-only owner must return
+the entire last selected ublk image, the synced FUSE guard, and both
+original snapshot identities. Both snapshots must scrub clean and neither
+member may change. Require `MOUNTED-ROLLBACK-PASS` after all 8,192 restores.
+This tests cold reopen after clean export, not power loss or throughput.
+
 ## Recover exported volume snapshot turnover
 
 Run with a mounted control without the named snapshot history fix and the

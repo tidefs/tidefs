@@ -8,6 +8,7 @@ import json
 import mmap
 import os
 from pathlib import Path
+import re
 import subprocess as sp
 import tempfile
 import time
@@ -42,14 +43,14 @@ def stop(child):
         child.wait(timeout=15)
 
 
-def volume_image(disk, *, write=False, first_page=None):
+def volume_image(disk, *, write=False, first_page=None, size=LOW, data=DATA):
     fd = os.open(disk, (os.O_RDWR if write else os.O_RDONLY) | os.O_DIRECT)
     try:
         with mmap.mmap(-1, TRANSFER) as buf:
-            limit = DATA if write else LOW
+            limit = data if write else size
             for offset in range(0, limit, TRANSFER):
                 content = hashlib.shake_256(str(offset).encode()).digest(TRANSFER)
-                if offset >= DATA:
+                if offset >= data:
                     content = bytes(TRANSFER)
                 if offset == 0 and first_page is not None:
                     assert not write and len(first_page) == 4096
@@ -64,8 +65,8 @@ def volume_image(disk, *, write=False, first_page=None):
                     assert buf[:] == content, offset
             if write:
                 os.fsync(fd)
-            elif int(run('blockdev', '--getsize64', disk)) == HIGH:
-                assert os.preadv(fd, [memoryview(buf)[:4096]], LOW) == 4096
+            elif int(run('blockdev', '--getsize64', disk)) == size + 4096:
+                assert os.preadv(fd, [memoryview(buf)[:4096]], size) == 4096
                 assert not any(buf[:4096])
     finally:
         os.close(fd)
@@ -111,9 +112,9 @@ def rotate_snapshots(cli, target, snapshot, rounds, devices=()):
 
 
 @contextmanager
-def scratch_member(member):
+def scratch_member(member, size):
     with member.open('xb') as f:
-        f.truncate(64 << 20)
+        f.truncate(size)
     loop = run('losetup', '--find', '--show', member).strip()
     try:
         run('udevadm', 'settle', '--timeout=10')
@@ -127,8 +128,9 @@ def scratch_member(member):
 
 def case(candidate, control, work, profile, precondition, rounds, mode, mirror):
     members = [work / name for name in ('member', 'mate')[:2 if mirror else 1]]
+    member_size = (16 if mode == 'mounted-rollback' else 64) << 20
     with ExitStack() as cleanup:
-        loops = [cleanup.enter_context(scratch_member(member)) for member in members]
+        loops = [cleanup.enter_context(scratch_member(member, member_size)) for member in members]
         keep = exercise(candidate, control, work, profile, precondition, rounds, mode, members, loops)
     if not keep:
         for member in members:
@@ -212,6 +214,10 @@ def exercise(candidate, control, work, profile, precondition, rounds, mode, memb
             assert child.wait(timeout=20) == 0 and not disk.exists(), log.read_text()
         finally:
             stop(child)
+
+    if mode == 'mounted-rollback':
+        rollback_turnover(candidate, pool, target, loops, owner, attach, digest, rounds)
+        return False
 
     redundancy = ('--redundancy', 'replicated=2') if len(loops) == 2 else ()
     ctl(control, 'pool', 'create', pool, '--no-mount', '--zero', *redundancy, '--devices', *loops)
@@ -371,6 +377,81 @@ def exercise(candidate, control, work, profile, precondition, rounds, mode, memb
     return False
 
 
+def rollback_turnover(cli, pool, target, loops, owner, attach, digest, rounds):
+    size = 16 << 20
+    data = 1 << 20
+    guard = b'keep FUSE guard through volume rollback'
+    changed = hashlib.shake_256(b'second retained image differs here').digest(4096)
+    snapshots = ('vol@first', 'vol@second')
+    run(cli, 'pool', 'create', pool, '--no-mount', '--zero', '--redundancy',
+        'replicated=2', '--devices', *loops)
+    run(cli, 'volume', 'create', target, '--size', str(size), '--devices', *loops)
+
+    def inventory():
+        report = json.loads(run(cli, 'snapshot', 'list', pool, '--json'))
+        rows = report['volume_snapshots']
+        assert sorted(row['path'] for row in rows) == list(snapshots), rows
+        return {row['path']: row for row in rows}
+
+    def verify_image(disk, selected):
+        assert int(run('blockdev', '--getsize64', disk)) == size
+        volume_image(disk, size=size, data=data, first_page=changed if selected else None)
+
+    selected, generation, failure = 1, 0, None
+    with owner(cli, 'warm') as mounted:
+        with (mounted / 'guard').open('xb') as f:
+            f.write(guard)
+            f.flush()
+            os.fsync(f.fileno())
+        directory = os.open(mounted, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        with attach(cli, 'seed') as disk:
+            volume_image(disk, write=True, size=size, data=data)
+        run(cli, 'snapshot', 'create', f'{pool}/{snapshots[0]}')
+        with attach(cli, 'modify') as disk:
+            overwrite_first_block(disk, changed)
+        run(cli, 'snapshot', 'create', f'{pool}/{snapshots[1]}')
+        retained = inventory()
+        assert retained[snapshots[0]]['id'] != retained[snapshots[1]]['id']
+        with attach(cli, 'busy-refusal') as disk:
+            refusal = sp.run([cli, 'snapshot', 'rollback', f'{pool}/{snapshots[0]}'],
+                             text=True, capture_output=True, timeout=30)
+            assert refusal.returncode and not refusal.stdout and 'export' in refusal.stderr.lower(), refusal
+            verify_image(disk, selected)
+        for step in range(1, rounds + 1):
+            tag = snapshots[1 - selected]
+            reply = sp.run([cli, 'snapshot', 'rollback', f'{pool}/{tag}', '--units', 'raw'],
+                           text=True, capture_output=True, timeout=30)
+            if reply.returncode:
+                failure = (step, reply.stdout, reply.stderr)
+                print('stopped', failure, flush=True)
+                break
+            assert reply.stdout.startswith(f"volume snapshot '{tag}' restored to 'vol' (size={size} "), reply
+            actual = re.search(r' generation=(\d+)', reply.stdout)
+            assert actual and int(actual[1]) > generation, reply
+            selected, generation = 1 - selected, int(actual[1])
+            if step <= 2 or step % 512 == 0:
+                with attach(cli, f'live-{step}') as disk:
+                    verify_image(disk, selected)
+                print('ROLLBACK-SWITCHES', step, 'selected', selected, 'generation', generation, flush=True)
+
+    before = digest()
+    with owner(cli, 'cold', read_only=True) as mounted:
+        with attach(cli, 'cold') as disk:
+            verify_image(disk, selected)
+        assert (mounted / 'guard').read_bytes() == guard
+        assert inventory() == retained
+        for tag in snapshots:
+            report = json.loads(run(cli, 'snapshot', 'scrub', f'{pool}/{tag}', '--json'))
+            assert report['pass'] and report['payloads'] > 0, report
+    assert digest() == before, 'read-only reopen changed either member'
+    print('COLD-EXACT', selected, *before, flush=True)
+    assert failure is None, failure
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
@@ -380,6 +461,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--mounted-snapshots', dest='mode',
                            action='store_const', const='mounted')
+    modes.add_argument('--mounted-rollback', dest='mode',
+                       action='store_const', const='mounted-rollback')
     modes.add_argument('--exported-snapshots', dest='mode',
                            action='store_const', const='exported')
     modes.add_argument('--exported-snapshot-destroy', dest='mode',
@@ -396,8 +479,12 @@ def main():
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
-    if args.mirror and args.mode != 'mounted':
-        parser.error('--mirror requires --mounted-snapshots')
+    if args.mode == 'mounted-rollback':
+        args.mirror = True
+    if args.mirror and args.mode not in ('mounted', 'mounted-rollback'):
+        parser.error('--mirror requires --mounted-snapshots or --mounted-rollback')
+    if not __debug__ or args.rounds < 1:
+        parser.error('run without -O and with at least one round')
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert Path('/dev/ublk-control').is_char_device() and Path('/dev/fuse').is_char_device()
     os.umask(0o077)
@@ -414,6 +501,8 @@ def main():
         print('EXPORTED-HISTORY-READY', work / 'member', flush=True)
     elif args.mode == 'exported-volume-create':
         print('EXPORTED-VOLUME-CREATE-PASS', flush=True)
+    elif args.mode == 'mounted-rollback':
+        print('MOUNTED-ROLLBACK-PASS', flush=True)
     else:
         print(f'{args.mode.upper()}-SNAPSHOT-PASS' if args.mode
               else 'OFFLINE-RESIZE-PASS', flush=True)
