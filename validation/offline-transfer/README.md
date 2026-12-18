@@ -3551,6 +3551,28 @@ Run check list SHA-256:
 These are local handoff checks, not the full M3 lifecycle, a parity result,
 independent-node fencing, or an electrical power cut.
 
+#### Installed raw-loop lifecycle on `b347e143b`
+
+A fresh empty, disconnected QA receiver installed the same stock
+bundle as the host handoffs. Its packaged Linux 7.3.8 and installed CLI
+passed all six `loop-lifecycle-overlap` cases with `--with-ublk` on
+December 18, 2026. Replacement refused overlap with either the
+survivor or the predecessor; rebuild refused overlap with its survivor.
+The refusal checks verified unchanged media, roster and exact live and
+cold data. Adjacent mapping controls passed replacement and rebuild.
+The replacement control refused while the named volume was attached and
+verified exact cold ublk bytes after detach and replacement. The rebuild
+resume control killed the owner after recording replacement identity;
+retry refused an overlapping target without writes and completed with
+the original identity once the disjoint mapping was restored.
+
+The console and checks remain in QA scratch `b347-loop-lifecycle.372N32`.
+Run check list SHA-256:
+`9eb6eb953b869d23156ece57ca0a48c93cb19320c9609252dc0f8987e90420b6`.
+This was one packaged boot with six supervised cases, not the older
+full-matrix repetitions, a foreground rebuild progress or performance
+run, or physical or clustered replacement.
+
 #### Installed native growth control on `64150fa37`
 
 The unchanged `--sync-growth-only` fixture passed 15 KVM boots with the
