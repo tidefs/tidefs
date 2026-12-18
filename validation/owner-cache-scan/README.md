@@ -399,13 +399,42 @@ files and the member digest was unchanged.
 | 128 KiB | 64 | 0 |
 
 The probe confirms that the selected path avoids the userspace reply
-copy. It does not show a speedup or measure copies in the kernel. The
-trial did not change the shipped runtime.
+copy. It does not measure copies in the kernel.
+
+With probes off, the same read-only Pool ran four copy and four loan
+arms in this order: copy, loan, loan, copy, loan, copy, copy, loan.
+Each arm ran 1,024 reads at each size, with size order reversed in
+alternating pairs. All 16,384 reads hit the owner cache and returned
+exact bytes, with no fills, evictions, or invalidations during those
+reads. The final import checked all 32 files and the member digest was
+unchanged. Two focused tests also checked that the reply holds the
+original allocation without holding the cache lock and retains its
+charge through invalidation or clear until the reply drops it.
+
+The table gives medians across the four runs per arm and size. Owner
+CPU and elapsed time cover the full batch. The p95 column takes the
+median of each run's application read p95, which excludes page discard.
+
+| Size | Arm | Owner CPU per batch | Elapsed per batch | Read p95 |
+| --- | --- | ---: | ---: | ---: |
+| 4 KiB | Copy | 1.83 s | 9.16 s | 37.84 ms |
+| 4 KiB | Loan | 1.85 s | 8.59 s | 35.41 ms |
+| 128 KiB | Copy | 4.81 s | 18.87 s | 50.15 ms |
+| 128 KiB | Loan | 6.38 s | 21.25 s | 56.19 ms |
+
+The loan used more owner CPU on 128 KiB hits in three of four pairs.
+Both elapsed time and p95 crossed over. The 4 KiB control did not
+use the loan and also varied across pairs. With 35.9–39.7% guest CPU
+steal, this does not isolate a regression or show a repeatable gain.
+Keep the copy path in the released runtime. This trial does not
+qualify against OpenZFS or Ceph.
 
 | Evidence | SHA-256 |
 | --- | --- |
 | Candidate CLI | `0ed6c7a0f05132df5a266693ef493a31be4bd90000b9fe7dc08b7cba8218c597` |
 | Trace and mounted read checks | `8463e0918b4b49108e5491e98d005542c9464b252e45931727dd61abb82cfd0f` |
+| Uninstrumented comparison | `d6856fa7f5c9861a812f6138070eded3877b928cd61d21474a136455c7041440` |
+| Focused tests | `9013411e02cf442a1132ce6268c76c8df6db0680793f77ce2ef8748a4ce1b991` |
 
 ### Measure task CPU on warm cache hits
 
