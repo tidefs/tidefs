@@ -27053,15 +27053,25 @@ The [projection design](design/recovered-ingest-drain.md#check-the-retained-inve
 masks just the two checksums that depend on the completing root. Both
 actual frames still need verification. No reader or repair changes.
 
-**Taken — snajpagent a013, verify the ingest reclaim projection on the raw Store carrier.**
-Review and integrate candidate `handoff/ingest-reclaim-unverified` (`tidefs/tidefs@65099a792`)
-only after the rebased Linux file and loop tests for
-`raw_reclaim_stages_in_fixed_scratch_and_reuses_the_settled_window`, Clippy,
-and the native `--ingest-reclaim-refusal-only` trial pass. Keep ordinary
-startup fenced; this does not enable a product reclaim writer or remove
-any retention charge.
+**Verified — ordinary startup refuses selected ingest reclaim.**
+Userspace Store open and native Pool import refuse a selected reclaim
+descriptor before replay or repair. The checked inventory projection masks
+only the two assigned checksums. The separate read-only observer verifies
+the settled span and receipt choices and the two selected frames; it does
+not open a writable Store or repair selectors.
 
-
+The Linux file and loop tests passed, including sealed projection, exact
+paired frames, and rejection without member writes. The Rocq model and
+focused Clippy passed; the broader raw Store suite had the same stale
+writable early-stop fixture failure as stock. Nine Linux `7.3.8` KVM boots
+with the rebuilt CLI and matching native module verified ordinary rollover,
+then refused read-only and range-write import for both mixed selector
+orders, one surviving reclaim selector, and a settled reclaim pair. Each
+refusal left the whole member unchanged. Restoring the ordinary descriptor
+and selectors recovered the exact file bytes. Native console manifest
+SHA-256: `07682ade2045ce8feabb34f35222ca6df13e2c73070969ecb471ca46851ea1eb`.
+These are persisted selector states, not hardware power cuts. This does
+not enable guarded startup, a reclaim writer, or retention-charge removal.
 
 **Model checked — fence startup at the selected ingest reclaim descriptor.**
 The [startup design](design/recovered-ingest-drain.md#fence-ordinary-startup-at-the-reclaim-descriptor)
