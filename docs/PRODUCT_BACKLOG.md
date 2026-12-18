@@ -25416,7 +25416,12 @@ The [ordinary batch transfer follow-up](../validation/performance/hosted-singlet
 confirmed that a spare WRITE worker does not unblock a disjoint write on
 the same mount while the Pool retains its mutable turn. Short transfer
 and queued-owner-death tests preserved the predecessor. The hosted route
-missed the matched sync tail; keep it private.
+missed the matched sync tail; keep it private. The [parked successor trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#prepare-a-disjoint-write-during-a-posted-append)
+let a disjoint overwrite prepare on the spare WRITE worker without
+installing dirty state ahead of the parked checkpoint. Both process cuts
+recovered exact expected data. This is preparation overlap on the private
+parked prefix, not completion or a qualified performance gain on the
+ordinary batch.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

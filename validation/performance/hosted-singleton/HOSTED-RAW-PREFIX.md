@@ -178,6 +178,55 @@ are not a configured Pool/node budget for queued bytes.
 | Nine rotated timing arms | `c22adc8ac14f037e90d4d63f086472b8d52224b1812051957a9de860aedab11c` |
 | Kernel and OpenZFS | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
 
+## Prepare a disjoint write during a posted append
+
+With the earlier parked checkpoint carrier, a second ordinary `pwrite()`
+on the same mount prepared its 128 KiB body on a spare shared WRITE
+worker while the first file's selecting append was held. The second
+request did not return success or install dirty state while the first
+`fsync()` waited. With one worker the body waited behind the append.
+With preparation disabled the receiver refused the same request with
+`EBUSY`. This trial used the parked prefix, not the ordinary coalesced
+batch above, which still holds the owner turn.
+
+The receiver quotes a clean, resident inode under a nonblocking Pool
+borrow. It cannot read a cold inode from the tentative Store view. The
+worker gets sealed input bytes and codec policy, without a member or
+import descriptor. The Pool checks the original handle and exact file
+version and policy at rejoin. It installs the body only after the head's
+barrier and selection complete. Editing the live dirty set earlier would
+let the first checkpoint's cleanup consume work outside its candidate.
+A failed head returns an error to the successor; releasing the request
+does not release the worker's byte charge before confirmed retirement.
+
+The mounted trial held the first append after the preparation witness
+changed and before either of the two normal selectors changed. The spare
+worker finished compression before release in both two-worker runs. A
+service kill at that boundary returned `EIO` to both requests and kept
+the old data. A separate owner kill after the first `fsync()` and second
+`pwrite()` both returned, but before any second sync or close, recovered
+the first edit and the old second file. All six fresh read-only reopens
+matched the expected bytes and both seed snapshot files. The process
+cuts did not simulate power loss. Rocq checked the abstract ordering,
+not its implementation in Rust.
+
+This qualifies preparation overlap for existing, buffered full-grain
+compressed overwrites on the private Strict singleton mount. It does not
+qualify independent dirty admission, overlapping physical append or
+same-mount sync acknowledgments, or a speedup. Test a successor quota and
+version boundary on the ordinary batch before generalizing the route.
+Then measure the combined carrier against stock TideFS and matched
+OpenZFS with the same durability contract and multiple clients.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private carrier base | `10c20195fe1450c27c17016ffa2603661cb75f58` |
+| Private runtime | `b6c787c0a1b7320af024299d09826650942881bd` |
+| Private model and fixture | `04a0b5f92f66086faabdff8eddd59a695c85aa3d`, `bb14504ba7f3f5a42b10e2cedf4272139f906e81` |
+| Six mounted arms | `79e4e554319cd6cbe1e5d8abbf08c924f9943e053f83809ed6d8526d0c49aebe` |
+| Linux `tidefsctl` | `7722672085e229a9c0d72b71da1de0a35c23e46a57fb6e859da1ec9107d10e73` |
+| Linux WRITE service | `d2a64d08be9c6eb8ae5cbc13bfa96794b051641d0286fcc3dee332b2ebd944c1` |
+
 ## Next gate
 
 Carry the active raw-prefix claim out of the mutable owner turn into an
@@ -185,8 +234,8 @@ owned checkpoint continuation. Reuse the earlier [native reply park](HOST-SELECT
 for readiness and cancellation, while keeping the current Store seal and
 publication order. A competing mutation must wait before it changes dirty
 state or withdraws a retained read view. An admitted clean read must bind
-to the committed view; the staged index is not that view. A later writer
-must not overtake root selection. Test that
+to the committed view; the staged index is not that view. A later writer may prepare bytes outside the candidate, but it must not
+install them or overtake root selection. Test that
 boundary on the same mount and across independent Pools, then measure
 matched foreground and recovery cost against stock TideFS and OpenZFS.
 
