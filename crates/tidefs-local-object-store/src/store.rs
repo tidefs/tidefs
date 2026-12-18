@@ -19107,7 +19107,11 @@ mod block_device_open_tests {
         assert_eq!(writer.get_filesystem_intent_object(dataset, other).unwrap(), None);
         let stop = writer.current_offset;
         drop(writer);
+        let mut clean_stop = [0; RECORD_HEADER_LEN];
+        disk.read_exact_at(&mut clean_stop, stop).unwrap();
+        assert_eq!(clean_stop, [0; RECORD_HEADER_LEN]);
         overwrite(stop, b"arbitrary unselected bytes");
+        let damaged = std::fs::read(&image).unwrap();
         let reader = inspect().unwrap();
         assert_eq!(reader.get(key).unwrap().as_deref(), Some(2u64.to_le_bytes().as_slice()));
         assert_eq!(reader.get(other).unwrap().as_deref(), Some(57u64.to_le_bytes().as_slice()));
@@ -19117,6 +19121,13 @@ mod block_device_open_tests {
         assert_eq!(reader.get_filesystem_intent_object(dataset, entry_key).unwrap().as_deref(),
             Some(entry_bytes.as_slice()));
         drop(reader);
+
+        assert!(matches!(open(), Err(StoreError::InvalidOptions {
+            reason: "writable filesystem intent replay requires a zero raw stop header",
+        })));
+        assert!(std::fs::read(&image).unwrap() == damaged, "refusal changed the member");
+        drop(damaged);
+        overwrite(stop, &clean_stop);
 
         let mut writer = open().unwrap();
         let chosen = writer.raw_receipt_selection;
