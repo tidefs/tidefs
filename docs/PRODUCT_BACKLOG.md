@@ -44070,10 +44070,18 @@ preallocation regression and all 2,607 enabled daemon tests passed.
 checks the authority decision and the two close rules. Guest and clustered
 lock policy are unchanged; this does not add cross-client locks.
 
-**Taken — snajpagent a013, match Linux regular-file poll readiness.**
-Compare `poll()` and `select()` on ordinary local FUSE and ext4 for read-only,
-write-only and read-write descriptors. Readiness must not relax actual I/O
-access checks. Leave guest, clustered and non-Linux behavior unchanged.
+**Ordinary local Linux FUSE regular-file readiness matches ext4.**
+The adapter previously returned `POLLERR` when readiness did not match the
+descriptor access mode, and reported priority and band events as ready.
+It now lets Linux use its default regular-file mask on this carrier while
+actual reads and writes still enforce the open mode. On Linux 6.8, the
+[mounted fixture](../validation/fuse-zero-range-growth/README.md) matched
+ext4 for `poll()` and `select()` on read-only, write-only and read-write
+descriptors in Strict and Writeback, including clean read-only reopen.
+The preallocation regression and all 2,607 enabled daemon tests passed.
+[`MountedRegularPoll.v`](../proofs/local-root/MountedRegularPoll.v) checks
+the connection fallback, requested-event mask and unchanged I/O admission.
+Guest, clustered and non-Linux behavior are unchanged.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,

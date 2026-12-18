@@ -9,6 +9,7 @@ import mmap
 import os
 from pathlib import Path
 import secrets
+import select
 import signal
 import subprocess as sp
 import sys
@@ -63,6 +64,45 @@ def check_partial_copy_append(root, phase):
                 if detached and path.read_bytes() != replacement:
                     failures.append((path.name, 'replacement bytes'))
     return failures, expected
+
+
+def check_regular_file_readiness(path, phase, access_modes):
+    ready = select.POLLIN | select.POLLRDNORM | select.POLLOUT | select.POLLWRNORM
+    unavailable = select.POLLPRI | select.POLLRDBAND | select.POLLWRBAND
+    cases = (0, select.POLLIN, select.POLLOUT, unavailable, ready | unavailable)
+    mismatches = []
+    for access_mode in access_modes:
+        fd = os.open(path, access_mode)
+        try:
+            for events in cases:
+                poll = select.poll()
+                poll.register(fd, events)
+                expected = [(fd, events & ready)] if events & ready else []
+                observed = poll.poll(0)
+                if observed != expected:
+                    mismatches.append((phase, access_mode, hex(events), observed, expected))
+            selected = select.select([fd], [fd], [fd], 0)
+            if selected != ([fd], [fd], []):
+                mismatches.append((phase, access_mode, 'select', selected))
+            try:
+                assert os.pread(fd, 1, 0) == b'p'
+            except OSError as error:
+                assert access_mode == os.O_WRONLY and error.errno == errno.EBADF
+            else:
+                assert access_mode != os.O_WRONLY
+            try:
+                assert os.pwrite(fd, b'p', 0) == 1
+            except OSError as error:
+                assert access_mode == os.O_RDONLY and error.errno == errno.EBADF
+            else:
+                assert access_mode != os.O_RDONLY
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+    print(f'{phase}: {len(access_modes)} access modes, {len(mismatches)} readiness mismatches', flush=True)
+    for mismatch in mismatches:
+        print(mismatch, flush=True)
+    return mismatches
 
 
 def run(cli, scratch, mode):
@@ -500,6 +540,30 @@ def run(cli, scratch, mode):
             stop()
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
+
+    def regular_file_readiness():
+        mismatches = []
+        payload = b'poll-readiness-witness'
+        for label in ('strict', 'writeback'):
+            options = ('--coherency', label, '--options', 'noatime')
+            if label == 'writeback':
+                options += ('--writeback-cache',)
+            path = mount / f'{label}-readiness'
+            start(f'{label}-readiness', options=options)
+            with path.open('xb') as writer:
+                writer.write(payload)
+                writer.flush()
+                os.fsync(writer.fileno())
+            sync_dir()
+            mismatches += check_regular_file_readiness(
+                path, label, (os.O_RDONLY, os.O_WRONLY, os.O_RDWR))
+            stop()
+            start(f'{label}-readiness-reopened', options=options + ('--read-only',))
+            assert os.statvfs(path).f_flag & os.ST_RDONLY
+            mismatches += check_regular_file_readiness(path, f'{label}-reopened', (os.O_RDONLY,))
+            assert path.read_bytes() == payload
+            stop()
+        assert not mismatches, mismatches
 
     def advisory_lock_families():
         def lock(fd, family):
@@ -1219,6 +1283,7 @@ finally:
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
+             'regular-file-readiness': regular_file_readiness,
              'advisory-lock-families': advisory_lock_families,
              'direct-truncate-eof': direct_truncate_eof,
              'current-direct-flag': current_direct_flag,
@@ -1336,6 +1401,8 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--regular-file-readiness', dest='mode', action='store_const',
+                      const='regular-file-readiness', help='check regular-file poll and select')
     mode.add_argument('--advisory-lock-families', dest='mode', action='store_const',
                       const='advisory-lock-families', help='check independent flock and POSIX locks')
     mode.add_argument('--direct-truncate-eof', dest='mode', action='store_const',
