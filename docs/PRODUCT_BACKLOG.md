@@ -57466,6 +57466,18 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, create an exported volume clone at history exhaustion.**
+The old CLI returned `ENOSPC` on a disposable copy of the same exhausted
+64 MiB image after the exact retained source verified 640 payloads. Validate
+the admitted source snapshot and destination before one bounded exported
+history turn, then prepare and publish the clone using the recovered source
+reference and current generation. Preserve the existing shared-map closure,
+reserve and selector; leave mounted creation and other clone edits alone.
+
+Require exact clone, sibling volume, source snapshot and FUSE data after
+reopen and on each side of a process cut. An invalid or damaged snapshot
+must still refuse without retiring history or changing member bytes.
+
 **Taken — session three, create a named filesystem on an exhausted exported singleton.**
 `filesystem create --devices` returned `ENOSPC` on the same legacy 64 MiB
 member whose retained volume snapshot verified all 640 payloads. Validate
