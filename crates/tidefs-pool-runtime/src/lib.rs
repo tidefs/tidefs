@@ -3171,11 +3171,20 @@ impl PoolRuntime {
     }
 
     /// Delete only the exact snapshot admitted before writable recovery.
+    /// The caller holds the exported Pool claim and has activated its labels.
     pub fn destroy_admitted_volume_snapshot(
         &mut self,
         path: &str,
         admitted: DatasetRootRef,
     ) -> Result<VolumeSnapshotDestroyResult> {
+        if self.exported_named_history_overflow() {
+            self.ensure_publishable()?;
+            let (reference, next, _) = self.plan_volume_snapshot_destroy(path, Some(admitted))?;
+            self.prepare_volume_release(reference, &next)?;
+            // Retire only already-unreachable history. This does not select
+            // the deletion or use bytes whose last reference it will remove.
+            self.checkpoint_exported_named_history()?;
+        }
         self.destroy_volume_snapshot_inner(path, Some(admitted))
     }
 
@@ -3185,12 +3194,7 @@ impl PoolRuntime {
         admitted: Option<DatasetRootRef>,
     ) -> Result<VolumeSnapshotDestroyResult> {
         self.ensure_publishable()?;
-        let (snapshot_reference, next, summary) = self.plan_volume_snapshot_destroy(path)?;
-        if admitted.is_some_and(|reference| reference != snapshot_reference) {
-            return Err(PoolRuntimeError::InvalidSnapshot(
-                "destroy target changed identity during writable recovery",
-            ));
-        }
+        let (snapshot_reference, next, summary) = self.plan_volume_snapshot_destroy(path, admitted)?;
         let candidate_objects = self.publish_volume_release(snapshot_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeSnapshotDestroyResult {
@@ -3202,7 +3206,7 @@ impl PoolRuntime {
     /// Validate the snapshot, catalog lineage and reclaim candidates without
     /// writing the Pool. The writer rechecks them after recovery.
     pub fn check_volume_snapshot_destroy(&self, path: &str) -> Result<DatasetRootRef> {
-        let (reference, next, _) = self.plan_volume_snapshot_destroy(path)?;
+        let (reference, next, _) = self.plan_volume_snapshot_destroy(path, None)?;
         self.prepare_volume_release(reference, &next)?;
         Ok(reference)
     }
@@ -3210,6 +3214,7 @@ impl PoolRuntime {
     fn plan_volume_snapshot_destroy(
         &self,
         path: &str,
+        admitted: Option<DatasetRootRef>,
     ) -> Result<(DatasetRootRef, CanonicalPoolRoot, VolumeSnapshotSummary)> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
@@ -3217,6 +3222,11 @@ impl PoolRuntime {
             ));
         }
         let (snapshot_id, snapshot_reference, snapshot_root) = self.open_volume_snapshot(path)?;
+        if admitted.is_some_and(|reference| reference != snapshot_reference) {
+            return Err(PoolRuntimeError::InvalidSnapshot(
+                "destroy target changed identity during writable recovery",
+            ));
+        }
         self.ensure_volume_not_exported(snapshot_id, "destroying the exported snapshot")?;
         let (source_path, source_root) =
             self.validate_volume_snapshot(path, snapshot_reference, &snapshot_root)?;
@@ -4127,6 +4137,13 @@ impl PoolRuntime {
         Ok(())
     }
 
+    fn exported_named_history_overflow(&self) -> bool {
+        self.pool.raw_singleton_has_named_history_overflow(
+            volume_retirement::MAX_ROOT_BIRTHS,
+            volume_retirement::MAX_EXPORTED_NAMED_ROOT_BIRTHS,
+        )
+    }
+
     /// Retire bounded named history before validated named administration under
     /// the fixed-roster writable import claim.
     /// A legacy owner may have crossed the ordinary mounted scan limit; only
@@ -4143,10 +4160,7 @@ impl PoolRuntime {
             return Ok(());
         }
         self.ensure_publishable()?;
-        let result = if self.pool.raw_singleton_has_named_history_overflow(
-            volume_retirement::MAX_ROOT_BIRTHS,
-            volume_retirement::MAX_EXPORTED_NAMED_ROOT_BIRTHS,
-        ) {
+        let result = if self.exported_named_history_overflow() {
             volume_retirement::retire_exported_named_history_overflow(self)
         } else {
             self.checkpoint_raw_retirement(

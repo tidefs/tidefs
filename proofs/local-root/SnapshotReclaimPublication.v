@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool Lists.List.
+From Stdlib Require Import Arith.PeanoNat Bool Lists.List.
 Import ListNotations.
 
 Section SnapshotReclaimPublication.
@@ -64,3 +64,56 @@ End SnapshotReclaimPublication.
 
 Print Assumptions mirror_prune_requires_every_retained_manifest.
 Print Assumptions mirror_destroy_requires_readable_retained_manifests.
+
+(* The recovered plan must refer to the exact admitted typed snapshot. A
+   full history turn never authorizes selecting the pending deletion itself. *)
+Definition exact_exported_destroy admitted (observed : option nat) bounded :=
+  match observed with
+  | Some reference => (Nat.eqb admitted reference) && bounded
+  | None => false
+  end.
+
+Definition exported_destroy_turn claim overflow admitted observed bounded :=
+  claim && overflow && exact_exported_destroy admitted observed bounded.
+
+Definition exported_destroy_selected claim overflow admitted before after
+    bounded_before bounded_after settled selected :=
+  claim && exact_exported_destroy admitted before bounded_before &&
+  exact_exported_destroy admitted after bounded_after && selected &&
+  (negb overflow || settled).
+
+Theorem exported_destroy_turn_requires_exact_bounded_plan claim overflow admitted before bounded :
+  exported_destroy_turn claim overflow admitted before bounded = true ->
+  claim = true /\ overflow = true /\ before = Some admitted /\ bounded = true.
+Proof.
+  unfold exported_destroy_turn, exact_exported_destroy.
+  destruct before as [reference|]; [|now rewrite andb_false_r].
+  rewrite !andb_true_iff. intros [[Claim Overflow] [Same Bounded]].
+  apply Nat.eqb_eq in Same. now subst.
+Qed.
+
+Theorem failed_exported_destroy_turn_does_not_select claim overflow admitted before after
+    bounded_before bounded_after selected :
+  exported_destroy_turn claim overflow admitted before bounded_before = true ->
+  exported_destroy_selected claim overflow admitted before after bounded_before bounded_after
+    false selected = false.
+Proof.
+  intro Due. apply exported_destroy_turn_requires_exact_bounded_plan in Due as [_ [Overflow _]].
+  unfold exported_destroy_selected. rewrite Overflow. now rewrite andb_false_r.
+Qed.
+
+Theorem exported_destroy_requires_the_same_post_turn_plan claim overflow admitted before after
+    bounded_before bounded_after settled selected :
+  exported_destroy_selected claim overflow admitted before after bounded_before bounded_after
+    settled selected = true ->
+  after = Some admitted /\ bounded_after = true /\ selected = true.
+Proof.
+  unfold exported_destroy_selected, exact_exported_destroy.
+  destruct after as [reference|]; [|now repeat rewrite andb_false_r].
+  rewrite !andb_true_iff. intros [[[_ [Same Bounded]] Selected] _].
+  apply Nat.eqb_eq in Same. now subst.
+Qed.
+
+Print Assumptions exported_destroy_turn_requires_exact_bounded_plan.
+Print Assumptions failed_exported_destroy_turn_does_not_select.
+Print Assumptions exported_destroy_requires_the_same_post_turn_plan.
