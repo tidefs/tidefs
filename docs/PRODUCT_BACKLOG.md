@@ -58116,6 +58116,12 @@ isolation and cold source recovery. Own only the quiescent raw mirror
 history boundary; keep exported commands and mounted write admission
 unchanged.
 
+**Taken — session b851, installed mounted volume rollback on `727428d27`.**
+Run the complete-mirror rollback fixture with the offline-installed CLI.
+Cross the earlier refusal at restore 4,116 and verify the last selected
+volume, both retained snapshots, and unchanged media on cold read-only
+import. This is package integration, not the mounted clone path or a cut.
+
 **Landed — mounted volume rollback reuses bounded history on complete raw mirrors.**
 After the serving owner verifies the retained volume, it may retire obsolete
 named history on a quiescent complete mirror. The rollback then rechecks the
