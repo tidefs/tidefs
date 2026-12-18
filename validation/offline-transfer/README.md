@@ -3289,3 +3289,23 @@ QA-disk evidence manifest SHA-256:
 `d143f0d194dee7f0d71f3dcb28e2331151ab1e7d33251933c67e7e4485263833`.
 These are local guest and host handoffs on one QA guest, not independent
 cluster failover, release provenance, or physical-media evidence.
+
+#### Same-host clustered filesystem on `5c68cd976`
+
+A fresh offline install ran eight mounted rows on the packaged kernel
+and native VFS module, using separately booted voters on one QA host.
+The leader VM cut after successful mutation and sync recovered the exact
+root. In the native owner-loss row a held TLS reply was only released after
+its transport died. All three member reopens contained exactly one committed
+rename. The minority refused held reads, warm positive and negative names,
+stat, sync, and directory continuation in the applicable rows. STOP refused
+publication of the already-staged rename. Recall admitted a FUSE successor
+only after the held directory closed and the native mount drained; when the
+handle was retained, replacement admission remained refused.
+
+Run check list SHA-256:
+`57c9302866ccf9d76a7ae50094a647b1eef3e013624a916c758a4bce3847c347`.
+QA-disk evidence manifest SHA-256:
+`6a13d063c7e86407d8410dd6a92702932659a34184fa192e6d57016ff1f79b7d`.
+The VM and process cuts cover the named software boundaries, not independent
+power and storage failure domains or the physical M5 gate.
