@@ -3821,6 +3821,29 @@ The logs remain in `1ca-correspondence.Vnw4Ft`. Check list SHA-256:
 `429c586a14954c284fe29354ff29715c8322de23ab9b57c352670de287d9823d`.
 This does not prove complete Pool recovery or physical FPGA behavior.
 
+### Installed same-host native block on `1ca86f8a9`
+
+The disconnected stock package ran `validation/guest-block/native-nodes.py`
+with its installed Linux 7.3.8, CLI and rebuilt native block module. Each
+case used three KVM voter guests on one host and fresh scratch members.
+
+- **Handoff:** Native returned its grant after two writes. The fixture cut
+  and reopened all three voter VMs. ublk recovered both writes and the
+  untouched hole, wrote and synced a third block, then returned its grant.
+  A fresh native holder read the expected bytes.
+- **Minority read:** After two voters were cut, the read returned `EIO`.
+  The grant was returned only after the descriptor closed, the holder
+  drained the disk, quorum recovered and the fence token was confirmed.
+- **Minority write:** The write returned `EIO`. It did not return its
+  unresolved grant, and a fresh holder was refused even after quorum
+  recovered.
+
+The three cases exited zero. Logs and exact inputs are in
+`1ca-cluster-native-block-isolated.WweTHP`. Check list SHA-256:
+`24ba42ac2c68b35b396fbb735e4f9ea67b27290791bbde785ea93554c460fc2c`.
+This does not test a commit-before-reply cut on independently powered
+nodes or physically fence an old owner.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging

@@ -39286,10 +39286,12 @@ fences without changing the member. This is not an electrical cut.
 checked the rotation guard, emitted software blocks and clocked replay
 against the exact locked source. This does not qualify the FPGA board.
 
-**Taken — session b851, installed same-host native block on `1ca86f8a9`.**
-Use the rebuilt native block module for a named volume handoff to ublk
-across a voter VM cut, and check minority refusal. This is separate from
-the FPGA handback and independent-domain M5 gate.
+**Installed same-host native block passed on `1ca86f8a9`.** After all
+three voter VMs restarted, ublk recovered two native writes and the
+untouched hole; a fresh native holder then read ublk's synced write. Both
+minority operations returned `EIO`; an unresolved write kept its grant
+and a successor was refused. The [test record](../validation/offline-transfer/README.md#installed-same-host-native-block-on-1ca86f8a9)
+does not cover independent failure domains or the FPGA.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
