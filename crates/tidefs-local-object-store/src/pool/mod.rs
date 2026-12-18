@@ -11179,6 +11179,11 @@ impl Pool {
         let postable = postable && class == IoClass::Data && staging.is_none()
             && self.devices.len() == 1
             && matches!(&parent, Some(BatchParent::Immutable { protected_data: None, .. }));
+        let shared_start = (matches!(&parent, Some(BatchParent::SharedCheckpoint(_)))
+            && std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some())
+            .then(std::time::Instant::now);
+        let mut planned_at = None;
+        let mut leaves_at = None;
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
             IoClass::Metadata => "pool prepublication metadata batch",
@@ -11546,6 +11551,7 @@ impl Pool {
                 } else {
                     None
                 };
+                planned_at = shared_start.map(|_| std::time::Instant::now());
                 for &idx in &authority_indices {
                     self.devices[idx].begin_prepublication_append_batch();
                 }
@@ -11581,6 +11587,7 @@ impl Pool {
                     if let Some(error) = stage_error {
                         return Err(error);
                     }
+                    leaves_at = shared_start.map(|_| std::time::Instant::now());
                     shared_root = Some(self.prepare_shared_checkpoint(
                         &authority_indices,
                         first_birth.expect("shared begin captures the raw frontiers"),
@@ -11650,6 +11657,7 @@ impl Pool {
                 return Err(error);
             }
         }
+        let sealed_at = shared_start.map(|_| std::time::Instant::now());
         let readback_result = (|| {
             for (&key, &(payload, _payload_checksum)) in &expected_payloads {
                 if newly_staged.contains(&key) {
@@ -11726,7 +11734,15 @@ impl Pool {
         }
         let placements = readback_result?;
         if let Some(shared) = shared_root {
+            let verified_at = shared_start.map(|_| std::time::Instant::now());
             self.select_shared_checkpoint(&authority_indices, shared)?;
+            if let (Some(start), Some(planned), Some(leaves), Some(sealed), Some(verified)) =
+                (shared_start, planned_at, leaves_at, sealed_at, verified_at)
+            {
+                eprintln!("qa-native-shared-ns {} {} {} {} {}", (planned - start).as_nanos(),
+                    (leaves - planned).as_nanos(), (sealed - leaves).as_nanos(),
+                    (verified - sealed).as_nanos(), verified.elapsed().as_nanos());
+            }
         }
         Ok(Some(DependencyBatchStart::Verified(PreparedDependencyBatch {
             placements,
@@ -11847,6 +11863,8 @@ impl Pool {
         dependencies: usize,
         shared: &'a mut SharedCheckpoint<'_>,
     ) -> Result<PreparedSharedCheckpoint<'a>> {
+        let start = std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some()
+            .then(std::time::Instant::now);
         let frontiers = self.raw_member_next_records();
         let records = (dependencies as u64).checked_mul(2).ok_or(StoreError::NoSpace)?;
         if starts.len() != frontiers.len() || starts.iter().any(|(guid, first)| {
@@ -11908,12 +11926,18 @@ impl Pool {
                 && shared.root.predecessor.as_ref()
                     .is_some_and(|prior| prior.epoch == self.placement_epoch);
             let store = self.devices[0].store_mut();
+            let appended = start.map(|_| std::time::Instant::now());
             if witness {
                 store.sync_raw_checkpoint_with_receipt_witness(*birth, &encoded)?;
             } else {
                 store.sync_raw_checkpoint_prepare()?;
             }
+            let synced = start.map(|_| std::time::Instant::now());
             store.verify_raw_checkpoint_prefix(first, end)?;
+            if let (Some(start), Some(appended), Some(synced)) = (start, appended, synced) {
+                eprintln!("qa-native-shared-seal-ns {} {} {} {}", u8::from(witness),
+                    (appended - start).as_nanos(), (synced - appended).as_nanos(), synced.elapsed().as_nanos());
+            }
         } else {
             let [(0, left_birth), (1, right_birth)] = prepared.as_slice() else {
                 return Err(StoreError::InvalidOptions {

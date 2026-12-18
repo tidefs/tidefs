@@ -2283,6 +2283,7 @@ impl PoolRuntime {
         {
             return Ok(false);
         }
+        let start = std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some().then(Instant::now);
         let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
             std::slice::from_ref(update), reclaim,
         )?;
@@ -2302,6 +2303,7 @@ impl PoolRuntime {
         // checkpoint without spending any held Data credit. Keep this owner
         // through shared preparation; a clean refusal still uses the
         // protected publisher, and an attempted write must never fall back.
+        let planned = start.map(|_| Instant::now());
         if self.try_select_shared_checkpoint(
             &mut next,
             len,
@@ -2310,10 +2312,18 @@ impl PoolRuntime {
             false,
             &mut || {},
         )? {
+            let selected = start.map(|_| Instant::now());
             self.finish_root_publication(next, len, true)?;
+            if let (Some(start), Some(planned), Some(selected)) = (start, planned, selected) {
+                eprintln!("qa-native-pool-ns shared {} {} {}", (planned - start).as_nanos(),
+                    (selected - planned).as_nanos(), selected.elapsed().as_nanos());
+            }
             return Ok(true);
         }
         self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+        if let (Some(start), Some(planned)) = (start, planned) {
+            eprintln!("qa-native-pool-ns protected {} {} 0", (planned - start).as_nanos(), planned.elapsed().as_nanos());
+        }
         Ok(true)
     }
 

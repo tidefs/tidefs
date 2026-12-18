@@ -575,13 +575,20 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        if self.protected_rollback {
+        let route = if self.protected_rollback {
             // Price and seal this dataset's root, queue and metadata on
             // the complete roster. The default singleton's split fallback
             // cannot publish a named filesystem or a mirror.
             runtime.publish_metadata_with_roots_and_reclaim(&[update], reclaim, Some(&self.entries))?;
-        } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+            "rollback"
+        } else if runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+            "combined"
+        } else {
             runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
+            "fallback"
+        };
+        if std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some() {
+            eprintln!("qa-native-checkpoint-choice {route}");
         }
         *queue = self.candidate;
         Ok(self.publication)

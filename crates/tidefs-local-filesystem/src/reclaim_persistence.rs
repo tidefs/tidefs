@@ -193,6 +193,8 @@ fn pending_queue(
     queue: &BPlusTreeReclaimQueue,
     checkpoint_only: bool,
 ) -> Result<Option<PendingQueue>> {
+    let start = (checkpoint_only && std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some())
+        .then(std::time::Instant::now);
     let current = runtime.filesystem_reclaim_index(keyspace.dataset_id())?;
     if current.is_none() {
         if !checkpoint_only && queue.encoded_len() <= INLINE_BYTES {
@@ -206,28 +208,52 @@ fn pending_queue(
         // Validate legacy authority before replacing it with the first index.
         crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace)?;
     }
-    encode_paged(runtime, keyspace, queue, current.as_deref())
+    let index_verified = start.map(|start| start.elapsed().as_nanos());
+    encode_paged_timed(runtime, keyspace, queue, current.as_deref(), index_verified)
 }
 
+#[cfg(test)]
 fn encode_paged(
     runtime: &PoolRuntime,
     keyspace: FilesystemObjectKeyspace,
     queue: &BPlusTreeReclaimQueue,
     current: Option<&[u8]>,
 ) -> Result<Option<PendingQueue>> {
+    encode_paged_timed(runtime, keyspace, queue, current, None)
+}
+
+fn encode_paged_timed(
+    runtime: &PoolRuntime,
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+    current: Option<&[u8]>,
+    index_ns: Option<u128>,
+) -> Result<Option<PendingQueue>> {
+    let start = index_ns.map(|_| std::time::Instant::now());
+    let mut checked_bytes = 0;
     let current_rows = current.map(index_rows).transpose()?;
     let mut previous = std::collections::BTreeSet::new();
     if let Some(rows) = current_rows {
         // Missing or damaged predecessor authority must not be silently
         // replaced. A selected page can be reused only after strict readback.
         for (count, digest) in rows {
-            read_page(runtime, keyspace, count, digest)?;
+            let page = read_page(runtime, keyspace, count, digest)?;
+            if start.is_some() {
+                checked_bytes += page.len();
+            }
             if !previous.insert(*digest) {
                 return Err(corrupt("duplicate page in selected mounted reclaim index"));
             }
         }
     }
-    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+    let observations = start.map(|start| (start.elapsed().as_nanos(), previous.len(), std::time::Instant::now()));
+    let result = encode_paged_from_checked_index(keyspace, queue, current, previous);
+    if let (Some(index_ns), Some((pages_ns, pages, encode))) = (index_ns, observations) {
+        let encode_ns = encode.elapsed().as_nanos();
+        let index_bytes = current.map_or(0, <[u8]>::len);
+        eprintln!("qa-native-reclaim-ns {index_ns} {pages_ns} {encode_ns} {index_bytes} {pages} {checked_bytes}");
+    }
+    Ok(result)
 }
 
 fn encode_paged_from_checked_index(
