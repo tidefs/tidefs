@@ -156,3 +156,40 @@ End ExportedVolumeDestroy.
 Print Assumptions release_plan_slots_cover_all_chunks.
 Print Assumptions before_exported_destroy_selection_preserves_volume.
 Print Assumptions exported_destroy_never_reclaims_a_surviving_key.
+
+Module ExportedCloneDelete.
+(* A deletion is scoped to the exact clone and snapshot it was derived
+   from. The history turn retains both. The selected deletion can omit
+   clone-only keys but never keys still shared with that snapshot. *)
+Definition exact (admitted : nat * nat) (observed : option (nat * nat)) :=
+  match observed with
+  | Some (clone, snapshot) =>
+      Nat.eqb (fst admitted) clone && Nat.eqb (snd admitted) snapshot
+  | None => false
+  end.
+
+Theorem exact_clone_and_snapshot admitted observed :
+  exact admitted observed = true -> observed = Some admitted.
+Proof.
+  destruct admitted as [a b], observed as [[c d]|]; cbn; try discriminate.
+  rewrite andb_true_iff, !Nat.eqb_eq. intros [-> ->]. reflexivity.
+Qed.
+
+Definition select claimed overflow admitted before after settled :=
+  claimed && exact admitted before && exact admitted after && (negb overflow || settled).
+
+Theorem selecting_clone_deletion_keeps_the_admitted_lineage claimed overflow admitted before after settled :
+  select claimed overflow admitted before after settled = true ->
+  before = Some admitted /\ after = Some admitted.
+Proof.
+  unfold select. rewrite !andb_true_iff. intros [[[_ Before] After] _].
+  split; now apply exact_clone_and_snapshot.
+Qed.
+
+Theorem released_clone_cannot_reclaim_a_shared_key {Key : Type}
+    selected (clone snapshot nominated : list Key) key :
+  In key snapshot -> ~ may_omit nominated (destroy_protection selected clone snapshot) key.
+Proof. apply exported_destroy_never_reclaims_a_surviving_key. Qed.
+Print Assumptions selecting_clone_deletion_keeps_the_admitted_lineage.
+Print Assumptions released_clone_cannot_reclaim_a_shared_key.
+End ExportedCloneDelete.

@@ -2533,34 +2533,6 @@ fn change_exported_volume_clone<A>(
     )
 }
 
-fn change_offline_volume_clone(
-    pool: &str,
-    devices: &[PathBuf],
-    clone_name: &str,
-    action: VolumeCloneChange,
-    live_args: LivePoolAdminArgs,
-    apply: impl FnOnce(&mut PoolRuntime, &str) -> tidefs_pool_runtime::Result<String>,
-) -> String {
-    let operation = match action {
-        VolumeCloneChange::Promote => "clone-promote",
-        VolumeCloneChange::Delete => "clone-delete",
-    };
-    let inspect = |runtime: &PoolRuntime| {
-        runtime.admit_offline_volume_clone_change(clone_name, action)
-            .map(|summary| (summary.clone_id, summary.source_snapshot_id))
-            .map_err(|error| error.to_string())
-    };
-    change_exported_volume_clone(pool, devices, operation, live_args, inspect, |runtime, admitted| {
-        let recovered = runtime.check_volume_clone_change(clone_name, action)
-            .map_err(|error| error.to_string())?;
-        if (recovered.clone_id, recovered.source_snapshot_id) != admitted {
-            return Err("clone identity or lineage changed during writable recovery".into());
-        }
-        apply(runtime, clone_name).map_err(|error| error.to_string())
-    })
-    .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false))
-}
-
 fn handle_clone_create(args: SnapshotCloneCreateArgs) {
     let _guard = super::authz::require_local_only("snapshot clone create");
 
@@ -2608,13 +2580,17 @@ fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
         LivePoolAdminArg::String(clone_name.clone()),
     )]);
     let response = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
-        change_offline_volume_clone(
-            &pool, devices, &clone_name, VolumeCloneChange::Delete, live_args,
-            |runtime, path| runtime.destroy_volume_clone(path).map(|result| format!(
-                "{} logically destroyed\n{}", volume_clone_line(&result.clone),
-                super::dataset::volume_reclaim_line(&result.reclaim),
-            )),
-        )
+        change_exported_volume_clone(
+            &pool, devices, "clone-delete", live_args,
+            |runtime| runtime.check_volume_clone_destroy(&clone_name)
+                .map_err(|error| error.to_string()),
+            |runtime, admitted| runtime.destroy_admitted_volume_clone(&clone_name, admitted)
+                .map(|result| format!(
+                    "{} logically destroyed\n{}", volume_clone_line(&result.clone),
+                    super::dataset::volume_reclaim_line(&result.reclaim),
+                ))
+                .map_err(|error| error.to_string()),
+        ).unwrap_or_else(|error| volume_snapshot_exit("clone-delete", error, false))
     } else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot",
@@ -2641,11 +2617,22 @@ fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
         LivePoolAdminArg::String(clone_name.clone()),
     )]);
     let response = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
-        change_offline_volume_clone(
-            &pool, devices, &clone_name, VolumeCloneChange::Promote, live_args,
-            |runtime, path| runtime.promote_volume_clone(path)
-                .map(|summary| format!("{} promoted", volume_clone_line(&summary))),
-        )
+        let inspect = |runtime: &PoolRuntime| {
+            runtime.check_volume_clone_change(&clone_name, VolumeCloneChange::Promote)
+                .map(|summary| (summary.clone_id, summary.source_snapshot_id))
+                .map_err(|error| error.to_string())
+        };
+        change_exported_volume_clone(
+            &pool, devices, "clone-promote", live_args, inspect,
+            |runtime, admitted| {
+                if inspect(runtime)? != admitted {
+                    return Err("clone identity or lineage changed during writable recovery".into());
+                }
+                runtime.promote_volume_clone(&clone_name)
+                    .map(|summary| format!("{} promoted", volume_clone_line(&summary)))
+                    .map_err(|error| error.to_string())
+            },
+        ).unwrap_or_else(|error| volume_snapshot_exit("clone-promote", error, false))
     } else {
         super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot",

@@ -3619,19 +3619,12 @@ impl PoolRuntime {
         self.plan_volume_clone_change(path, change).map(|(summary, _)| summary)
     }
 
-    /// Validate the clone mutation before opening a writer. Deletion also
-    /// requires the reclaim graph to be readable in this view.
-    pub fn admit_offline_volume_clone_change(
-        &self,
-        path: &str,
-        change: VolumeCloneChange,
-    ) -> Result<VolumeCloneSummary> {
-        let (summary, next) = self.plan_volume_clone_change(path, change)?;
-        if matches!(change, VolumeCloneChange::Delete) {
-            let reference = self.volume_clone_release_reference(summary.clone_id)?;
-            self.prepare_volume_release(reference, &next)?;
-        }
-        Ok(summary)
+    /// Admit the exact typed clone, its lineage and a bounded release plan
+    /// without writing. The exported owner must check them again after recovery.
+    pub fn check_volume_clone_destroy(&self, path: &str) -> Result<VolumeCloneDestroyAdmission> {
+        let (_, next, admitted) = self.plan_volume_clone_destroy(path, None)?;
+        self.prepare_volume_release(admitted.clone_root, &next)?;
+        Ok(admitted)
     }
 
     fn plan_volume_clone_change(
@@ -3676,26 +3669,60 @@ impl PoolRuntime {
 
     /// Atomically remove one unpromoted volume clone's catalog and root.
     pub fn destroy_volume_clone(&mut self, path: &str) -> Result<VolumeCloneDestroyResult> {
+        self.destroy_volume_clone_inner(path, None)
+    }
+
+    /// Delete only the admitted clone under the recovered exported claim.
+    pub fn destroy_admitted_volume_clone(
+        &mut self,
+        path: &str,
+        admitted: VolumeCloneDestroyAdmission,
+    ) -> Result<VolumeCloneDestroyResult> {
+        if self.exported_named_history_overflow() {
+            self.ensure_publishable()?;
+            let (_, next, observed) = self.plan_volume_clone_destroy(path, Some(admitted))?;
+            self.prepare_volume_release(observed.clone_root, &next)?;
+            drop(next);
+            self.checkpoint_exported_named_history()?;
+        }
+        self.destroy_volume_clone_inner(path, Some(admitted))
+    }
+
+    fn destroy_volume_clone_inner(
+        &mut self,
+        path: &str,
+        admitted: Option<VolumeCloneDestroyAdmission>,
+    ) -> Result<VolumeCloneDestroyResult> {
         self.ensure_publishable()?;
+        let (summary, next, observed) = self.plan_volume_clone_destroy(path, admitted)?;
+        let candidate_objects = self.publish_volume_release(observed.clone_root, next)?;
+        let reclaim = self.finish_volume_reclaim(candidate_objects);
+        Ok(VolumeCloneDestroyResult { clone: summary, reclaim })
+    }
+
+    fn plan_volume_clone_destroy(
+        &self,
+        path: &str,
+        admitted: Option<VolumeCloneDestroyAdmission>,
+    ) -> Result<(VolumeCloneSummary, CanonicalPoolRoot, VolumeCloneDestroyAdmission)> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume clone destroy",
             ));
         }
         let (summary, next) = self.plan_volume_clone_change(path, VolumeCloneChange::Delete)?;
-        let released_reference = self.volume_clone_release_reference(summary.clone_id)?;
-        let candidate_objects = self.publish_volume_release(released_reference, next)?;
-        let reclaim = self.finish_volume_reclaim(candidate_objects);
-        Ok(VolumeCloneDestroyResult {
-            clone: summary,
-            reclaim,
-        })
-    }
-
-    fn volume_clone_release_reference(&self, id: DatasetId) -> Result<DatasetRootRef> {
-        self.dataset_root(id)
-            .copied()
-            .ok_or(PoolRuntimeError::MissingRoot(id))
+        let root = |id| self.dataset_root(id).copied().ok_or(PoolRuntimeError::MissingRoot(id));
+        let observed = VolumeCloneDestroyAdmission {
+            clone_root: root(summary.clone_id)?,
+            snapshot_root: root(summary.source_snapshot_id)?,
+        };
+        if admitted.is_some_and(|expected| expected != observed) {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "clone identity or lineage changed during writable recovery",
+            ));
+        }
+        self.validate_root_candidate(&next)?;
+        Ok((summary, next, observed))
     }
 
     /// Validate the volume, catalog removal and reclaim candidates without
@@ -5284,6 +5311,13 @@ struct PreparedVolumeClone {
 }
 
 /// Operator-visible identity and state of one Pool-backed writable clone.
+/// Exact clone and retained lineage selected during exported inspection.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct VolumeCloneDestroyAdmission {
+    clone_root: DatasetRootRef,
+    snapshot_root: DatasetRootRef,
+}
+
 /// Catalog edit that requires a published, unpromoted volume clone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VolumeCloneChange {
