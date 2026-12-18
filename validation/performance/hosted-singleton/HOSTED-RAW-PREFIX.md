@@ -898,6 +898,47 @@ accept, transfer, status send and owner receive before drawing a cause.
 | Base control repeat | `47099619dbc51b87519486d49078f739a45759cfbc521a9306183e1e11d60220` |
 | Interrupted trace | `8321408d4880b0c3df53f0bce0dc82bcc9857f46d9a4e5572b732a8f56eedfb2` |
 
+## Withhold the WRITE reply after a background reclaim append
+
+A background reclaim append can finish without giving the Pool owner a
+usable completion. In a disposable two-Pool test, the shared WRITE
+provider finished the targeted member `pwrite` and dropped the lent
+descriptors. The fixture then suppressed its one status packet. The
+worker process stayed alive, and the owner read zero bytes on the
+private reply socket. No foreground request was pending on that Pool
+when the mounted scheduler entered the append.
+
+The affected owner required reopen and rejected the next foreground
+write with `EIO`. Both normal selectors and the witness stayed
+byte-identical through the cut and refused write. The peer Pool synced
+through the same provider. A cold read-only import of each Pool found
+its exact last acknowledged file bytes and both untouched files. This
+was a process-level recovery check on file-backed media, not a power
+cut. It shows the response to a deliberately withheld packet, not why
+the earlier unforced status went missing.
+
+The trace correlates owner and provider by the sealed staging file's
+device and inode. It records accept, complete frame, transfer result,
+status send result and owner receive result without logging payloads
+or changing the request or reply formats. In six runs without
+suppression, all 721 append submissions matched a successful transfer,
+a four-byte send and an owner success. All nine cold reopens matched.
+The earlier unforced failure did not recur. Separate mounted
+regressions on the same binaries passed the existing foreground
+worker-kill cut and the same-mount two-READ-worker hold. Keep this
+instrumentation private; the current evidence supplies neither a
+transport fix nor an untraced performance gain.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime diagnostics | `db9b43566712b00e614c2bac1bab7df62b971d2e` |
+| Mounted fixture | `425c99d7d8729e7a2579f6edac0d7c07126e6983` |
+| Trial `tidefsctl` | `6b132e21f7d7396fbbaf0d9bbe386a7f176721966c4f3016c65dc5238812d708` |
+| WRITE provider | `2c70beaac2c86c6eb2aefc3c4334cdff815b3ce9084723fc0cc5fe371b2b71e2` |
+| Suppression and normal runs | `a5347cc83e481d538dc41da13a8f856403161ce54e1b2a3146173f8879b9d1ff` |
+| Foreground worker-kill regression | `77016802d25a1d914b883e1974bb833ffd38f3aebfb6cbefdcb522a0cd6afe97` |
+| Same-mount READ regression | `f2144731ea99d14d794e4eab21d10174efc0b932e579766181d2b1ad82a8baf3` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise

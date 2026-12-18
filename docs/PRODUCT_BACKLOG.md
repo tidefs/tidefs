@@ -25466,9 +25466,11 @@ control in four of six matched rounds, so keep it private. The
 [raw checkpoint counters](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#count-the-two-durable-writes-in-the-native-raw-checkpoint)
 found two separate `fdatasync` calls, each about 2.23 ms median. The final
 Pool check reused selector coverage. Keep the existing order and test
-amortizing both barriers across already-ready syncs. Isolate the lost
-WRITE status seen in one background reclaim run before widening the
-carrier, and reduce scattered reclaim reads without weakening damage
+amortizing both barriers across already-ready syncs. A
+[withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
+left all three selector regions unchanged and both Pools recovered
+exact bytes. The unforced status loss did not recur, so its cause
+remains open. Reduce scattered reclaim reads without weakening damage
 refusal.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
