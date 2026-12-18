@@ -1,0 +1,64 @@
+# Read around a damaged file shard on a complete raw 2+1 Pool
+
+Run as root in a disposable Linux guest with FUSE and loop devices. Use a
+private mount namespace and `/run/tidefs`. The CLI must include local erasure
+coding (`tidefs-local-object-store/distributed-repair` in a Cargo build).
+
+```sh
+export TIDEFS_CLI=/path/to/tidefsctl
+export TIDEFS_EC_RUNNER="$PWD/validation/mounted-ec-body-read/run.py"
+export TIDEFS_SCRATCH=/path/to/scratch
+sudo --preserve-env=TIDEFS_CLI,TIDEFS_EC_RUNNER,TIDEFS_SCRATCH \
+  unshare --mount --propagation private bash -euc '
+    mkdir -p /run/tidefs
+    mount -t tmpfs -o size=32m,nosuid,nodev tmpfs /run/tidefs
+    for profile in strict writeback; do
+      python3 -I -B -u "$TIDEFS_EC_RUNNER" "$TIDEFS_CLI" "$TIDEFS_SCRATCH" "$profile"
+    done
+  '
+```
+
+The fixture syncs one 128 KiB file and its directory and exports the Pool.
+It opens a fresh read-only FUSE mount on all three 64 MiB loop members. It
+then changes a byte in the selected shard body on one member. Direct reads
+must return the full file exactly, while live scrub must still report damage
+without writing. With two damaged bodies, or one damaged body accompanied by
+a malformed integrity trailer or a damaged placement receipt, every direct
+read must return `EIO` without changing the caller buffer. Restoring those bytes
+must restore the original complete member digests and leave the file readable
+after another cold open. Read and scrub operations must not change any member.
+
+Add `--control` with the previous CLI to require `EIO` for one damaged body.
+Damage is introduced after the read-only owner starts. This is not a test of
+starting with damaged media, omitting a member, repairing a shard, or cutting
+physical power.
+
+## VM104 comparison
+
+Linux `7.0.0-44-generic`, OpenZFS `2.4.1-1` with kernel module
+`2.4.1-1ubuntu5.1`. The two TideFS builds used the same low-memory Cargo
+profile. The recovery tests above passed in both Strict and Writeback.
+
+The separate healthy [EC comparison](../performance/hosted-ec/compare.py)
+ran three alternating sets with four clients and fresh file-backed members.
+All nine arms reopened and returned the exact 2 MiB on both passes. Medians
+across runs, in MiB/s:
+
+| Role | Write + fsync | First read | Warm read |
+| --- | ---: | ---: | ---: |
+| TideFS control | 10.81 | 172.08 | 1,985.01 |
+| TideFS candidate | 10.64 | 171.26 | 2,190.38 |
+| OpenZFS RAIDZ1 | 260.49 | 937.75 | 1,547.58 |
+
+This small buffered comparison does not establish a speedup or release
+performance. TideFS still misses the write and first-read targets.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `7e72fb2daa7334c52ff165dfd729f2238081bc47190547102da45cd6b006dcb8` |
+| Candidate CLI | `b7d685f3be096e7b9a140113c9067f8e65e584a995bb61f58f3ff41865c34d67` |
+| Strict control | `7b58285458ae372f2a83c19b5f06c1444907696bcb5e168fef1355abcd0ce427` |
+| Strict candidate | `7af7cd304090d3987152408030a56947e3ad845a717e30644c5f4943a40d8d2d` |
+| Writeback control | `46c8af50eb855959835970cf42700c01e73f853205d4c3a0f71d851ca1cebe98` |
+| Writeback candidate | `c8ec0f2c12e65e81e7bf1e2e820747d247e9646b57cfe3fb6bb58e6e9b855f4f` |
+| Healthy comparison log | `c7186435ccc3397478a3bc1be96de3d8537d8426ffca9da05301e920b1b21f88` |

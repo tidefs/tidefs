@@ -46746,11 +46746,21 @@ volume, invalid property, or incomplete mirror left every member unchanged.
 The Linux regression also rechecked the separate authenticated filesystem
 setter. Live routing is unchanged.
 
-**Taken — session three, reconstruct a mounted read-only file chunk on a complete raw 2+1 Pool.**
-Use the [existing body recovery design](design/foreground-storage-redesign.md#recover-a-mounted-content-body-without-weakening-placement-authority).
-Only the served chunk may reconstruct with exact current receipts. Keep
-scrub, repair, manifests, writable paths and initial validation strict.
-Verify on VM104 without changing members during read-side recovery.
+**Landed — mounted read-only file reads recover one damaged raw 2+1 shard body.**
+The selected manifest and both observations of all three placement receipt
+copies must agree. Parity reconstructs only a checksum-failed body; the
+rebuilt shard must verify the original indexed record and the selected
+receipt. Scrub still reports damage and does not repair it. The read path
+leaves members unchanged; publication, writable mounts, and import
+validation stay strict.
+
+On VM104, the control returned `EIO` for one damaged shard. The candidate
+read all 128 KiB exactly in Strict and Writeback. Both refused two damaged
+bodies or a damaged body accompanied by a corrupt receipt or integrity
+trailer. The original member bytes and exact cold read returned after
+restoration. The [fixture and comparison](../validation/mounted-ec-body-read/README.md)
+record all four arms and the separate healthy OpenZFS comparison. That
+comparison still misses the write and first-read targets.
 
 | Origin | Carry-forward work |
 | --- | --- |
