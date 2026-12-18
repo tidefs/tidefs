@@ -34435,6 +34435,12 @@ cut median idle `--cache-activity-only` CLI time from 33–34 ms to
 4.2–4.5 ms. The listener still checks for shutdown after an idle tick.
 Export, detached drain, and reimport kept the same status contract.
 
+**Taken — measure cache watch cost as mounted datasets increase (session `1550dd71`).**
+Use one persistent activity-only watcher and hold the read workload and
+Pool constant while changing the number of registered FUSE mounts.
+Compare coverage and foreground reads to a no-watch arm; do not change
+accounting or add work on a cache hit without evidence.
+
 **Measure foreground cost of cache polling after socket readiness.**
 The [no-poll and peer-Pool controls](../validation/owner-cache-scan/README.md#measure-foreground-cost-at-matched-poll-cadences)
 showed higher read-tail latency at a 20 ms CLI polling interval, even
