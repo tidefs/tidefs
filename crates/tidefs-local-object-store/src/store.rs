@@ -600,14 +600,18 @@ impl Drop for PostedAppend {
 
 /// A submitted append is not a prepared root. The witness stays with
 /// the Pool owner; an uncollected append keeps the existing drop fence.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) struct PostedCheckpointPrepare {
     append: Option<PostedAppend>,
     witness: raw_receipt_selection::WrittenWitness,
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 impl PostedCheckpointPrepare {
+    pub(crate) fn belongs_to(&self, gate: &Arc<RawMutationGate>) -> bool {
+        self.append.as_ref().is_some_and(|append| append.belongs_to(gate))
+    }
+
     pub(crate) fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
         self.append.as_ref().expect("pending checkpoint append").completion()
     }
@@ -9673,7 +9677,7 @@ impl LocalObjectStore {
 
     /// None is possible only before writing a witness. Once started, failure
     /// is terminal for this owner, not a reason to append or seal locally.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn try_post_raw_checkpoint_prepare(
         &mut self, birth: u64, payload: &[u8],
     ) -> Result<Option<PostedCheckpointPrepare>> {
@@ -9694,7 +9698,7 @@ impl LocalObjectStore {
         result
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn try_finish_posted_checkpoint_prepare(
         &mut self, slot: &mut Option<PostedCheckpointPrepare>,
     ) -> Result<bool> {
