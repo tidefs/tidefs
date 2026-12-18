@@ -7162,7 +7162,10 @@ impl PoolDatasetOwner {
     /// On failure the same fence forces recovery through a fresh reopen instead
     /// of giving the destructor an unreportable second publication attempt.
     pub fn close_mounted(&mut self) -> Result<()> {
-        self.close_selected_filesystem(self.idle_reclaim)
+        let result = self.close_selected_filesystem(self.idle_reclaim);
+        #[cfg(target_os = "linux")]
+        self.store.pool_mut().release_host_write_batch();
+        result
     }
 
     fn close_selected_filesystem(&mut self, drain_idle_reclaim: bool) -> Result<()> {

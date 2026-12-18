@@ -1998,7 +1998,7 @@ fn prepare_mount(
             }.map_err(|e| format!("open store: {e}"))?
         } else {
             if !effective_mode.read_only {
-                if let Some(owner) = import_owner {
+                if let Some(owner) = import_owner.as_deref_mut() {
                     owner.activate_admitted_labels()
                         .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
                 }
@@ -2010,6 +2010,20 @@ fn prepare_mount(
         }
         lfs.configure_write_workers(config.runtime.node_write_workers);
         lfs.configure_parity_workers(config.runtime.node_parity_workers);
+        #[cfg(target_os = "linux")]
+        if mount && !effective_mode.read_only {
+            if let Some(directory) = std::env::var_os("TIDEFS_QA_HOST_WRITE_BATCH") {
+                if !admitted || writable_block_sibling || selected_dataset_path != "root" {
+                    return Err("shared WRITE trial requires an ordinary local raw root mount".into());
+                }
+                let claim = import_owner.as_deref().expect("admitted import owner").retain_member_io()
+                    .map_err(|error| format!("retain exact mounted import for shared WRITE: {error}"))?;
+                lfs.pool_runtime_mut("configure shared WRITE trial")
+                    .map_err(|error| error.to_string())?.pool_mut()
+                    .configure_host_write_batch(Path::new(&directory), claim)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
 
         let catalog_read_only = lfs
             .mounted_access_readonly()

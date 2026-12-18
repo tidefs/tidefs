@@ -21960,6 +21960,26 @@ impl Pool {
         self.devices[idx].store_mut()
     }
 
+    /// Private mounted WRITE experiment. Do not mix it with clustered or fixed-roster carriers.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn configure_host_write_batch(&mut self, directory: &Path, import: fs::File) -> Result<()> {
+        if self.read_only || self.devices.len() != 1 || self.class_map.get(IoClass::Data) != [0]
+            || self.config.devices[0].backing != DeviceBacking::RegularFileDev
+        {
+            return Err(StoreError::InvalidOptions { reason: "shared WRITE requires one writable Data file member" });
+        }
+        self.devices[0].store_mut().configure_host_write_batch(directory, import)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn release_host_write_batch(&mut self) {
+        for device in &mut self.devices {
+            device.store_mut().release_host_write_batch();
+        }
+    }
+
     /// Update the SpaceBook's cached pool-level physical counters.
     ///
     /// Delegates to the primary data device's [`LocalObjectStore`].

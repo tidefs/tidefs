@@ -374,6 +374,11 @@ pub(crate) use raw_receipt_wire::{
     LEN as RAW_RECEIPT_SELECTOR_LEN, OFFSETS as RAW_RECEIPT_SELECTOR_OFFSETS,
 };
 mod raw_span;
+#[cfg(target_os = "linux")]
+mod host_write_batch;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use host_write_batch::run_host_write_batch;
 mod raw_span_wire;
 #[cfg(test)]
 pub(crate) type TestRawSpanSlots = [(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2];
@@ -1191,6 +1196,8 @@ pub struct LocalObjectStore {
     pub(crate) free_map: PoolAllocator,
     current_offset: u64,
     current_file: File,
+    #[cfg(target_os = "linux")]
+    host_write_batch: Option<host_write_batch::HostWriteBatch>,
     /// Whole-member size and exclusive log end captured at admission. A
     /// retained reader must not seek a shared descriptor or widen this end.
     raw_member_geometry: Option<RawMemberGeometry>,
@@ -3776,6 +3783,8 @@ impl LocalObjectStore {
             free_map,
             current_offset,
             current_file: file,
+            #[cfg(target_os = "linux")]
+            host_write_batch: None,
             raw_member_geometry: Some(RawMemberGeometry { capacity, data_end: device_end }),
             segment_created_at: Instant::now(),
             segment_write_count: 0,
@@ -4147,6 +4156,8 @@ impl LocalObjectStore {
             free_map,
             current_offset,
             current_file,
+            #[cfg(target_os = "linux")]
+            host_write_batch: None,
             raw_member_geometry: None,
             index: Arc::new(RwLock::new(index)),
             stats_live_objects,
@@ -8064,6 +8075,39 @@ impl LocalObjectStore {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn configure_host_write_batch(&mut self, directory: &Path, import: File) -> Result<()> {
+        if self.read_only || !self.pool_bound_block_member || !self.supports_raw_retirement()
+            || !self.current_file.metadata().map_err(|error| io_error("stat shared WRITE member", &self.root, error))?.is_file()
+        {
+            return Err(StoreError::InvalidOptions { reason: "shared WRITE requires one writable raw file member" });
+        }
+        self.host_write_batch = Some(host_write_batch::HostWriteBatch::new(directory, import)
+            .map_err(|error| io_error("configure shared WRITE", &self.root, error))?);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn release_host_write_batch(&mut self) {
+        self.host_write_batch = None;
+    }
+
+    fn write_prepublication_batch(&mut self, write: RawPositionedIo, start: u64, current_tail: bool) -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = current_tail;
+        #[cfg(target_os = "linux")]
+        if let Some(host) = self.host_write_batch.as_ref().filter(|_| current_tail) {
+            self.ensure_pool_raw_mutation_allowed()?;
+            if let Err(error) = host.write(&self.current_file, start, &self.prepublication_append_bytes) {
+                self.fence_raw_checkpoint_predecessor();
+                return Err(io_error("transfer coalesced prepublication batch on shared WRITE", &self.root, error));
+            }
+            return Ok(());
+        }
+        write.write_at(&self.current_file, &self.prepublication_append_bytes, start)
+            .map_err(|error| io_error("write coalesced prepublication records and tail", &self.root, error))
+    }
+
     fn prepublication_tail_offset(&self, start: u64) -> Option<u64> {
         let records = self.prepublication_append_bytes.strip_suffix(&[0_u8; RECORD_HEADER_LEN])?;
         start.checked_add(u64::try_from(records.len()).ok()?)
@@ -8081,14 +8125,7 @@ impl LocalObjectStore {
             })?;
         let readback_len = self.prepublication_append_bytes.len();
         let includes_current_tail = self.prepublication_tail_offset(start) == Some(self.current_offset);
-        write.write_at(&self.current_file, &self.prepublication_append_bytes, start)
-            .map_err(|source| {
-                io_error(
-                    "write coalesced prepublication records and tail",
-                    &self.root,
-                    source,
-                )
-            })?;
+        self.write_prepublication_batch(write, start, includes_current_tail)?;
         self.prepublication_readback_range = Some((start, readback_len));
         self.prepublication_append_bytes.clear();
         self.prepublication_append_start = None;
