@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Disposable Linux mixed overwrites and clean direct reads, with no delay hooks."""
+import contextlib
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import secrets
+import statistics
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+base, scratch = map(Path, sys.argv[1:3])
+arm, round_id, count, repeats = sys.argv[3:7]
+count, repeats = int(count), int(repeats)
+assert arm in {'stock', 'inline', 'shared', 'openzfs', 'route'}
+assert count in (1, 2) and 1 <= repeats <= 64
+assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+assert scratch.is_mount() and base.is_dir()
+cli = base / ('stock' if arm == 'stock' else 'trial')
+zfs = arm == 'openzfs'
+
+
+def command(*args):
+    result = sp.run(args, capture_output=True, text=True, timeout=25)
+    if result.returncode:
+        raise RuntimeError(f'{args}: {result.stderr}')
+    return result.stdout.strip()
+
+
+def stop(child):
+    if child is not None and child.poll() is None:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def wait(test, child):
+    limit = time.monotonic() + 15
+    while not test():
+        assert time.monotonic() < limit and child.poll() is None
+        time.sleep(.015)
+
+
+def payload(index, version):
+    return hashlib.shake_256(f'native-mixed:{index}:{version}'.encode()).digest(131072)
+
+
+def nearest(samples):
+    return [statistics.median(samples), sorted(samples)[(95 * len(samples) + 99) // 100 - 1]]
+
+
+class Pool:
+    def __init__(self, path, index):
+        self.path = path
+        self.path.mkdir()
+        self.name = f'qamixed{secrets.token_hex(5)}'
+        self.mountpoint = path / 'mount'
+        self.mountpoint.mkdir()
+        self.member = path / 'member'
+        self.owner = self.loop = None
+        self.active = False
+        self.log = path / 'owner.log'
+        self.start_bytes = payload(index, 'seed')
+        self.clean = payload(index, 'clean')
+        self.guard = payload(index, 'guard')
+        self.edits = [payload(index, n) for n in range(repeats)]
+
+    def create(self):
+        with self.member.open('xb') as f:
+            os.posix_fallocate(f.fileno(), 0, 512 << 20)
+            os.fsync(f.fileno())
+        if zfs:
+            self.loop = Path(command('losetup', '--find', '--show', self.member))
+            self.loop_identity = self.loop.stat().st_rdev
+            command('zpool', 'create', '-o', 'ashift=12', '-o', 'cachefile=none', '-m', self.mountpoint,
+                    '-O', 'atime=off', '-O', 'checksum=blake3', '-O', 'compression=off',
+                    '-O', 'recordsize=128K', '-O', 'sync=standard', '-O', 'dedup=off',
+                    self.name, self.loop)
+            self.active = True
+            props = dict(line.split('\t') for line in command('zfs', 'get', '-Hp', '-o', 'property,value',
+                'atime,checksum,compression,dedup,recordsize,sync,encryption', self.name).splitlines())
+            assert props == dict(atime='off', checksum='blake3', compression='off', dedup='off',
+                                 recordsize='131072', sync='standard', encryption='off'), props
+            assert str(self.loop) in command('zpool', 'status', '-P', self.name)
+        else:
+            command(cli, 'pool', 'create', self.name, '--no-mount', '--file-devices', '--zero', '--devices', self.member)
+            self.start()
+        for name, body in [('data', self.start_bytes), ('clean', self.clean), ('guard', self.guard)]:
+            with (self.mountpoint / name).open('xb', buffering=0) as writer:
+                assert writer.write(body) == len(body)
+                os.fsync(writer.fileno())
+        fd = os.open(self.mountpoint, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        self.close_mount()
+
+    def start(self, readonly=False, service=None):
+        if zfs:
+            ro = ['-o', 'readonly=on'] if readonly else []
+            command('zpool', 'import', '-d', self.loop, '-o', 'cachefile=none', *ro, self.name)
+            self.active = True
+        else:
+            env = os.environ.copy()
+            if service:
+                env.update(TIDEFS_QA_NATIVE_CONTENT_FSYNC='1', TIDEFS_QA_HOST_WRITE_BATCH=str(service),
+                           TIDEFS_QA_HOSTED_READ=str(service))
+                if arm == 'route':
+                    env['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
+            ro = ['--read-only'] if readonly else []
+            with self.log.open('ab') as log:
+                self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
+                    '--mountpoint', self.mountpoint, '--coherency', 'strict', '--options', 'noatime',
+                    *ro, '--devices', self.member], env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+            wait(self.mountpoint.is_mount, self.owner)
+        assert self.mountpoint.is_mount()
+
+    def close_mount(self):
+        if self.active:
+            command('zpool', 'export', self.name)
+            self.active = False
+        elif self.owner is not None:
+            command('umount', '--no-canonicalize', self.mountpoint)
+            assert self.owner.wait(timeout=20) == 0, self.log.read_text()
+            self.owner = None
+        assert not self.mountpoint.is_mount()
+
+    def verify(self, current):
+        assert (self.mountpoint / 'data').read_bytes() == current
+        assert (self.mountpoint / 'clean').read_bytes() == self.clean
+        assert (self.mountpoint / 'guard').read_bytes() == self.guard
+
+    def cleanup(self):
+        if self.active:
+            command('zpool', 'export', self.name)
+        stop(self.owner)
+        if self.mountpoint.is_mount():
+            command('umount', '--lazy', '--no-canonicalize', self.mountpoint)
+        if self.loop:
+            assert self.loop.stat().st_rdev == self.loop_identity
+            assert command('losetup', '-n', '-O', 'BACK-FILE', self.loop) == str(self.member)
+            command('losetup', '-d', self.loop)
+
+
+
+def process_ticks(pid):
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return int(fields[11]) + int(fields[12])
+
+
+def guest_ticks():
+    return list(map(int, Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
+
+
+with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
+    root = Path(root)
+    service = root / 'service' if arm in ('shared', 'route') else None
+    if service:
+        service.mkdir(mode=0o700)
+    pools = [Pool(root / str(i), i) for i in range(count)]
+    workers = []
+    try:
+        for pool in pools:
+            pool.create()
+        if service:
+            for binary, socket in [('service', 'write'), ('reader', 'read')]:
+                env = os.environ.copy()
+                if arm == 'route' and binary == 'reader':
+                    env.update(LD_PRELOAD=str(base / 'hold.so'), QA_READ_TRACE=str(root / 'read-trace'),
+                               QA_HELD_MEMBER=str(pools[0].member))
+                    if count == 2:
+                        env['QA_PEER_MEMBER'] = str(pools[1].member)
+                workers.append(sp.Popen([base / binary, service, '2'], env=env))
+                wait((service / socket).is_socket, workers[-1])
+        for pool in pools:
+            pool.start(service=service)
+        barrier = threading.Barrier(2 * count)
+
+        def writer(pool, fd):
+            result = []
+            for body in pool.edits:
+                barrier.wait(timeout=15)
+                start = time.perf_counter_ns()
+                assert os.pwrite(fd, body, 0) == len(body)
+                os.fsync(fd)
+                result.append(time.perf_counter_ns() - start)
+            return result
+
+        def reader(pool, fd):
+            result = []
+            with mmap.mmap(-1, 65536) as buffer:
+                for _ in pool.edits:
+                    barrier.wait(timeout=15)
+                    for i in range(8):
+                        offset = 4096 * i
+                        start = time.perf_counter_ns()
+                        n = os.preadv(fd, [buffer], offset)
+                        result.append(time.perf_counter_ns() - start)
+                        assert n == len(buffer) and buffer[:] == pool.clean[offset:offset + n]
+            return result
+
+        def sample():
+            pids = {'client': [os.getpid()], 'owner': [p.owner.pid for p in pools if p.owner],
+                    'worker': [p.pid for p in workers]}
+            return {k: sum(process_ticks(pid) for pid in v) for k, v in pids.items()}
+
+        with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=2 * count) as jobs:
+            fds = []
+            for pool in pools:
+                write_fd = os.open(pool.mountpoint / 'data', os.O_RDWR)
+                stack.callback(os.close, write_fd)
+                read_fd = os.open(pool.mountpoint / 'clean', os.O_RDONLY | os.O_DIRECT)
+                stack.callback(os.close, read_fd)
+                fds.append((write_fd, read_fd))
+            cpu_start, system_start = sample(), guest_ticks()
+            start = time.perf_counter_ns()
+            writers = [jobs.submit(writer, pool, pair[0]) for pool, pair in zip(pools, fds)]
+            readers = [jobs.submit(reader, pool, pair[1]) for pool, pair in zip(pools, fds)]
+            write_time = [x for job in writers for x in job.result()]
+            read_time = [x for job in readers for x in job.result()]
+            elapsed = time.perf_counter_ns() - start
+            cpu_end, system_end = sample(), guest_ticks()
+        if arm == 'route':
+            for pool in pools:
+                text = pool.log.read_text()
+                print('ROUTE', pool.name, 'parked content turns:', text.count('qa-ordinary-dependencies-posted '), flush=True)
+            trace = root / 'read-trace'
+            physical = trace.read_text().splitlines() if trace.exists() else []
+            print('ROUTE worker member preads:', len(physical), flush=True)
+        for pool in pools:
+            pool.close_mount()
+            pool.start(readonly=True)
+            pool.verify(pool.edits[-1])
+            pool.close_mount()
+        print(json.dumps(dict(arm=arm, round=round_id, pools=count, writes=len(write_time), reads=len(read_time),
+              elapsed_ms=elapsed / 1e6, write_median_p95_us=[n / 1e3 for n in nearest(write_time)],
+              read_median_p95_us=[n / 1e3 for n in nearest(read_time)], exact=True,
+              cpu_ticks={k: cpu_end[k] - cpu_start[k] for k in cpu_start},
+              guest_ticks=[b - a for a, b in zip(system_start, system_end)])), flush=True)
+    except BaseException:
+        for pool in pools:
+            if pool.log.exists():
+                print(pool.log.read_text(), file=sys.stderr)
+        raise
+    finally:
+        for pool in pools:
+            pool.cleanup()
+        for worker in workers:
+            stop(worker)
