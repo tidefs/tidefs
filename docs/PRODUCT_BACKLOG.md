@@ -34560,11 +34560,12 @@ selected four lanes on the benchmark guest and matched the portable
 build's digest fingerprint. Reusing the compact checksum's derived
 seed gave no repeatable gain. Keep the existing dispatch and hashes.
 
-**Taken — distinguish busy mounted-cache samples (session `1550dd71`).**
-Expose how many missed live payload and GETATTR samples reported lock
-contention in Pool status. Preserve the existing missed-sample count,
-retirement rules, and nonblocking sampling. Scope: the POSIX live owner,
-status output, and its sampling fixtures.
+**Mounted-cache status identifies contention.**
+Payload and GETATTR samples count `busy_mounts` within `unavailable_mounts`
+without waiting or reporting partial sums. The [mounted polling check](../validation/owner-cache-scan/README.md#distinguish-a-busy-cache-table-from-missing-coverage)
+observed eight incomplete samples that identified contention. A poisoned
+lock remains unavailable, and a missed retirement still withholds the
+import's lifetime totals.
 
 **Ordinary direct raw reads use one bounded vectored transfer.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#use-one-vectored-transfer-on-ordinary-raw-reads)
