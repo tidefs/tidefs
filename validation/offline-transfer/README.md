@@ -3479,6 +3479,36 @@ The boot image and compressed media remain in QA guest scratch, separate
 from the earlier baseline. These are QEMU process cuts, not the physical
 NVMe power-loss gate. The fixture does not exercise prepared ingest.
 
+#### Installed two-cut NVMe rehearsal on `b347e143b`
+
+On December 18, 2026 the stock QA bundle from
+`b347e143b4122a8e9b80be43e12501e6dfcd8ee2` (tree
+`57b077bfa2d6df6b514f23bc5661914f568b41d5`) imported into an empty store
+with external networking and builds disabled. The receiver matched all
+42 paths and the hashes of the CLI, Linux 7.3.8 kernel and both native
+modules. The unchanged `--external-boot rehearse` fixture used the
+installed CLI and kernel, without loading the native modules.
+
+Of the nine QEMU NVMe boots, five refused the wrong device, wrong ext4
+UUID, or missing, invalid or mismatched namespace WWID without touching
+the media. The first cut stopped the VM after the acknowledged FUSE
+replacement and ublk flush. The second stopped recovery at byte offset
+7,344,128 (file generation 10 and volume generation 6). A cold reopen
+verified the acknowledged name and bytes. Deliberate file and volume
+frame corruption produced `EIO`; neither corrupt member admitted a writer.
+
+| Record | SHA-256 |
+| --- | --- |
+| Rehearsal check list | `cfb4e60aa1a94514420ae6535ceb9996f2589fe6b676712a7eb4df19b0da5fe5` |
+| Run transcript | `f326de438a16326aa047cc62cbfcae83bd164a3522a4739a2a5ba3023311144d` |
+| Boot initramfs | `f3cd7d7669c4faed98f92316d3a478ff3a9717500a8d166a201598a978d1d298` |
+| Raw media check list | `4e020a4f262782e4ed1dde8033a08141be31db89abf940621eb43868313206df` |
+
+The nine consoles and four raw images (compression round-trip verified)
+remain in the QA guest under `b347-m2-nvme.42QjSi/evidence/retained`.
+This run does not qualify physical power loss or the prepared-ingest
+handoff. The signature is a local QA identity, not a release signature.
+
 #### Installed native growth control on `64150fa37`
 
 The unchanged `--sync-growth-only` fixture passed 15 KVM boots with the

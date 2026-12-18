@@ -39009,12 +39009,12 @@ verified exact FUSE and ublk recovery, explicit corruption failures, and
 media identity refusals. QEMU process cuts do not qualify physical power
 loss or the separate prepared-ingest handoff.
 
-**Taken — session b851, installed M2 recovery after the ordinary EOF reader.**
-Use the disconnected `b347e143b` QA install to check that the unchanged
-NVMe two-cut fixture still preserves acknowledged FUSE replacement and
-ublk flush, rejects corrupt frames, and refuses the wrong media. This
-covers the local VM rehearsal only, not prepared-ingest, physical loss,
-or the separate native block performance gate.
+**Installed M2 recovery rehearsal passed on `b347e143b`.** The
+[disconnected QA install](../validation/offline-transfer/README.md#installed-two-cut-nvme-rehearsal-on-b347e143b)
+recovered the acknowledged FUSE replacement and ublk flush after a second
+VM cut during recovery. Both corruption reads returned `EIO` and five
+scratch identity controls refused without writes. This is local VM
+rehearsal, not prepared-ingest, electrical power loss or block parity.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
