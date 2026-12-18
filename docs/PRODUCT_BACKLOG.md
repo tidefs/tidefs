@@ -26878,9 +26878,12 @@ requires fresh coverage under both claims, exact settled selectors,
 whole-stream retirement and remaining funded work. The current inspection
 pair is not selectable; no custody path or writer was enabled.
 
-**Unassigned — bind the closed stream and retained assignment ranges to the prepared composition.**
-Candidate `handoff/ingest-closure-unverified` (`tidefs/tidefs@c70442de6`) is not merged.
-Recheck the file and loop carriers and Clippy on the rebased series.
+**Taken — snajpagent a013, bind the closed stream and retained assignment ranges to the prepared composition.**
+Review and integrate candidate `handoff/ingest-closure-unverified` (`tidefs/tidefs@c70442de6`)
+if the rebased file and loop carrier tests, proof, and Clippy check pass.
+Keep the prepared pair inspection-only; do not enable startup selection,
+writer admission, or raw reclaim. The separate reclaim projection handoff
+is outside this claim.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
