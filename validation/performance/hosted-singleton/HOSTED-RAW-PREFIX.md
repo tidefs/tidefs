@@ -724,6 +724,58 @@ an individual lower Pool publisher or fallback succeeded.
 | Nested trace candidate | `eb1483ac375f6afa8adc3e88f30d9bdf3c84f090d856e77dade91b6d94f7dc58` |
 | Nested trace log | `72b1739982f8ed4854ee5b7dcea90f67c09bd2a0957a57288e737d8fe65379ba` |
 
+## Locate reclaim verification and the shared raw checkpoint seal
+
+Selected reclaim page checks took 7.98 ms median. Encoding and
+comparing the candidate queue took 0.051 ms. The page checks accounted
+for a median 97.7% of the three measured reclaim intervals per sync.
+The median checkpoint verified 96 selected pages and 5,250 bytes of
+page payloads, excluding the index. The page count ranged from 23 to
+156. These are logical payload bytes, not member traffic: each page
+lookup also resolves and checks its current placement receipt.
+
+| Reclaim interval | Median, ms | p95, ms |
+| --- | ---: | ---: |
+| Read and authenticate selected index | 0.081 | 0.156 |
+| Parse index rows and verify selected pages | 7.983 | 59.258 |
+| Encode and compare candidate pages and index | 0.051 | 0.825 |
+
+All 288 filesystem candidates reached the shared raw Pool publisher,
+and all 288 used the singleton prepare witness. Neither the protected
+Pool fallback nor the filesystem fallback selected a checkpoint.
+The prepare interval was longer than the subsequent verified prefix
+read in every sync.
+
+| Shared publication interval | Median, ms | p95, ms |
+| --- | ---: | ---: |
+| Plan dependencies in the object store | 0.125 | 3.231 |
+| Stage dependency appends | 1.306 | 13.955 |
+| Encode and stage canonical root and receipt | 0.114 | 2.255 |
+| Prepare witness and make staged prefix durable | 5.321 | 15.598 |
+| Read back and verify the persisted prefix | 0.127 | 0.257 |
+| Verify the dependency placements | 0.075 | 0.176 |
+| Select checkpoint and finish its barrier | 3.307 | 8.807 |
+
+The prepare interval in `sync_raw_checkpoint_with_receipt_witness`
+includes staging the witness, flushing buffered bytes, checking the
+tail before and after `sync_data`, and verifying the witness. The last
+table row also includes verified root and receipt reads and Pool
+completion work. Neither interval isolates a device flush or the cost
+of installing selector copies.
+
+The same mixed workload ran three rounds at each Pool count. All six
+runs exported and reopened each of their nine Pools with exact data.
+Guest CPU steal was 37–44%. The trace measures elapsed owner time, not
+physical I/O latency or the speedup from any proposed change. The
+instrumentation and workload fixture remain private.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private reclaim and publication instrumentation | `26a44c677395342933653f0e021408d9d561d378` |
+| Trace fixture | `ea3a21d5c2a5d3101acc62881991124fb494eb73` |
+| Mounted candidate | `d094ae8537d48fd84a33394a1f0a958a6463a1c6c5f65f96a0c9eca5ed3671a5` |
+| Trace log | `0480dcc2a41579e6571aba6f1207615c310c36a183c4ac30d7aa7a528ab97499` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -733,12 +785,31 @@ changing view capacity or admitting more file types. A small or
 otherwise ineligible file going through the owner does not prove a
 missed admission for a qualifying file.
 
-On the WRITE side, separate reclaim index and page validation from
-queue encoding. Count verified pages and bytes. For Pool publication,
-identify the actual branch and split dependency admission, member
-append, durability, verified readback, and selector installation. Test
-any change with the same durability contract and repeat against
-OpenZFS with verified cache and member behavior before promoting it.
+On the WRITE side, keep these two changes separate:
+
+1. Test a bounded reclaim read against the exact selected generation.
+   Verify the index and every selected page and receipt. Quote the
+   exact bytes, pin their lifetimes, and use the shared host READ pool
+   for a posted check. The Pool owner must recheck the complete
+   binding before using the result or reporting its corruption.
+   A stale result cannot authorize publication or fence the new
+   generation. A corrupt current result must fail closed. Saturation
+   must leave a bounded path to progress. A digest cache or a queue
+   encoding optimization does not address these requirements.
+2. Separate append flushing, the prepare barrier, witness readback,
+   selector-copy installation, and the final Pool barrier. Measure
+   syscall counts and elapsed time on the same native branch. Preserve
+   the predecessor until the new selection is recoverable; no relaxed
+   readback or reordered sync may enter the comparison.
+
+Hold a reclaim page read and show unrelated requests make progress on
+the same mount and through another Pool. Repeat with one and two
+shared READ workers, a stale generation, a corrupt page, timeout,
+worker loss, and owner loss. Check the acknowledged generation and
+exact bytes after reopening, then scrub. Separately test selector and
+barrier cuts at each boundary. An untraced candidate must improve the
+same TideFS control and close the gap to matched OpenZFS with verified
+cache and member behavior before runtime promotion.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

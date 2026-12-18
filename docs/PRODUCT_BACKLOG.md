@@ -25456,8 +25456,12 @@ and reclaim cuts, exact-view admission under mixed load, and cross-Pool
 fairness remain open. The [checkpoint timing](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#split-the-exclusive-inode-sync-at-checkpoint-publication)
 located the remaining owner time in reclaim queue preparation and
 Pool publication. The final barrier took 0.045 ms median in this
-workload. Trace the selected reclaim page checks and the Pool append,
-verification and selector steps before changing publication order.
+workload. The [deeper trace](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#locate-reclaim-verification-and-the-shared-raw-checkpoint-seal)
+found selected reclaim page checks at 7.98 ms median and confirmed the
+shared raw publisher in all 288 syncs. Its witness and prepare barrier
+took 5.32 ms median. Test bounded, exact reclaim checks off the owner
+and isolate the costs within the witness and selector intervals without
+changing publication order.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)
