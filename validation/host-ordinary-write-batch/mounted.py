@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 import errno
 import fcntl
+import json
+import mmap
 from concurrent.futures import ThreadPoolExecutor
 import os
 import secrets
@@ -16,7 +18,7 @@ scratch = Path(sys.argv[1]).resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert sp.check_output(['stat', '-f', '-c', '%T', '/run']).strip() == b'tmpfs'
 assert Path('/run').stat().st_dev == Path('/run/tidefs').stat().st_dev
-assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt')
+assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt', 'native-read', 'native-read-loss', 'native-read-timeout')
 mode = sys.argv[3]
 cli = scratch / 'trial'
 case = Path(tempfile.mkdtemp(prefix='host-batch-', dir=scratch))
@@ -30,6 +32,9 @@ assert len(seed) == 131072
 assert len(replacement) == len(seed)
 peers = []
 provider = None
+read_provider = None
+read_trace = case / "read-trace"
+read_arm = case / "read-arm"
 
 
 def wait_for(test, label, timeout=15):
@@ -79,11 +84,13 @@ class Pool:
         flags = ['--read-only'] if readonly else []
         self.log = self.root / (label + '.log')
         mode_env = {'TIDEFS_QA_HOST_WRITE_BATCH': str(provider_dir), 'TIDEFS_QA_HOST_WRITE_TRACE':'1'} if hosted else {}
+        if hosted and mode.startswith('native-read'):
+            mode_env['TIDEFS_QA_HOSTED_READ'] = str(provider_dir)
         if hosted and mode.startswith('native-'):
             mode_env['TIDEFS_QA_NATIVE_CONTENT_FSYNC'] = '1'
         with self.log.open('xb') as out:
             self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
-                                   '--mountpoint', self.mount, '--coherency', 'strict', *flags, '--devices', self.image],
+                                   '--mountpoint', self.mount, '--coherency', 'strict', '--options', 'noatime', *flags, '--devices', self.image],
                                   env=env | mode_env, stdout=out, stderr=sp.STDOUT, stdin=sp.DEVNULL)
         def ready():
             assert self.owner.poll() is None, (label, self.log.read_text())
@@ -151,6 +158,16 @@ try:
     peers.append(a)
     provider = setup_provider(a)
     wait_for(lambda: (provider_dir / 'write').is_socket(), 'provider socket')
+    if mode.startswith('native-read'):
+        trace_env = {'LD_PRELOAD': str(scratch / 'hold.so'), 'QA_HELD_MEMBER': str(a.image),
+                     'QA_READ_TRACE': str(read_trace)}
+        if mode in ('native-read-loss', 'native-read-timeout'):
+            read_arm.touch(exist_ok=False)
+            trace_env['QA_READ_ARM'] = str(read_arm)
+        with (case / 'reader.log').open('xb') as out:
+            read_provider = sp.Popen([scratch / 'reader', provider_dir, '1'], env=env | trace_env,
+                                     stdout=out, stderr=sp.STDOUT, stdin=sp.DEVNULL)
+        wait_for(lambda: (provider_dir / 'read').is_socket(), 'shared READ socket')
     a.init()
     if mode in ('one', 'two', 'queued'):
         b = Pool(1)
@@ -192,7 +209,10 @@ print(ctypes.get_errno(), flush=True)
         a.verify_cold()
         print(mode, 'exact predecessor, disjoint file and guard on cold reopen', flush=True)
         sys.exit(0)
-    with ThreadPoolExecutor(max_workers=8 if mode == 'native-order' else 2) as jobs:
+    with ThreadPoolExecutor(max_workers=8 if mode == 'native-order' else 3) as jobs:
+        if mode.startswith('native-read'):
+            cold_peer = os.open(a.mount / 'other', os.O_RDONLY | os.O_DIRECT)
+            conflicting = os.open(a.mount / 'data', os.O_RDONLY | os.O_DIRECT)
         first = jobs.submit(a.overwrite, replacement)
         try:
             if mode not in ('smoke', 'dependency-stock'):
@@ -289,6 +309,61 @@ print(ctypes.get_errno(), flush=True)
                 assert first.result(timeout=15) == 0 and second.result(timeout=15) == 0
                 assert a.submissions() >= a_submitted + 2
                 print(mode, 'no second provider transfer during the first hold despite a spare worker', flush=True)
+            elif mode.startswith('native-read'):
+                def direct(fd, offset, length):
+                    with mmap.mmap(-1, length) as target:
+                        count = os.preadv(fd, [target], offset)
+                        return target[:count]
+                try:
+                    assert not first.done() and not read_trace.exists()
+                    later = jobs.submit(direct, cold_peer, 4096, 65536)
+                    if mode in ('native-read-loss', 'native-read-timeout'):
+                        wait_for(lambda: read_arm.with_suffix('.entered').exists(), 'held READ pread')
+                        assert not later.done() and not first.done() and slots(a.image) == old
+                        if mode == 'native-read-loss':
+                            kill(read_provider)
+                        try:
+                            later.result(timeout=6)
+                            raise AssertionError('unconfirmed read returned data')
+                        except OSError as error:
+                            assert error.errno == errno.EIO, error
+                        assert not first.done() and slots(a.image) == old
+                        arm.with_suffix('.release').touch()
+                        if mode == 'native-read-loss':
+                            assert first.result(timeout=15) == 0
+                        else:
+                            assert read_provider.poll() is None
+                            assert first.result(timeout=15) == errno.EIO and slots(a.image) == old
+                            kill(read_provider)
+                        print(mode, 'EIO for read while write held; exact write result on resume', flush=True)
+                    else:
+                        assert later.result(timeout=6) == seed[4096:4096 + 65536]
+                        read_rows = read_trace.read_text().splitlines()
+                        assert len(read_rows) == 4, read_rows  # manifest and payload, each with receipt
+                        blocked = jobs.submit(direct, conflicting, 4096, 65536)
+                        time.sleep(0.35)
+                        assert not blocked.done() and not first.done()
+                        assert read_trace.read_text().splitlines() == read_rows and slots(a.image) == old
+                        assert not arm.with_suffix('.release').exists()
+                        arm.with_suffix('.release').touch()
+                        assert first.result(timeout=15) == 0
+                        assert blocked.result(timeout=15) == replacement[4096:4096 + 65536]
+                        scrub = sp.run([cli, 'pool', 'scrub', a.name, '--json'], env=env,
+                                       check=True, capture_output=True, timeout=30)
+                        result = json.loads(scrub.stdout)
+                        assert result['pass'] and result['blocks_clean'] > 0, result
+                        print(mode, '65536 exact peer bytes from shared READ before release; conflicting READ waited;',
+                              'clean scrub blocks:', result['blocks_clean'], flush=True)
+                finally:
+                    arm.with_suffix('.release').touch(exist_ok=True)
+                    for fd in (cold_peer, conflicting):
+                        try:
+                            os.close(fd)
+                        except OSError as error:
+                            # The kernel still issues FLUSH on close; a fenced
+                            # live Pool must reject it without touching media.
+                            if mode != 'native-read-timeout' or error.errno != errno.EIO:
+                                raise
             elif mode == 'native-order':
                 assert not first.done() and slots(a.image) == old
                 # The cohort exceeds the receiver FIFO. Requests beyond its
@@ -332,8 +407,11 @@ except Exception:
     for log in sorted(case.rglob('*.log')):
         print(log.relative_to(case), log.read_text(), file=sys.stderr)
     print('trace:', *trace_lines(), sep='\n', file=sys.stderr)
+    if read_trace.exists():
+        print('READ trace:', read_trace.read_text(), file=sys.stderr)
     raise
 finally:
     for pool in peers:
         pool.stop()
     kill(provider)
+    kill(read_provider)

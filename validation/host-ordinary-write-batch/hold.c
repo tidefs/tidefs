@@ -55,3 +55,34 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     }
     return real(fd, buf, count, offset);
 }
+
+/* Witness each physical read from the separate shared READ process. */
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
+{
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    const char *member = getenv("QA_HELD_MEMBER"), *trace = getenv("QA_READ_TRACE");
+    char name[16] = {0};
+    struct stat expected, actual;
+    if (member && trace && prctl(PR_GET_NAME, name) == 0
+        && strncmp(name, "tidefs-read-", 12) == 0 && stat(member, &expected) == 0
+        && fstat(fd, &actual) == 0 && actual.st_ino == expected.st_ino && actual.st_dev == expected.st_dev) {
+        int out = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+        if (out < 0)
+            _exit(70);
+        dprintf(out, "read %ld %lld %zu\n", syscall(SYS_gettid), (long long)offset, count);
+        close(out);
+        const char *arm = getenv("QA_READ_ARM");
+        if (arm && unlink(arm) == 0) {
+            char entered[4096];
+            if (snprintf(entered, sizeof(entered), "%s.entered", arm) >= (int)sizeof(entered))
+                _exit(70);
+            out = open(entered, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (out < 0)
+                _exit(70);
+            close(out);
+            // The loss arm kills this provider while inside the first pread.
+            sleep(20);
+        }
+    }
+    return real(fd, buf, count, offset);
+}
