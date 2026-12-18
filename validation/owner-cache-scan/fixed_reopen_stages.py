@@ -5,12 +5,13 @@
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
 import random
 import re
+import subprocess as sp
 import tempfile
 from time import monotonic_ns, sleep
 
@@ -20,25 +21,43 @@ from warm_read_delivery import stage
 from warm_timing import capture, scan, summary, tracer, WIDTH
 
 FILES = 32
-SEND = re.compile(r'^opcode \d+ \((FUSE_\w+)\) len \d+$')
+SEND = re.compile(r'^opcode \d+ \((FUSE_\w+)\) len (\d+)$')
 END = re.compile(r'^len \d+ error (-?\d+)$')
+PROBES = {'FUSE_OPEN': 'dispatch_open_entry', 'FUSE_RELEASE': 'dispatch_release'}
 
 
-def attribute(raw, calls, held):
+def attribute(raw, calls, held, channels=None):
     sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
-    sends, ends = {}, {}
+    sends, ends, lengths = {}, {}, {}
+    reads, writes, probes, completions = (defaultdict(list) for _ in range(4))
     for tid, sec, frac, name, extra in events:
+        tid = int(tid)
         stamp = int(sec) * 10**9 + int(frac.ljust(9, '0'))
+        if channels is not None:
+            if name in ('sys_exit_read', 'sys_read'):
+                result = int(stage.RESULT.search(extra)[1], 16)
+                reads[tid].append((stamp, result))
+                continue
+            if name in ('sys_enter_writev', 'sys_writev'):
+                assert int(stage.FD.search(extra)[1], 0) in channels, extra
+                writes[tid].append(stamp)
+                continue
+            if name in PROBES.values() or name.removesuffix('_return') in PROBES.values():
+                probes[tid, name].append(stamp)
+                continue
         conn, unique, details = stage.REQUEST.fullmatch(extra.strip()).groups()
         key = conn, unique
         if name == 'fuse_request_send':
             assert key not in sends, key
-            sends[key] = stamp, SEND.fullmatch(details)[1], int(tid)
+            send = SEND.fullmatch(details)
+            sends[key] = stamp, send[1], tid
+            lengths[key] = int(send[2])
         else:
             assert name == 'fuse_request_end' and key not in ends, (name, key)
             ends[key] = stamp, int(END.fullmatch(details)[1])
+            completions[tid].append((stamp, key))
     connections = {key[0] for key, (_, _, tid) in sends.items() if tid == os.getpid()}
     assert len(connections) == (0 if held else 1), sends
     starts = [start for _, start, _ in calls]
@@ -84,9 +103,100 @@ def attribute(raw, calls, held):
             assert not error, key
             after_close += end > stop + 999
     completed = sum(key in ends for _, key in releases)
-    return dict(opcodes=dict(operations), matched=dict(matched), synchronous_ns=synchronous_ns,
-                request_ns={op: summary(values) for op, values in receive.items()},
-                release_complete=completed, release_after_close=after_close)
+    result = dict(opcodes=dict(operations), matched=dict(matched), synchronous_ns=synchronous_ns,
+                  request_ns={op: summary(values) for op, values in receive.items()},
+                  release_complete=completed, release_after_close=after_close)
+    if channels is not None:
+        result['delivery'] = owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions)
+    return result
+
+
+def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions):
+    intervals = defaultdict(lambda: defaultdict(list))
+    for tid, done in completions.items():
+        for stamp, key in done:
+            if key[0] not in connections or key not in sends:
+                continue
+            sent, opcode, _ = sends[key]
+            if opcode not in PROBES:
+                continue
+            assert ends[key] == (stamp, 0), key
+            i = bisect_right(writes[tid], stamp)
+            assert i, (opcode, key, 'no reply write')
+            reply = writes[tid][i - 1]
+            prior = writes[tid][i - 2] if i > 1 else 0
+            assert [k for t, k in done if reply <= t <= stamp] == [key], (opcode, key)
+            received, = [(t, n) for t, n in reads[tid] if max(prior + 1, sent) <= t <= reply]
+            assert received[1] == lengths[key], (opcode, key, received)
+            start, = stage.in_window(probes[tid, PROBES[opcode]], received[0], reply)
+            stop, = stage.in_window(probes[tid, PROBES[opcode] + '_return'], start, reply)
+            marks = [sent, received[0], start, stop, reply, stamp]
+            labels = ('queue_and_receive', 'before_handler', 'handler', 'after_handler', 'reply_to_end')
+            for label, lo, hi in zip(labels, marks[:-1], marks[1:], strict=True):
+                assert lo <= hi, (opcode, key, marks)
+                intervals[opcode][label].append(hi - lo)
+            intervals[opcode]['request'].append(stamp - sent)
+    for opcode in PROBES:
+        expected = sum(key[0] in connections and op == opcode for key, (_, op, _) in sends.items())
+        assert len(intervals[opcode]['request']) == expected, (opcode, expected, intervals[opcode])
+    return {op: {key: summary(values) for key, values in phases.items() if values}
+            for op, phases in intervals.items()}
+
+
+def file_offsets(cli):
+    segments = []
+    env = dict(os.environ, LC_ALL='C')
+    for line in sp.check_output(['readelf', '-Wl', cli], text=True, env=env, timeout=30).splitlines():
+        fields = line.split()
+        if fields and fields[0] == 'LOAD' and 'E' in fields[6:-1]:
+            offset, address, _, length = map(lambda x: int(x, 16), fields[1:5])
+            segments.append((offset, address, length))
+    offsets = {}
+    for line in sp.check_output(['nm', '-n', cli], text=True, env=env, timeout=30).splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[1] not in ('T', 't'):
+            continue
+        for method in PROBES.values():
+            if not re.search(rf'14FuseVfsAdapter{len(method)}{method}17h[0-9a-f]{{16}}E$', fields[2]):
+                continue
+            address = int(fields[0], 16)
+            location, = [offset + address - base for offset, base, size in segments
+                         if base <= address < base + size]
+            assert method not in offsets, method
+            offsets[method] = location
+    assert offsets.keys() == set(PROBES.values()), offsets
+    return offsets
+
+
+@contextmanager
+def hook_owner(trace, pool, offsets):
+    events = trace / 'events'
+    control = trace.parents[1] / 'uprobe_events'
+    name = f'tfs_open_delivery_{os.getpid()}'
+    assert not (events / name).exists() and re.fullmatch(r'[/a-zA-Z0-9._-]+', str(pool.cli)), pool.cli
+    assert Path('/proc', str(pool.owner.pid), 'exe').resolve() == pool.cli, pool.owner.pid
+    channels = stage.trace_filters(events, pool, os.getpid())
+    (events / 'sched/sched_switch/enable').write_text('0\n')
+    tasks = sorted(int(p.name) for p in (Path('/proc', str(pool.owner.pid), 'task')).iterdir())
+    condition = ' || '.join(f'common_pid == {tid}' for tid in tasks)
+    with ExitStack() as cleanup:
+        for method, offset in offsets.items():
+            for kind, probe in [('p', method), ('r', method + '_return')]:
+                target = f'{name}/{probe}'
+                with control.open('a') as f:
+                    f.write(f'{kind}:{target} {pool.cli}:{offset:#x}\n')
+                cleanup.callback(remove_probe, control, target)
+                event = events / target
+                (event / 'filter').write_text(condition + '\n')
+                enable = event / 'enable'
+                enable.write_text('1\n')
+                cleanup.callback(enable.write_text, '0\n')
+        yield channels
+
+
+def remove_probe(control, target):
+    with control.open('a') as f:
+        f.write(f'-:{target}\n')
 
 
 def calls_for(paths, bodies, order, fds=()):
@@ -108,11 +218,11 @@ def calls_for(paths, bodies, order, fds=()):
     return calls
 
 
-def measure(pool, bodies, trial):
+def measure(pool, bodies, trial, offsets):
     paths = [pool.mnt / f'entry-{i}' for i in range(len(bodies))]
     order = list(range(len(paths)))
     random.Random(trial).shuffle(order)
-    with tracer(False) as trace:
+    with tracer(False) as trace, (hook_owner(trace, pool, offsets) if offsets else nullcontext()) as channels:
         # Include background request sends; match the mount connection using
         # the caller's synchronous requests instead of using process identity alone.
         (trace / 'events/fuse/fuse_request_send/filter').write_text('0\n')
@@ -141,12 +251,13 @@ def measure(pool, bodies, trial):
                            application={kind: summary(stop - start for k, start, stop in calls if k == kind)
                                         for kind in sorted(set(k for k, _, _ in calls))})
                 if traced:
-                    row.update(attribute((trace / 'trace').read_text(), calls, held))
+                    row.update(attribute((trace / 'trace').read_text(), calls, held, channels))
                 print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds):
+def run(cli, scratch, rounds, delivery):
     scan.require_private_runtime()
+    offsets = file_offsets(cli) if delivery else None
     scan.configure('one')
     bodies = [scan.data(i) for i in range(FILES)]
     with tempfile.TemporaryDirectory(prefix='fixed-reopen-stages-', dir=scratch) as root:
@@ -157,7 +268,7 @@ def run(cli, scratch, rounds):
                 seed(mounted, bodies)
             with tide_remount(pool, 'fixed-stages'):
                 for trial in range(rounds):
-                    measure(pool, bodies, trial)
+                    measure(pool, bodies, trial, offsets)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 verify(mounted, bodies)
         finally:
@@ -170,6 +281,7 @@ if __name__ == '__main__':
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', choices=(1, 6), default=6, type=int)
+    parser.add_argument('--delivery', action='store_true', help='join FUSE receives and replies to owner handler probes')
     args = parser.parse_args()
     assert __debug__ and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.delivery)
