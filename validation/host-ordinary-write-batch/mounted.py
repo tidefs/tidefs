@@ -439,7 +439,18 @@ print(ctypes.get_errno(), flush=True)
                         else:
                             assert read_provider.poll() is None
                             assert first.result(timeout=15) == errno.EIO and slots(a.image) == old
-                            kill(read_provider)
+                            uuid, = [line.split()[-1] for line in a.log.read_text().splitlines() if 'pool uuid:' in line]
+                            with (Path('/run/tidefs/import') / uuid).open('rb') as claim:
+                                kill(a.owner)
+                                try:
+                                    fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                except BlockingIOError:
+                                    pass
+                                else:
+                                    raise AssertionError('timed-out delegated READ lost custody at owner death')
+                                kill(read_provider)
+                                fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            print(mode, 'exact import record locked after owner death until READ provider exited', flush=True)
                         print(mode, 'EIO for read while write held; exact write result on resume', flush=True)
                     else:
                         assert later.result(timeout=6) == seed[4096:4096 + 65536]
@@ -467,7 +478,7 @@ print(ctypes.get_errno(), flush=True)
                         except OSError as error:
                             # The kernel still issues FLUSH on close; a fenced
                             # live Pool must reject it without touching media.
-                            if mode != 'native-read-timeout' or error.errno != errno.EIO:
+                            if mode != 'native-read-timeout' or error.errno not in (errno.EIO, errno.ENOTCONN):
                                 raise
             elif mode.startswith('native-body'):
                 peer_data = b"peer\x00" * (len(seed) // 5) + b"!" * (len(seed) % 5)
@@ -514,7 +525,7 @@ print(ctypes.get_errno(), flush=True)
                         try:
                             os.close(fd)
                         except OSError as error:
-                            if mode != 'native-body-loss' or error.errno != errno.EIO:
+                            if mode != 'native-body-loss' or error.errno not in (errno.EIO, errno.ENOTCONN):
                                 raise
             elif mode == 'native-order':
                 assert not first.done() and slots(a.image) == old
