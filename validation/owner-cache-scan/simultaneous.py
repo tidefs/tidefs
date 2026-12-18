@@ -64,9 +64,10 @@ def status_probe(pool, query):
     return start, end, result
 
 
-def checked_pread(reader, body):
+def checked_pread(reader, body, *, discard=True):
     fd = reader.fileno()
-    os.posix_fadvise(fd, 0, len(body), os.POSIX_FADV_DONTNEED)
+    if discard:
+        os.posix_fadvise(fd, 0, len(body), os.POSIX_FADV_DONTNEED)
     start = perf_counter_ns()
     got = os.pread(fd, len(body), 0)
     end = perf_counter_ns()

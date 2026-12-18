@@ -13,7 +13,7 @@ import random
 import subprocess as sp
 import tempfile
 from threading import Barrier
-from time import perf_counter_ns
+from time import perf_counter_ns, sleep
 
 
 def load(name, path):
@@ -31,7 +31,9 @@ reference = load('writable_reference', HERE.parent / 'local-read-progress' / 'wr
 CARRIERS = ('tidefs', 'openzfs', 'ceph-fuse', 'ceph-kernel')
 LENGTHS = (scan.HOT, scan.MAX_SCAN)
 OVERLAP_MODES = ('idle', 'same-pool')
+WARM_ADVICE_MODES = ('discard-warm', 'keep-warm')
 HOT_PASSES = 9
+WARM_INTERVAL_NS = 2_000_000
 
 
 def verify(root):
@@ -73,7 +75,8 @@ def cpu_ticks():
 
 
 def measure_overlap(root, carrier, trial, mode, stats):
-    count = scan.MAX_SCAN if mode == 'same-pool' else 0
+    count = 0 if mode == 'idle' else scan.MAX_SCAN
+    paced = mode in WARM_ADVICE_MODES
     bodies = [scan.data(i) for i in range(scan.HOT + count)]
     hot = list(range(scan.HOT))
     random.Random(420 + trial).shuffle(hot)
@@ -89,28 +92,38 @@ def measure_overlap(root, carrier, trial, mode, stats):
         before = stats()
         ticks, steal = cpu_ticks()
 
-        def read(indices):
+        def read(indices, *, warm=False):
             if gate is not None:
                 gate.wait()
             start = perf_counter_ns()
-            intervals = [checked_pread(readers[i], bodies[i]) for i in indices]
-            return intervals, perf_counter_ns() - start
+            if not (paced and warm):
+                intervals = [checked_pread(readers[i], bodies[i]) for i in indices]
+                return intervals, start, perf_counter_ns() - start
+            intervals = []
+            for slot, i in enumerate(indices):
+                delay = start + slot * WARM_INTERVAL_NS - perf_counter_ns()
+                if delay > 0:
+                    sleep(delay / 1e9)
+                intervals.append(checked_pread(readers[i], bodies[i], discard=mode == 'discard-warm'))
+            return intervals, start, perf_counter_ns() - start
 
         if gate is None:
-            warm, warm_ns = read(hot * HOT_PASSES)
+            warm, warm_start, warm_ns = read(hot * HOT_PASSES)
             cold, scan_ns = [], 0
         else:
             with ThreadPoolExecutor(max_workers=2) as workers:
                 scanner = workers.submit(read, range(scan.HOT, len(bodies)))
-                foreground = workers.submit(read, hot * HOT_PASSES)
-                warm, warm_ns = foreground.result()
-                cold, scan_ns = scanner.result()
+                foreground = workers.submit(read, hot * HOT_PASSES, warm=True)
+                warm, warm_start, warm_ns = foreground.result()
+                cold, _, scan_ns = scanner.result()
         later, later_steal = cpu_ticks()
         after = stats()
 
     both = overlap(warm, cold)
     cold_both = overlap(cold, warm)
-    assert not count or min(len(both), len(cold_both)) >= scan.HOT, (carrier, trial, len(both), len(cold_both))
+    minimum_overlap = 32 if paced else scan.HOT
+    assert not count or min(len(both), len(cold_both)) >= minimum_overlap, (
+        carrier, trial, mode, len(both), len(cold_both))
     counters = {key: after[key] - before[key] for key in after
                 if key not in ('size', 'c', 'c_min', 'c_max', 'whole_files', 'windows', 'two_chance_bytes',
                                'retained_bytes')}
@@ -121,17 +134,26 @@ def measure_overlap(root, carrier, trial, mode, stats):
         assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + scan.WIDTH
         assert before['retained_bytes'] == after['retained_bytes'], (before, after)
         assert counters['misses'] == counters['scan_bypasses'] == count, counters
-        assert counters['hits'] >= len(warm), counters
-        assert counters['hit_bytes'] >= len(warm) * scan.WIDTH - scan.WIDTH, counters
+        if mode != 'keep-warm':
+            assert counters['hits'] >= len(warm), counters
+            assert counters['hit_bytes'] >= len(warm) * scan.WIDTH - scan.WIDTH, counters
         assert not any(counters[k] for k in ('fills', 'evictions', 'sibling_grants')), counters
+    schedule = {}
+    if paced:
+        # Use the common launch schedule, including accumulated lateness and advice.
+        schedule['warm_interval_ns'] = WARM_INTERVAL_NS
+        schedule['warm_scheduled'] = latency([
+            (warm_start + slot * WARM_INTERVAL_NS, end)
+            for slot, (_, end) in enumerate(warm)
+        ])
     print(json.dumps(dict(carrier=carrier, trial=trial, mode=mode, warm_reads=len(warm), scan_reads=len(cold),
                           warm_ns=warm_ns, scan_ns=scan_ns, warm=latency(warm), scan=latency(cold),
                           warm_overlapping=len(both), scan_overlapping=len(cold_both), warm_overlap=latency(both),
                           cpu_ticks=later - ticks, steal_ticks=later_steal - steal,
-                          counters=counters, before=before, after=after)), flush=True)
+                          counters=counters, before=before, after=after, **schedule)), flush=True)
 
 
-def run(cli, runtime, rounds, compare_overlap, reverse):
+def run(cli, runtime, rounds, overlap_modes, reverse):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -153,16 +175,16 @@ def run(cli, runtime, rounds, compare_overlap, reverse):
             scan.seed(zfs_point / 'scan')
         with reference.ceph_mount(runtime, fuse_point, kernel=False, writable=True) as mounted:
             scan.seed(mounted / 'scan')
-        modes = OVERLAP_MODES if compare_overlap else LENGTHS
+        modes = overlap_modes or LENGTHS
         carriers = CARRIERS[::-1] if reverse else CARRIERS
         for trial in range(rounds):
             order = modes[::-1] if bool(trial % 2) != reverse else modes
             for i, mode in enumerate(order):
-                slot = modes.index(mode) if compare_overlap else i
+                slot = modes.index(mode) if overlap_modes else i
                 shift = (trial + 2 * slot) % len(CARRIERS)
 
                 def measure(root, carrier, stats):
-                    if compare_overlap:
+                    if overlap_modes:
                         measure_overlap(root / 'scan', carrier, trial, mode, stats)
                     else:
                         scan.measure(root / 'scan', carrier, trial, mode, stats,
@@ -172,7 +194,7 @@ def run(cli, runtime, rounds, compare_overlap, reverse):
                     if carrier == 'tidefs':
                         with tidefs_mount(pool, f'{trial}-{mode}') as mounted:
                             def stats():
-                                if compare_overlap:
+                                if overlap_modes:
                                     report = check_status(pool.status())
                                     assert report is not None
                                     return report
@@ -189,7 +211,7 @@ def run(cli, runtime, rounds, compare_overlap, reverse):
                             socket = runtime / 'client.bench.asok'
                             if not kernel:
                                 assert socket.is_socket(), socket
-                                scope = {'mode': mode} if compare_overlap else {'scan_files': mode}
+                                scope = {'mode': mode} if overlap_modes else {'scan_files': mode}
                                 print(json.dumps(dict(carrier=carrier, trial=trial, **scope,
                                                       client_oc_size=ceph_config(socket))), flush=True)
                             measure(mounted, carrier, (lambda: {}) if kernel else (lambda: scan.ceph_stats(socket)))
@@ -209,10 +231,15 @@ if __name__ == '__main__':
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('ceph_runtime', type=Path)
     parser.add_argument('--rounds', type=int, choices=range(1, 9), default=4)
-    parser.add_argument('--overlap', action='store_true', help='compare an idle warm reader with a concurrent scan')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--overlap', action='store_const', const=OVERLAP_MODES, dest='overlap_modes',
+                       help='compare an idle warm reader with a concurrent scan')
+    group.add_argument('--warm-page-advice', action='store_const', const=WARM_ADVICE_MODES, dest='overlap_modes',
+                       help='pace warm reads during a scan with and without warm page discard')
     parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
     args = parser.parse_args()
-    if args.reverse and not args.overlap:
-        parser.error('--reverse requires --overlap')
+    if args.reverse and not args.overlap_modes:
+        parser.error('--reverse requires --overlap or --warm-page-advice')
     assert __debug__
-    run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True), args.rounds, args.overlap, args.reverse)
+    run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
+        args.rounds, args.overlap_modes, args.reverse)
