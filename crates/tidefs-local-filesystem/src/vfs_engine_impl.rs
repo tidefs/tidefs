@@ -178,6 +178,8 @@ pub(super) fn map_errno(err: &FileSystemError) -> Errno {
 /// space to PoolDatasetOwner path space.  The cache is populated by a
 /// single tree walk from root on first miss and invalidated as needed.
 pub struct VfsLocalFileSystem {
+    #[cfg(target_os = "linux")]
+    native_host_read: Option<Arc<tidefs_local_object_store::store::HostReadClient>>,
     fs: SharedPoolDatasetOwner,
     read_only: bool,
     retain_buffered_manifest: bool,
@@ -218,6 +220,8 @@ impl VfsLocalFileSystem {
         let mut path_cache = BTreeMap::new();
         path_cache.insert(ROOT_INODE_ID, "/".to_string());
         Self {
+            #[cfg(target_os = "linux")]
+            native_host_read: None,
             fs,
             read_only: false,
             retain_buffered_manifest: false,
@@ -354,6 +358,13 @@ impl VfsLocalFileSystem {
     /// Consume the adapter and return the inner `PoolDatasetOwner`.
     pub fn into_inner(self) -> PoolDatasetOwner {
         self.fs.into_inner()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn with_native_host_read(mut self, client: tidefs_local_object_store::store::HostReadClient) -> Self {
+        self.native_host_read = Some(Arc::new(client));
+        self
     }
 
     /// Share the one mounted Pool/filesystem owner with another in-process
@@ -9482,6 +9493,23 @@ impl tidefs_vfs_engine::ParkedFileSync for crate::ParkedContentTurn {
     }
 }
 
+#[cfg(target_os = "linux")]
+struct NativeHostRead {
+    client: Arc<tidefs_local_object_store::store::HostReadClient>,
+    read: crate::content::PostedOpenRead,
+}
+
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::ParkedFileRead for NativeHostRead {
+    fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.read.completion()
+    }
+
+    fn try_finish(&mut self) -> Result<Option<Vec<u8>>, Errno> {
+        self.read.collect(&self.client).map_err(|error| map_errno(&error))
+    }
+}
+
 impl VfsEngineStatFs for VfsLocalFileSystem {
     #[cfg(target_os = "linux")]
     fn begin_parked_file_sync(&self, file: &EngineFileHandle) -> Result<Option<Box<dyn tidefs_vfs_engine::ParkedFileSync>>, Errno> {
@@ -9493,6 +9521,22 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
         self.fs.try_park_content_turn(file.inode_id)
             .map(|posted| posted.map(|work| Box::new(work) as Box<dyn tidefs_vfs_engine::ParkedFileSync>))
             .map_err(|error| map_errno(&error))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_pinned_file_read(&self, file: &EngineFileHandle, offset: u64, len: u32) -> Option<Box<dyn tidefs_vfs_engine::ParkedFileRead>> {
+        let client = self.native_host_read.as_ref()?;
+        if self.timestamp_policy != TimestampPolicy::Noatime {
+            return None;
+        }
+        let handle = self.validate_file_handle(file).ok()?;
+        if handle.open_flags & tidefs_posix_semantics::O_DIRECT == 0
+            || !open_flags_allow_read(handle.open_flags) || open_flags_allow_write(handle.open_flags)
+        {
+            return None;
+        }
+        let read = self.fs.post_pinned_open_read(client, file.inode_id, (file.fh_id.0, handle.generation), offset, len).ok()??;
+        Some(Box::new(NativeHostRead { client: Arc::clone(client), read }))
     }
 
     fn statfs(&self, _ctx: &RequestCtx) -> std::result::Result<StatFs, Errno> {

@@ -481,6 +481,17 @@ pub trait Filesystem {
         false
     }
 
+    /// Optionally admit an exact native READ without visiting the ordinary owner.
+    /// A refusal must not call `reply` or execute normal dispatch. This hook
+    /// runs only while the owner is suspended and the deferred FIFO is empty.
+    #[cfg(target_os = "linux")]
+    fn try_read_during_native_turn(
+        &mut self, _req: &Request<'_>, _ino: u64, _fh: u64, _offset: i64, _size: u32,
+        _flags: i32, _lock_owner: Option<u64>, _reply: &dyn Fn() -> ReplyData,
+    ) -> bool {
+        false
+    }
+
     /// Register interrupts for native file sync requests on this filesystem.
     #[cfg(target_os = "linux")]
     fn interrupts_native_file_sync(&self) -> bool {

@@ -379,6 +379,11 @@ mod host_write_batch;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use host_write_batch::run_host_write_batch;
+#[cfg(target_os = "linux")]
+pub(crate) mod host_read;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use host_read::{run_host_read, HostReadClient};
 mod raw_span_wire;
 #[cfg(test)]
 pub(crate) type TestRawSpanSlots = [(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2];
@@ -498,7 +503,7 @@ impl RawMutationGate {
         self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
     }
 
-    fn fence_transition(&self) {
+    pub(crate) fn fence_transition(&self) {
         self.0.fetch_or(Self::TRANSITION_FENCED, Ordering::Release);
     }
 }
@@ -1226,6 +1231,54 @@ impl RawReadLease {
         // The frame verifier already hashed these exact bytes and checked this
         // checksum. Never attach it to transformed or subsequently read data.
         Ok(Some((payload, header.payload_checksum)))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl RawReadLease {
+    pub(crate) fn post_read_frames(
+        &self, client: &HostReadClient, pair: [ObjectLocation; 2],
+    ) -> Result<host_read::PendingRead> {
+        use std::os::fd::AsRawFd;
+        assert!(self.held, "host READ requires a held raw generation");
+        let ranges = pair.map(|location| (location.record_offset,
+            LocalObjectStore::checked_record_total_len_u64(location.payload_len) as usize));
+        if pair.into_iter().any(|location| LocalObjectStore::validate_indexed_payload_offset(location).is_err()
+            || location.record_offset.checked_add(LocalObjectStore::checked_record_total_len_u64(location.payload_len))
+                .is_none_or(|end| end > self.data_end))
+        {
+            return Err(StoreError::InvalidOptions { reason: "host READ range exceeds pinned member" });
+        }
+        // Reopen the already pinned description read-only, never re-resolve
+        // its original pathname or give the worker a writable member fd.
+        let member = File::open(format!("/proc/self/fd/{}", self.current_file.as_raw_fd()))
+            .map_err(|error| io_error("retain read-only member", &self.path, error))?;
+        client.post(&member, ranges).map_err(|error| io_error("post host READ", &self.path, error))
+    }
+
+    pub(crate) fn collect_read_frames(
+        &self, pending: &mut host_read::PendingRead, [payload, receipt]: [ObjectLocation; 2],
+    ) -> Result<Option<[(Vec<u8>, IntegrityDigest64); 2]>> {
+        assert!(self.held, "host READ requires a held raw generation");
+        let Some(mut bytes) = pending.collect().map_err(|error| io_error("collect host READ", &self.path, error))?
+        else { return Ok(None); };
+        let split = LocalObjectStore::checked_record_total_len_u64(payload.payload_len) as usize;
+        let receipt_bytes = bytes.split_off(split);
+        let decode = |location: ObjectLocation, mut bytes: Vec<u8>| {
+            let end = location.record_offset + bytes.len() as u64;
+            let header_bytes = bytes[..RECORD_HEADER_LEN].try_into().expect("bounded raw header");
+            let (header, range) = LocalObjectStore::decode_indexed_raw_header(
+                &header_bytes, location, self.data_end, RawFrameFormat::PoolCurrent,
+            )?;
+            if end != range.end_offset || header.compression_algorithm != 0 {
+                return Err(StoreError::InvalidOptions { reason: "host READ received an unsupported raw frame" });
+            }
+            bytes.drain(..RECORD_HEADER_LEN);
+            let frame = RawRecordTail { header, header_bytes, range, bytes }
+                .into_verified_record(&self.path, location)?;
+            Ok((frame.payload, frame.header.payload_checksum))
+        };
+        Ok(Some([decode(payload, bytes)?, decode(receipt, receipt_bytes)?]))
     }
 }
 

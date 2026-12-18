@@ -3945,6 +3945,15 @@ impl SharedPoolDatasetOwner {
         Some((Arc::clone(&view.read), reader))
     }
 
+    #[cfg(target_os = "linux")]
+    fn post_pinned_open_read(&self, client: &tidefs_local_object_store::store::HostReadClient,
+        inode: InodeId, binding: (u64, u64), offset: u64, len: u32,
+    ) -> Result<Option<content::PostedOpenRead>> {
+        let Some((view, reader)) = self.pin_open_range(inode, binding.0, binding.1) else { return Ok(None); };
+        let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
+        content::PostedOpenRead::post(client, reader, view, keyspace, offset, len)
+    }
+
     fn read_open_range(
         &self,
         inode: InodeId,

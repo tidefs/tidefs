@@ -2051,6 +2051,14 @@ pub trait ParkedFileSync: Send {
     fn try_finish(&mut self) -> Result<bool, Errno>;
 }
 
+/// A bounded ordinary READ already submitted to the shared host READ service.
+#[cfg(all(target_os = "linux", feature = "native-file-sync"))]
+#[doc(hidden)]
+pub trait ParkedFileRead: Send {
+    fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant);
+    fn try_finish(&mut self) -> Result<Option<alloc::vec::Vec<u8>>, Errno>;
+}
+
 /// Extension trait for filesystem statistics.
 ///
 /// `statfs` is not a core VFS Engine operation because it is typically
@@ -2068,6 +2076,13 @@ pub trait VfsEngineStatFs: VfsEngine {
     #[doc(hidden)]
     fn begin_parked_file_sync(&self, _file: &EngineFileHandle) -> Result<Option<alloc::boxed::Box<dyn ParkedFileSync>>, Errno> {
         Ok(None)
+    }
+
+    /// Try a previously pinned, clean read without taking the file owner turn.
+    #[cfg(all(target_os = "linux", feature = "native-file-sync"))]
+    #[doc(hidden)]
+    fn try_pinned_file_read(&self, _file: &EngineFileHandle, _offset: u64, _len: u32) -> Option<alloc::boxed::Box<dyn ParkedFileRead>> {
+        None
     }
 
     /// Handle an imported-pool admin request owned by this live engine.

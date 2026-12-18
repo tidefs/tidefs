@@ -2624,6 +2624,8 @@ fn read_replacement_pair(
 /// The caller owns logical admission and must withdraw this source before
 /// changing that dataset, topology, or receipt visibility.
 pub struct DetachedMemberSource {
+    #[cfg(target_os = "linux")]
+    raw_gate: Arc<RawMutationGate>,
     raw: crate::store::RawReadSource,
     device_guid: [u8; 16],
     placement_epoch: u64,
@@ -2635,6 +2637,36 @@ pub struct DetachedMemberSource {
 pub struct DetachedMemberRead {
     source: Arc<DetachedMemberSource>,
     lease: crate::store::RawReadLease,
+}
+
+/// Exact current raw frames and the readiness source of one detached read.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct PostedDetachedObject {
+    key: ObjectKey,
+    pair: [ObjectLocation; 2],
+    expected: Option<(u64, u64)>,
+    gate: Arc<RawMutationGate>,
+    pending: crate::store::host_read::PendingRead,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedDetachedObject {
+    pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.pending.completion()
+    }
+
+}
+
+// Status/EOF (not a caller timeout) retires a lent read. Fence reuse
+// before releasing the raw generation if a provider may still hold it.
+#[cfg(target_os = "linux")]
+impl Drop for PostedDetachedObject {
+    fn drop(&mut self) {
+        if !self.pending.terminal() {
+            self.gate.fence_transition();
+        }
+    }
 }
 
 /// Exact indexed copies that backed a checked detached metadata read.
@@ -2659,6 +2691,51 @@ impl DetachedMemberSource {
 }
 
 impl DetachedMemberRead {
+    /// Submit only the exact, indexed data/receipt pair from this pin.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn post_host_object(
+        &self, client: &crate::store::HostReadClient, key: ObjectKey, expected: Option<(u64, u64)>,
+    ) -> Result<Option<PostedDetachedObject>> {
+        if self.source.raw_gate.transition_requires_reopen() { return Ok(None); }
+        let Some((payload, receipt)) = self.metadata_locations(key) else { return Ok(None); };
+        if payload.payload_len > 1024 * 1024 || receipt.payload_len > 4096
+            || expected.is_some_and(|(_, len)| len != payload.payload_len)
+        {
+            return Ok(None);
+        }
+        let pair = [payload, receipt];
+        Ok(Some(PostedDetachedObject {
+            key, pair, expected, gate: Arc::clone(&self.source.raw_gate), pending: self.lease.post_read_frames(client, pair)?,
+        }))
+    }
+
+    /// Check the exact raw frames, placement digest and still-current births.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn collect_host_object(&self, posted: &mut PostedDetachedObject)
+        -> Result<Option<(Vec<u8>, IntegrityDigest64)>>
+    {
+        let Some([(payload, checksum), (copy, _)]) = self.lease.collect_read_frames(&mut posted.pending, posted.pair)?
+        else { return Ok(None); };
+        if self.source.raw_gate.transition_requires_reopen() {
+            return Err(StoreError::InvalidOptions { reason: "host READ lost its live owner" });
+        }
+        let receipt = decode_strict_receipt(&copy, posted.key)?;
+        let [target] = receipt.targets.as_slice() else {
+            return Err(StoreError::InvalidOptions { reason: "host READ received a non-singleton target" });
+        };
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+            || receipt.epoch != self.source.placement_epoch || target.device_guid != self.source.device_guid
+            || posted.expected.is_some_and(|(generation, _)| receipt.generation != generation)
+            || self.metadata_locations(posted.key) != Some((posted.pair[0], posted.pair[1]))
+        {
+            return Err(StoreError::InvalidOptions { reason: "host READ lost its exact placement" });
+        }
+        verify_detached_payload(&payload, &receipt)?;
+        Ok(Some((payload, checksum)))
+    }
+
     fn select(&self, key: ObjectKey) -> Result<Option<PreparedMemberRead>> {
         let receipt_key = placement_receipt_object_key(key);
         let Some(copy) = self.source.raw.record(receipt_key) else {
@@ -13724,6 +13801,8 @@ impl Pool {
         }
         let Some(raw) = device.store().raw_read_source()? else { return Ok(None); };
         Ok(Some(DetachedMemberSource {
+            #[cfg(target_os = "linux")]
+            raw_gate: Arc::clone(&self.raw_store_mutation_allowed),
             raw,
             device_guid: self.device_guids[0],
             placement_epoch: self.placement_epoch,

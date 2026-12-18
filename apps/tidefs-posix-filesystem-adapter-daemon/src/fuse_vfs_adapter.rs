@@ -3314,10 +3314,18 @@ struct NativeFileSync {
     dirty: FileSyncDirtyBoundary,
 }
 
+#[cfg(target_os = "linux")]
+struct NativeCleanRead {
+    work: Box<dyn tidefs_vfs_engine::ParkedFileRead>,
+    reply: ReplyData,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     native_sync: Option<NativeFileSync>,
+    #[cfg(target_os = "linux")]
+    native_clean_read: Option<NativeCleanRead>,
     #[cfg(target_os = "linux")]
     park_native_sync: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3465,6 +3473,8 @@ impl FuseVfsAdapter {
         Ok(Self {
             #[cfg(target_os = "linux")]
             native_sync: None,
+            #[cfg(target_os = "linux")]
+            native_clean_read: None,
             #[cfg(target_os = "linux")]
             park_native_sync: false,
             engine: Arc::clone(&engine),
@@ -10390,7 +10400,31 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn holds_native_owner_turn(&self) -> bool {
-        self.native_sync.is_some()
+        self.native_sync.is_some() || self.native_clean_read.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_read_during_native_turn(
+        &mut self, _req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
+        _flags: i32, lock_owner: Option<u64>, reply: &dyn Fn() -> ReplyData,
+    ) -> bool {
+        let Some(sync) = self.native_sync.as_ref() else { return false; };
+        if sync.dirty.inode.get() == ino || self.native_clean_read.is_some()
+            || self.timestamp_policy != TimestampPolicy::NoAtime || offset < 0
+        {
+            return false;
+        }
+        let Ok(file) = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0)) else { return false; };
+        // Governor checks may prune, including via the ordinary owner. Here
+        // only attempt the already clean view when pressure is absent.
+        if self.governor.global_backpressure() != BackpressureSignal::None {
+            return false;
+        }
+        let Some(work) = self.engine.try_lock().ok().and_then(|engine| {
+            engine.try_pinned_file_read(&file, offset as u64, size)
+        }) else { return false; };
+        self.native_clean_read = Some(NativeCleanRead { work, reply: reply() });
+        true
     }
 
     #[cfg(target_os = "linux")]
@@ -10409,13 +10443,36 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn completion_sources(&self) -> fuser::CompletionSources<'_> {
-        let Some(sync) = self.native_sync.as_ref() else { return Default::default(); };
-        let (fd, deadline) = sync.work.completion();
-        fuser::CompletionSources { write: Some(fd), deadline: Some(deadline), read: None }
+        let write = self.native_sync.as_ref().map(|sync| sync.work.completion());
+        let read = self.native_clean_read.as_ref().map(|read| read.work.completion());
+        fuser::CompletionSources {
+            read: read.map(|(fd, _)| fd),
+            write: write.map(|(fd, _)| fd),
+            deadline: read.into_iter().chain(write).map(|(_, deadline)| deadline).min(),
+        }
     }
 
     #[cfg(target_os = "linux")]
     fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
+        if let Some(read) = self.native_clean_read.as_mut() {
+            let result = if std::time::Instant::now() >= read.work.completion().1 {
+                Some(Err(Errno::EIO))
+            } else if ready.read {
+                read.work.try_finish().transpose()
+            } else {
+                None
+            };
+            if let Some(result) = result {
+                let NativeCleanRead { work, reply } = self.native_clean_read.take().expect("posted clean read");
+                // On an unconfirmed retirement, dropping the operation fences
+                // reuse before the read pin releases. Do it before resuming WRITE.
+                drop(work);
+                match result {
+                    Ok(bytes) => reply.data(&bytes),
+                    Err(errno) => reply.reply_errno(errno),
+                }
+            }
+        }
         if let Some(sync) = self.native_sync.as_mut().filter(|_| ready.write || ready.expired) {
             match sync.work.try_finish() {
                 Ok(false) => (),
@@ -10532,8 +10589,14 @@ impl Filesystem for FuseVfsAdapter {
 
     fn destroy(&mut self) -> Result<(), i32> {
         #[cfg(target_os = "linux")]
-        if self.native_sync.is_some() {
-            self.settle_native_sync(Err(Errno::EINTR));
+        {
+            if let Some(NativeCleanRead { work, reply }) = self.native_clean_read.take() {
+                drop(work);
+                reply.reply_errno(Errno::EINTR);
+            }
+            if self.native_sync.is_some() {
+                self.settle_native_sync(Err(Errno::EINTR));
+            }
         }
         #[cfg(target_os = "linux")]
         self.directory_cache_policy.store(0, Ordering::Release);

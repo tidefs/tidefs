@@ -453,6 +453,12 @@ impl<FS: Filesystem> Session<FS> {
                             io::Error::new(io::ErrorKind::InvalidData, "invalid FUSE request during owner turn")
                         })?;
                         if !req.bypasses_native_owner_turn() {
+                            if deferred.is_empty() {
+                                let _demand = demand.as_deref().map(DispatchDemand::enter);
+                                if req.try_read_during_native_turn(&mut self.dispatch) {
+                                    continue;
+                                }
+                            }
                             debug_assert!(deferred.len() < FOLLOWERS);
                             deferred.push_back(buf[..size].into());
                             continue;

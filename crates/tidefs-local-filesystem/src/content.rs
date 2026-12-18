@@ -1966,6 +1966,127 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
     CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len)
 }
 
+#[cfg(target_os = "linux")]
+use tidefs_local_object_store::{pool::{DetachedMemberRead, PostedDetachedObject}, store::HostReadClient};
+
+/// A pinned direct read spanning at most two authenticated chunks. The
+/// manifest and each chunk use the same raw generation and reply deadline.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct PostedOpenRead {
+    // Drop a lent operation (and fence uncertain reuse) before its pin.
+    pending: PostedDetachedObject,
+    reader: DetachedMemberRead,
+    view: std::sync::Arc<super::OpenFileRead>,
+    keyspace: FilesystemObjectKeyspace,
+    offset: u64,
+    len: usize,
+    deadline: std::time::Instant,
+    data: Option<PostedChunkRange>,
+}
+
+#[cfg(target_os = "linux")]
+struct PostedChunkRange {
+    current: ContentChunkRef,
+    range: std::ops::Range<usize>,
+    next: Option<ContentChunkRef>,
+    assembled: Vec<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedOpenRead {
+    const ALIGNMENT: u64 = 4096;
+    const MAX_BYTES: u32 = 128 * 1024;
+
+    pub fn accepts_length(len: u32) -> bool {
+        len != 0 && len <= Self::MAX_BYTES && u64::from(len) % Self::ALIGNMENT == 0
+    }
+
+    fn accepts_range(size: u64, offset: u64, len: u32) -> bool {
+        Self::accepts_length(len) && offset % Self::ALIGNMENT == 0
+            && offset.checked_add(u64::from(len)).is_some_and(|end| end <= size)
+    }
+
+    fn chunk_ranges(offset: u64, len: usize, grain: u32) -> Option<(u64, std::ops::Range<usize>, usize)> {
+        let grain = usize::try_from(grain).ok()?;
+        if !(Self::ALIGNMENT as usize..=Self::MAX_BYTES as usize).contains(&grain) || len == 0 {
+            return None;
+        }
+        let start = (offset % grain as u64) as usize;
+        let first = len.min(grain - start);
+        let rest = len - first;
+        (rest <= grain).then_some((offset / grain as u64, start..start + first, rest))
+    }
+
+    pub(crate) fn post(client: &HostReadClient, reader: DetachedMemberRead,
+        view: std::sync::Arc<super::OpenFileRead>, keyspace: FilesystemObjectKeyspace, offset: u64, len: u32,
+    ) -> Result<Option<Self>> {
+        if !Self::accepts_range(view.file.size, offset, len) {
+            return Ok(None);
+        }
+        let key = keyspace.scope(content_object_key_for_version(view.file.inode, view.file.data_version));
+        let Some(pending) = reader.post_host_object(client, key, None)? else { return Ok(None); };
+        let (_, deadline) = pending.completion();
+        Ok(Some(Self { reader, view, keyspace, offset, len: len as usize, deadline, pending, data: None }))
+    }
+
+    pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        (self.pending.completion().0, self.deadline)
+    }
+
+    fn post_chunk(&self, client: &HostReadClient, chunk: &ContentChunkRef) -> Result<PostedDetachedObject> {
+        let key = self.keyspace.scope(content_chunk_object_key_for_version(
+            self.view.file.inode, chunk.data_version, chunk.chunk_index,
+        ));
+        self.reader.post_host_object(client, key,
+            Some((chunk.placement_receipt_generation, plain_content_frame_len(chunk))))?
+            .ok_or(FileSystemError::CorruptState { reason: "host READ lost a pinned chunk or receipt" })
+    }
+
+    /// Advance at most one stage, with no fallback reads or Pool lock. Keep
+    /// any partial result private until every chunk has been authenticated.
+    pub fn collect(&mut self, client: &HostReadClient) -> Result<Option<Vec<u8>>> {
+        let Some((bytes, checksum)) = self.reader.collect_host_object(&mut self.pending)? else { return Ok(None); };
+        let file = self.view.file;
+        if let Some(mut data) = self.data.take() {
+            let payload = decode_plain_member_chunk(file.inode, &data.current, &bytes, checksum)
+                .and_then(|payload| payload.get(data.range))
+                .ok_or(FileSystemError::CorruptState { reason: "host READ chunk does not authenticate its range" })?;
+            if let Some(next) = data.next.take() {
+                data.assembled = Vec::with_capacity(self.len);
+                data.assembled.extend_from_slice(payload);
+                data.range = 0..self.len - payload.len();
+                self.pending = self.post_chunk(client, &next)?;
+                data.current = next;
+                self.data = Some(data);
+                return Ok(None);
+            }
+            if data.assembled.is_empty() {
+                return Ok(Some(payload.to_vec()));
+            }
+            data.assembled.extend_from_slice(payload);
+            return Ok(Some(data.assembled));
+        }
+        let unavailable = || FileSystemError::Unsupported {
+            operation: "host READ", reason: "not a plain, pinned range of at most two chunks",
+        };
+        let manifest = decode_detached_manifest_window(file, &bytes, self.offset, self.len)?.ok_or_else(unavailable)?;
+        let (first, range, rest) = Self::chunk_ranges(self.offset, self.len, manifest.chunk_size).ok_or_else(unavailable)?;
+        // Missing/sparse rows in the requested window are not evidence of
+        // plain data. Resolve both contiguous rows before posting payload IO.
+        let (current, next) = match manifest.chunks.as_slice() {
+            [chunk] if rest == 0 && chunk.chunk_index == first && !chunk.is_hole() => (chunk, None),
+            [left, right] if rest != 0 && left.chunk_index == first
+                && first.checked_add(1) == Some(right.chunk_index) && !left.is_hole() && !right.is_hole() =>
+                (left, Some(right.clone())),
+            _ => return Err(unavailable()),
+        };
+        self.pending = self.post_chunk(client, current)?;
+        self.data = Some(PostedChunkRange { current: current.clone(), range, next, assembled: Vec::new() });
+        Ok(None)
+    }
+}
+
 pub(crate) struct MemberReadPlan {
     manifest: ContentManifestObject,
     read: Option<tidefs_local_object_store::pool::PreparedMemberReads>,

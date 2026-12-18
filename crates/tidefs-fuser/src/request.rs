@@ -370,6 +370,21 @@ impl<'a> Request<'a> {
         matches!(self.request.operation(), Ok(ll::Operation::Interrupt(_) | ll::Operation::Destroy(_)))
     }
 
+    // READ is among the kernel operations allowed by every native SessionACL.
+    // Never use this exception for guest transport or other native opcodes.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_read_during_native_turn<FS: Filesystem>(&self, se: &mut DispatchState<FS>) -> bool {
+        if !matches!(&self.ch, RequestSender::Host(_)) || se.guest.is_some()
+            || !se.initialized || se.destroy_result.is_some()
+        {
+            return false;
+        }
+        let Ok(ll::Operation::Read(x)) = self.request.operation() else { return false; };
+        se.filesystem.try_read_during_native_turn(self, self.request.nodeid().into(),
+            x.file_handle().into(), x.offset(), x.size(), x.flags(), x.lock_owner().map(Into::into),
+            &|| self.reply())
+    }
+
     /// Dispatch request to the given filesystem.
     /// This calls the appropriate filesystem operation method for the
     /// request and sends back the returned reply to the kernel

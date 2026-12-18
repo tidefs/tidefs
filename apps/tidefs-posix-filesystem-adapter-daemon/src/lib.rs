@@ -2133,6 +2133,21 @@ fn prepare_mount(
         #[cfg(not(target_os = "linux"))]
         let engine = VfsLocalFileSystem::new(lfs);
         let mut engine = engine.with_sync_guarantee(sync_guarantee);
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("TIDEFS_QA_NATIVE_CONTENT_FSYNC").is_some()
+            && std::env::var_os("TIDEFS_QA_HOST_WRITE_BATCH").is_some()
+            && mount && managed_root && admitted && !snapshot_export && !effective_mode.read_only
+            && !config.mount_authority.is_cluster_authorized() && !writable_block_sibling
+            && selected_dataset_path == "root"
+        {
+            if let Some(directory) = std::env::var_os("TIDEFS_QA_HOSTED_READ") {
+                let claim = import_owner.as_deref().expect("admitted import claim").retain_member_io()
+                    .map_err(|error| format!("retain exact mounted import for shared READ: {error}"))?;
+                let client = tidefs_local_object_store::store::HostReadClient::new(directory.into(), claim)
+                    .map_err(|error| format!("configure mounted shared READ: {error}"))?;
+                engine = engine.with_native_host_read(client);
+            }
+        }
         if mount && !managed_root {
             engine = engine.with_live_mountpoint(config.mountpoint.display().to_string());
         }
