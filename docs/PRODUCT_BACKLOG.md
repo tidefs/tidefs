@@ -38643,10 +38643,11 @@ produced a signed QA bundle whose 42 paths verified in an empty store.
 Unsigned and wrong-revision inputs were refused before import. Earlier
 runtime, recovery, proof, and performance evidence remains revision-bound.
 
-**Taken — session b851, packaged NVMe recovery rehearsal on `a48bf7a5c`.**
-Run the existing external-boot recovery cases from this disconnected
-installation. Check durable FUSE rename and ublk flush, torn-write refusal,
-and bad scratch identities. Physical power-cut acceptance remains separate.
+**Emulated NVMe recovery passed on `a48bf7a5c`.** The [disconnected
+installation survived two whole-QEMU cuts](../validation/offline-transfer/README.md#emulated-nvme-recovery-on-a48bf7a5c),
+returned the acknowledged FUSE rename and ublk bytes, denied corrupt media,
+and refused five bad scratch identities. Physical power-cut acceptance and
+all behavior added after this revision remain open.
 
 **Core correspondence passed on installed `a28e9a6d7`.** The [exact
 source and locked inputs](../validation/offline-transfer/README.md#core-correspondence-on-a28e9a6d7)

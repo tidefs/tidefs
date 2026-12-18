@@ -3064,3 +3064,28 @@ The QA key is disposable and is not an approved release signature. This
 section proves package production and installation for this revision only.
 It does not carry forward earlier carrier, recovery, correspondence, or
 performance results.
+
+#### Emulated NVMe recovery on `a48bf7a5c`
+
+A fresh empty-store installation of the exact bundle above booted its own
+Linux 7.3.8 kernel and installed CLI. The external-boot runner killed the
+whole QEMU process after an acknowledged FUSE rename and ublk flush, then
+again after persisting partial filesystem and volume records. Cold recovery
+returned the acknowledged directory entry and exact volume bytes. Separate
+corruption controls returned `EIO` and refused writable admission. Five
+missing, malformed, mismatched, or wrong-device scratch identities refused
+before modifying the emulated media.
+
+The complete checksummed artifacts remain in the authorized QA guest. The QA
+disk had insufficient capacity for another full copy, so it retains the
+serial logs and media checksum manifests rather than the compressed media
+and boot image. Recovery check list SHA-256:
+`6c2c3435d3a488c68da2fdd287a5e7585a3a5b425b6196b2736a38d4033ea4c1`.
+Boot image SHA-256:
+`3d4b58160e22eb80ea1c64a08407b601534065dffe41d4781e48908f1785ffc1`.
+QA-disk metadata manifest SHA-256:
+`b80eae17db0835eb4e96a48a976eda1fd969276650e21c4b2b1251e6be12c985`.
+
+This was an emulated NVMe device and does not satisfy the physical M2
+procedure. It also predates the subsequent regular-file poll change on
+`master`; no recovery or runtime result here applies to that later code.
