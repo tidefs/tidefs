@@ -25436,8 +25436,11 @@ while the content append was held. Conflicting reads waited. A separate
 [write preparation trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#prepare-a-peer-write-during-the-content-append)
 prepared a disjoint 128 KiB overwrite on the shared WRITE service during
 the hold with two workers, but not with one. Both writes still obeyed
-publication order. Broader admission, cross-Pool contention on this
-carrier, and matched performance remain unproven.
+publication order. A [two-Pool trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#share-the-foreground-workers-across-pool-processes)
+showed that qualified reads and content appends share capacity across
+Pool processes and that separate Pools can publish independently.
+Broader admission, cross-Pool fairness, and matched performance remain
+unproven.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

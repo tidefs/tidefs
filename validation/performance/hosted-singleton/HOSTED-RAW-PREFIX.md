@@ -436,12 +436,39 @@ admission, cross-Pool capacity for this preparation path, or a speedup.
 | One WRITE worker, prepare after release | `075ad018163f62169228c26cf367d6beb307ef58ea6e03c609d9a477f8d7acaa` |
 | Provider loss after preparation | `e38a60082133f582f0d22b974e5853771eda1baee5f3b8b01b27aaa121f34b0b` |
 
+## Share the foreground workers across Pool processes
+
+Two simultaneously mounted Pools used the same host READ service and
+the same, separate WRITE service. With both Pools held in a native
+content append, one READ worker held in the first Pool's member read
+could not serve the second Pool until release. Both reads then completed
+on that same worker. With two READ workers, the second Pool received
+its exact 64 KiB before the first read or either append was released.
+The worker trace identified each member by device and inode. Read
+completion left both Pools' selector slots unchanged.
+
+With one WRITE worker, the second Pool submitted its append but never
+entered member I/O during the first Pool's hold. With two workers, it
+finished `fsync()` and advanced its own selectors while the first
+Pool's selectors stayed unchanged. Both Pools scrubbed six clean
+blocks and recovered their distinct expected contents in all four
+runs. The result is for the qualified direct READ and actual content
+append, not for arbitrary foreground requests or cross-Pool fairness.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and cross-Pool fixture | `7bacf46a578d670af7a43ecf6135a6d95f660c8c`, `aaa31f5fed5daddb58aba5543fd1237162f00ac9` |
+| One READ worker | `329a3bea76ce5476eb3e4f6a0e0f6a94c8877544b2d3ffab01e1629255bf2b92` |
+| Two READ workers | `bc97a40071a361999e47c3a004bbfb214792dac4b31b354a3996f5a00b12b766` |
+| One WRITE worker | `14f2af63553988e13d6df367829b667a6d5005d1e8e65174aa62132a1857762b` |
+| Two WRITE workers | `5e834a915305ad767244425912e3aa4bb5421fda80d663110c93d845ac568290` |
+
 ## Next gate
 
-Measure eligibility and the cost of staging and verification. Test
-contention across mounted Pool processes and broaden read admission
-without exposing the tentative index. Compare the combined carrier
-against stock TideFS and matched OpenZFS before merging runtime code.
+Measure eligibility and the cost of staging and verification under
+untraced mixed demand. Compare the combined carrier against stock
+TideFS and matched OpenZFS. Broader admission still needs evidence
+that does not rely on an injected hold.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
