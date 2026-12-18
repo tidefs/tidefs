@@ -39418,10 +39418,11 @@ refused the marked states without changing the members. The unmarked
 and restored controls reopened exactly. This does not cover typed ingest
 or receipt repair.
 
-**Taken — session b851, installed local native handoffs on `727428d27`.**
-Check the changed native module binaries through FUSE/VFS handoff,
-pending native volume growth and cold ublk, and native rename with held
-inodes and selector cuts. This does not cover clustered handoff.
+**Installed local native handoffs passed on `727428d27`.** The
+[five cases](../validation/offline-transfer/README.md#installed-local-native-handoffs-on-727428d27)
+verified FUSE/VFS handoff, cold ublk replay of the first native flush,
+and native rename with held inodes and both descriptor cuts. This
+is not clustered handoff or a physical cut.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
@@ -58190,11 +58191,11 @@ Control Strict and Writeback logs:
 `0efded6162e5c77cbd48439e732f7bb02f57a48af1e40489bb25bb59c6d2b054` /
 `d27844d9e49c1d23d10e1a01c7cfccd2f1bce26beac514fb1053346c95082b04`.
 
-**Taken — session b851, installed Writeback snapshot turnover on `6d39d4b8f`.**
-[Strict passed](../validation/offline-transfer/README.md#installed-strict-snapshot-turnover-on-6d39d4b8f)
-4,096 mounted snapshot create/destroy cycles on the complete mirror.
-Writeback still needs the same cold FUSE and ublk readback. This does
-not cover rollback, raw body turnover, or power cuts.
+**Installed snapshot turnover passed on `6d39d4b8f`.**
+[Strict and Writeback](../validation/offline-transfer/README.md#installed-snapshot-turnover-on-6d39d4b8f)
+each completed 4,096 mounted create/destroy cycles on the complete mirror
+and verified the cold volume and retained snapshot. This does not cover
+rollback, raw body turnover, or power cuts.
 
 **Landed — bounded release keeps mounted volume snapshots turning over on a complete raw mirror.**
 After the operator selects a deletion, the Runtime uses the existing

@@ -3908,20 +3908,41 @@ The logs and compiled models are in `727428-proof-delta.15qlgB`.
 Check list SHA-256:
 `55b1e3b346c13570f1241ec311e8c7ee4ff0c6aaffe02e459521bb10899bc9d0`.
 
-### Installed Strict snapshot turnover on `6d39d4b8f`
+### Installed local native handoffs on `727428d27`
+
+The installed kernel, CLI and both changed native modules passed the
+five unchanged local cases. FUSE recovered the exact file and hard
+link after native VFS was cut before its backup descriptor. Native
+block excluded an alternate writer name and acknowledged its first
+flush with volume growth pending; cold named ublk replayed and checked
+all 2,048 blocks twice. Native rename preserved held inode identities.
+Cuts before the backup and primary descriptors reopened the exact
+respective generations 104 and 105 through FUSE.
+
+The six consoles and logs are in `727428-native-handoffs.VXvowR`.
+Check list SHA-256:
+`ef6ec6c3825faa8a00bfeee0746a036961405b5919c117f5cec1ed5bf696b57f`.
+This covers local VM handoffs, not clustered handoff or physical cuts.
+
+### Installed snapshot turnover on `6d39d4b8f`
 
 The disconnected stock CLI passed 4,096 mounted snapshot create/destroy
-cycles on two 64 MiB Linux loop members with the Strict profile and no
-filesystem grant. After export, a fresh read-only FUSE owner read the
+cycles per profile (Strict and Writeback), using two 64 MiB Linux loop
+members and no filesystem grant. After export, a fresh read-only FUSE owner read the
 synced guard, scrubbed the only retained volume snapshot, and attached
 named ublk to verify all 256 MiB of the volume. Both whole-member digests
 matched before and after the read-only import. The host FUSE and ublk
 kernel was `7.0.0-44-generic`, not the packaged native kernel.
 
-The finished Strict row from the two-profile run is preserved in
-`6d39-mirror-strict-pass.FO1TwH`. Check list SHA-256:
-`1699184edfbb86388c841b1ad9b5efa91d665af0376c803bd20d5ae0c07d256e`.
-This result does not cover Writeback, rollback or any power cut.
+The two-profile harness timed out after finishing Strict. Writeback
+was rerun on fresh media with the same package and fixture.
+
+| Profile | Guest artifact directory | Check list SHA-256 |
+| --- | --- | --- |
+| Strict | `6d39-mirror-strict-pass.FO1TwH` | `1699184edfbb86388c841b1ad9b5efa91d665af0376c803bd20d5ae0c07d256e` |
+| Writeback | `6d39-mirror-writeback.1JfsQv` | `af3f635f5d160b166b0830d429e6b0824d3cdd1ac9b2803b2148257139a83740` |
+
+This result does not cover rollback or power loss.
 
 ### Disconnected QA install on `1ca86f8a9`
 
