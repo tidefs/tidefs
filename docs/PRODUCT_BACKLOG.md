@@ -22774,6 +22774,9 @@ used the process-local checksum lane for 1 MiB writes and stayed inline
 when the host worker budget refused admission. Clean reopen matched,
 but the rotated comparison did not show a repeatable gain. The Pool
 still waits for the digests before append. Keep this trial private.
+A [bounded exact readback](design/foreground-storage-redesign.md#exact-batch-readback-did-not-qualify-for-ordinary-overwrites)
+refused a mismatched batch without selecting it. It regressed at 128 KiB
+and did not beat OpenZFS at 1 MiB. Keep the existing readback path.
 
 **Verified — a retained direct read revalidates after a mounted write.**
 The [mounted reply trial](design/foreground-storage-redesign.md#revalidate-a-retained-direct-read-after-a-write)

@@ -6005,6 +6005,47 @@ budget refusal, not worker loss, owner loss, or bounded replay.
 | Untraced rotated runs | `75a6c0a5858a887526c099fa3cfed4ca852bdcf2aca7e8957aac45a5b6c8acdf` |
 | Mounted worker refusal and release | `2a6023266c1198914bc0274c9cc37ad09c41f2660b38e4f4e93376cf2375c31b` |
 
+#### Exact batch readback did not qualify for ordinary overwrites
+
+A private build compared a fresh post-barrier read against the exact
+raw prefix the Pool owner had just submitted. The in-memory witness
+covered the complete frames, receipts, and zero stop header in one
+bounded append span. For an exact match, the owner reused the write-time
+framing and skipped recomputing its digests. Record indexing, per-object
+receipt checks, barriers, and root selection stayed on the existing
+path. Recovery had no witness and kept its existing digest verification.
+
+Six mounted 128 KiB overwrites each compared 135,258 bytes. Six mounted
+1 MiB overwrites each compared 1,058,089 bytes. Both shapes recovered
+the exact live file, guard, and snapshot after clean export. In a separate
+mounted test, a one-byte mismatch injected into the readback buffer
+returned `EIO` without changing the selected root. After terminating
+the owner, read-only import recovered the predecessor and guard exactly.
+The injection changed the read result, not member media, and did not
+simulate power loss.
+
+The untraced comparison used an 8 MiB seeded file, 128 KiB chunks or
+records, one `fsync` per overwrite, and 30 samples per cell across
+three rotated rounds with fresh disposable file members.
+
+| Overwrite size | Digest readback median / p95 | Exact readback median / p95 | OpenZFS median / p95 |
+| --- | ---: | ---: | ---: |
+| 128 KiB | 63.20 / 202.27 ms | 99.20 / 357.92 ms | 8.93 / 75.91 ms |
+| 1 MiB | 185.88 / 407.81 ms | 132.76 / 259.43 ms | 24.65 / 269.34 ms |
+
+Exact readback lost all three 128 KiB rounds against the control. It won
+two of three at 1 MiB. OpenZFS had the lower median in every round, and
+guest CPU steal ranged from 30.4% to 45.8%. Keep the runtime private.
+No bound on replay work or independent foreground progress follows
+from this test.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private exact readback tip | `4f32d8900018d32c02b9bdeaa047d4e09ed8e831` |
+| Mounted routing | `ef04d1176fe58e8d62c67a7aac0c9c815e03ede87cf8562ae388455649f62517` |
+| Untraced rotated runs | `1f3b3d0cefe16992d876c9efe1723efd066f94160eb3a352f684031e65b85c40` |
+| Mounted readback mismatch and predecessor reopen | `4b142e49a3d598507f77f1062d04028ada8bde2882f1525ecc6a2818ffaeef91` |
+
 #### Keep one-leaf digest preparation off the normal write path
 
 The trial moved two digest calculations out of the Pool owner turn for
