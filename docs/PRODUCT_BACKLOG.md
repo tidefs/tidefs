@@ -42499,6 +42499,13 @@ publication boundaries and exact recovery unless a replacement proves the
 same guarantees end to end. This covers the ordinary raw-member block
 writer and its matched zvol gate, not the separate indexed-volume path,
 cluster election, or the hosted overwrite arena.
+
+For this claim, check the exact cold observations of a one-wait inline
+4 KiB overwrite with preinitialized empty records. Compare a torn copy
+beside an exact empty, two tears, and replay of obsolete empty bytes.
+This is a design screen for the native block parity gate, not a new
+layout, hosted-path work, or permission to change recovery.
+
 The [installed `67ddb6080` native-only diagnostic](../validation/ublk-to-native/README.md#installed-ordinary-native-diagnostic-on-67ddb6080)
 recovered all 2,048 blocks through both native block and ublk after
 12,288 synced overwrites. It still issued 24,609 backing flushes.
