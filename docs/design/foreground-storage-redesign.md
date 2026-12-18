@@ -11336,3 +11336,51 @@ and qualify recovery, scrub, and mixed-format imports before use.
 | First trace | `18e468dccce9f5504d8f7ef06f1e923d0ae64d7e0fcaf2467bbf8f8528337e3a` |
 | Private CPU census | `95c95a7f9f0d894c751a59cc15a6b39c26d4ab0a` |
 | CPU repeat | `d12a80b540b7003e1abdcff3449928c94293be5496152a35fda21abd034cc226` |
+
+### Distinguish shared admission from shared read execution
+
+Reusing the BLAKE3 context left the compact checksum unchanged at 18
+input lengths, including the empty payload and raw frame boundaries.
+It did not demonstrate a mounted gain. Four same-image pairs returned
+exact file and snapshot bytes. Median CPU time inside the compact
+checksum was 335 ms with the one-shot call and 355 ms with the reused
+context. Median full-read wall time was about 4.9 s in both arms. Guest
+CPU steal ranged from 33% to 36%, so these runs cannot establish a
+throughput ranking. Keep this change private.
+
+Stock can share admission across Pool owners without sharing the
+executor. In the 96 MiB read-only scan, four host slot files and a Pool
+worker limit of four let the local pinned route complete 768 and 764
+of 768 reads in two reopens. The second reopen served four reads inline.
+Both mounts without the Pool limit served all requests inline. The
+admitted jobs ran on `tidefs-read-0` and `tidefs-read-1` inside the Pool
+owner. The slot roster limits admission; it does not run READ jobs or
+provide a separate host-wide WRITE pool. All four mounts returned exact
+live and snapshot bytes, with no change to the selectors or witness.
+
+The private shared READ service passed a separate direct-read capacity
+check on two mounted Pools with distinct owner processes. With one lane,
+Pool B submitted its request but its member saw no read until Pool A's
+worker was released. The same service thread then read both members.
+With two lanes, a second service thread returned Pool B's exact 128 KiB
+while Pool A was still held. Both cases reopened with exact live and
+snapshot bytes. This establishes cross-Pool execution for the tested
+prototype requests. It does not show that ordinary buffered reads use
+the shared executor.
+
+The next comparison should route the ordinary aligned 128 KiB buffered
+miss through that shared service. Count successful shared replies and
+explicit refusals; an inline completion must not count as a shared reply.
+Keep the exact selected birth and receipt checks, the bounded reply
+lifetime, and the separate WRITE queue. Repeat same-mount and cross-Pool
+progress and apply a guest-steal cutoff before ranking throughput.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private checksum implementation | `41087f797fc2da12d4db02c8b979c05b9093f329` |
+| Same-binary checksum control | `53fe6996fc0958df56993960a3c0e8b49c6d41f4` |
+| Isolated checksum vectors | `64e481cfd09ed1d285b474cb9a6c0fca4d8f62152834de55128fad6f5edb6bcd` |
+| Mounted checksum comparison | `b479d1ff7739268dde97b08f6a9648a689f72605460836cbc56be0ee9f65dccf` |
+| Private stock route census | `0716ceb7d7f764b8c58f228968eeac65a9f99f91` |
+| Configured versus unconfigured stock | `bfdde28be08a59124deed8bd20b23d12c4b6a429d42c1ae77c6fb476338e540b` |
+| Shared-service mounted capacity repeat | `2ee523872d5077e6b199ae43a3819ae65cf2f886bf25394a79a9c87cc4c3a7f5` |

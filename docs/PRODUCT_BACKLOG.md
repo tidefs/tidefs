@@ -22725,8 +22725,10 @@ Both TideFS builds lost every clean-export comparison through the first
 full read against OpenZFS. The [ordinary first-read census](design/foreground-storage-redesign.md#attribute-the-ordinary-first-read-to-integrity-verification)
 attributed roughly two-thirds of the request-thread CPU time to raw
 frame verification and the independent placement payload digest, with
-no host workers configured. Compare verification costs and real shared
-READ routing before further mount tuning.
+no host workers configured. The [worker route comparison](design/foreground-storage-redesign.md#distinguish-shared-admission-from-shared-read-execution)
+found no clear gain from reusing checksum setup. The configured stock
+path ran on Pool-local threads. The private direct-read service shared
+execution across Pool processes; ordinary buffered routing is still open.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
