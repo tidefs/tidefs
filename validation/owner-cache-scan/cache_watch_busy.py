@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check watch behavior against scripted live-owner protocol replies."""
+
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import socket
+import subprocess as sp
+
+from cache_lifecycle import scan
+
+POOL = 'watch-fixture'
+UUID = '42' * 16
+STATUS = {'kind': 'owner_busy', 'command': 'pool', 'operation': 'status', 'retryable': True}
+
+
+def refusal(detail, exit_code=1):
+    value = {'message': 'fixture status refusal', 'machine_json': json.dumps(detail)}
+    return {'version': 1, 'exit_code': exit_code, 'body': {'kind': 'error', 'value': value}}
+
+
+def sample(import_id, hits):
+    value = dict(pool_name=POOL, pool_uuid=UUID, cache_only=True, activity_only=True,
+                 mounted_read_cache=dict(import_id=import_id, activity=dict(hits=hits)))
+    return {'version': 1, 'exit_code': 0, 'body': {'kind': 'machine_json', 'value': json.dumps(value)}}
+
+
+def serve(cli, replies):
+    registry = Path('/run/tidefs/pools')
+    row = registry / UUID
+    endpoint = row / 'owner.sock'
+    manifest = row / 'owner.json'
+    with ExitStack() as stack:
+        registry.mkdir(mode=0o700)
+        stack.callback(registry.rmdir)
+        row.mkdir(mode=0o700)
+        stack.callback(row.rmdir)
+        listener = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        listener.bind(str(endpoint))
+        stack.callback(endpoint.unlink)
+        listener.listen()
+        listener.settimeout(3)
+        manifest.write_text(json.dumps(dict(pool_name=POOL, pool_uuid=UUID, socket_path=str(endpoint))))
+        stack.callback(manifest.unlink)
+
+        with sp.Popen([cli, 'pool', 'status', POOL, '--cache-activity-only', '--json', '--watch-ms', '60'],
+                      stdout=sp.PIPE, stderr=sp.PIPE, text=True) as watch:
+            try:
+                # Discovery connects to the endpoint without sending a request.
+                with listener.accept()[0] as probe:
+                    probe.settimeout(3)
+                    assert not probe.recv(1), 'expected the connection used for discovery'
+                for response in replies:
+                    try:
+                        conn, _ = listener.accept()
+                    except TimeoutError:
+                        if watch.poll() is not None:
+                            out, err = watch.communicate()
+                            raise AssertionError(('watch stopped before the next poll', watch.returncode, out, err))
+                        raise
+                    with conn, conn.makefile('rb') as request:
+                        conn.settimeout(3)
+                        received = json.loads(request.readline(8192))
+                        assert (received['version'], received['command'], received['output']) == (
+                            1, 'pool_status', 'machine_json'), received
+                        assert (received['pool'], received['pool_uuid']) == (POOL, UUID), received
+                        assert received['args'] == {
+                            name: {'type': 'bool', 'value': True} for name in ('activity_only', 'cache_only')
+                        }, received
+                        conn.sendall((json.dumps(response) + '\n').encode())
+                out, err = watch.communicate(timeout=6)
+                assert watch.returncode == 1, (out, err, watch.returncode)
+                return list(map(json.loads, out.splitlines())), err
+            finally:
+                if watch.poll() is None:
+                    watch.kill()
+
+
+def run(cli):
+    scan.require_private_runtime()
+    busy = refusal(STATUS)
+    rows, err = serve(cli, [busy, sample('first', 1), busy, busy, sample('first', 4), busy, sample('second', 2)])
+    assert 'live Pool cache import changed' in err, (rows, err)
+    assert [r['mounted_read_cache'] for r in rows] == [
+        {'import_id': 'first', 'activity': {'hits': n}} for n in (1, 4)
+    ], rows
+    assert all(r['pool_uuid'] == UUID and r['pool_name'] == POOL for r in rows), rows
+
+    for rejected in (refusal(STATUS | {'retryable': False}), refusal(STATUS | {'operation': 'import'}),
+                     refusal(STATUS | {'command': 'device'}), refusal(STATUS, exit_code=2),
+                     refusal('owner_busy')):
+        rows, err = serve(cli, [rejected])
+        assert not rows and 'fixture status refusal' in err, (rows, err)
+    print(json.dumps(dict(busy_polls_skipped=4, samples=2, successor_refused=True, other_errors_refused=5)))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cli', type=Path)
+    args = parser.parse_args()
+    assert __debug__
+    run(args.cli.resolve(strict=True))

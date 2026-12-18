@@ -1800,6 +1800,14 @@ A separate watch stops on export; closing the output pipe ends another
 watch cleanly. The fixture checks the exact file after a fresh import
 and compares the exported image byte for byte by digest.
 
+Run `cache_watch_busy.py TIDEFSCTL` in a fresh private runtime to check
+the CLI against scripted socket replies. The watch skips retryable
+Pool status refusals without emitting samples, resumes with the same
+import, and stops before emitting a successor import. Nonretryable
+errors and refusals for other operations still stop the watch. This
+socket test checks the client; the mounted check above exercises the
+real owner and import lifecycle.
+
 On Linux `7.0.0-44-generic`, compare the watch with repeated
 `--cache-activity-only --json` CLI invocations and with no polling.
 Use one release binary, the same two read-only Pools with 1,024 warm
