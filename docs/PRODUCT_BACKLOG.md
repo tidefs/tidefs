@@ -38745,11 +38745,16 @@ complete this pin's six-carrier same-host QA matrix. They checked exact
 reopen and retry, minority refusal, recall, and lost reply. Real independent
 failure domains, physical FPGA and release acceptance remain open.
 
-**Taken — session b851, exact package delta on `64150fa37`.**
-The [five changed proofs](../validation/offline-transfer/README.md#local-root-proof-delta-on-64150fa37)
-passed Rocq compilation and kernel checking. Build the locked workspace
-and check a disconnected install if scratch permits; preserve the complete
-`5c68cd976` QA baseline. The new proofs do not qualify a new install.
+**Disconnected QA install passed on `64150fa37`.** The [exact package](../validation/offline-transfer/README.md#disconnected-qa-install-on-64150fa37)
+verified 42 closure paths and both native modules. The kernel-checked proof
+delta and the install are separate results; neither transfers the full
+carrier matrix from `5c68cd976`.
+
+**Taken — session b851, installed timestamp and named snapshot boundary on `64150fa37`.**
+Use the exact signed QA package for the signed-time FUSE fixture and the
+exported-volume snapshot-destruction fixture in Strict and Writeback.
+Use `5c68cd976` only as the mounted history-exhaustion control. This is
+an integrated package check for existing fixtures, not a feature change.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

@@ -3399,3 +3399,28 @@ QA-disk proof evidence manifest SHA-256:
 `e0a3dfb5ffd8dfb2e96df1f8b9b339bb02b298578db56091505da116bc0e8e66`.
 This is an exact-source proof check, not a package build, model-to-code
 refinement check, or rerun of the six-carrier baseline on the newer pin.
+
+### Disconnected QA install on `64150fa37`
+
+The locked workspace built without network access after dependency staging
+on December 18, 2026. Its derivation was
+`x683y16x0s0kmnjw16s5hbf3k8z2n9qr-tidefs-workspace-0.421.0.drv`.
+The two native modules and Linux 7.3.8 reused the prior outputs only after
+all three derivations and output paths matched. The disconnected receiver
+started with an empty store, refused unsigned and wrong-revision input
+without importing paths, and verified all 42 paths (411,486,160 NAR bytes).
+Both native modules reported the installed kernel release. This used a QA
+key, not approved release signing or a second operator's rebuild.
+
+| Record | SHA-256 |
+| --- | --- |
+| Signed manifest | `b74982f5f7b9a4480ef0ecbb58927eb3e0a51a33bfa468cf22141093c8e0d902` |
+| Transfer archive | `1a953f2792ab3321a92e86c0560f4419bb42df81f1f44b4f229649614c381c4e` |
+| Installed `tidefsctl` | `64583830cba3db3f119ff8642281dcbf1ae4c8e6b4805a0d82f4b75ae96671a2` |
+| Bundle check list | `6be7d7cd38e1cfd4edb71aeba0828077a0f91d2f4a795b64f3866529751b4ab1` |
+| Receiver check list | `01ccc5c84651215bc16c2a88c2535c0c68d99aee5abdd34e460e8ea851b40dca` |
+| QA-disk package metadata | `ed8c3d0a808307c32dbdebacfb07416fc4aa79158ed658d182bc96a75b6212c9` |
+
+The complete signed bundle is in QA guest scratch; the QA-disk copy contains
+metadata and logs, not the transfer archive. Installation alone does not
+qualify the software matrix or the physical and performance gates.
