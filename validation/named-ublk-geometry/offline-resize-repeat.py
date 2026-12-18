@@ -128,7 +128,7 @@ def scratch_member(member, size):
 
 def case(candidate, control, work, profile, precondition, rounds, mode, mirror):
     members = [work / name for name in ('member', 'mate')[:2 if mirror else 1]]
-    member_size = (16 if mode == 'mounted-rollback' else 64) << 20
+    member_size = (16 if mode in ('mounted-rollback', 'mounted-clones') else 64) << 20
     with ExitStack() as cleanup:
         loops = [cleanup.enter_context(scratch_member(member, member_size)) for member in members]
         keep = exercise(candidate, control, work, profile, precondition, rounds, mode, members, loops)
@@ -217,6 +217,10 @@ def exercise(candidate, control, work, profile, precondition, rounds, mode, memb
 
     if mode == 'mounted-rollback':
         rollback_turnover(candidate, pool, target, loops, owner, attach, digest, rounds)
+        return False
+
+    if mode == 'mounted-clones':
+        clone_turnover(candidate, pool, target, loops, owner, attach, digest, rounds)
         return False
 
     redundancy = ('--redundancy', 'replicated=2') if len(loops) == 2 else ()
@@ -452,6 +456,96 @@ def rollback_turnover(cli, pool, target, loops, owner, attach, digest, rounds):
     assert failure is None, failure
 
 
+def clone_turnover(cli, pool, target, loops, owner, attach, digest, rounds):
+    size = 16 << 20
+    data = 1 << 20
+    guard = b'keep FUSE guard through clone turnover'
+    clone = f'{pool}/copy'
+    snapshot = target + '@retained'
+    changed = hashlib.shake_256(b'write to the isolated volume clone').digest(4096)
+    run(cli, 'pool', 'create', pool, '--no-mount', '--zero', '--redundancy',
+        'replicated=2', '--devices', *loops)
+    run(cli, 'volume', 'create', target, '--size', str(size), '--devices', *loops)
+
+    def inventory():
+        report = json.loads(run(cli, 'snapshot', 'list', pool, '--json'))
+        rows = report['volume_snapshots']
+        assert len(rows) == 1 and rows[0]['path'] == 'vol@retained', rows
+        return rows[0]
+
+    def verify_image(disk, page=None):
+        assert int(run('blockdev', '--getsize64', disk)) == size
+        volume_image(disk, size=size, data=data, first_page=page)
+
+    lineage = "volume clone 'copy' source_snapshot='vol@retained' source_volume='vol' kind=volume promoted=false"
+    failure = None
+    still_cloned = False
+    with owner(cli, 'warm') as mounted:
+        with (mounted / 'guard').open('xb') as f:
+            f.write(guard)
+            f.flush()
+            os.fsync(f.fileno())
+        directory = os.open(mounted, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        with attach(cli, 'seed') as disk:
+            volume_image(disk, write=True, size=size, data=data)
+        run(cli, 'snapshot', 'create', snapshot)
+        retained = inventory()
+        for step in range(1, rounds + 1):
+            args = [cli, 'snapshot', 'clone']
+            made = sp.run([*args, 'create', clone, snapshot], text=True, capture_output=True, timeout=30)
+            if made.returncode:
+                failure = (step, 'create', made.stdout, made.stderr)
+                break
+            assert lineage in made.stdout, made
+            still_cloned = True
+            if step == 1:
+                duplicate = sp.run([*args, 'create', clone, snapshot],
+                                   text=True, capture_output=True, timeout=30)
+                assert duplicate.returncode and 'already exists' in duplicate.stderr, duplicate
+            if step == 1 or step % 512 == 0:
+                with attach(cli, f'clone-{step}', clone) as disk:
+                    verify_image(disk)
+                    if step == 1:
+                        busy = sp.run([*args, 'delete', clone], text=True, capture_output=True, timeout=30)
+                        assert busy.returncode and 'export' in busy.stderr.lower(), busy
+                        overwrite_first_block(disk, changed)
+                        verify_image(disk, changed)
+                with attach(cli, f'source-{step}') as disk:
+                    verify_image(disk)
+            gone = sp.run([*args, 'delete', clone], text=True, capture_output=True, timeout=30)
+            if gone.returncode:
+                failure = (step, 'delete', gone.stdout, gone.stderr)
+                break
+            assert lineage in gone.stdout and 'logically destroyed' in gone.stdout, gone
+            still_cloned = False
+            if step <= 2 or step % 512 == 0:
+                print('CLONE-TURNS', step, flush=True)
+        if failure is not None:
+            print('stopped', failure, flush=True)
+
+    before = digest()
+    with owner(cli, 'cold', read_only=True) as mounted:
+        with attach(cli, 'cold') as disk:
+            verify_image(disk)
+        expected = ['copy', 'vol'] if still_cloned else ['vol']
+        rows = json.loads(run(cli, 'volume', 'list', '--pool', pool, '--json'))['items']
+        assert sorted(row['path'] for row in rows) == expected, rows
+        if still_cloned:
+            with attach(cli, 'cold-clone', clone) as disk:
+                verify_image(disk, changed if failure[0] == 1 else None)
+        assert (mounted / 'guard').read_bytes() == guard
+        assert inventory() == retained
+        report = json.loads(run(cli, 'snapshot', 'scrub', snapshot, '--json'))
+        assert report['pass'] and report['payloads'] > 0, report
+    assert digest() == before, 'read-only reopen changed either member'
+    print('COLD-EXACT', *before, flush=True)
+    assert failure is None, failure
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
@@ -461,6 +555,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--mounted-snapshots', dest='mode',
                            action='store_const', const='mounted')
+    modes.add_argument('--mounted-clones', dest='mode',
+                       action='store_const', const='mounted-clones')
     modes.add_argument('--mounted-rollback', dest='mode',
                        action='store_const', const='mounted-rollback')
     modes.add_argument('--exported-snapshots', dest='mode',
@@ -479,10 +575,10 @@ def main():
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
-    if args.mode == 'mounted-rollback':
+    if args.mode in ('mounted-rollback', 'mounted-clones'):
         args.mirror = True
-    if args.mirror and args.mode not in ('mounted', 'mounted-rollback'):
-        parser.error('--mirror requires --mounted-snapshots or --mounted-rollback')
+    if args.mirror and args.mode not in ('mounted', 'mounted-rollback', 'mounted-clones'):
+        parser.error('--mirror is only available for the mounted snapshot, rollback and clone tests')
     if not __debug__ or args.rounds < 1:
         parser.error('run without -O and with at least one round')
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -503,6 +599,8 @@ def main():
         print('EXPORTED-VOLUME-CREATE-PASS', flush=True)
     elif args.mode == 'mounted-rollback':
         print('MOUNTED-ROLLBACK-PASS', flush=True)
+    elif args.mode == 'mounted-clones':
+        print('MOUNTED-CLONE-PASS', flush=True)
     else:
         print(f'{args.mode.upper()}-SNAPSHOT-PASS' if args.mode
               else 'OFFLINE-RESIZE-PASS', flush=True)

@@ -316,6 +316,31 @@ original snapshot identities. Both snapshots must scrub clean and neither
 member may change. Require `MOUNTED-ROLLBACK-PASS` after all 8,192 restores.
 This tests cold reopen after clean export, not power loss or throughput.
 
+## Repeat mounted volume clone creation and deletion
+
+Use the same isolated FUSE and ublk setup with two disposable 16 MiB loop
+members. Run each profile on the control and candidate, passing the same
+CLI twice so it owns the whole run:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -B -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CLI" "$CLI" "$SCRATCH" "$profile" --mounted-clones --rounds 8192
+done
+```
+
+The runner reuses one clone name and keeps its source snapshot. It checks
+initial clone bytes through ublk, writes and syncs a change to the first
+clone, and checks that this leaves its source unchanged. Duplicate
+creation and deletion during an active export must be refused. A fresh
+read-only owner checks the last selected catalog, exact source and any
+surviving clone image, the synced FUSE guard, and the original snapshot
+identity and scrub. Neither member may change during read-only reopen.
+The unfixed CLI refused cycle 926 on VM104 (Strict during deletion,
+Writeback during creation). For the fixed CLI, require `MOUNTED-CLONE-PASS`
+after the full run. This does not test physical power loss or throughput.
+
 ## Recover exported volume snapshot turnover
 
 Run with a mounted control without the named snapshot history fix and the
