@@ -20,7 +20,9 @@ assert sp.check_output(['stat', '-f', '-c', '%T', '/run']).strip() == b'tmpfs'
 assert Path('/run').stat().st_dev == Path('/run/tidefs').stat().st_dev
 assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt', 'native-read', 'native-read-loss', 'native-read-timeout', 'native-body', 'native-body-one', 'native-body-loss',
     'native-cross-read-one', 'native-cross-read-two', 'native-cross-write-one', 'native-cross-write-two', 'native-ordinary-read',
-    'native-ordinary-read-control', 'native-ordinary-read-loss', 'native-ordinary-read-timeout')
+    'native-ordinary-read-control', 'native-ordinary-read-loss', 'native-ordinary-read-timeout',
+    'native-ordinary-read-pair-one', 'native-ordinary-read-pair-two', 'native-ordinary-read-pair-fifo',
+    'native-ordinary-read-pair-timeout', 'native-ordinary-read-pair-off')
 mode = sys.argv[3]
 cli = scratch / 'trial'
 case = Path(tempfile.mkdtemp(prefix='host-batch-', dir=scratch))
@@ -28,10 +30,11 @@ provider_dir, arm, trace = (case / name for name in ('provider', 'arm', 'trace')
 provider_dir.mkdir(mode=0o700)
 env = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='37' * 32)
 ordinary_read = mode.startswith('native-ordinary-read')
+read_pair = mode.startswith('native-ordinary-read-pair-')
 cross_read = mode.startswith('native-cross-read')
 cross_write = mode.startswith('native-cross-write')
 peer_arm = case / 'peer-arm'
-reader_threads = 2 if mode == 'native-cross-read-two' else 1
+reader_threads = 2 if mode == 'native-cross-read-two' or (read_pair and not mode.endswith('-one')) else 1
 workers = 2 if cross_read or mode == 'native-cross-write-two' or mode in ('two', 'same', 'native-body', 'native-body-loss') else 1
 seed = bytes(range(251)) * 522 + b'a' * 50
 replacement = seed.translate(bytes(range(255, -1, -1)))
@@ -95,6 +98,10 @@ class Pool:
             mode_env['TIDEFS_QA_HOSTED_READ'] = str(provider_dir)
         if hosted and ordinary_read and mode != 'native-ordinary-read-control':
             mode_env['TIDEFS_QA_NATIVE_ORDINARY_READ'] = '1'
+        if hosted and read_pair:
+            mode_env['TIDEFS_QA_NATIVE_ATTRIBUTION'] = '1'
+            if not mode.endswith('-off'):
+                mode_env['TIDEFS_QA_NATIVE_ORDINARY_READ_PAIR'] = '1'
         if hosted and mode.startswith('native-body'):
             mode_env['TIDEFS_QA_NATIVE_SUCCESSOR_BODY'] = '1'
         if hosted and mode.startswith('native-'):
@@ -200,6 +207,107 @@ try:
     old = slots(a.image)
     a_submitted = a.submissions()
     old_count = len(trace_lines())
+    if read_pair:
+        fds = [os.open(a.mount / name, os.O_RDONLY | os.O_DIRECT) for name in ('other', 'guard')]
+        writer = os.open(a.mount / 'other', os.O_RDWR)
+
+        def direct(which):
+            with mmap.mmap(-1, 65536) as buffer:
+                assert os.preadv(fds[which], [buffer], 4096) == len(buffer)
+                return buffer[:]
+
+        def overwrite():
+            try:
+                assert os.pwrite(writer, replacement, 0) == len(replacement)
+                os.fsync(writer)
+                a.other_expected = replacement
+                return 0
+            except OSError as error:
+                return error.errno
+
+        def read_rows():
+            return [line.split() for line in read_trace.read_text().splitlines()]
+
+        def decision(reason):
+            return f'qa-native-read-decision {reason}' in a.log.read_text()
+
+        def release():
+            read_arm.with_suffix('.release').touch(exist_ok=True)
+
+        failed = mode.endswith('-timeout')
+        expected = [data[4096:4096 + 65536] for data in (seed, a.guard)]
+        try:
+            with ThreadPoolExecutor(max_workers=4) as jobs:
+                try:
+                    first = jobs.submit(direct, 0)
+                    wait_for(read_arm.with_suffix('.entered').exists, 'first ordinary READ in actual member pread', timeout=1.5)
+                    assert not first.done() and len(read_rows()) == 1 and a.submissions() == a_submitted
+                    older = None
+                    if mode.endswith('-fifo'):
+                        older = jobs.submit(direct, 0)
+                        wait_for(lambda: decision('same-inode-as-read'), 'older same-inode request deferred', timeout=.5)
+                    peer = jobs.submit(direct, 1)
+                    if mode.endswith(('-two', '-timeout')):
+                        assert peer.result(timeout=1) == expected[1]
+                        assert decision('posted') and not first.done()
+                        assert len({row[1] for row in read_rows()}) == 2 and len(read_rows()) == 5
+                        assert a.submissions() == a_submitted and slots(a.image) == old
+                        print(mode, 'disjoint READ finished using a second TID on the same host service', flush=True)
+                    else:
+                        if mode.endswith('-one'):
+                            wait_for(lambda: decision('posted'), 'disjoint ordinary READ posted', timeout=.5)
+                        elif mode.endswith('-off'):
+                            wait_for(lambda: decision('no-parked-write'), 'switch-off receiver refused overlap', timeout=.5)
+                        time.sleep(.15)
+                        assert not first.done() and not peer.done() and len(read_rows()) == 1
+                        if older is not None:
+                            assert not older.done() and not decision('posted')
+                        print(mode, 'disjoint READ did not finish during hold', flush=True)
+                    if failed:
+                        later = jobs.submit(overwrite)
+                        try:
+                            first.result(timeout=4)
+                        except OSError as error:
+                            assert error.errno == errno.EIO, error
+                        else:
+                            raise AssertionError('timed-out ordinary READ returned bytes')
+                        assert later.result(timeout=5) == errno.EIO and slots(a.image) == old
+                        uuid, = [line.split()[-1] for line in a.log.read_text().splitlines() if 'pool uuid:' in line]
+                        with (Path('/run/tidefs/import') / uuid).open('rb') as claim:
+                            kill(a.owner)
+                            try:
+                                fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                pass
+                            else:
+                                raise AssertionError('timed-out first READ lost import custody after peer success')
+                            kill(read_provider)
+                            fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        release()
+                        assert first.result(timeout=4) == expected[0]
+                        if older is not None:
+                            assert older.result(timeout=4) == expected[0]
+                        assert peer.result(timeout=4) == expected[1]
+                        assert slots(a.image) == old
+                        assert overwrite() == 0
+                        result = json.loads(sp.check_output([cli, 'pool', 'scrub', a.name, '--json'], env=env, timeout=30))
+                        assert result['pass'] and result['blocks_clean'] == 6, result
+                finally:
+                    release()
+        finally:
+            for fd in [*fds, writer]:
+                try:
+                    os.close(fd)
+                except OSError as error:
+                    if not failed or error.errno not in (errno.EIO, errno.ENOTCONN):
+                        raise
+        if not failed:
+            sp.run(['umount', a.mount], check=True, timeout=15)
+            assert a.owner.wait(timeout=25) == 0, a.log.read_text()
+        a.verify_cold()
+        print(mode, 'exact cold file, peer and guard', flush=True)
+        sys.exit(0)
     if ordinary_read:
         rd = os.open(a.mount / 'other', os.O_RDONLY | os.O_DIRECT)
         wr = os.open(a.mount / 'other', os.O_RDWR)
