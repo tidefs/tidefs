@@ -39226,10 +39226,11 @@ passed the [local handoff tests](../validation/offline-transfer/README.md#instal
 Cold recovery checked the selected file and hard link, the complete
 volume after an acknowledged native flush, and both rename cut points.
 
-**Taken — session b851, installed local durability on `1ca86f8a9`.**
-Repeat the two-cut NVMe rehearsal and native VFS reclaim-fence control on
-the installed package. The latter uses the existing reconstructed mixed
-and settled selector controls, not the separate typed-ingest proof run.
+**Installed local durability checks passed on `1ca86f8a9`.** After the
+[two-cut NVMe rehearsal](../validation/offline-transfer/README.md#installed-local-durability-on-1ca86f8a9),
+acknowledged file and volume data recovered and corrupt reads returned
+EIO. Native VFS refused both types of admission on the tested reclaim
+fences without changing the member. This is not an electrical cut.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

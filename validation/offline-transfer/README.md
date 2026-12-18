@@ -3784,6 +3784,28 @@ The six consoles and logs remain in `1ca-native-handoffs.AhLwmb`.
 Check list SHA-256:
 `c425b13fbaf25bac0bd90094e88243551df78e59243662107b0d7b86473d89d6`.
 
+### Installed local durability on `1ca86f8a9`
+
+The disconnected stock package and Linux 7.3.8 passed the emulated NVMe
+rehearsal. QEMU stopped after acknowledged FUSE rename and ublk flush,
+then again after the recovery fixture tore the file and volume records
+at offset 7,344,128 (generations 10 and 6). Cold reopen recovered the
+acknowledged name and bytes. File and volume corruption returned EIO and
+writable volume admission was refused. All five scratch-identity controls
+refused access before member I/O.
+
+The rebuilt native VFS module refused both read-only and writable
+admission on the reconstructed reclaim fence, in both mixed selector
+orders and with the surviving or settled selection. The fixture checked
+whole-member equality and exact reopen after restoring the original
+selectors. This is the existing fence fixture, not the optional typed
+completion image. Neither test removes physical power.
+
+| Evidence directory | Check list SHA-256 |
+| --- | --- |
+| `1ca-m2-nvme.VxQztV` | `1ddac516e76015b9049635581add6533d033e2b6f0c498a74fbf535aab2e4b63` |
+| `1ca-reclaim-fence.C1KkS9` | `eaa7b33086a9be92637e4d93db7d52028ae5d7e26010ad89084a5f6c87c2d417` |
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
