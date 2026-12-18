@@ -25475,8 +25475,10 @@ It ran without FUSE. The [posted root append fixture](../validation/performance/
 kept selection with the Pool owner and verified cross-Pool progress.
 The [Pool checkpoint cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#verify-dependencies-before-selecting-a-posted-pool-checkpoint)
 rejected a damaged dependency after a successful WRITE reply and
-reopened on the exact predecessor. Carry the continuation through the
-existing native FUSE poll before claiming same-mount progress. A
+reopened on the exact predecessor. The [mounted root cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-on-the-same-mount-during-a-posted-root-append)
+proved exact reads on the same mount while the root `pwrite` was
+held. The opt-in trial retains the separate content seal. Use it as
+a control for the signed-pair path and matched performance tests. A
 [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause

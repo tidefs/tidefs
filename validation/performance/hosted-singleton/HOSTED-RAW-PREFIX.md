@@ -1112,6 +1112,43 @@ Pool tests on disposable media, without FUSE or a power-loss cut.
 | Linux test binary | `32f1b6e0958c0933ce8aba3beae5f8d05cc926a0398193f02f9b9b00e3122a5e` |
 | Rocq compilation and assumption check | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
 
+## Read on the same mount during a posted root append
+
+The native full `fsync` trial uses the same FUSE request and owner
+turn for content and checkpoint publication. Once the owner has
+verified the content append, it posts the root append on the host
+WRITE service. The receiver polls its completion socket. The owner
+keeps the staged accounting and reclaim candidate until selection.
+
+A worker hook held the actual member `pwrite` only after observing
+the changed on-media prepare witness. Both normal selectors still
+matched the predecessor. While that write and its `fsync` reply were
+pending, two clean files on the same mount returned exact direct-read
+bytes. The READ service issued eight member reads across the two file
+reads in each run. A second Pool synced on another worker in the same
+WRITE service. The two file reads ran in sequence; this does not
+establish two simultaneous READ lanes during the parked root.
+
+Release passed scrub and cold-recovered the exact successor. Killing
+the WRITE service or replacing the witness caused `fsync` and the
+next write on the held Pool to return `EIO`. Both normal selectors
+stayed byte-identical and cold reopen recovered the exact predecessor.
+The second Pool recovered its acknowledged data in all three runs.
+This opt-in experiment used disposable Linux mounts and file-backed
+members. It did not measure throughput or emulate power loss. The
+separate content seal still runs before the root append.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private native runtime | `f2daddc88e48539706d4f9933d537b28991e532a` |
+| Private Rocq model | `85ae1093368e463ce013c3d546cd2707118c64fd` |
+| Linux CLI | `3ea376ee60e66d8c29a1939deabf310a03928545d3e6b653ae8b904f732cf896` |
+| Linux WRITE service | `63b10409e4df4c6b4d7c73a3c2eb627b6b2d50db1a694019ba4e166c6a54e4fc` |
+| Linux READ service | `9a27452a43082c456b38e40c1e8d79beaabb8bbf08738d2512e481996798fd66` |
+| Fixture | `0255476039000be5c94bcffb79f33af2fbb70ff23f3c501bfd97f9f2b95e1a68` |
+| Mounted Linux cut log | `2a4db22e80e59e1dc38f2ff3b686def04cfcaba7dd4705d47c75b1d8f1288e62` |
+| Rocq compilation and assumption check | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -1132,10 +1169,10 @@ with a late result. Do not equate exact indexed births with a fresh
 observation of media bytes.
 
 Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
-Carry the posted Pool checkpoint through the native receiver poll. The Pool owner retains the witness, exact
-readback, both durability decisions, and the right to select. Verify
-that an admitted clean READ can finish before the held root append
-on the same mount.
+Keep the mounted root cut as a control while moving the signed pair
+into the posted prepare prefix. Check cancellation and late status
+on that path. The Pool owner retains exact readback, both durability
+decisions, and the right to select.
 Keep dirty claims and the selected predecessor until rejoin; a missing
 or mismatched WRITE result fences the Pool without a retry.
 Require one prepare and one selector call with no separate content seal
