@@ -3420,6 +3420,33 @@ Proof transcript SHA-256:
 This checks the models and their dependencies, not runtime refinement
 or the complete software and circuit correspondence gate.
 
+### Disconnected QA install on `4252b6835`
+
+On December 18, 2026 the stock producer built the workspace and both
+native modules from clean revision
+`4252b6835e27de05f00757f91ebce3e90a6cfb64` (tree
+`98726a710afcbd48ec7794159c44e35ba4cef1aa`). The first offline
+attempt lacked build dependencies. Staging nine signed dependency roots
+from the pinned graph allowed the build to complete with external
+networking disabled. No older workspace or module outputs were
+imported; the unchanged Linux 7.3.8 kernel was reused after verifying
+its output path and image hash. Both new modules matched its release.
+
+A separate empty receiver, with external networking and builds disabled,
+refused unsigned and signed wrong-revision bundles without importing
+anything. With the local QA signature and correct revision, it verified
+all 42 closure paths and installed the profile.
+
+| Record | SHA-256 |
+| --- | --- |
+| Source archive | `caf2f91c1b60b68d4a08d174aa681530fb8a00cdf478c642e748ab4b81296c33` |
+| Bundle transfer | `7a7e9647239248c27c2c7181bd53098899b6c70781065a4e79b7003b4e098d52` |
+| Package check list | `09cb4135c751ebb3210136879e2c74df501097be3c780d6330c7d9acf0c73102` |
+
+The QA bundle and logs remain in `exact-4252-stock-staged.8dwptO` on the
+QA guest. This verifies installation, not an independent rebuild, release
+signing, or recovery and carrier behavior on this pin.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
