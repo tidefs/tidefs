@@ -25412,6 +25412,11 @@ worker and synced before release with two. Worker loss preserved the old
 root, and owner loss refused takeover while the worker held import custody.
 The Pool still waits under its mutable turn. Keep the runtime private and
 qualify same-mount progress before treating the transfer as an async path.
+The [ordinary batch transfer follow-up](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#transfer-the-ordinary-append-batch-on-the-existing-layout)
+confirmed that a spare WRITE worker does not unblock a disjoint write on
+the same mount while the Pool retains its mutable turn. Short transfer
+and queued-owner-death tests preserved the predecessor. The hosted route
+missed the matched sync tail; keep it private.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

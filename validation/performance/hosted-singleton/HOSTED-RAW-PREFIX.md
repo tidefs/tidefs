@@ -118,6 +118,66 @@ comparison was run, and the runtime remains off `master`.
 | Component result | `2b82d4e4cb9df35cbf4d611f4e55c9af19a6b68bb17f2aadcb1326a89884dc37` |
 | Mounted regression matrix | `e241c9ce35d5167e06d53ba53d5b511159aedd8e58d3c51af76df5fd98c27e40` |
 
+## Transfer the ordinary append batch on the existing layout
+
+A private trial moved the existing coalesced append, including its zero
+stop header, to a shared WRITE service. This left the layout unchanged
+and added no member barrier. The worker performed a single positioned
+write and closed its descriptors before replying. The Pool still held
+its mutable turn while waiting and retained the existing barrier, exact
+readback, and root selection. The handoff copied the staged bytes into a
+sealed memory file; the worker copied them back into its write buffer.
+
+Two Strict FUSE owners on fresh 64 MiB regular-file members shared one
+service. With one worker, the second Pool posted but did not reach its
+member until the first write was released. The same worker performed both
+writes. With two workers, the second Pool synced before release on a
+different worker. On the same mount, however, a disjoint writer did not
+reach the service until release, despite an idle worker. The held member
+submission contained 132,738 bytes for a 128 KiB overwrite.
+
+A real 1,057-byte short write and a service kill each returned `EIO` and
+fenced retry; neither changed the two normal receipt selectors. Killing
+a queued owner left its exact import lock held while the first worker
+was blocked. After the worker drained the queued transfer, the lock
+became available and the selectors remained unchanged. The final matrix
+verified the expected data, a peer file, and a guard on ten fresh
+read-only reopens. An earlier custody probe let unmount outlast the hold;
+the final fixture checks the lock before unmount. These were process
+cuts, not power-loss tests. Rocq checked the abstract ordering and
+custody rules, not their correspondence to Linux or the Rust transport.
+
+Three rotated timing groups used one client, the same TideFS binary,
+and 24 buffered 128 KiB overwrites with `fsync()` after each overwrite.
+All nine arms exported and reopened read-only, with exact data and guard.
+The OpenZFS arm used a 128 KiB record size, BLAKE3, compression off,
+and `sync=standard` on the same file-backed fixture. Times below are
+medians across the three runs per mode, in milliseconds.
+
+| Mode | Workload elapsed | Per-run `fsync` median | Per-run `fsync` p95 |
+| --- | ---: | ---: | ---: |
+| Stock TideFS route | 1,432.43 | 48.35 | 97.83 |
+| Shared WRITE transfer | 1,259.81 | 39.47 | 112.20 |
+| OpenZFS | 316.82 | 9.15 | 35.64 |
+
+The hosted route took 0.81×, 0.88×, and 1.69× the stock elapsed time
+in the three groups. Guest CPU steal ranged from 28.5% to 35.2%. The
+hosted route did not demonstrate a repeatable gain, and its sync tail
+was slower than stock in all three groups. No timing isolates the
+cost of the memory copies. Keep the runtime private. Use this trial
+as a control for a design that releases the owner turn, rather than
+adding workers to a blocked publisher. The listener and per-frame limit
+are not a configured Pool/node budget for queued bytes.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Carrier base | `e0ca97eabcb451d38f1b1f9b422b46431f5759ca` |
+| Private runtime | `92c957c1947413b00aa5cb8a403345635ba4e86f` |
+| Private fixture and checked model | `c16c1877fe91ea03ddabda3599dad2ffbb0d648e` |
+| Final seven-arm mounted matrix | `f34f3b0b6388a9ddfdf99fe5765de1c867dfda9bb35678d19ddbad67652b56f0` |
+| Nine rotated timing arms | `c22adc8ac14f037e90d4d63f086472b8d52224b1812051957a9de860aedab11c` |
+| Kernel and OpenZFS | Linux `7.0.0-44-generic`; OpenZFS userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
+
 ## Next gate
 
 Carry the active raw-prefix claim out of the mutable owner turn into an
