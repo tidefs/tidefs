@@ -328,3 +328,26 @@ copy to prove that a damaged snapshot still refuses without selecting a
 clone or writing member bytes. The member used as input stays detached
 and unchanged. This test does not qualify whole-device power loss,
 mirrors at exhaustion, or throughput.
+
+## Rename a volume on an exhausted exported singleton
+
+Follow the [named filesystem setup](#create-a-named-filesystem-on-an-exhausted-exported-singleton)
+to produce an exhausted member for each profile. Run
+`exported-volume-rename.py` with the same arguments and a CLI from before
+the rename fix for the offline control. Require `EXPORTED-VOLUME-RENAME-PASS`.
+The control must return `ENOSPC` without changing the catalog or member.
+
+The candidate refuses a missing source, occupied destination, missing
+parent, and non-filesystem parent without changing the member. It then
+renames the volume. A fresh read-only import checks the original guard
+file through FUSE, all 256 MiB through ublk, and the unchanged volume and
+snapshot IDs under the new paths. All 640 snapshot payloads must scrub.
+Import and export in read-only mode must not write the member.
+
+Omit `--profile` and pass the pinned member to exercise two process cuts.
+Before publication, the original name and snapshot must remain visible.
+After publication, only the new paths may be visible. At both cuts,
+writable recovery must agree with read-only recovery, and retry must
+respect the established result. The pinned run also creates a clone
+from the renamed snapshot and reads the whole clone through ublk.
+These are process cuts, not tests of power loss or throughput.

@@ -57498,14 +57498,34 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
-**Taken — session three, exported volume rename at append exhaustion.**
-On VM104 the current integrated CLI refuses `volume rename` with
-`ENOSPC` on the pinned legacy singleton. Keep the stable volume ID,
-retained snapshot and any clone lineage. Recheck the admitted source and
-destination parent under the exclusive member claim and use the ordinary
-catalog publisher after a bounded history turn. Verify ublk bytes, the FUSE
-guard, invalid requests and a process cut on each side of publication.
-Do not change mounted rename or the recovery reserve.
+**Verified — rename a volume on an exhausted exported singleton.**
+The prior CLI returned `ENOSPC` on the same legacy member without changing
+it. Read-only preflight uses the ordinary catalog rename planner. Under
+the fixed-roster claim, the Pool checks the exact source and destination
+parent before one bounded history turn, then discards the old plan and
+checks both identities again before using the existing catalog publisher.
+Mounted rename does not run the history turn. The format and recovery
+reserve are unchanged.
+
+The [actual ublk regression](../validation/named-ublk-geometry/README.md#rename-a-volume-on-an-exhausted-exported-singleton)
+passed after the mounted control exhausted history on cycle 1,536 in
+both Strict and Writeback. Read-only reopen checked all 256 MiB of the
+renamed volume, the FUSE guard, unchanged volume and snapshot IDs, and
+640 retained payloads. Invalid requests and read-only recovery left the
+member unchanged. The pinned run derived an exact clone from the
+renamed snapshot. Process cuts before and after publication recovered
+exactly the old or the new paths, respectively; normal writable recovery
+agreed with read-only recovery. Healthy mounted and offline rename also
+passed the 255/256-byte derived snapshot name boundary. The Rocq model
+checks abstract admission and selection, not Rust refinement or physical
+I/O. No speed or power-loss claim.
+
+CLI / pinned process-cut log SHA-256:
+`aeb492f511f6b214ab21b4fdb320ce6ad7fbfd17d8c740c2c0a11278087cd60c` /
+`48a2f48918fa16439195082d5bee30bdc627ee6eec0cf385d1800ff912822237`.
+Fresh Strict / Writeback verification log SHA-256:
+`e698638cba26018b584ce5aaf07f4d9a3d58a9ad51b2da6cf7b9f608c910a8f7` /
+`721e56b74717b4d107fc2776399dd220ccc8d77f81e295fc31587510f5ac5970`.
 
 **Verified — create a volume clone on an exhausted exported singleton.**
 On VM104 the prior CLI returned `ENOSPC` on the same legacy 64 MiB image
