@@ -308,6 +308,44 @@ less than 2% improvement. The result does not establish a repeatable CPU
 benefit or a regression. Keep the existing branch and the mounted
 carrier as the performance gate for future changes.
 
+### Locate owner CPU work on warm cache hits
+
+On Linux `7.0.0-44-generic`, a PID-filtered `bpftrace` profile of the
+release build `tidefs/tidefs@768fa7c883` sampled the live FUSE owner at
+499 Hz. Six 20-second windows ran in this order: idle, 4 KiB, 128 KiB,
+128 KiB, 4 KiB, idle. The same read-only Pool retained 32 complete
+files. The reader discarded the requested Linux pages before each read
+and checked every byte. The owner counted 23,373 hits with no miss,
+fill, eviction, or invalidation. The final read-only import verified
+all 32 files and the member digest was unchanged.
+
+The table combines the two windows per size. User samples are a
+single instruction frame. Kernel samples count kernel work in the
+owner's tasks, not work in the reader or unrelated kernel workers.
+The copy instruction is a subset of user samples: translate the
+instruction address through the owner's process maps, then disassemble
+libc at offset `0xba918` (`rep movsb`). The idle control did not sample
+that instruction.
+
+| Read size | Hits | Kernel samples | User samples | Samples at copy instruction |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 0 | 255 | 43 | 0 |
+| 4 KiB | 17,526 | 776 | 316 | 120 (11% of all samples) |
+| 128 KiB | 5,847 | 1,113 | 2,106 | 1,920 (60% of all samples) |
+
+Only 20 active samples named the governor backpressure or FUSE
+admission functions. That count excludes inlined work and kernel
+waits. The copy instruction dominated samples at 128 KiB, but the
+single-frame profile cannot identify its caller. Guest CPU steal was
+33.9–38.4% across the windows. This identifies a place to investigate,
+not the wall-time gain from removing a copy. The runtime is unchanged.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `b4f4dca4e5729dc905de18680c7c6364192627a4509057716b2176673d92062a` |
+| Diagnostic runner | `8b56d54b7520ce2995bf57f1857eb57fbfbaa227143b4bf490a1100cb663e201` |
+| Mounted read checks | `c277b25f6e5ec6f6ce7829da42df23397c412ec8f84360a6b43a562549830286` |
+
 ### Measure task CPU on warm cache hits
 
 Use `--task-cpu` to compare 4 KiB and 128 KiB hits on the same set of

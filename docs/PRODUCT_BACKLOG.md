@@ -34323,10 +34323,11 @@ matched 384 exact owner hits. Some 76–82% of summed traced read time fell
 outside the daemon receive-to-reply interval. The trace does not
 separate kernel work from host scheduling or qualify a speedup.
 
-**Taken — attribute mounted warm-hit owner CPU before changing the read path (session `1550dd71`).**
-Sample the installed release daemon during exact mounted owner hits.
-Separate user and kernel CPU, compare two read sizes and an idle
-control, and keep signal and sampling limits separate from wall time.
+**Locate the largest sampled CPU cost on mounted warm reads.**
+In the [release owner profile](../validation/owner-cache-scan/README.md#locate-owner-cpu-work-on-warm-cache-hits),
+one libc copy instruction accounted for about 60% of owner CPU samples
+on 128 KiB hits and 11% on 4 KiB hits. The profile did not attribute
+that copy to a caller or justify changing budget admission.
 
 **Measure guest task CPU on warm owner-cache hits.**
 [Read-size diagnostics](../validation/owner-cache-scan/README.md#measure-task-cpu-on-warm-cache-hits)
