@@ -136,8 +136,29 @@ physical power cuts.
 | Both interim members | `c730f3ef9ebfb8c1ed4a646dbb228b63b690099f0c215d1e1d50fb477de5a15f` |
 | First final member | `eeee4f280e511769484b87575ae968b0cee7db0b32f7a74e4e9345bdd508b61f` |
 
-These are process-recovery tests, not physical power-cut or performance
-qualification. They do not cover mapped zeroout.
+The loop-member tests above cover process recovery, not mapped zeroout.
+
+### Cut the guest after acknowledged discard and refill
+
+A separate VM104 run used the same CLI on two 256 MiB virtio-blk members
+with QEMU/KVM `cache=none` and Linux `7.0.0-44-generic`. In each profile the
+host killed QEMU after every discard in the first round had been synced,
+with the ublk descriptor still open. A fresh read-only guest verified every
+hole, the guard, the original 4 MiB unwritten FUSE reservation and the
+retained snapshot. A writable guest resumed on the same pair and refilled
+to 243,531,776 bytes in all three rounds. After the third refill and the
+file's `fsync`, the host killed QEMU again. Another fresh read-only guest
+read the whole volume and converted file exactly and scrubbed the retained
+snapshot. Hashes of both members were unchanged by both read-only boots.
+
+| VM104 whole-guest log | SHA-256 |
+| --- | --- |
+| Strict | `6fadcc8e643c35b56f7a96f4ed5fb38f4718e9131bef656a20fe5431245bec1d` |
+| Writeback | `82c52010693a8056d1be78ea03b5e7fa55ce60269a8ac7698301a206d5a90a09` |
+
+These cuts lose all guest kernel state after acknowledged I/O. They do
+not cut power to the host or drives, exercise guest loss partway through
+member selection, or qualify performance.
 
 ## Repeat live resize with retained data
 

@@ -60304,10 +60304,12 @@ range except the guard and reopened with a new mounted ublk incarnation.
 A retained named snapshot and the original FUSE file reservation survived;
 the reservation converted to synced data and read back exactly. Strict
 also passed with the owner killed after the first interim member, after
-both interim members, and after the first final member. This closes the
-[mirror process-recovery case](../validation/named-ublk-geometry/README.md#repeat-near-full-discard-after-recovery),
-not physical power-cut qualification, OpenZFS parity, or singleton mixed
-file refill.
+both interim members, and after the first final member. In a separate
+[whole-guest check](../validation/named-ublk-geometry/README.md#cut-the-guest-after-acknowledged-discard-and-refill),
+both profiles also recovered exactly after abrupt guest loss immediately
+after the first synced discard round and again after the third synced
+refill and file conversion. This does not qualify physical power cuts,
+OpenZFS parity, or singleton mixed file refill.
 
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named
