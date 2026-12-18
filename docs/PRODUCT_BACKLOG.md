@@ -28578,8 +28578,12 @@ leave the entire member unchanged. A
 [matched overwrite trial](design/foreground-storage-redesign.md#reject-the-whole-prefix-scan-on-the-write-path)
 found the frontier slower in all three sets and measured about 135 MiB
 of verifier reads for 3 MiB acknowledged. Keep it as a private recovery
-control. Aligned layout, native handoff, span transitions, and split
-repair remain unqualified.
+control. A [separate mounted framing trial](design/foreground-storage-redesign.md#replay-the-separate-framing-stream-on-a-mounted-pool)
+replayed the exact selected rows, verified new rows without rereading
+old payloads on publication, and fenced an injected framing write error.
+Keep the packed implementation private: adjacent publications can share
+a sector. Aligned layout, first inventory, native handoff, span transitions,
+and split repair remain unqualified.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.

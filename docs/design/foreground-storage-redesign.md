@@ -10198,6 +10198,60 @@ refusal and recovery checks.
 | Private mounted census source | `f7cc0b79ab61c46097071ae09bad6e63b6b211cc` |
 | Separate Linux read census | `d2131cd136273276f8947ed4e03b3518eb1cddbcca8fc4b61cf8dd69e96f75a9` |
 
+#### Replay the separate framing stream on a mounted Pool
+
+A private trial moved the replay reads to a packed stream without
+moving the original records. Each 224-byte row copies the header,
+footer, and integrity trailer. The writer chains each row into the
+selected digest, starting from the previous in-memory frontier. It
+installs the data batch before the framing batch and checks only new
+framing rows after the prepare barrier. Cold import checks the selected
+chain and uses those rows to rebuild the normal index. Exact receipt
+and filesystem reads still check the original records. The format is
+limited to the first span of a fresh 64 MiB regular-file member.
+
+Mounted Linux tests reopened the last acknowledged overwrite and an
+independent guard after killing the owner. A settled writable import
+could publish again. Staged choices recovered the exact predecessor or
+successor at the first normal copy. A damaged selected framing row
+refused both import modes without changing the image or falling back.
+On a separate settled image, damage to the selected file body still
+made read-only import refuse at the existing strict root check.
+
+The first injected framing write error returned `EIO` to `fsync`, but
+a retry could still select the new receipt. Fencing in the batch flush
+closed that route. With the same positioned write fault, `fsync` and
+its retry returned `EIO`, all three choices stayed unchanged, and cold
+read-only import returned the exact predecessor. Writable import
+refused before label activation: the data write had left a suffix
+outside the selected frontier. These are staged images and a syscall
+fault, not device power-loss tests.
+
+A second nine-arm Linux run repeated the matched 24-write workload on
+legacy TideFS, the packed-framing trial, and OpenZFS. All arms reopened
+exact bytes after clean export. Median workload times were 1,718 ms,
+1,310 ms, and 271 ms, respectively. Within the three rotated sets, the
+trial took 0.47–1.07 times the legacy elapsed time and 2.28–8.57 times
+the OpenZFS elapsed time. Guest steal ranged from 30.1% to 35.2%.
+These short runs do not establish a speedup over legacy or measure the
+first inventory.
+
+Keep the runtime private. Successor rows can start inside a sector
+that still contains predecessor rows. A failed syscall before writing
+any framing bytes does not cover that shared-sector risk. Preserve the
+packed stream's bounded delta verification, but put independently
+published framing batches in disjoint aligned regions before testing
+media tears and connecting the stream to seal and inventory. Native
+intent handoff, split repair, and span rollover remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private mounted separate framing trial | `7c5d135748b953e046454721461897b4efb98e20` |
+| Injected error before the flush fence | `3bada4c36c456fc2a766b84b60dc3d40e475dd575e532a2aa4a59f9c507d8529` |
+| Cold recovery and staged choice tests | `ddfe8ab622e86e378620615b5c5ad714a109ad4399f433946b4596f87fde906f` |
+| Mounted Linux framing write error with fence | `39e44d865750ecdf0212c1008ee38bae5025a34ef6aa768c61842b6775d59233` |
+| Nine rotated Linux overwrite runs | `08fa1513ce6b3e7d05053a45fdd7bf8df6fca1f2ef2769b302df70427c8ff87e` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
