@@ -58310,6 +58310,13 @@ Writeback `524f124c3d290bc2f17c229aa37c16cabf2cfc289f0fbde2d09c27ae4194931f`.
 The checked `SnapshotReclaimPublication` model covers plan bounds and
 protected links, not Rust refinement or physical power loss.
 
+**Taken — session three, mounted volume rename at raw history exhaustion.**
+Repeat catalog-only volume renames with a retained snapshot and synced
+FUSE data on the stock raw singleton and complete mirror. Keep source and
+destination-parent identities, existing writer credit, and stale or busy
+refusals. This is not POSIX rename, installed packaging, or recovery of an
+exported Pool.
+
 **Verified — rename a volume on an exhausted exported singleton.**
 The prior CLI returned `ENOSPC` on the same legacy member without changing
 it. Read-only preflight uses the ordinary catalog rename planner. Under
