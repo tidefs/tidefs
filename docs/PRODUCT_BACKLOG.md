@@ -46764,6 +46764,13 @@ restoration. The [fixture and comparison](../validation/mounted-ec-body-read/REA
 record all four arms and the separate healthy OpenZFS comparison. That
 comparison still misses the write and first-read targets.
 
+**Taken — session three, cold read-only import with one damaged file body on a complete raw 2+1 Pool.**
+Use the mounted file-body recovery fixture to locate the first cold refusal.
+Admit only the exact selected filesystem when all three members and strict
+receipt authority are intact and one exact file shard can be reconstructed.
+Preserve stricter writable recovery, metadata, bad-receipt and scrub boundaries.
+This does not cover missing-member import, replacement, or repair.
+
 | Origin | Carry-forward work |
 | --- | --- |
 | #2701 | `9df56593d` reports the locked member without guessing who holds the lock; other lock errors retain their OS cause. The installed default `290339e25` CLI on Linux `6.8.0-147-generic` refused normal and `--zero` creates held by an independent lock, on regular-file members and on Linux loop block devices. Full member digests were unchanged, the earlier lock was released, and retry after release created an exported mirror. Loop run SHA-256: `fb9899195aed15165066aa502f0dead5eb0cd5e8dd3703d7e96a250ea5eeb4b8`. Exclusive open and imported-owner takeover policy are unchanged. |
