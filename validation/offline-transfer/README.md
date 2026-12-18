@@ -3309,3 +3309,20 @@ QA-disk evidence manifest SHA-256:
 `6a13d063c7e86407d8410dd6a92702932659a34184fa192e6d57016ff1f79b7d`.
 The VM and process cuts cover the named software boundaries, not independent
 power and storage failure domains or the physical M5 gate.
+
+#### Same-host clustered block on `5c68cd976`
+
+A fresh offline install ran six rows with the packaged native block
+module and ublk. The native writer returned its grant, ublk reopened the
+exact acknowledged blocks and hole after a voter cut, and a native successor
+read back the ublk write. The direct-origin row refused invalid requests and
+read back exact split I/O across voter cuts. Minority reads and writes returned
+EIO; control death stopped I/O without returning the grant. Authenticated
+recall rejected a staged read with EIO and left its destination unchanged.
+
+Run check list SHA-256:
+`cf3620c25bf603434cfeac62deb701df2a61fff1f518352ad504ae5ce31ecedc`.
+QA-disk evidence manifest SHA-256:
+`a762573104156a77709153b80ab1c7276b64b6435feb9d04f65f2ed6abbc7f9f`.
+These are same-host software checks, not independent-domain failure,
+physical ownership fencing, or an equal-guarantee comparison.

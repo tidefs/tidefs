@@ -38709,11 +38709,16 @@ The [eight filesystem rows](../validation/offline-transfer/README.md#same-host-c
 verified exact cold state after VM/transport loss, no duplicate rename,
 minority refusal, and both retained and cleared native recall.
 
-**Taken — session b851, installed clustered native block handback on `5c68cd976`.**
-Run the existing same-host native-block and ublk raw-voter rows on this
-signed install. Check origin, handback, minority read/write, holder death
-and recall. This is not the cold read after a full voter restart, an RDMA
-or physical fence test, or a change to the clustered block path.
+**Installed same-host clustered native block checks passed on `5c68cd976`.**
+The [six block rows](../validation/offline-transfer/README.md#same-host-clustered-block-on-5c68cd976)
+verified exact native/ublk/native handback, direct origin, minority refusal,
+control death, and staged-read recall.
+
+**Taken — session b851, installed same-host clustered guest carriers on `5c68cd976`.**
+Check the existing software virtiofs and vhost-user-blk Linux guest rows
+for exact reopen and retry, minority refusal, recall, and lost reply. Use
+this signed install; this does not cover card handback, physical fencing,
+or new clustered adapter behavior.
 
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
