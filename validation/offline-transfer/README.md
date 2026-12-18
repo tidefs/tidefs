@@ -2998,3 +2998,33 @@ This used a QEMU NVMe device, not a physical power cut. The [physical
 procedure](../power-cut/PHYSICAL.md) still needs an approved scratch NVMe
 namespace with recorded device identity, a relay cutting host and device
 power, independent serial capture, and custody of the post-cut media.
+
+#### Core correspondence on `a28e9a6d7`
+
+The exact source archive and its locked Cargo vendor closure ran the M2
+correspondence gate in an empty private Nix store with only loopback
+networking. The software tests exercised acknowledged receipt and allocator
+Join histories. The generated frame vectors passed the scheduled Kôika
+replay, 26 comparator cases, four hash traces, five verifier traces, and
+file-backed receipt-join histories.
+
+Rocq 9.3 compiled and kernel-checked the three changed models
+`MountedFallocateReply`, `RawRelocationStaging`, and `SparseTruncate`, plus
+the latter's `RawCheckpointWindow` dependency. The existing package-closure
+proofs, Verus rotation check, and production write, batch, receipt, and
+software-Join blocks also passed. Two setup attempts stopped before the full
+gate: one used the nonexistent `rocq chk` spelling and one omitted the
+imported dependency. The corrected final run used `rocqchk` and included the
+dependency; neither earlier stop was a failed proof obligation.
+
+Evidence check list SHA-256:
+`49485953f6eee1e70dd736bf673e6b20f422916e4e540f9b1d8ab1eda9af850d`.
+Proof log SHA-256:
+`16ed9d126d16fdb9e0a9e0cf942c61470ecf0d57f319b80ff9557dd6268f0f75`.
+QA-disk manifest SHA-256:
+`1227e01c3c1bf332e5fd7bb1142efad0229457b0d8ffb8e4d504d99b6f193ba4`.
+
+This binds selected software and generated digital RTL for `a28e9a6d7`.
+It is not runtime evidence for revisions after that commit, and it does not
+exercise synthesis, timing, PCIe, DRAM, media, or recovery on a physical
+FPGA card.

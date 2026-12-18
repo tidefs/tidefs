@@ -38637,11 +38637,11 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, core correspondence on installed `a28e9a6d7`.**
-Use the exact source and its locked vendor inputs for the existing M2
-software/frame gate. Kernel-check the three Rocq changes since the previous
-QA package. This covers selected source and digital RTL, not a Linux
-carrier regression, a physical card, or any later revision.
+**Core correspondence passed on installed `a28e9a6d7`.** The [exact
+source and locked inputs](../validation/offline-transfer/README.md#core-correspondence-on-a28e9a6d7)
+passed the software receipt histories, Kôika replay, generated frame checks,
+and kernel checking of the changed Rocq models. This is digital evidence for
+that revision, not a Linux carrier regression or physical-card acceptance.
 
 **Emulated NVMe recovery passed on `a28e9a6d7`.** The [disconnected
 install ran two whole-QEMU cuts](../validation/offline-transfer/README.md#emulated-nvme-recovery-on-a28e9a6d7).
