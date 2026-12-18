@@ -22737,9 +22737,11 @@ removed 767 of 768 manifest posts per arm, without a repeatable gain on
 that guest. A [layout follow-up](design/foreground-storage-redesign.md#read-small-inline-files-and-short-tails-through-the-shared-service)
 returned exact small inline files and short final chunks through the
 service without hiding worker failure. The [sparse follow-up](design/foreground-storage-redesign.md#fill-verified-sparse-holes-without-masking-a-named-chunk-failure)
-returned verified holes without masking failures in named chunks. Keep
-the runtime private pending writable buffered coverage and matched
-performance.
+returned verified holes without masking failures in named chunks. A
+[mounted deadline test](design/foreground-storage-redesign.md#retain-the-read-slot-until-the-worker-finishes)
+showed that another inode and another Pool could finish while an
+expired read retained its slot. Keep the runtime private pending
+writable buffered coverage and matched performance.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)

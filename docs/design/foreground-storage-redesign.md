@@ -11598,3 +11598,29 @@ reads or qualify throughput against OpenZFS.
 | Mixed range corruption and worker exit | `e9f8e57d60a785b930a6a7085c69985fdfc7768237203fd515f3dc572ef9582f`, `78085321e0992745cdaf9a20683ec7caa607847478c46b23d560a88c84704dab` |
 | Tail and lane regressions | `27a0f753118691c8893c0f17b54fc21d0ad6f7b8ffb601e1e848a87e75570037`, `30d65d6973d3393c2ce280fcd44c3f7c4832a4ee4ec1e960d4c7bee20c62622a`, `071d80a08b65dfd99a4409df377e6243666ce525c031bae7e8625d5dca123e8b` |
 | Sparse range result model | `40e5b80e67fc5350e8c3e948d2c800bdebce07ae08acfac42399012af4130724` |
+
+### Retain the read slot until the worker finishes
+
+A buffered request retained its slot after the two-second reply deadline
+while a READ worker held its member payload. A different inode on the
+same mount completed through the other slot. A separate Pool owner also
+returned exact bytes before the worker was released. The Pool owner
+reused the held slot for a new read after terminal drain. Reopening
+both Pools preserved exact live and snapshot data, both selectors, and
+the witness.
+
+The live caller received verified bytes from a new 4 KiB request;
+TideFS did not reply with the expired request's payload. In a separate
+run, the caller exited before the deadline. The original buffered FUSE
+request still expired by deadline and retained its slot through drain.
+Neither an ordinary signal nor killing the caller established a kernel
+interrupt for the original buffered request in this fixture. This test
+does not qualify targeted buffered interruption or writable buffered
+reads. Keep the runtime private pending the remaining carrier and
+matched performance gates.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private slot trace | `06ea9944306a5e766139f8ca7d20d31efddbf598` |
+| Deadline and kernel retry | `5d96b9fbe2690d3c7363fd67c0bd6233229e16c58b7003c0748904ea090617e6` |
+| Caller exit before deadline | `5d67090898892efe4768790976cf3121e2f9f6f7eb035983b89801ab53d8ab27` |
