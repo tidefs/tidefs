@@ -125,6 +125,7 @@ class Pool:
                     env['TIDEFS_QA_NATIVE_ATTRIBUTION'] = '1'
                 if arm == 'sync-breakdown':
                     env['TIDEFS_QA_NATIVE_SYNC_BREAKDOWN'] = '1'
+                    env['TIDEFS_QA_NATIVE_QUEUE_PUBLICATION'] = '1'
             ro = ['--read-only'] if readonly else []
             with self.log.open('ab') as log:
                 self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
@@ -277,6 +278,30 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                                    for (_, times), envelope in zip(checkpoint_phases, sync_phases))
                         print('CHECKPOINT', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
                             samples=checkpoint_phases)), flush=True)
+                    granular = [row for row in rows if row.startswith('qa-native-checkpoint-choice ')]
+                    if granular:
+                        observation = []
+                        for line in rows:
+                            tag, _, payload = line.partition(' ')
+                            if tag == 'qa-native-reclaim-ns':
+                                observation.append({'reclaim': list(map(int, payload.split()))})
+                            elif tag in ('qa-native-shared-ns', 'qa-native-shared-seal-ns', 'qa-native-pool-ns', 'qa-native-checkpoint-choice'):
+                                assert observation and tag not in observation[-1], (line, observation[-1])
+                                observation[-1][tag] = payload.split()
+                        assert len(observation) == repeats
+                        for r, (_, outer) in zip(observation, checkpoint_phases):
+                            assert sum(r['reclaim'][:3]) <= outer[3] and r['qa-native-checkpoint-choice'] == ['combined'], r
+                            route, *pool_phase = r['qa-native-pool-ns']
+                            pool_phase = list(map(int, pool_phase))
+                            assert sum(pool_phase) <= outer[4], r
+                            if route == 'shared':
+                                stages = list(map(int, r['qa-native-shared-ns']))
+                                seal = list(map(int, r['qa-native-shared-seal-ns']))
+                                assert sum(stages) <= pool_phase[1] and sum(seal[1:]) <= stages[2], r
+                            else:
+                                assert route == 'protected', r
+                        print('DETAIL', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
+                            samples=observation)), flush=True)
                     print('SYNC', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
                         phases_ns=sync_phases)), flush=True)
                 print('ATTR', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
