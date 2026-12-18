@@ -10,6 +10,7 @@ const MAX_GRAPH_KEYS: usize = 32_768;
 // Exclusive open or offline rollback can afford a longer complete scan. Keep
 // the same graph budget and never spend a partial nomination history.
 const MAX_EXCLUSIVE_ROOT_BIRTHS: usize = 4096;
+pub(super) const MAX_OFFLINE_RESIZE_ROOT_BIRTHS: usize = 16_384;
 // The mounted owner must return to foreground work. A larger inventory
 // remains on its durable cursor for the existing administrative/reopen path.
 pub(super) const MOUNTED_RELEASE_SCAN_LIMIT: usize = 1024;
@@ -269,6 +270,24 @@ pub(super) fn checkpoint(
             let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
             runtime.pool.checkpoint_raw_preserving_named_history(expected, latest, files, permits_file_payload).map_err(Into::into)
         }
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+    }
+}
+
+/// Recover a bounded exported singleton whose named history crossed the
+/// ordinary mounted scan limit before that owner learned to retire it.
+pub(super) fn retire_named_for_offline_resize(runtime: &mut PoolRuntime) -> Result<()> {
+    match select(
+        runtime,
+        false,
+        RawNamedHistoryPressure::SingletonIdleNamedVolume,
+        MAX_OFFLINE_RESIZE_ROOT_BIRTHS,
+        None,
+        None,
+        &[],
+        &mut |_, _| false,
+    ) {
+        Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(()),
         Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
     }
 }

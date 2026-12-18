@@ -1027,10 +1027,23 @@ fn resize_exported_volume(
         let writable = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
             .map_err(|error| format!("writable Pool open failed: {error}"))?;
         let mut runtime = PoolRuntime::open(writable).map_err(|error| error.to_string())?;
-        if require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, DatasetTypeArg::Volume)? != source_id {
+        if require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, DatasetTypeArg::Volume)?
+            != source_id
+        {
             return Err("volume identity changed during writable recovery".into());
         }
-        owner.activate_admitted_labels().map_err(|error| format!("activate Pool labels: {error}"))?;
+        // Writable recovery can change the selected volume root. Refuse an
+        // invalid request before the authenticated maintenance turn, then let
+        // resize validate again after retirement.
+        runtime
+            .check_volume_resize(&target.dataset, size)
+            .map_err(|error| error.to_string())?;
+        owner
+            .activate_admitted_labels()
+            .map_err(|error| format!("activate Pool labels: {error}"))?;
+        runtime
+            .checkpoint_offline_resize_raw_retirement()
+            .map_err(|error| error.to_string())?;
         let resized = runtime.resize_volume(&target.dataset, size).map_err(|error| error.to_string());
         needs_reopen = runtime.publication_requires_reopen();
         resized

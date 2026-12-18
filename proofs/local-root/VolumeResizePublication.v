@@ -469,3 +469,68 @@ Qed.
 Print Assumptions invalid_resize_never_attempts_retirement.
 Print Assumptions resize_retirement_needs_eligible_quiescent_owner.
 Print Assumptions failed_resize_retirement_does_not_append_resize.
+
+(* The exported complete-roster owner can reuse the same bounded standalone
+   retirement turn after the recovered target is revalidated and labels are
+   activated. A failed turn returns no resize acknowledgement. *)
+Definition offline_resize_retirement_due
+    claim roster target probed recovered request_valid history_due :=
+  offline_resize_activate claim roster target probed recovered
+    && request_valid && history_due.
+
+Definition offline_resize_after_retirement
+    claim roster target probed recovered request_valid history_due settled :=
+  offline_resize_activate claim roster target probed recovered
+    && request_valid
+    && (negb (offline_resize_retirement_due claim roster target probed recovered
+      request_valid history_due) || settled).
+
+Theorem invalid_offline_resize_never_attempts_retirement
+    claim roster target probed recovered history_due :
+  offline_resize_retirement_due claim roster target probed recovered false history_due = false.
+Proof.
+  unfold offline_resize_retirement_due. destruct (offline_resize_activate claim roster target probed recovered); reflexivity.
+Qed.
+
+Theorem offline_resize_retirement_requires_recovered_identity
+    claim roster target probed recovered request_valid history_due :
+  offline_resize_retirement_due claim roster target probed recovered request_valid history_due = true ->
+  probed = recovered.
+Proof.
+  unfold offline_resize_retirement_due. repeat rewrite andb_true_iff. intros [[H _] _].
+  now apply offline_resize_activation_keeps_target_identity in H.
+Qed.
+
+Theorem failed_offline_resize_retirement_does_not_append_resize
+    claim roster target probed recovered request_valid history_due
+    credit protected maps semantic root revalidated selected :
+  offline_resize_retirement_due claim roster target probed recovered request_valid history_due = true ->
+  appended (step credit protected maps semantic root
+    (offline_resize_after_retirement claim roster target probed recovered
+      request_valid history_due false && revalidated) selected) = false.
+Proof.
+  intro H. unfold step, offline_resize_after_retirement. rewrite H.
+  destruct (offline_resize_activate claim roster target probed recovered), request_valid, revalidated;
+    cbn; now rewrite ?andb_false_r.
+Qed.
+
+Definition offline_resize_recovery_due births :=
+  (1024 <? births) && (births <=? 16384).
+
+Theorem offline_resize_recovery_is_bounded births :
+  offline_resize_recovery_due births = true -> births <= 16384.
+Proof. unfold offline_resize_recovery_due. rewrite andb_true_iff, Nat.leb_le. intuition. Qed.
+
+Theorem offline_resize_recovery_refuses_above_bound births :
+  16384 < births -> offline_resize_recovery_due births = false.
+Proof.
+  intro H. unfold offline_resize_recovery_due.
+  apply Nat.leb_gt in H. now rewrite H, andb_false_r.
+Qed.
+
+Print Assumptions offline_resize_recovery_is_bounded.
+Print Assumptions offline_resize_recovery_refuses_above_bound.
+
+Print Assumptions invalid_offline_resize_never_attempts_retirement.
+Print Assumptions offline_resize_retirement_requires_recovered_identity.
+Print Assumptions failed_offline_resize_retirement_does_not_append_resize.

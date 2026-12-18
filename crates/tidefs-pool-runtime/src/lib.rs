@@ -4121,6 +4121,43 @@ impl PoolRuntime {
         Ok(())
     }
 
+    /// Retire bounded named history before one validated exported resize.
+    /// A legacy owner may have crossed the ordinary mounted scan limit; only
+    /// this exclusive complete singleton path uses the larger recovery bound.
+    pub fn checkpoint_offline_resize_raw_retirement(&mut self) -> Result<()> {
+        if self.standalone_turn.closed()
+            || self.external_mutation_deadline.is_some()
+            || self.root.replicated_volume.is_some()
+            || self.pending_metadata.is_some()
+            || self.publication_requires_reopen()
+            || self.pending_payload.total() != 0
+            || !self.pool.has_single_raw_checkpoint_inventory()
+        {
+            return Ok(());
+        }
+        self.ensure_publishable()?;
+        let result = if self.pool.raw_singleton_has_named_history_overflow(
+            volume_retirement::MAX_ROOT_BIRTHS,
+            volume_retirement::MAX_OFFLINE_RESIZE_ROOT_BIRTHS,
+        ) {
+            volume_retirement::retire_named_for_offline_resize(self)
+        } else {
+            self.checkpoint_raw_retirement(
+                None,
+                &[],
+                |_, _| false,
+                volume_retirement::CheckpointCaller::Standalone,
+            )
+            .map(|_| ())
+        };
+        match result {
+            Err(PoolRuntimeError::Store(error)) if self.publication_requires_reopen() => {
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            result => result,
+        }
+    }
+
     /// Reuse the Pool's named retirement path at a clean write admission
     /// boundary. Never touch held append credit.
     pub fn checkpoint_standalone_raw_retirement(&mut self) -> Result<()> {
