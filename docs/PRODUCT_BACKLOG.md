@@ -39468,6 +39468,12 @@ left an honest pending state. A wrong target was refused without writes;
 the recorded identity resumed and preserved exact live and retained data.
 This does not cover near-full reclaim or physical power.
 
+**Taken — session b851, disconnected QA package on `c328be6ff`.**
+Build the exact combined revision with retained-volume scrub and reclaim
+receipt authority. Check the stock closure and signature refusals on an
+empty disconnected receiver. This is not a release signature, or the
+separate typed ingest workload.
+
 **Installed native block recovered a lost reply on `727428d27`.** The
 [three-voter VM case](../validation/offline-transfer/README.md#installed-native-block-reply-loss-on-727428d27)
 reconciled the committed write after the leader cut without resubmitting
