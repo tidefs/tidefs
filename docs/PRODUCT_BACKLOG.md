@@ -57442,6 +57442,24 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, create a named volume on an exhausted exported singleton.**
+The raw 64 MiB snapshot-turnover control also refused `volume create`
+with `ENOSPC`; the retained snapshot still passed scrub. Reuse the
+bounded ordinary-history turnover under the exclusive exported claim.
+Check the admitted filesystem parent, target absence, and sparse volume
+request before retirement. Allocate the new ID against the generation
+that selects the new catalog and typed root, not the pre-retirement
+one. Do not spend the recovery reserve or change mounted creation,
+filesystem creation, mirrored behavior, or the format.
+
+Require the old CLI refusal and a successful explicit-device create on
+copies of the same exhausted member. Check an invalid parent, duplicate
+name, and bad geometry without changing the member. Use cold FUSE and
+ublk reopens to verify the existing volume and snapshot as well as an
+exact-sized, initially zero new volume. Cut the owner before and after
+selection; a cold owner must see no new catalog entry or the full typed
+empty root, never a partial volume.
+
 **Verified — destroy an exported volume snapshot after history exhaustion.**
 The explicit-device `snapshot destroy` command used to return `ENOSPC`
 on an exhausted raw singleton even though scrub verified all 640
