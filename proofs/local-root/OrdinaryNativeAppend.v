@@ -281,3 +281,33 @@ Print Assumptions clear_needs_exact_cover.
 Print Assumptions one_window_prices_two_chunk_bodies.
 Print Assumptions shape_budget_covers_actual_bodies.
 Print Assumptions dense_fold_metadata_quote.
+(* A successor witness exposes an end and sequence, not an entry width.
+   Compare the geometry only after fixing the same span and old receipt.
+   This model does not authorize clipping any suffix. *)
+Definition witness_delta row payload := 3 * 224 + row + 8 + payload.
+Definition overwrite_geometry delta :=
+  (witness_delta 101 1 <=? delta) && (delta <=? witness_delta 101 4096).
+
+Theorem append_witness_fits_overwrite_geometry payload :
+  1 <= payload <= 4096 ->
+  overwrite_geometry (witness_delta 117 payload) = true <-> payload <= 4080.
+Proof.
+  intros Valid. unfold overwrite_geometry. rewrite andb_true_iff, !Nat.leb_le.
+  unfold witness_delta. lia.
+Qed.
+
+(* This collision can occur even for a grain-bounded EOF append: given
+   one free byte in the base chunk, an entry may contain that one byte. *)
+Theorem witness_delta_does_not_identify_entry_width payload :
+  1 <= payload <= 4080 ->
+  witness_delta 117 payload = witness_delta 101 (payload + 16) /\
+  1 <= payload + 16 <= 4096.
+Proof. unfold witness_delta. lia. Qed.
+
+Example max_append_witness_does_not_fit_overwrite_geometry :
+  overwrite_geometry (witness_delta 117 4096) = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions append_witness_fits_overwrite_geometry.
+Print Assumptions witness_delta_does_not_identify_entry_width.
+Print Assumptions max_append_witness_does_not_fit_overwrite_geometry.

@@ -16852,6 +16852,18 @@ the selected prefix. The private patch and failing/passing quote checks
 are retained on the QA disk (archive manifest SHA-256
 `1d9956f18e613709668fa44991647129f50aba7e2de274d8f14c4060249358ea`).
 
+The shared witnessed-overwrite cutoff cannot identify the trial's append
+row from the witness sequence and end. The same delta can be a 117-byte
+EOF entry or a 101-byte overwrite with 16 more payload bytes. In the trial,
+append payloads of 4,081–4,096 bytes fall outside the overwrite cutoff.
+Rocq checked the boundary and overlap in `OrdinaryNativeAppend.v`; isolated
+checks of the exact Rust predicate confirmed both. Widening its limit
+alone also accepts out-of-range overwrite geometry. Keep the producer
+disabled. Before either reader discards an EOF suffix on the witnessed
+path, verify the old selected prefix and its homogeneous row width as well
+as the existing same-receipt, span and selector conditions. A missing
+witness is a separate recovery case. No mounted or runtime change here.
+
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
 cases with the existing overwrite log, before introducing EOF entries. A
