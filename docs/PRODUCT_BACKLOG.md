@@ -34384,11 +34384,11 @@ limit, occupied slots, and a policy error. The [mounted check](../validation/mou
 confirmed that freeing a slot does not change the recorded decision for
 an existing import, and that reimport can reserve the slot.
 
-**Taken — make the GETATTR retirement check independent of expiry timing (session `1550dd71`).**
-The sampling fixture assumes that detaching the child adds no GETATTR
-activity. A six-second pause before detach reproduced an expired miss and
-fill on both the unmodified and admission-reporting builds. Check that the
-Pool keeps retired counts without assuming that detach issues no GETATTR.
+**Verify GETATTR retirement even when entries expire during detach.**
+The [mounted sampling check](../validation/mounted-ram-admission/README.md#check-getattr-reply-cache-sample-coverage)
+samples after detaching the path, before closing the last file. Child and
+root retirement kept those exact counts even when detach added an expired
+miss and fill. An injected missing fill failed the revised assertion.
 
 **Measure owner retention in a shared memory domain.**
 At a shared 22 MiB reclaim threshold, the [mounted comparison](../validation/mounted-ram-admission/README.md#compare-retention-under-a-shared-memory-threshold)

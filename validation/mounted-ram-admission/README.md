@@ -1072,6 +1072,19 @@ own coverage. At each step, the activity-only poll must agree with the
 GETATTR counters and coverage in full status without including its
 residency or inode ARC fields. Compare `mounted_inode_cache.getattr_residency`
 and the `GETATTR residency` line with the live gauges in the combined report.
+The script holds a file open while detaching each path, then samples the
+Pool before and after closing the file and retiring the mount. This puts
+any GETATTR requests during path detach in the first sample. The counts
+must match exactly across retirement, while table bytes drop.
+
+On Linux `7.0.0-44-generic`, a six-second pause before child detach made
+the previous check fail with one expired miss and one fill. The revised
+check passed with the same pause on builds `tidefs/tidefs@b9e7496cbb` and
+`tidefs/tidefs@768fa7c883`. Both builds kept the new counts across child
+and root retirement as GETATTR table bytes dropped from 1,064 to 532 to
+zero. Subtracting one fill from the observed child retirement sample made
+the new equality fail.
+
 The focused owner test supplies a missing live sample and missing
 retirement activity separately. Either withholds the combined
 `getattr` report. The live gauges remain available if only retirement
