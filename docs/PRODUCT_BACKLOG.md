@@ -38685,7 +38685,6 @@ checked the frame, receipt and publication boundary on the pin. The
 [installed host rows](../validation/offline-transfer/README.md#installed-host-handoffs-on-5c68cd976)
 recovered exact filesystem and block state with the packaged kernel and
 modules; the mixed-I/O FUSE row also recovered exact bytes after its cut.
-The guest-carrier rows still need this pin.
 
 **Installed local replacement and rebuild passed on `5c68cd976`.** The
 [local lifecycle checks](../validation/offline-transfer/README.md#local-replacement-and-rebuild-on-5c68cd976)
@@ -38693,11 +38692,10 @@ passed five mirror rebuild rows, six packaged loop-device cases, and two
 repetitions of the full loop matrix. Clustered replacement and physical
 media are outside this result.
 
-**Taken — session b851, installed local guest reset on `5c68cd976`.**
-Use this signed QA package for local virtiofs and vhost-user-blk guest
-sync, restart, and fenced handoff. Run the existing mounted guest rows
-with the packaged x86 kernel where supported. This does not claim layered
-cluster recovery or a new guest adapter implementation.
+**Installed local guest sync and reset passed on `5c68cd976`.** The
+[eight guest rows](../validation/offline-transfer/README.md#local-guest-sync-and-reset-on-5c68cd976)
+verified local virtiofs and vhost-user-blk sync, interrupted teardown, and
+exact host reopen. Independent-node failover is outside this result.
 
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)

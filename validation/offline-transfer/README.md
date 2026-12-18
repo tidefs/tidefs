@@ -3265,3 +3265,27 @@ It changed no TideFS code, inputs to the assertions, or recovery ordering.
 
 These were local virtual-media checks. They do not measure performance at
 equal guarantees or qualify physical or clustered replacement.
+
+#### Local guest sync and reset on `5c68cd976`
+
+A fresh disconnected install passed eight local rows. The packaged x86
+Linux 7.3.8 kernel booted under KVM for the named virtiofs and all four
+vhost-user-blk rows. Named virtiofs recovered synced data through host
+FUSE after guest loss, refused a second owner, and handed back the
+filesystem after a held reset. The successor reused the scrubbed guest
+memory and synced a new file without receiving stale completions. A named
+ARM64 control and the pinned virtiofs in-flight successor row also passed.
+
+Each vhost-user-blk row verified cold host ublk readback of the entire
+8 MiB volume after ordinary reset, held in-flight reset, a failed member
+barrier, or a failed selector write. The latter two returned explicit EIO
+and recovered the expected state. A test-only scratch-path change confined
+the block fixture to the private filesystem; no assertion or TideFS path
+changed.
+
+Run check list SHA-256:
+`b82e7a38a6fa2460290f5638d20dac7409e562554d6ee764c5a0029e26edbd56`.
+QA-disk evidence manifest SHA-256:
+`d143f0d194dee7f0d71f3dcb28e2331151ab1e7d33251933c67e7e4485263833`.
+These are local guest and host handoffs on one QA guest, not independent
+cluster failover, release provenance, or physical-media evidence.
