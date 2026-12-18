@@ -39424,6 +39424,12 @@ verified FUSE/VFS handoff, cold ublk replay of the first native flush,
 and native rename with held inodes and both descriptor cuts. This
 is not clustered handoff or a physical cut.
 
+**Taken — session b851, installed native block publication faults on `727428d27`.**
+Check the changed module against reservation, receipt and both rollover
+selector write failures. Require exact cold ublk recovery of acknowledged
+data, including retained images. This is local fault injection, not
+physical power loss or a throughput comparison.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
