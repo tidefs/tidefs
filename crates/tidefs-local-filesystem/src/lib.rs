@@ -6553,8 +6553,9 @@ impl PoolDatasetOwner {
         path: &str,
     ) -> Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult> {
         self.ensure_mutation_allowed("restore Pool volume snapshot")?;
-        let result = self.store.restore_volume_snapshot(path);
-        self.finish_volume_snapshot_restore(result)
+        let mut check = self.store.begin_live_volume_rollback(path)?;
+        while !check.step(&self.store)? {}
+        self.select_checked_volume_snapshot_dataset(path, check)
     }
 
     /// Select a volume rollback verified in bounded turns by this serving owner.
@@ -6564,6 +6565,9 @@ impl PoolDatasetOwner {
         check: tidefs_pool_runtime::VolumeRollbackCheck,
     ) -> Result<tidefs_pool_runtime::VolumeSnapshotRestoreResult> {
         self.ensure_mutation_allowed("restore Pool volume snapshot")?;
+        if self.store.pool().has_complete_raw_protection_mirror() {
+            self.retire_named_history_before_admin(|store| store.check_live_volume_rollback(path, &check))?;
+        }
         let result = self.store.select_live_volume_rollback(path, check);
         self.finish_volume_snapshot_restore(result)
     }

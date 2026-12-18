@@ -561,3 +561,56 @@ Proof.
 Qed.
 
 Print Assumptions live_filesystem_scrub_requires_visible_exact_source.
+
+(* Administrative retirement is an optional turn, not restore authority. It
+   can run only after accepting the unchanged, completely checked capture.
+   The same capture must still pass against the post-turn state. *)
+Definition exact_rollback_capture (live retained start captured : nat)
+    (owner placement admitted : bool) (walk : Report) : bool :=
+  match walk with
+  | Failed => false
+  | Verified observed => owner && placement && admitted &&
+      (live =? start) && (retained =? captured) && (observed =? captured)
+  end.
+
+Definition retires_before_live_rollback (complete_due_mirror quiescent : bool)
+    live retained start captured owner placement admitted walk : bool :=
+  complete_due_mirror && quiescent &&
+  exact_rollback_capture live retained start captured owner placement admitted walk.
+
+Theorem unverified_rollback_cannot_retire mirror quiet live retained start captured owner placement admitted :
+  retires_before_live_rollback mirror quiet live retained start captured owner placement admitted Failed = false.
+Proof. unfold retires_before_live_rollback, exact_rollback_capture. apply andb_false_r. Qed.
+
+Theorem retirement_needs_quiescence_and_exact_roots mirror quiet live retained start captured owner placement admitted walk :
+  retires_before_live_rollback mirror quiet live retained start captured owner placement admitted walk = true ->
+  mirror = true /\ quiet = true /\ live = start /\ retained = captured /\
+  owner = true /\ placement = true /\ admitted = true /\ walk = Verified captured.
+Proof.
+  destruct walk as [|observed]; unfold retires_before_live_rollback, exact_rollback_capture.
+  - rewrite andb_false_r. discriminate.
+  - repeat rewrite andb_true_iff.
+    intros [[Mirror Quiet] [[[[[Owner Placement] Admitted] Live] Retained] Walk]].
+    apply Nat.eqb_eq in Live, Retained, Walk. now subst.
+Qed.
+
+Definition select_after_rollback_retirement live retained start captured owner placement admitted walk
+    (settled : bool) : nat :=
+  if settled then live_volume_rollback live retained captured start owner placement admitted walk else live.
+
+Theorem rollback_retirement_is_not_a_selection live retained start captured owner placement admitted walk settled :
+  (settled = false \/ live <> start \/ retained <> captured \/ placement = false) ->
+  select_after_rollback_retirement live retained start captured owner placement admitted walk settled = live.
+Proof.
+  intros [Unsettled | [StaleLive | [StaleRetained | Placement]]].
+  - now subst.
+  - destruct settled; [apply stale_live_predecessor_cannot_select; exact StaleLive | reflexivity].
+  - apply Nat.eqb_neq in StaleRetained. destruct settled, walk; cbn [select_after_rollback_retirement live_volume_rollback];
+      now rewrite ?StaleRetained, ?andb_false_r.
+  - subst. destruct settled, walk; cbn [select_after_rollback_retirement live_volume_rollback];
+      now rewrite ?andb_false_r, ?andb_false_l.
+Qed.
+
+Print Assumptions unverified_rollback_cannot_retire.
+Print Assumptions retirement_needs_quiescence_and_exact_roots.
+Print Assumptions rollback_retirement_is_not_a_selection.

@@ -102,13 +102,24 @@ impl PoolRuntime {
     pub fn select_live_volume_rollback(
         &mut self, path: &str, check: VolumeRollbackCheck,
     ) -> Result<VolumeSnapshotRestoreResult> {
+        let roots = self.checked_live_rollback_roots(path, &check)?;
+        self.select_volume_rollback(path, roots, false)
+    }
+
+    /// Check that the completed rollback still names the admitted roots before
+    /// allowing a mounted owner to retire unrelated history.
+    pub fn check_live_volume_rollback(&self, path: &str, check: &VolumeRollbackCheck) -> Result<()> {
+        self.checked_live_rollback_roots(path, check).map(|_| ())
+    }
+
+    fn checked_live_rollback_roots(&self, path: &str, check: &VolumeRollbackCheck) -> Result<VolumeRollbackRoots> {
         self.ensure_volume_rollback_publishable()?;
         let roots = self.volume_snapshot_rollback_roots(path)?;
         check.retained.require_exact(self, roots.snapshot_reference)?;
         if roots.current.committed_reference != check.live {
             return Err(PoolRuntimeError::InvalidSnapshot("live predecessor changed during snapshot verification; retry rollback"));
         }
-        self.select_volume_rollback(path, roots, false)
+        Ok(roots)
     }
 
     /// Pin the exact source graph before yielding between live clone turns.
