@@ -39214,10 +39214,11 @@ receiver rejected unsigned and wrong-revision bundles and installed all
 [typed ingest completion and volume geometry](../validation/offline-transfer/README.md#recovery-model-delta-on-1ca86f8a9)
 from the selected source. This does not verify physical persistence.
 
-**Taken — session b851, installed local guest handback on `1ca86f8a9`.**
-After the offline install succeeds, run x86 guest virtiofs and
-vhost-user-blk reset/host readback and repeat the ARM64 virtiofs control
-and successor on the same installed runtime. This is local M4 coverage.
+**Installed local guest handback passed on `1ca86f8a9`.** The
+[eight guest cases](../validation/offline-transfer/README.md#installed-local-guest-handback-on-1ca86f8a9)
+verified local virtiofs and vhost-user-blk host readback, reset and guest
+replacement, including the ARM64 virtiofs control. This is not a
+clustered or physical acceptance result.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

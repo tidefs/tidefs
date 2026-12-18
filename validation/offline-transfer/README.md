@@ -3744,6 +3744,26 @@ media behavior. The log and proof objects remain in `1ca-proof-delta.tls945`.
 Check list SHA-256:
 `d86bc3191c7399a073fdb51b1b1aed07a7014a245b75b24b838a50e69493e24d`.
 
+### Installed local guest handback on `1ca86f8a9`
+
+A fresh disconnected install used the stock CLI, worker and x86 Linux
+7.3.8 kernel. The named virtiofs tests verified exact cold FUSE recovery
+after VMM loss and held-write reset with a successor. The ARM64 virtiofs
+runs used a separate guest kernel and the same installed host runtime.
+The named reset and pinned-worker cases checked guest replacement;
+the pinned-worker case synced a new file using the same scrubbed RAM
+and reopened the filesystem through FUSE.
+
+The four x86 vhost-user-blk runs verified normal and in-flight reset,
+EIO on a failed member barrier or selector, and exact whole-volume cold
+ublk handback. The only fixture edit redirected the temporary directory
+from `/dev/shm` to private ext4. No product or assertion changed.
+
+The 23 consoles and logs remain in `1ca-guest-handback.zGRcPK`.
+Check list SHA-256:
+`da62666caf0f4dad11f80c1557dd108bafe2402a6cf75eed9295ca9da2099202`.
+These are local guest cases, not clustered or physical power-cut tests.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
