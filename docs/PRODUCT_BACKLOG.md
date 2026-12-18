@@ -34526,6 +34526,11 @@ when polling the idle Pool. Activity-only replies were smaller, but
 the test did not isolate a same-Pool cache-lock cost. Leave sampling
 and admission unchanged.
 
+**Taken — keep an active cache watch through a full owner socket queue (session `1550dd71`).**
+Check the Linux exact-owner reconnect path under a bounded listener stall.
+Skip transient post-discovery queue pressure without inventing a sample
+or shifting the import, and keep permanent socket failure terminal.
+
 **The cache watch skips retryable busy polls.**
 The [socket regression check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)
 reproduced the old exit on a retryable status refusal. The watch now
