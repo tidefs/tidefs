@@ -31,6 +31,8 @@ status_trace = os.environ.get('QA_WRITE_STATUS') in ('trace', 'suppress')
 suppress_status = os.environ.get('QA_WRITE_STATUS') == 'suppress'
 assert not status_trace or arm == 'sync-breakdown'
 assert not suppress_status or count == 2
+dirty_width = int(os.environ.get('QA_DIRTY_WIDTH', '0'))
+assert dirty_width in (0, 1, 2) and (not dirty_width or arm == 'sync-breakdown')
 readers_per_pool = 2 if arm in pair_arms else 1
 traced_route = arm in ('route', 'ordinary-route', 'pair-route')
 
@@ -296,6 +298,56 @@ def background_status_cut(pools, workers, worker_log, token):
     print('WRITE_COLD_EXACT 2', flush=True)
 
 
+def native_dirty_baseline(pools):
+    with ThreadPoolExecutor(max_workers=2 * len(pools)) as jobs:
+        for epoch in range(repeats):
+            plans = []
+            with contextlib.ExitStack() as stack:
+                for pool in pools:
+                    pairs = []
+                    for i, name in enumerate(('data', 'guard')[:dirty_width]):
+                        fd = os.open(pool.mountpoint / name, os.O_WRONLY)
+                        stack.callback(os.close, fd)
+                        body = pool.edits[epoch] if i == 0 else payload(pool.path.name, f'guard-{epoch}')
+                        pairs.append((fd, body))
+                    plans.append((pool, pairs, pool.log.stat().st_size))
+                for _, pairs, _ in plans:
+                    for fd, body in pairs:
+                        assert os.pwrite(fd, body, 0) == len(body)
+                # Both buffers have been admitted. Issue real full fsyncs over
+                # distinct handles; neither thread can wait for an older reply.
+                go = threading.Barrier(dirty_width * len(pools) + 1)
+
+                def sync(fd):
+                    go.wait(timeout=10)
+                    os.fsync(fd)
+
+                replies = [jobs.submit(sync, fd) for _, pairs, _ in plans for fd, _ in pairs]
+                go.wait(timeout=10)
+                for reply in replies:
+                    reply.result(timeout=15)
+                for pool, pairs, start in plans:
+                    with pool.log.open('r') as log:
+                        log.seek(start)
+                        rows = log.read().splitlines()
+                    parts = Counter(line for line in rows if line.startswith('qa-native-member-sync '))
+                    select = sum(line.startswith('qa-native-raw-calls prepared-select ') for line in rows)
+                    prepare = sum(line.startswith('qa-native-raw-calls prepare ') for line in rows)
+                    clean = sum(line.startswith('qa-native-inode-sync-clean ') for line in rows)
+                    assert select == prepare == 1 and clean == dirty_width - 1, (parts, prepare, select, clean, rows)
+                    print('DIRTY_SAMPLE', json.dumps(dict(width=dirty_width, pools=len(pools), epoch=epoch,
+                          pool=pool.path.name, member=dict(parts), prepare=prepare, select=select, clean=clean)), flush=True)
+                    if dirty_width == 2:
+                        pool.guard = pairs[1][1]
+        for pool in pools:
+            pool.verify(pool.edits[-1])
+            pool.close_mount()
+            pool.start(readonly=True)
+            pool.verify(pool.edits[-1])
+            pool.close_mount()
+    print('DIRTY_COLD_EXACT', len(pools), flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
     root = Path(root)
     service = root / 'service' if arm in ('shared', 'route', 'attribute', 'ordinary', 'ordinary-route', 'pair', 'pair-control', 'pair-route', 'sync-breakdown') else None
@@ -328,6 +380,9 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                 wait((service / socket).is_socket, workers[-1])
         for pool in pools:
             pool.start(service=service)
+        if dirty_width:
+            native_dirty_baseline(pools)
+            sys.exit(0)
         if suppress_status:
             background_status_cut(pools, workers, worker_log, token)
             sys.exit(0)
