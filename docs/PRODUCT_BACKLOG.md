@@ -34363,7 +34363,7 @@ limit, occupied slots, and a policy error. The [mounted check](../validation/mou
 confirmed that freeing a slot does not change the recorded decision for
 an existing import, and that reimport can reserve the slot.
 
-**Open: make the GETATTR retirement check independent of expiry timing.**
+**Taken — make the GETATTR retirement check independent of expiry timing (session `1550dd71`).**
 The sampling fixture assumes that detaching the child adds no GETATTR
 activity. A six-second pause before detach reproduced an expired miss and
 fill on both the unmodified and admission-reporting builds. Check that the
