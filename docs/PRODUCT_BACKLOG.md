@@ -39474,6 +39474,11 @@ receipt authority. Check the stock closure and signature refusals on an
 empty disconnected receiver. This is not a release signature, or the
 separate typed ingest workload.
 
+**Taken — session b851, changed models on `c328be6ff`.** Recheck the
+precise proof inputs for reclaim receipt authority, clone and rename
+admission, cache-watch timing, and downstream imports. This is the
+combined archived source check, not a new behavior or runtime claim.
+
 **Installed native block recovered a lost reply on `727428d27`.** The
 [three-voter VM case](../validation/offline-transfer/README.md#installed-native-block-reply-loss-on-727428d27)
 reconciled the committed write after the leader cut without resubmitting
