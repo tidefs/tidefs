@@ -34313,6 +34313,12 @@ when polling the idle Pool. Activity-only replies were smaller, but
 the test did not isolate a same-Pool cache-lock cost. Leave sampling
 and admission unchanged.
 
+**Taken — keep the cache watch running through a busy status poll (session `1550dd71`).**
+Skip a typed retryable Pool status refusal at the ordinary poll cadence.
+Publish no counter sample for the gap and preserve the Pool, import,
+and terminal-error checks. Scope: the cache-activity watch client and its
+status fixtures, not the live owner scheduler or cache policy.
+
 **Watch one live cache import from a single CLI process.**
 `pool status POOL --cache-activity-only --json --watch-ms N` emits
 JSON lines without joining counter series across imports. In the
