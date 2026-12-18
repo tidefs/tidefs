@@ -939,6 +939,71 @@ transport fix nor an untraced performance gain.
 | Foreground worker-kill regression | `77016802d25a1d914b883e1974bb833ffd38f3aebfb6cbefdcb522a0cd6afe97` |
 | Same-mount READ regression | `f2144731ea99d14d794e4eab21d10174efc0b932e579766181d2b1ad82a8baf3` |
 
+## Seal two admitted native overwrites together
+
+The first full `fsync()` already drains both dirty buffers into one
+filesystem root. The second sync finds its inode clean and does not
+publish another root. The duplicate work is the content seal: the
+native turn first seals its own leaf and manifest, then the ordinary
+commit drains the peer's leaf and manifest separately. Batching FUSE
+requests would not remove either content seal.
+
+The private trial takes the second file from the Pool's existing dirty
+buffers, before the first append. A lone buffer uses the singleton
+path. No receiver lookahead, timer, extra worker, or wait for another
+`fsync()` is needed. The existing shared WRITE provider appends both
+files' dependencies in one bounded job. Each manifest uses only its
+own leaf receipts. The owner retains both dirty claims until checked
+completion, installs the materializations under the same owner turn,
+and runs the existing root commit. The second FUSE reply still follows
+the ordinary request path. This trial keeps the separate root prepare
+and selector barriers.
+
+The disposable Linux test used one or two independently owned,
+single-member Pools with the same WRITE provider. Each Pool issued
+one or two full `fsync()` calls after admitting the corresponding
+128 KiB overwrites on distinct existing files. The same instrumented
+binary ran with pairing off and on. Each width and switch state had
+36 Pool samples across the one- and two-Pool scopes.
+
+| Dirty files per Pool | Pairing | Content sync calls per sample | Root prepare | Selector | Subsequent clean syncs |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Off | 1 in 36/36 | 1 | 1 | 0 |
+| 1 | On | 1 in 36/36 | 1 | 1 | 0 |
+| 2 | Off | 2 in 32/36; 7 in 4/36 | 1 | 1 | 1 |
+| 2 | On | 1 in 36/36 | 1 | 1 | 1 |
+
+These counters record Store calls in the foreground sampling window,
+not physical flushes. The window can also include background work;
+the four high-count samples also recorded `sync_all`. A separate
+baseline without the pairing code found two content calls in 35/36
+paired samples and four in the remaining sample. All 12 Pool reopens
+in the switch matrix matched both files and the untouched neighbor.
+
+The cut held the actual member `pwrite` inside a shared WRITE worker.
+Both syncs stayed pending and the affected Pool's three selector
+regions were byte-for-byte unchanged while the peer Pool synced using
+the same provider. Killing that provider returned `EIO` to both syncs
+and to the next write on the affected Pool. The three regions stayed
+unchanged. Cold imports recovered both predecessor files in the
+held Pool and the acknowledged overwrite in the peer. The release
+control acknowledged both edits, passed scrub and recovered the exact
+successors. The kill affects the provider host-wide; it does not prove
+that the peer can continue writing after provider loss. These are
+process-level cuts, not power-loss tests.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Count-only baseline | `65f7bf29c64e7344a8f99a1d9d52359e1b022f14` |
+| Pair runtime | `f8b70fc1665faf07b5b53989ba1f09bb584dfb29` |
+| Count fixture | `1debec0efd57f888b60d5f93d7cfc80ad718998f` |
+| Cut fixture | `02002b3e3a3e32839bc9bec3afde69d22b5727d5` |
+| Trial `tidefsctl` | `bf27dbac1872090b6dd021bf37c6a525e9cc6c2668e1878163fd01c174f480e8` |
+| WRITE provider | `6d0ee39e13c996f43772451f4f48f929f2c0ec1da1ac5053a1f0767922e6ceab` |
+| Switch matrix | `a961982c76e43b127ddeaad36038cad34bcb4b0b182ec5dd1380c189c0710e42` |
+| Cut and release | `eebcd3e040da6eafdb61f6a12eaf2079c6b241435abbd69a3c7e096e1c354ea2` |
+| Rocq model, five closed obligations | `79d0e1a248cd1682d8fbaed5fa4cddcb2f14263a` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -959,17 +1024,19 @@ with a late result. Do not equate exact indexed births with a fresh
 observation of media bytes.
 
 Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
-Test whether a bounded prefix of already-ready, exact filesystem syncs
-can pay one prepare and one selector barrier for the group. A lone
-ready sync must not wait to fill the group. The Pool owns the group,
-installs no per-request result before selection, and fences on an
-uncertain barrier or completion. Compare one and two same-Pool writers
-and two independent Pools. Count durability calls per acknowledged
-sync and measure lone-writer and peer-read latency as well as throughput.
-Test exact predecessors and successors at the prepare and selector
-cuts, including a lost reply. Before promoting a runtime change, show
-that it improves the untraced TideFS control and narrows the OpenZFS
-gap with verified cache and member behavior.
+Try moving the ready pair's content into the existing prepare prefix.
+The [signed overwrite fixture](HOST-SELECTOR-PAIR.md#recover-a-signed-checkpoint-for-two-admitted-overwrites)
+provides a checked projection; it does not yet serve the native mount.
+Require one prepare and one selector call with no separate content seal
+for the qualified pair. A lone writer must not wait for a peer. The Pool
+retains authority, installs no projected result before selection and
+fences on uncertain completion. Reject stale or oversized candidates
+before the first write. Test exact predecessors and successors at the
+prepare and selector cuts, including a lost reply. Measure lone-writer
+and peer-read latency as well as throughput against an untraced
+same-binary control and OpenZFS with verified cache and member behavior.
+The content-pair trial establishes a call-count reduction, not a
+performance qualification. Keep its runtime off `master`.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

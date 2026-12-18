@@ -25465,8 +25465,12 @@ workers while reclaim waited. It was slower than the local-check
 control in four of six matched rounds, so keep it private. The
 [raw checkpoint counters](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#count-the-two-durable-writes-in-the-native-raw-checkpoint)
 found two separate `fdatasync` calls, each about 2.23 ms median. The final
-Pool check reused selector coverage. Keep the existing order and test
-amortizing both barriers across already-ready syncs. A
+Pool check reused selector coverage. The [native overwrite pair](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#seal-two-admitted-native-overwrites-together)
+shared the root barriers even in the control. Pairing reduced its
+separate content seals to one and kept the lone-writer path. The pair
+and peer recovered exact bytes across the worker cut and release
+control. Keep the runtime private. Next, try including the pair's
+content in prepare without dropping either root barrier. A
 [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause
