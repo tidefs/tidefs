@@ -59481,6 +59481,12 @@ failures; the old truncation assertion is no longer one of them. Clippy
 completed with existing warnings. Rocq checked the identity and segment-bound
 requirements before body admission. No format, repair or native I/O change.
 
+**Taken — snajpagent a013, restore the checkpoint credit boundary test.**
+Use the immediate receipt-generation append charge for the short-member
+fixture and check refusal with one byte missing, unchanged member images,
+and cold recovery at exact credit. Test-only scope; no change to receipt
+reservation, Pool admission, mounted refill, or raw placement.
+
 **Not shipped — direct sector writes to the existing bounded mirror receipt slots.**
 The installed `0c1aba3dd` trial used aligned 512-byte writes for the witness
 and both selectors on the ordinary mounted path. It retained the two
