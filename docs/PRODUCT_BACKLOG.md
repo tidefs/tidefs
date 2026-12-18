@@ -34382,11 +34382,12 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — measure sibling refill granularity at the Pool limit (session `1550dd71`).**
-Compare repeated reads of the same size with either one adequate cold
-sibling entry or several smaller cold entries under the same payload
-budget. Check actual misses, eviction and charges, and verify recovery
-when a sibling releases space. Do not change admission defaults.
+**Measure sibling refill granularity at the Pool limit.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#check-sibling-donor-width)
+recorded 15 of 17 owner hits with 96 KiB donors and none with 64 KiB
+donors, in both trial orders. The smaller entries did not fund a
+92 KiB copy. Detaching one donor restored local admission. No policy
+changed; this is a baseline for testing bounded multi-entry donation.
 
 **Prepare refill payloads before spending sibling credit.**
 Injected allocation failure left the donor and its charge untouched

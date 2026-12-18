@@ -3053,6 +3053,39 @@ varied. This comparison does not establish a portable latency gain or
 rank TideFS against other filesystems.
 
 
+### Check sibling donor width
+
+Run the comparison in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/sibling_donor_width.py TIDEFSCTL SCRATCH
+```
+
+Use the same Pool image and 32 MiB payload-cache budget across four
+fresh imports, in wide, narrow, narrow, wide order. Each of two sibling
+datasets holds 16,752,640 bytes of cold payload in whole-file entries
+up to 96 KiB or 64 KiB. Read the same 92 KiB root file 17 times with
+clean Linux pages discarded before each read. The smaller entries need
+more table bytes, but neither layout has enough uncharged space for a
+local fill. After the 17 reads, detach one sibling and read twice more.
+
+On Linux `7.0.0-44-generic` at `tidefs/tidefs@768fa7c883`, both trials
+for each layout reported the following deltas:
+
+| Sibling entry width | Free charged capacity before reads | Hits / reads | Refused fills | Sibling grants / evictions | Hits / reads after detach |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 96 KiB | 24,032 B | 15 / 17 | 1 | 1 / 1 | 2 / 2 |
+| 64 KiB | 3,040 B | 0 / 17 | 17 | 0 / 0 | 1 / 2 |
+
+The wide layout transferred 94,396 bytes of credit including tables.
+The narrow layout kept both donors' charge unchanged before detach;
+its first read after detach filled without a grant. All 76 requester
+reads matched, all 855 files matched after read-only reimport, and the
+member digest stayed unchanged through that last import. This measures
+admission and displacement at the configured budget, not physical I/O
+or throughput. It does not evaluate a multi-entry policy or rank other
+filesystems.
+
 ### Scan past warm files of different sizes
 
 Keep the current policy. An experimental byte allowance protected all
