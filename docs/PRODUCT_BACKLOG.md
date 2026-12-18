@@ -39018,6 +39018,13 @@ VM cut during recovery. Both corruption reads returned `EIO` and five
 scratch identity controls refused without writes. This is local VM
 rehearsal, not prepared-ingest, electrical power loss or block parity.
 
+**Taken — session b851, local-root proof delta on `b347e143b`.**
+Compile and kernel-check the models changed since the `64150fa37` check,
+plus their local prerequisites and direct proof consumers. Use the same
+archive as the signed QA install. Do not equate this with a new
+software-to-circuit check or a proof that the installed code refines the
+models.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
