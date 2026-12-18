@@ -310,7 +310,6 @@ def native_pair_cut(pools, workers, root):
     fence = root / 'pair-hold'
     before = selector_images(a)
     files = [os.open(a.mountpoint / name, os.O_WRONLY) for name in ('data', 'guard')]
-    was_killed = False
     peer_edit = b.edits[0]
     new_a = a.edits[0]
     new_guard = payload(0, 'paired-cut')
@@ -328,12 +327,9 @@ def native_pair_cut(pools, workers, root):
                 assert writer.write(peer_edit) == len(peer_edit)
                 os.fsync(writer.fileno())
             assert not head.done() and not tail.done() and selector_images(a) == before
-            b.verify(peer_edit)
-            b.close_mount()
             if content_pair_cut == 'kill':
                 workers[0].kill()
                 workers[0].wait(timeout=10)
-                was_killed = True
                 for task in (head, tail):
                     require_eio(lambda: task.result(timeout=10))
                 require_eio(lambda: os.pwrite(files[1], a.guard, 0))
@@ -348,8 +344,11 @@ def native_pair_cut(pools, workers, root):
             try:
                 os.close(fd)
             except OSError as error:
-                assert was_killed and error.errno == errno.EIO, error
-    if was_killed:
+                if content_pair_cut != 'kill' or error.errno != errno.EIO:
+                    raise
+    b.verify(peer_edit)
+    b.close_mount()
+    if content_pair_cut == 'kill':
         command('umount', '--lazy', '--no-canonicalize', a.mountpoint)
         stop(a.owner)
         a.owner = None
@@ -359,7 +358,7 @@ def native_pair_cut(pools, workers, root):
         result = json.loads(command(cli, 'pool', 'scrub', a.name, '--json'))
         assert result['pass'] and result['blocks_clean'] > 0, result
         a.close_mount()
-    for pool, expected in ((a, a.start_bytes if was_killed else new_a), (b, peer_edit)):
+    for pool, expected in ((a, a.start_bytes if content_pair_cut == 'kill' else new_a), (b, peer_edit)):
         pool.start(readonly=True)
         pool.verify(expected)
         pool.close_mount()
