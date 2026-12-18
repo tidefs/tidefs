@@ -57498,6 +57498,15 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, exported volume rename at append exhaustion.**
+On VM104 the current integrated CLI refuses `volume rename` with
+`ENOSPC` on the pinned legacy singleton. Keep the stable volume ID,
+retained snapshot and any clone lineage. Recheck the admitted source and
+destination parent under the exclusive member claim and use the ordinary
+catalog publisher after a bounded history turn. Verify ublk bytes, the FUSE
+guard, invalid requests and a process cut on each side of publication.
+Do not change mounted rename or the recovery reserve.
+
 **Verified — create a volume clone on an exhausted exported singleton.**
 On VM104 the prior CLI returned `ENOSPC` on the same legacy 64 MiB image
 whose retained snapshot verified all 640 payloads. Validate the admitted
