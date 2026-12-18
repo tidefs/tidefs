@@ -44176,12 +44176,15 @@ to the file's atime failed the check. The focused and full daemon suites
 passed. No runtime changed. This does not qualify the full upstream row,
 automatic atime updates, or crash recovery.
 
-**Taken — snajpagent a013, preserve the signed nanosecond boundary.**
-Check ordinary Linux FUSE SETATTR and attribute replies near the lowest
-representable nanosecond. Fix any premature clamp in shared POSIX time
-conversion, preserve the existing output range and invalid-nanosecond policy,
-and prove the values round-trip through clean reopen. Leave automatic atime,
-mount policy, and native VFS timestamp handling unchanged.
+**Local Linux FUSE preserves the lowest signed POSIX timestamps.**
+Previously, setting the minimum signed nanosecond returned a value
+290,448,384 ns later on the same mount. Timestamp conversion now clamps
+only after combining seconds and nanoseconds. The [mounted fixture](../validation/fuse-zero-range-growth/README.md)
+checked the minimum and neighboring values on Linux 6.8 and found exact
+nanoseconds live and after `fsync` and clean read-only reopen. The ordinary
+pre-epoch check also passed. The [model](../proofs/local-root/MountedSignedTime.v)
+checks the signed round trip and out-of-range saturation. This does not
+qualify native VFS, guest, clustered, crash, or automatic-atime behavior.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,

@@ -542,12 +542,19 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
 
-    def negative_timestamps():
+    def negative_timestamps(signed_boundary=False):
         payload = b'pre-epoch-timestamp-witness'
-        expected = {
-            'file': (-315_619_198_876_543_211, -157_766_399_123_456_789),
-            'directory': (-631_151_999_222_333_444, -473_385_599_777_666_555),
-        }
+        if signed_boundary:
+            lowest = -(1 << 63)
+            expected = {
+                'file': (lowest, lowest + 1),
+                'directory': (-9_223_372_036_000_000_001, -9_223_372_036_000_000_000),
+            }
+        else:
+            expected = {
+                'file': (-315_619_198_876_543_211, -157_766_399_123_456_789),
+                'directory': (-631_151_999_222_333_444, -473_385_599_777_666_555),
+            }
         file_path = mount / 'negative-file'
         dir_path = mount / 'negative-directory'
 
@@ -1422,6 +1429,7 @@ finally:
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
              'negative-timestamps': negative_timestamps,
+             'signed-timestamp-boundary': lambda: negative_timestamps(signed_boundary=True),
              'readonly-mounted-devices': readonly_mounted_devices,
              'mounted-character-device': mounted_character_device,
              'regular-file-readiness': regular_file_readiness,
@@ -1542,6 +1550,9 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--signed-timestamp-boundary', dest='mode', action='store_const',
+                      const='signed-timestamp-boundary',
+                      help='check the lowest signed POSIX nanoseconds after reopen')
     mode.add_argument('--negative-timestamps', dest='mode', action='store_const',
                       const='negative-timestamps',
                       help='check exact pre-epoch file and directory timestamps')

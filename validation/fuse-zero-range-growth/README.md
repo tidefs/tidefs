@@ -28,6 +28,12 @@ Both direct and buffered reads must see the retained byte, the zero-filled
 hole, the new extent, and exact EOF. It tests Strict and Writeback live
 and after clean read-only reopen; it does not run the full upstream row.
 
+Use `--signed-timestamp-boundary` to check the minimum signed 64-bit
+nanosecond and neighboring values before and after a clean read-only reopen.
+The values exercise negative seconds whose nanosecond remainder brings the
+whole timestamp into range. Do not compare this test against a filesystem
+with a narrower timestamp range.
+
 Use `--negative-timestamps` to check the pre-epoch timestamp boundary in
 `generic/258` on ordinary local Linux FUSE. The fixture sets exact negative
 atime and mtime values on a file and directory. It checks those values,
