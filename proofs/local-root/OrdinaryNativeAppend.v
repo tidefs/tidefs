@@ -223,6 +223,54 @@ Theorem shape_budget_covers_actual_bodies
   fold_body_bytes max_fixed max_map max_layout max_manifest max_chunks.
 Proof. unfold fold_body_bytes; lia. Qed.
 
+(* Lengths emitted by ordinary_mount/growth_map.rs and growth.rs. The
+   map prefix includes the per-row ID table, even in paged mode. *)
+Definition map_pages rows := (rows + 44) / 45.
+Definition dense_map_bytes rows :=
+  63 + 28 * rows + (if rows <=? 6 then 81 * rows else 4096 * map_pages rows).
+Definition dense_layout_bytes rows := 52 + 40 * rows.
+Definition inline_manifest_bytes rows := 36 + 44 * rows.
+
+Lemma dense_map_bytes_monotone low high :
+  low <= high -> dense_map_bytes low <= dense_map_bytes high.
+Proof.
+  intros H. unfold dense_map_bytes.
+  destruct (low <=? 6) eqn:L, (high <=? 6) eqn:R.
+  - nia.
+  - apply Nat.leb_le in L. apply Nat.leb_gt in R.
+    assert (1 <= map_pages high) as P.
+    { unfold map_pages. apply Nat.div_le_lower_bound; lia. }
+    nia.
+  - apply Nat.leb_gt in L. apply Nat.leb_le in R. lia.
+  - assert (map_pages low <= map_pages high) as P.
+    { unfold map_pages. apply Nat.div_le_mono; lia. }
+    nia.
+Qed.
+
+(* Stable full chunks keep their references. Two is a conservative bound
+   on new chunk rows with a single short base tail, not the file length.
+   Do not rely on late removal of the previous tail's manifest row. *)
+Theorem dense_fold_metadata_quote stable base_rows initial_rows new_rows removed :
+  initial_rows <= 2 -> new_rows <= 2 ->
+  dense_map_bytes (stable + new_rows) <= dense_map_bytes (stable + 2) /\
+  dense_layout_bytes (stable + new_rows) <= dense_layout_bytes (stable + 2) /\
+  inline_manifest_bytes (base_rows + initial_rows + new_rows - removed)
+    <= inline_manifest_bytes (base_rows + 4).
+Proof.
+  intros I N. repeat split.
+  - apply dense_map_bytes_monotone. lia.
+  - unfold dense_layout_bytes. lia.
+  - unfold inline_manifest_bytes. lia.
+Qed.
+
+Example map_quote_covers_first_promotion :
+  dense_map_bytes 6 = 717 /\ dense_map_bytes 7 = 4355.
+Proof. vm_compute. auto. Qed.
+
+Example map_quote_covers_next_page :
+  dense_map_bytes 45 = 5419 /\ dense_map_bytes 46 = 9543.
+Proof. vm_compute. auto. Qed.
+
 Print Assumptions admitted_step_exact.
 Print Assumptions selected_payload_is_bounded.
 Print Assumptions missing_selected_rows_refuse.
@@ -232,3 +280,4 @@ Print Assumptions checked_and_quoted_append.
 Print Assumptions clear_needs_exact_cover.
 Print Assumptions one_window_prices_two_chunk_bodies.
 Print Assumptions shape_budget_covers_actual_bodies.
+Print Assumptions dense_fold_metadata_quote.

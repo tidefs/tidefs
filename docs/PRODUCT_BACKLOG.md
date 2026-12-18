@@ -16823,6 +16823,13 @@ including exact bytes, size, times and block count for both file shapes.
 Both reject six malformed selected prefixes without changing the member.
 This does not replace the selector-cut countercheck below or qualify folding.
 
+The existing growth encoder's map, layout and manifest size formulas are
+checked in `OrdinaryNativeAppend.v`. The quote includes an inline-to-paged
+map transition and no credit for dropping the old short tail. The current
+native growth plan does not bind selected intent coverage; the writer
+remains disabled for this trial. Next verify one funded covering root and
+its interrupted retirement through both readers.
+
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
 cases with the existing overwrite log, before introducing EOF entries. A

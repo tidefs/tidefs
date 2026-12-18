@@ -9864,6 +9864,14 @@ readable and enable the new entry only after both readers and the fold
 handle it. Unsupported growth still uses the existing checked path before
 any new append effects.
 
+The current native one-root growth plan writes the signed successor with
+an empty intent-coverage field. It is not a covering fold. Reuse its
+layout, map and chunk encoders, but bind the already verified ordered
+prefix in the successor. A cold authenticated covering root must match
+the inode incarnation, EOF, timestamps and bytes before either reader
+can retire the prefix. Do not have the two carriers independently infer
+coverage from final size or rewrite acknowledged appends during recovery.
+
 #### Close the Pool replay frontier during continuing overwrites
 
 **Candidate only, not an active format or recovery rule.** Give the
@@ -9930,8 +9938,17 @@ to paged. Allow two extra manifest rows for an initially empty file and
 the new chunk rows without crediting the old short-tail row. Use
 `Credit`'s cold graph framing to include both placement records and a
 possible high-water refill; add the raw append triple, stop and retirement
-records without double-counting the shared final stop. None of these
-estimates substitutes for checked byte and record credit.
+records without double-counting the shared final stop. For a dense result
+with `n` extents, the existing map encoder uses `63 + 28*n` bytes for its
+prefix and ID table, then `81*n` bytes through six extents or `4096*ceil(n/45)`
+bytes thereafter. The layout uses `52 + 40*n` bytes. With `s` stable full
+chunks and `m` base manifest rows, price the map and layout at `s + 2`
+rows and the inline manifest at `36 + 44*(m + 4)` bytes. This includes
+both rows added for an empty predecessor and does not credit removal of
+the old short tail. Check the real inline manifest and extent-map limits
+before promising the window. `dense_fold_metadata_quote` checks these
+shape bounds, including the six-to-seven and 45-to-46 map transitions;
+it does not prove that the real producer checks them or reserves space.
 
 Bind that maximum shape once to the authenticated base and inode. Before
 selecting the first append, verify the dense map and its exact old-tail
