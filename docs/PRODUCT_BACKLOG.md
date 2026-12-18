@@ -39082,6 +39082,11 @@ reclaim selector states through native VFS without changing the member.
 Restoring ordinary selectors recovered the exact bytes. This is not a
 reclaim writer, prepared-ingest handoff or physical power-cut result.
 
+**Taken — session b851, check the `4252b6835` proof delta.**
+Compile and kernel-check the changed raw reclaim and mount cache-watch
+models from the installed pin. Keep later pool-retention models and
+full software/circuit correspondence outside this check.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
