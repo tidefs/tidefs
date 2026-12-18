@@ -4610,14 +4610,17 @@ fn pool_read_cache_status(
         manifest.cache_import_id.as_deref(), report.as_ref(), charges.used, charges.limit,
         charges.dataset_limit, &charges.datasets, charges.buffered_manifest,
     );
-    LivePoolAdminResponse::ok_machine_json(json!({
-        "pool_name": manifest.pool_name,
-        "pool_uuid": manifest.pool_uuid,
-        "cache_only": true,
-        "mounted_cache_host_admission": charges.host_admission,
-        "mounted_cache_host_bypass_reason": charges.host_bypass_reason,
-        "mounted_read_cache": cache,
-    }).to_string())
+    LivePoolAdminResponse::ok_machine_json(
+        json!({
+            "pool_name": manifest.pool_name,
+            "pool_uuid": manifest.pool_uuid,
+            "cache_only": true,
+            "mounted_cache_host_admission": charges.host_admission,
+            "mounted_cache_host_bypass_reason": charges.host_bypass_reason,
+            "mounted_read_cache": cache,
+        })
+        .to_string(),
+    )
 }
 
 fn read_cache_status_json(
@@ -4862,7 +4865,11 @@ fn pool_status(
         }
         if let Some(charges) = &data_charges {
             use std::fmt::Write;
-            let _ = write!(text, "\n  mounted cache host admission: {}", charges.host_admission);
+            let _ = write!(
+                text,
+                "\n  mounted cache host admission: {}",
+                charges.host_admission
+            );
             if let Some(reason) = charges.host_bypass_reason {
                 let _ = write!(text, "\n  mounted cache host bypass reason: {reason}");
             }
