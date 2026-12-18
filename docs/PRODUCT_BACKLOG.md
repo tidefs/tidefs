@@ -58028,6 +58028,14 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
+**Taken — session three, mounted volume rollback under raw mirror history pressure.**
+Use Strict and Writeback FUSE owners with complete Linux loop mirrors and
+alternate between two independently verified volume snapshots. Check whether
+repeated operator rollback can exhaust obsolete named history even though it
+only changes the selected volume root. Keep both retained images, active
+writer credit, and exact cold ublk recovery; leave filesystem rollback,
+exclusive exported rollback, and degraded ownership outside this claim.
+
 **Landed — bounded release keeps mounted volume snapshots turning over on a complete raw mirror.**
 After the operator selects a deletion, the Runtime uses the existing
 protected release batch even without a file grant. The batch accounts for
