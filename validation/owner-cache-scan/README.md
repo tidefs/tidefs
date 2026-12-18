@@ -997,6 +997,47 @@ production deployments or estimate physical I/O. It also does not
 isolate the kernel's effect from the older run's build and host load.
 
 
+### Repeat the scan with less host contention
+
+On December 18, 2026, we ran the same four-carrier fixture with the
+idle CPU burner paused. We reversed the starting carrier and workload
+order for the repeat using `--owner-cache-overlap-reverse`. We used
+TideFS `tidefs/tidefs@768fa7c883`, Linux `7.0.0-44-generic`, OpenZFS
+tools `2.2.2-0ubuntu9.5` with module `2.4.1-1ubuntu5.1`, and Ceph
+`19.2.3-0ubuntu0.24.04.3`. Each run checked 36,576 warm reads, 6,096
+scan reads, and 2,032 files after reimport or remount. An earlier pilot
+timed out and contributed no samples. Aggregate guest CPU steal in the
+measured batches was 1.08% and 0.77%; batch peaks were 2.90% and 2.36%.
+
+Each value is the median across four trials. The table shows forward
+and reverse results for the same-mount scan.
+
+| Carrier | Warm MiB/s | Warm p95 (ms) | Warm overlap p95 (ms) | Scan MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS | 97.4 / 100.6 | 1.66 / 1.69 | 1.86 / 1.87 | 64.0 / 63.4 |
+| OpenZFS | 138.3 / 128.5 | 0.94 / 0.98 | 0.97 / 1.01 | 53.9 / 50.0 |
+| CephFS kernel | 58.9 / 57.0 | 2.67 / 2.69 | 2.96 / 3.01 | 45.8 / 43.6 |
+| CephFS/FUSE | 69.2 / 71.6 | 2.03 / 1.94 | 2.10 / 1.99 | 29.6 / 30.6 |
+
+In each scan trial, TideFS recorded 1,143 owner hits and 381 scan
+bypasses, with no fills or evictions and 16,657,680 retained bytes.
+OpenZFS counted 1,143 demand-data ARC hits and 381 misses; its guest-wide
+ARC held 90–92 MiB at the end of those trials. The CephFS/FUSE client
+had a 200 MiB object-cache limit and sent 381 read operations. We did
+not collect comparable kernel CephFS cache counters.
+
+OpenZFS led on warm read latency and TideFS led on scan throughput in
+both runs. The warm p95 includes all warm reads. The overlap p95 covers
+only reads that coincided with a scan `pread`; that share differed by
+carrier. Cache budgets and lower-layer residency differed. This local
+test does not measure storage or network throughput and changed no
+runtime policy.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Forward run | `f80614770956011ef525c96154fe6ea36d3b53ac529a87c593d8d6dc326195f2` |
+| Reverse run | `c9cb4788f8085949fbc21b399605f2314a8b401f82afcbf825028981a0e3ca2d` |
+
 ### Compare warm page advice during a paced scan
 
 Keeping Linux pages removed the warm TideFS payload-cache reads in this
