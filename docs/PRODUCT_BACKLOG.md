@@ -39053,6 +39053,13 @@ verified exact FUSE/native VFS recovery and hard-link identity, native
 block to ublk after an acknowledged flush, and cold FUSE mixed-I/O
 readback. This is not the full device lifecycle or clustered handback.
 
+**Taken — session b851, installed loop lifecycle on `b347e143b`.**
+Run the six existing raw-loop overlap and recovery cases with ublk
+exclusion on the stock installed kernel. Check unchanged refusal media,
+pending replacement identity and exact live and cold readback. This does
+not cover the separately owned foreground rebuild, near-full allocation
+or prepared-ingest work.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
