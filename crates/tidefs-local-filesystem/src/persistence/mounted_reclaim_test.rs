@@ -220,6 +220,7 @@ fn capture(
         true,
         CheckpointPurpose::Ordinary,
         &mut CheckpointTiming::default(),
+        None,
         true,
     );
     std::mem::swap(
@@ -228,7 +229,7 @@ fn capture(
     );
     match result? {
         FilesystemCheckpointOutcome::Staged { checkpoint, .. } => Ok(checkpoint),
-        FilesystemCheckpointOutcome::Published(_) => unreachable!("capture must not select"),
+        FilesystemCheckpointOutcome::Published(_) | FilesystemCheckpointOutcome::Declined => unreachable!("capture must not select"),
     }
 }
 

@@ -556,6 +556,14 @@ impl CombinedFilesystemCheckpoint {
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<FilesystemStatePublication> {
+        self.select_impl(runtime, queue, pending, None).map(|value| value.expect("ordinary publication cannot decline"))
+    }
+
+    fn select_impl(
+        self, runtime: &mut PoolRuntime, queue: &mut BPlusTreeReclaimQueue,
+        pending: Option<crate::reclaim_persistence::PendingQueue>,
+        ordered: Option<(&tidefs_local_object_store::pool::OverwritePrefixQuote, &[(ObjectKey, &[u8]); 4])>,
+    ) -> Result<Option<FilesystemStatePublication>> {
         let dataset_id = self.keyspace.dataset_id();
         let update = DatasetRootUpdate {
             dataset_id,
@@ -575,7 +583,12 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        let route = if self.protected_rollback {
+        let route = if let Some((quote, pair)) = ordered {
+            if !runtime.try_publish_ordered_filesystem_overwrite_checkpoint(&update, reclaim, &self.entries, quote, pair)? {
+                return Ok(None);
+            }
+            "ordered-pair"
+        } else if self.protected_rollback {
             // Price and seal this dataset's root, queue and metadata on
             // the complete roster. The default singleton's split fallback
             // cannot publish a named filesystem or a mirror.
@@ -591,7 +604,7 @@ impl CombinedFilesystemCheckpoint {
             eprintln!("qa-native-checkpoint-choice {route}");
         }
         *queue = self.candidate;
-        Ok(self.publication)
+        Ok(Some(self.publication))
     }
 }
 
@@ -727,11 +740,12 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     timing.begin();
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, timing,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, timing, None,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
         FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
+        FilesystemCheckpointOutcome::Declined => unreachable!("ordinary stage cannot decline"),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
@@ -744,7 +758,30 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     }
 }
 
+/// A signed draft can only use the ordered combined publisher. No
+/// fallthrough can stage metadata referring to unplaced content.
+#[cfg(target_os = "linux")]
+pub(crate) fn try_select_ordered_filesystem_checkpoint(
+    runtime: &mut PoolRuntime, state: &FileSystemState, identity: TransactionIdentity,
+    auth: RootAuthenticationKey, queue: &Mutex<BPlusTreeReclaimQueue>,
+    projection: &OrderedTransactionDraft<'_>, quote: &tidefs_local_object_store::pool::OverwritePrefixQuote,
+) -> Result<Option<FilesystemStatePublication>> {
+    match stage_filesystem_checkpoint(runtime, state, identity, auth, &BTreeMap::new(), Some(queue),
+        None, true, CheckpointPurpose::Ordinary, &mut CheckpointTiming::default(), Some(projection),
+        #[cfg(test)] false,
+    )? {
+        FilesystemCheckpointOutcome::Declined => Ok(None),
+        FilesystemCheckpointOutcome::Published(_) => unreachable!("ordered drafts cannot select through fallback"),
+        FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
+            let pending = crate::reclaim_persistence::pending_checkpoint(runtime, checkpoint.keyspace, &checkpoint.candidate)?;
+            let [[a, b], [c, d]] = projection.files.each_ref().map(|file| file.entries(checkpoint.keyspace));
+            checkpoint.select_impl(runtime, &mut queue, pending, Some((quote, &[a,b,c,d])))
+        }
+    }
+}
+
 enum FilesystemCheckpointOutcome<'q> {
+    Declined,
     Published(FilesystemStatePublication),
     Staged {
         checkpoint: CombinedFilesystemCheckpoint,
@@ -765,6 +802,7 @@ fn stage_filesystem_checkpoint<'q>(
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
     timing: &mut CheckpointTiming,
+    projection: Option<&OrderedTransactionDraft<'_>>,
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let protect_snapshot_append = purpose == CheckpointPurpose::SnapshotCreate;
@@ -776,6 +814,11 @@ fn stage_filesystem_checkpoint<'q>(
         return Err(FileSystemError::CorruptState {
             reason: "a generic filesystem checkpoint cannot move a held raw intent base",
         });
+    }
+    if projection.is_some() && (purpose != CheckpointPurpose::Ordinary || mounted_reclaim_queue.is_none()
+        || source_dataset_id != tidefs_pool_runtime::ROOT_DATASET_ID || !runtime.can_protect_ordinary_root())
+    {
+        return Ok(FilesystemCheckpointOutcome::Declined);
     }
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
@@ -790,7 +833,7 @@ fn stage_filesystem_checkpoint<'q>(
             ..
         },
         entries,
-    ) = stage_state_with_pool_at_transaction(
+    ) = stage_state_with_ordered_pair(
         runtime.pool(),
         state,
         identity,
@@ -798,6 +841,7 @@ fn stage_filesystem_checkpoint<'q>(
         Some(&prior),
         chunk_evidence,
         retain_reclaim_evidence,
+        projection,
     )?;
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
@@ -855,6 +899,9 @@ fn stage_filesystem_checkpoint<'q>(
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
+    if projection.is_some() && !try_combined {
+        return Ok(FilesystemCheckpointOutcome::Declined);
+    }
     let try_protected_rollback = purpose == CheckpointPurpose::SnapshotRollback
         && unchanged_snapshot_roots
         && !try_combined
@@ -881,7 +928,7 @@ fn stage_filesystem_checkpoint<'q>(
         kind: DatasetRootKind::Filesystem,
         semantic_generation: signed.generation,
         bytes: &bytes,
-        unwritten_bytes: state.space_accounting.counters().reserved_bytes,
+        unwritten_bytes: projection.map_or(&state.space_accounting, |p| p.accounting).counters().reserved_bytes,
     });
     updates.extend(snapshot_roots.iter().map(
         |(dataset_id, semantic_generation, snapshot_bytes)| DatasetRootUpdate {
@@ -924,9 +971,16 @@ fn stage_filesystem_checkpoint<'q>(
             // unless the new checkpoint was selected.
             const QUEUE_BYTES: usize = 64 * 1024;
             const NEW_ENTRIES: usize = 256;
-            if queue.encoded_len() <= QUEUE_BYTES && obsolete.len() <= NEW_ENTRIES {
+            let projected_entries = projection.map_or(0, |p| p.obsolete_data.len());
+            if queue.encoded_len() <= QUEUE_BYTES && obsolete.len().saturating_add(projected_entries) <= NEW_ENTRIES {
                 let mut candidate = queue.clone();
                 enqueue(&mut candidate);
+                if let Some(projection) = projection {
+                    for key in projection.obsolete_data {
+                        candidate.insert(crate::ReclaimQueueEntry::new(crate::ReclaimObjectKey(*key.as_bytes()),
+                            -1, crate::ReclaimQueueFamily::Extent));
+                    }
+                }
                 let with_payload = if purpose == CheckpointPurpose::SnapshotRollback {
                     // Rollback replaces payload without going through unlink or
                     // overwrite. Use only old payload keys absent from the successor.
@@ -967,6 +1021,9 @@ fn stage_filesystem_checkpoint<'q>(
                     operation: "park mounted sync",
                     reason: "combined filesystem queue exceeds the staging bound",
                 });
+            }
+            if projection.is_some() {
+                return Ok(FilesystemCheckpointOutcome::Declined);
             }
             // No bounded candidate to couple. Keep the existing metadata
             // path without adding partial rollback payload debt.
@@ -1730,7 +1787,7 @@ fn raw_content_manifest_entries_for_state(
 /// A private projection of two dirty files. The ordinary signer still
 /// verifies retained dependencies. The Pool must verify these new bytes
 /// and their exact receipt order before selecting the signed root.
-struct OrderedContentDraft<'a> {
+pub(crate) struct OrderedContentDraft<'a> {
     manifest: ContentManifestObject,
     manifest_bytes: Vec<u8>,
     body: &'a [u8],
@@ -1738,7 +1795,7 @@ struct OrderedContentDraft<'a> {
 }
 
 impl<'a> OrderedContentDraft<'a> {
-    fn new(record: &InodeRecord, offset: u64, old: &ContentLayout, body: &'a [u8], generation: u64) -> Result<Self> {
+    pub(crate) fn new(record: &InodeRecord, offset: u64, old: &ContentLayout, body: &'a [u8], generation: u64) -> Result<Self> {
         let invalid = || FileSystemError::CorruptState { reason: "ordered overwrite does not match the retained layout" };
         let ContentLayout::Chunked(mut manifest) = old.clone() else { return Err(invalid()); };
         let grain = content_chunk_size();
@@ -1765,6 +1822,8 @@ impl<'a> OrderedContentDraft<'a> {
         let manifest_bytes = encode_content_manifest_sparse(&manifest);
         Ok(Self { manifest, manifest_bytes, body, index })
     }
+
+    pub(crate) fn layout(&self) -> ContentLayout { ContentLayout::Chunked(self.manifest.clone()) }
 
     fn entries(&self, keyspace: FilesystemObjectKeyspace) -> [(ObjectKey, &[u8]); 2] {
         let m = &self.manifest;
@@ -1797,10 +1856,11 @@ impl<'a> OrderedContentDraft<'a> {
     }
 }
 
-struct OrderedTransactionDraft<'a> {
-    files: &'a [OrderedContentDraft<'a>; 2],
-    extents: &'a BTreeMap<InodeId, tidefs_extent_map::ExtentMap>,
-    accounting: &'a crate::SpaceAccounting,
+pub(crate) struct OrderedTransactionDraft<'a> {
+    pub(crate) files: &'a [OrderedContentDraft<'a>; 2],
+    pub(crate) extents: &'a BTreeMap<InodeId, tidefs_extent_map::ExtentMap>,
+    pub(crate) accounting: &'a crate::SpaceAccounting,
+    pub(crate) obsolete_data: &'a [ObjectKey],
 }
 
 enum ManifestContent<'a> {
