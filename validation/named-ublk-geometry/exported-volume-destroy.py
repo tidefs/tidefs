@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Verify deletion selection and reclaim of an independent, populated volume."""
+"""Verify deletion selection and reclaim of a populated volume or an unpromoted clone."""
 
 import argparse
 import hashlib
@@ -40,7 +40,10 @@ def reopen(args, loop, work, case, *, present, read_only):
         clone.scrub(cli, pool)
         with clone.attachment(cli, pool, 'vol', work / (case + '-guard.log')) as disk:
             fixture.volume_image(disk)
-        if present:
+        if present and args.clone:
+            with clone.attachment(cli, pool, 'extra', work / (case + '-clone.log')) as disk:
+                fixture.volume_image(disk, first_page=clone.NEW_PAGE)
+        elif present:
             with clone.attachment(cli, pool, 'extra', work / (case + '-victim.log'), size=8 << 20) as disk:
                 with disk.open('rb', buffering=0) as f:
                     assert f.read(4096) == DOOMED
@@ -62,6 +65,8 @@ def reopen(args, loop, work, case, *, present, read_only):
             assert debt == {'pending_plans': 0, 'pending_objects': 0}, debt
         else:
             assert debt['pending_plans'] == 1 and debt['pending_objects'] >= 3, debt
+            if args.clone:
+                assert debt['pending_objects'] == 4, debt
         print(case, 'reclaim', debt, flush=True)
         fixture.run('udevadm', 'settle', '--timeout=10')
         fixture.run(cli, 'pool', 'export', pool)
@@ -74,6 +79,38 @@ def reopen(args, loop, work, case, *, present, read_only):
         assert clone.digest(member) == before
 
 
+def delete(args, cli, devices, name='extra', *, expected_error=None):
+    target = f'{args.pool}/{name}'
+    if args.clone:
+        command = ['snapshot', 'clone', 'delete', target, *devices]
+    else:
+        command = ['volume', 'destroy', target, *devices, '--json']
+        if name != 'extra':
+            command.append('--force')
+    if cli is None:
+        return command
+    if args.clone and expected_error:
+        reply = sp.run([cli, *command], text=True, capture_output=True, timeout=30)
+        assert reply.returncode == 1 and not reply.stdout and expected_error in reply.stderr, reply
+        return reply.stderr.strip()
+    report = fixture.run(cli, *command, expected=1 if expected_error else 0)
+    if args.clone:
+        assert "source_snapshot='vol@retained'" in report and 'logically destroyed' in report, report
+        handoff = re.search(r'candidates=(\d+) handed_off=(\d+) pending_objects=0 pending_plans=0 secure_erasure=false', report)
+        assert handoff and handoff[1] == handoff[2] == '4' and 'handoff_error' not in report, report
+        return report.strip()
+    row = json.loads(report)
+    if expected_error:
+        assert not row['ok'] and expected_error in row['error'], row
+        return row['error']
+    assert row['ok'] and row['destroyed_entries'] == 1, row
+    debt = row['reclaim']
+    assert debt['candidate_objects'] >= 3 and debt['candidate_objects'] == debt['handed_off_objects'], debt
+    assert debt['pending_objects'] == debt['pending_plans'] == 0 and debt['handoff_error'] is None, debt
+    assert not debt['secure_erasure'], debt
+    return debt
+
+
 def run_case(args, phase, cut):
     cli, pool = args.cli, args.pool
     work = Path(tempfile.mkdtemp(prefix=phase+'-', dir=args.scratch))
@@ -83,22 +120,21 @@ def run_case(args, phase, cut):
     try:
         fixture.run('udevadm', 'settle', '--timeout=10')
         devices = ['--devices', loop]
-        destroy = ['volume', 'destroy', pool + '/extra', *devices, '--json']
+        destroy = delete(args, None, devices)
+        missing = 'not found' if args.clone else 'does not exist'
+        mismatch = 'not an unpromoted volume clone' if args.clone else 'has snapshots'
         if phase == 'control':
             before = clone.digest(member)
-            report = json.loads(fixture.run(args.control, *destroy, expected=1))
-            assert not report['ok'] and 'no space left on device' in report['error'], report
+            report = delete(args, args.control, devices, expected_error='no space left on device')
             assert clone.volumes(args.control, pool, *devices) == ['extra', 'vol']
             clone.scrub(args.control, pool, *devices)
             assert clone.digest(member) == before
-            print('CONTROL-EXACT', report['error'], flush=True)
+            print('CONTROL-EXACT', report, flush=True)
             return
         if phase == 'normal':
-            for name, error in [('missing', 'does not exist'), ('vol', 'has snapshots')]:
+            for name, error in [('missing', missing), ('vol', mismatch)]:
                 before = clone.digest(member)
-                report = json.loads(fixture.run(cli, 'volume', 'destroy', f'{pool}/{name}',
-                                                *devices, '--force', '--json', expected=1))
-                assert not report['ok'] and error in report['error'], report
+                delete(args, cli, devices, name, expected_error=error)
                 assert clone.digest(member) == before
             reopen(args, loop, work, 'original', present=True, read_only=True)
         else:
@@ -110,16 +146,9 @@ def run_case(args, phase, cut):
             reopen(args, loop, work, 'cut-readonly', present=present, read_only=True)
             reopen(args, loop, work, 'cut-recover', present=present, read_only=False)
         if phase != 'after-publication':
-            report = json.loads(fixture.run(cli, *destroy))
-            assert report['ok'] and report['destroyed_entries'] == 1, report
-            debt = report['reclaim']
-            assert debt['candidate_objects'] >= 3 and debt['candidate_objects'] == debt['handed_off_objects'], debt
-            assert debt['pending_objects'] == debt['pending_plans'] == 0 and debt['handoff_error'] is None, debt
-            assert not debt['secure_erasure'], debt
-            print('DESTROYED', debt, flush=True)
+            print('DESTROYED', delete(args, cli, devices), flush=True)
         before = clone.digest(member)
-        report = json.loads(fixture.run(cli, *destroy, expected=1))
-        assert not report['ok'] and 'does not exist' in report['error'], report
+        delete(args, cli, devices, expected_error=missing)
         assert clone.digest(member) == before
         reopen(args, loop, work, 'finished', present=False, read_only=True)
         print('EXACT', phase, flush=True)
@@ -138,6 +167,7 @@ def main():
     for arg in ('cli', 'control', 'tracer', 'source', 'scratch'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('--profile', required=True, choices=('strict', 'writeback'))
+    parser.add_argument('--clone', action='store_true', help='delete an unpromoted copy-on-write clone')
     parser.add_argument('--cuts', action='store_true')
     args = parser.parse_args()
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -165,7 +195,7 @@ def main():
     finally:
         fixture.run('umount', '/run/tidefs')
     assert clone.digest(args.source) == original
-    print('EXPORTED-VOLUME-DESTROY-PASS')
+    print('EXPORTED-CLONE-DELETE-PASS' if args.clone else 'EXPORTED-VOLUME-DESTROY-PASS')
 
 
 if __name__ == '__main__':

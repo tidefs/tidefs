@@ -57626,12 +57626,21 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
-**Taken — session three, exported clone deletion at append exhaustion.**
-VM104 reproduced `ENOSPC` without writes for an unpromoted volume clone
-with its own data. Promotion succeeded on a separate copy; leave that
-path unchanged. Bind the exact clone and retained lineage across bounded
-exported retirement. Check the existing deletion selector and reclaim
-with process cuts, through real ublk and FUSE recovery.
+**Verified — delete an unpromoted volume clone at append exhaustion.**
+On VM104 the prior CLI returned `ENOSPC` without writing on both Strict
+and Writeback raw singletons. The candidate binds the exact clone and
+source snapshot roots before and after the bounded exported history turn,
+then uses the existing volume release publication and reclaim cursors.
+In both profiles, a process cut before selection kept all 256 MiB of the
+clone, including its private block, readable through ublk. A cut after
+selection but before handoff left the clone absent and one reclaim plan
+with four objects. Read-only import did not write; writable import drained
+the plan. Both recoveries preserved the source volume, its retained
+snapshot and the FUSE guard. Promotion still worked on a separate copy.
+The [shared verifier](../validation/named-ublk-geometry/README.md#delete-a-volume-clone-on-an-exhausted-exported-singleton)
+also passed the independent leaf-destroy regression in both profiles.
+The Rocq model checks exact admission and shared-key exclusion, not Rust
+refinement or physical power loss.
 
 **Verified — set a volume read-only on an exhausted exported singleton.**
 The predecessor refused `access.readonly=on` with `ENOSPC` on the same

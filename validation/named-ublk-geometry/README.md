@@ -402,3 +402,30 @@ read-only Pool imports leave the member unchanged. A process cut before
 property selection preserves the previous policy; a cut after selection
 preserves the new one. Both cases verify the entire block volume, the FUSE
 guard, and the retained snapshot. This does not test physical power loss.
+
+## Delete a volume clone on an exhausted exported singleton
+
+Follow the [named filesystem setup](#create-a-named-filesystem-on-an-exhausted-exported-singleton)
+for each profile, replacing `--prepare-exported-history` with
+`--prepare-exported-clone-delete` and passing the mounted control as both
+CLI arguments to the generator. The control must predate mounted snapshot
+history retirement. The generator creates a 256 MiB clone, writes and syncs
+a private 4 KiB block through ublk, then fills the history with snapshot
+turnover. Keep the prepared member detached. Run the existing deletion
+verifier with the new candidate and an offline control from before the fix:
+
+```sh
+unshare --mount --propagation private python3 -I -B -u \
+  validation/named-ublk-geometry/exported-volume-destroy.py \
+  "$CANDIDATE" "$OFFLINE_CONTROL" "$SCRATCH/cut-at-symbol" \
+  "$MEMBER" "$VERIFY_SCRATCH" --profile "$profile" --clone --cuts
+```
+
+Require `EXPORTED-CLONE-DELETE-PASS`. The offline control returns `ENOSPC`
+without writing. A cut after retirement but before selection keeps the
+entire clone, including its private block, readable through ublk. A cut
+after selection but before handoff leaves the clone absent and records
+one plan with four objects on read-only import. Writable import drains
+that plan. On both sides of selection, check the source volume through
+ublk, scrub the retained source snapshot, and read the FUSE guard. These
+process cuts on a loop member don't test physical power loss or throughput.

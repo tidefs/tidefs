@@ -14770,6 +14770,38 @@ mod tests {
     }
 
     #[test]
+    fn admitted_volume_clone_destroy_refuses_a_changed_clone_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "source", 46);
+        owner.create_volume_snapshot("source@base").unwrap();
+        let created = owner.create_volume_clone("clone", "source@base").unwrap();
+        let admitted = owner.check_volume_clone_destroy("clone").unwrap();
+
+        let mut clone = owner.open_volume("clone").unwrap();
+        let contents = vec![0x42; 4096];
+        clone.write_blocks(&owner, 0, &contents).unwrap();
+        clone.flush(&mut owner).unwrap();
+        let mut owner = reopen(owner);
+        let generation = owner.generation();
+        assert_eq!(owner.dataset_catalog().lookup("clone"), Ok(created.clone_id));
+        assert!(matches!(
+            owner.destroy_admitted_volume_clone("clone", admitted),
+            Err(PoolRuntimeError::InvalidVolume(
+                "clone identity or lineage changed during writable recovery"
+            ))
+        ));
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pending_volume_reclaim_objects(), 0);
+        let clone = owner.open_volume("clone").unwrap();
+        assert_eq!(clone.read_blocks(&owner, 0, 1).unwrap(), contents);
+        let fresh = owner.check_volume_clone_destroy("clone").unwrap();
+        owner.destroy_admitted_volume_clone("clone", fresh).unwrap();
+        assert!(owner.open_volume("clone").is_err());
+        assert!(owner.dataset_catalog().contains("source@base"));
+    }
+
+    #[test]
     fn volume_clone_destroy_releases_snapshot_lineage() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());

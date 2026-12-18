@@ -123,6 +123,7 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
     extra_size = (3 << 20) + 4096
     guard_bytes = b'keep through exported resize retirement'
     prepare_destroy = mode == 'prepare-exported-volume-destroy'
+    prepare_clone = mode == 'prepare-exported-clone-delete'
     if prepare_destroy:
         extra_size = 8 << 20
 
@@ -157,6 +158,8 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
         try:
             wait_for(child, log, mnt.is_mount)
             yield mnt
+            if prepare_clone:
+                run('udevadm', 'settle', '--timeout=10')
             ctl(cli, 'pool', 'export', pool)
             assert child.wait(timeout=20) == 0, log.read_text()
         finally:
@@ -213,10 +216,15 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
                 with attach(warm_cli, 'extra', extra) as disk:
                     overwrite_first_block(disk, hashlib.shake_256(b'doomed volume exact bytes').digest(4096))
             ctl(warm_cli, 'snapshot', 'create', snapshot)
+            if prepare_clone:
+                ctl(warm_cli, 'snapshot', 'clone', 'create', extra, snapshot)
+                with attach(warm_cli, 'clone-first-page', extra) as disk:
+                    overwrite_first_block(disk, hashlib.shake_256(b'only the clone changed').digest(4096))
             if mode == 'mounted':
                 failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
             elif mode in ('exported', 'exported-destroy', 'exported-volume-create',
-                          'prepare-exported-history', 'prepare-exported-volume-destroy'):
+                          'prepare-exported-history', 'prepare-exported-volume-destroy',
+                          'prepare-exported-clone-delete'):
                 if mode == 'exported-destroy':
                     with attach(warm_cli, 'release') as disk:
                         overwrite_first_block(disk, b'R' * 4096)
@@ -226,7 +234,7 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
                 exhausted = rotate_snapshots(control, target, snapshot, precondition)
                 assert exhausted is not None, 'control did not exhaust named history'
                 _, verb, _, stderr = exhausted
-                assert verb == 'create' and 'no space left on device' in stderr, exhausted
+                assert (verb == 'create' or prepare_clone) and 'no space left on device' in stderr, exhausted
             for step in range(0 if mode else precondition):
                 size = HIGH if step % 2 == 0 else LOW
                 report = json.loads(ctl(control, 'volume', 'resize', target,
@@ -237,7 +245,7 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
                     print('precondition', step + 1, flush=True)
         print('exported', last, digest().hex(), flush=True)
 
-        if mode in ('prepare-exported-history', 'prepare-exported-volume-destroy'):
+        if mode in ('prepare-exported-history', 'prepare-exported-volume-destroy', 'prepare-exported-clone-delete'):
             return  # Keep the exported member; finally still releases the loop.
 
         if mode == 'exported-volume-create':
@@ -363,6 +371,8 @@ def main():
                        action='store_const', const='prepare-exported-history')
     modes.add_argument('--prepare-exported-volume-destroy', dest='mode',
                        action='store_const', const='prepare-exported-volume-destroy')
+    modes.add_argument('--prepare-exported-clone-delete', dest='mode',
+                       action='store_const', const='prepare-exported-clone-delete')
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
@@ -378,7 +388,7 @@ def main():
              args.profile, args.precondition, args.rounds, args.mode)
     finally:
         run('umount', '/run/tidefs')
-    if args.mode in ('prepare-exported-history', 'prepare-exported-volume-destroy'):
+    if args.mode in ('prepare-exported-history', 'prepare-exported-volume-destroy', 'prepare-exported-clone-delete'):
         print('EXPORTED-HISTORY-READY', work / 'member', flush=True)
     elif args.mode == 'exported-volume-create':
         print('EXPORTED-VOLUME-CREATE-PASS', flush=True)
