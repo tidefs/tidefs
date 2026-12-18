@@ -2531,10 +2531,15 @@ struct HostedMaterialization {
     record: InodeRecord,
     pin: write_buffer::PinnedWriteExtents,
     predecessor: MountedPatchPredecessor,
-    manifest: HostedFileManifest,
     replaced_bytes: u64,
     #[cfg(feature = "policy-observation")]
     new_blocks: u64,
+}
+
+#[cfg(target_os = "linux")]
+struct HostedMaterializationBatch {
+    first: (HostedMaterialization, HostedFileManifest),
+    peer: Option<(HostedMaterialization, HostedFileManifest)>,
 }
 
 // Disposable QA: take timestamps in the owner turn, then print once after
@@ -3649,7 +3654,7 @@ pub struct ParkedContentTurn {
     shared: SharedPoolDatasetOwner,
     timing: Option<(Instant, Instant)>,
     inode: Option<InodeId>,
-    work: Option<HostedMaterialization>,
+    work: Option<HostedMaterializationBatch>,
     pending: Option<tidefs_local_object_store::pool::PostedDependencyBatch>,
 }
 
@@ -3845,7 +3850,7 @@ impl SharedPoolDatasetOwner {
         let prepare = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").map(|_| Instant::now());
         let mut owner = self.lock_selected();
         owner.ensure_mutation_allowed("start mounted content append")?;
-        let Some((work, start)) = owner.start_hosted_materialization(inode)? else { return Ok(None); };
+        let Some((work, start)) = owner.start_hosted_materialization(inode, true)? else { return Ok(None); };
         let pending = match start {
             HostedDependencyStart::Posted(pending) => pending,
             HostedDependencyStart::Verified(receipts) => {
@@ -3854,7 +3859,8 @@ impl SharedPoolDatasetOwner {
             }
         };
         for view in self.open_file_reads.lock().unwrap().iter_mut() {
-            if view.as_ref().is_some_and(|entry| entry.dataset == self.dataset && entry.read.file.inode == inode) {
+            if view.as_ref().is_some_and(|entry| entry.dataset == self.dataset && (entry.read.file.inode == inode
+                || work.peer.as_ref().is_some_and(|(file, _)| entry.read.file.inode == file.record.inode_id))) {
                 *view = None;
             }
         }
@@ -14747,18 +14753,56 @@ impl PoolDatasetOwner {
         result
     }
 
-    // No owner locks may be carried in this value. The accepted buffer and
-    // its space claim stay in the normal maps until checked completion.
+    // Keep admitted buffers and claims in their existing maps until the
+    // exact whole batch returns. The native turn is the only pair consumer.
     #[cfg(target_os = "linux")]
     fn start_hosted_materialization(
-        &mut self,
-        inode: InodeId,
-    ) -> Result<Option<(HostedMaterialization, tidefs_local_object_store::pool::HostedDependencyStart)>> {
+        &mut self, inode: InodeId, native: bool,
+    ) -> Result<Option<(HostedMaterializationBatch, tidefs_local_object_store::pool::HostedDependencyStart)>> {
         if self.filesystem.mounted_dataset_id != ROOT_DATASET_ID || !self.allows_detached_file_encoding()
             || !self.store.pool_mut().pool_store_mut().has_hosted_dependencies()
         {
             return Ok(None);
         }
+        let Some((first, mut first_draft)) = self.prepare_hosted_materialization(inode)? else { return Ok(None); };
+        let mut peer = None;
+        if native && std::env::var_os("TIDEFS_QA_NATIVE_CONTENT_PAIR").is_some()
+            && self.filesystem.write_buffers.len() == 2
+            && !self.filesystem.auto_commit && !self.filesystem.in_transaction
+            && self.filesystem.intent_log.is_empty()
+            && self.store.pool().raw_primary_store().filesystem_intent_authority(ROOT_DATASET_ID).is_none()
+            && self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
+            && self.store.pool().properties().low_watermark_bytes == 0
+            && self.store.pool().has_single_raw_checkpoint_inventory()
+            && !cfg!(feature = "policy-observation")
+        {
+            if let Some(other) = self.filesystem.write_buffers.keys().copied().find(|&id| id != inode) {
+                peer = self.prepare_hosted_materialization(other)?;
+            }
+        }
+        let keyspace = self.object_keyspace();
+        let result = content::HostedOverwriteDraft::start(
+            &mut self.store.pool_mut().pool_store_mut(), keyspace, (&first.record, &mut first_draft),
+            peer.as_mut().map(|(file, draft)| (&file.record, draft)),
+        );
+        let ([head, tail], start) = match result {
+            Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(None),
+            other => other?,
+        };
+        let work = HostedMaterializationBatch {
+            first: (first, first_draft.sealed(head.expect("prepared head manifest"))),
+            peer: peer.map(|(file, draft)| (file, draft.sealed(tail.expect("prepared peer manifest")))),
+        };
+        if work.peer.is_some() && std::env::var_os("TIDEFS_QA_NATIVE_SYNC_BREAKDOWN").is_some() {
+            eprintln!("qa-native-content-pair");
+        }
+        Ok(Some((work, start)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_hosted_materialization(
+        &mut self, inode: InodeId,
+    ) -> Result<Option<(HostedMaterialization, content::HostedOverwriteDraft)>> {
         let fs = &mut self.filesystem;
         let (Some(base), Some(record), Some(claim), Some(buffer)) = (
             fs.buffered_write_base_records.get(&inode), fs.state.inodes.get(&inode),
@@ -14798,30 +14842,38 @@ impl PoolDatasetOwner {
         };
         self.ensure_content_capacity_with_planned_inode(Some(inode), entries)?;
         let replaced_bytes = Self::materialized_layout_bytes_in_ranges(predecessor.layout(), base.size, &[(offset, u64::from(grain))])?;
-        let dataset = self.filesystem.mounted_dataset_id;
-        let mut store = FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), DatasetId::from_bytes(dataset));
-        let (manifest, start) = match HostedFileManifest::start_overwrite(
-            &mut store, &record, old, patch, &self.filesystem.content_compression_policy,
-            prepared.as_ref(),
-        ) {
-            Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(None),
-            result => result?,
-        };
+        let draft = content::HostedOverwriteDraft::new(&record, old, patch,
+            &self.filesystem.content_compression_policy, prepared.as_ref())?;
         Ok(Some((HostedMaterialization {
-            dataset, group: self.filesystem.commit_group.current_commit_group(), base, record,
-            pin, predecessor, manifest, replaced_bytes,
+            dataset: self.filesystem.mounted_dataset_id, group: self.filesystem.commit_group.current_commit_group(),
+            base, record, pin, predecessor, replaced_bytes,
             #[cfg(feature = "policy-observation")]
             new_blocks,
-        }, start)))
+        }, draft)))
     }
 
     #[cfg(target_os = "linux")]
     fn finish_hosted_materialization(
         &mut self,
-        work: HostedMaterialization,
+        work: HostedMaterializationBatch,
         receipts: Vec<tidefs_local_object_store::pool::PlacementReceipt>,
     ) -> Result<()> {
-        let HostedMaterialization { dataset, group, base, record, pin, predecessor, manifest, replaced_bytes,
+        if receipts.len() != 1 + usize::from(work.peer.is_some()) {
+            return Err(FileSystemError::CorruptState { reason: "hosted content batch returned the wrong parent count" });
+        }
+        for (file, receipt) in std::iter::once(work.first).chain(work.peer).zip(receipts) {
+            self.install_hosted_materialization(file, receipt)?;
+        }
+        self.commit_mutation(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_hosted_materialization(
+        &mut self,
+        (work, manifest): (HostedMaterialization, HostedFileManifest),
+        receipt: tidefs_local_object_store::pool::PlacementReceipt,
+    ) -> Result<()> {
+        let HostedMaterialization { dataset, group, base, record, pin, predecessor, replaced_bytes,
             #[cfg(feature = "policy-observation")]
             new_blocks, } = work;
         let inode = record.inode_id;
@@ -14835,7 +14887,7 @@ impl PoolDatasetOwner {
         }
         let mut content = {
             let store = FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), DatasetId::from_bytes(dataset));
-            manifest.verified(&store, &record, receipts, &mut self.filesystem.dedup_index.borrow_mut())?
+            manifest.verified(&store, &record, receipt, &mut self.filesystem.dedup_index.borrow_mut())?
         };
         self.filesystem.publication_chunk_evidence.record_checked_batch(&mut content);
         let (trim, allocation) = self.rewrite_side_state_after_content_write(inode, predecessor.layout(),
@@ -14848,7 +14900,7 @@ impl PoolDatasetOwner {
         )?;
         let buffer = self.filesystem.write_buffers.remove(&inode).expect("exact verified write buffer");
         self.finalize_write_buffer(inode, &buffer);
-        self.commit_mutation(())
+        Ok(())
     }
 
     // Inline hold control until a native FUSE turn can defer followers and
@@ -14856,7 +14908,7 @@ impl PoolDatasetOwner {
     #[cfg(target_os = "linux")]
     fn flush_hosted_materialization(&mut self, inode: InodeId) -> Result<bool> {
         use tidefs_local_object_store::pool::HostedDependencyStart;
-        let Some((work, start)) = self.start_hosted_materialization(inode)? else { return Ok(false); };
+        let Some((work, start)) = self.start_hosted_materialization(inode, false)? else { return Ok(false); };
         let receipts = match start {
             HostedDependencyStart::Verified(receipts) => receipts,
             HostedDependencyStart::Posted(pending) => {

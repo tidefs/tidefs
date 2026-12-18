@@ -4410,15 +4410,18 @@ pub(crate) struct HostedFileManifest {
 }
 
 #[cfg(target_os = "linux")]
-impl HostedFileManifest {
-    pub(crate) fn start_overwrite(
-        store: &mut FilesystemContentWriteStore<PoolStoreMut<'_>>,
-        record: &InodeRecord,
-        old: &ContentManifestObject,
-        patch: ContentOverlayPatch<'_>,
-        compression: &ContentCompressionPolicy,
-        prepared: Option<&std::sync::Arc<Vec<u8>>>,
-    ) -> Result<(Self, tidefs_local_object_store::pool::HostedDependencyStart)> {
+pub(crate) struct HostedOverwriteDraft {
+    grain: u32,
+    chunk: Option<PreparedChunk>,
+    inherited: BTreeMap<u64, ContentChunkRef>,
+}
+
+#[cfg(target_os = "linux")]
+impl HostedOverwriteDraft {
+    pub(crate) fn new(
+        record: &InodeRecord, old: &ContentManifestObject, patch: ContentOverlayPatch<'_>,
+        compression: &ContentCompressionPolicy, prepared: Option<&std::sync::Arc<Vec<u8>>>,
+    ) -> Result<Self> {
         let grain = old.chunk_size;
         let index = patch.offset / u64::from(grain);
         // Same resolved layout as write_sparse_patch_batch. A zero chunk
@@ -4433,32 +4436,59 @@ impl HostedFileManifest {
                 None => prepare_encoded_chunk(record, index, patch.bytes, compression)?,
             })
         };
-        let mut inherited = Some(old.chunks.iter().filter(|row| row.chunk_index != index)
-            .map(|row| (row.chunk_index, row.clone())).collect());
-        let key = store.physical_key(content_object_key_for_version(record.inode_id, record.data_version));
-        let chunks = chunk.as_slice();
-        let payloads = chunks.iter().map(|row| (store.physical_key(row.key), row.encoded.as_slice())).collect::<Vec<_>>();
-        let mut manifest = None;
-        let start = store.inner.start_hosted_dependencies(&payloads, &[PrepublicationParent { key, leaves: 0..chunks.len() }], |_, leaves| {
-            let value = sparse_manifest_with_placement(grain, record, inherited.take().unwrap(), chunks, leaves);
-            let bytes = encode_content_manifest_sparse(&value);
-            manifest = Some(value);
-            bytes
-        })?;
-        Ok((Self { manifest: manifest.expect("one immutable parent"), chunk }, start))
+        Ok(Self { grain, chunk, inherited: old.chunks.iter().filter(|row| row.chunk_index != index)
+            .map(|row| (row.chunk_index, row.clone())).collect() })
     }
 
+    pub(crate) fn start(
+        store: &mut PoolStoreMut<'_>, keyspace: FilesystemObjectKeyspace,
+        first: (&InodeRecord, &mut Self), peer: Option<(&InodeRecord, &mut Self)>,
+    ) -> Result<([Option<ContentManifestObject>; 2], tidefs_local_object_store::pool::HostedDependencyStart)> {
+        let mut leaves = [(ObjectKey::from_bytes([0; 32]), &[][..]); 2];
+        let mut parents = std::array::from_fn::<_, 2, _>(|_| PrepublicationParent {
+            key: ObjectKey::from_bytes([0; 32]), leaves: 0..0,
+        });
+        let mut inputs = [None, None];
+        let (mut nfiles, mut nleaves) = (0, 0);
+        for (i, (record, draft)) in std::iter::once(first).chain(peer).enumerate() {
+            let start = nleaves;
+            if let Some(chunk) = &draft.chunk {
+                leaves[nleaves] = (keyspace.scope(chunk.key), chunk.encoded.as_slice());
+                nleaves += 1;
+            }
+            parents[i] = PrepublicationParent {
+                key: keyspace.scope(content_object_key_for_version(record.inode_id, record.data_version)),
+                leaves: start..nleaves,
+            };
+            inputs[i] = Some((record, draft.grain, draft.chunk.as_slice(), std::mem::take(&mut draft.inherited)));
+            nfiles += 1;
+        }
+        let mut manifests = [None, None];
+        let start = store.start_hosted_dependencies(&leaves[..nleaves], &parents[..nfiles], |i, leaves| {
+            let (record, grain, chunks, inherited) = inputs[i].take().expect("one encoding per parent");
+            let manifest = sparse_manifest_with_placement(grain, record, inherited, chunks, leaves);
+            let bytes = encode_content_manifest_sparse(&manifest);
+            manifests[i] = Some(manifest);
+            bytes
+        })?;
+        Ok((manifests, start))
+    }
+
+    pub(crate) fn sealed(self, manifest: ContentManifestObject) -> HostedFileManifest {
+        HostedFileManifest { manifest, chunk: self.chunk }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl HostedFileManifest {
     pub(crate) fn verified(
         self,
         store: &FilesystemContentWriteStore<PoolStoreMut<'_>>,
         record: &InodeRecord,
-        receipts: Vec<PlacementReceipt>,
+        receipt: PlacementReceipt,
         dedup: &mut DedupIndex,
     ) -> Result<ContentWriteOutcome> {
         let key = store.physical_key(content_object_key_for_version(record.inode_id, record.data_version));
-        let [receipt]: [PlacementReceipt; 1] = receipts.try_into().map_err(|_| FileSystemError::CorruptState {
-            reason: "hosted content must return one parent receipt",
-        })?;
         if receipt.object_key != key {
             return Err(FileSystemError::CorruptState { reason: "hosted content returned a different parent" });
         }
