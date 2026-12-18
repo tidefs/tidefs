@@ -42924,7 +42924,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires the private Linux QA WRITE provider and real member-I/O gate"]
-    fn posted_native_root_append_leaves_selection_to_the_owner() {
+    fn posted_native_shared_checkpoint_verifies_dependencies_before_selection() {
         use std::{process::{Child, Command}, time::{Duration, Instant}};
         struct Provider(Child);
         impl Drop for Provider {
@@ -42953,15 +42953,25 @@ mod tests {
         let properties = PoolProperties::default();
         let options = StoreOptions::default();
         let next = b"successor";
-        for mode in ["release", "kill", "abandon", "witness"] {
+        let fresh = ObjectKey::from_name(b"new durable dependency");
+        let existing = ObjectKey::from_name(b"reused durable dependency");
+        for mode in ["release", "kill", "abandon", "witness", "dependency"] {
             let dir = tempfile::tempdir().unwrap();
             let config = regular_file_pool_config(dir.path(), "prepared-root", 64 << 20);
             let image_path = &config.devices[0].path;
             let image = fs::OpenOptions::new().read(true).write(true).open(image_path).unwrap();
             let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
             let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"predecessor").unwrap();
+            let reuse = pool.put_with_receipt(IoClass::Data, existing, b"already durable").unwrap().1;
             pool.sync_all().unwrap();
             let old = selectors(&image);
+            let entries = [(existing, &b"already durable"[..]), (fresh, &b"new bytes"[..])];
+            let mut started = false;
+            let unchanged = pool.start_hosted_shared_checkpoint(&entries, next.len(), 0, &mut started,
+                &mut || panic!("unchanged attempt cannot flush"), |_| panic!("unchanged attempt cannot encode")).unwrap();
+            assert!(matches!(unchanged, SharedCheckpointStart::Unchanged));
+            assert!(!started);
+            assert_eq!(selectors(&image), old);
             let peer_dir = tempfile::tempdir().unwrap();
             let peer_config = regular_file_pool_config(peer_dir.path(), "prepared-peer", 64 << 20);
             let mut peer = Pool::create(peer_config.clone(), properties.clone(), &options).unwrap();
@@ -42985,27 +42995,23 @@ mod tests {
             fs::File::create(&peer_claim).unwrap();
             peer.configure_host_write_batch(&socket_dir, fs::File::open(&peer_claim).unwrap()).unwrap();
 
-            // Use the ordinary root planner and exact receipt, but isolate
-            // the Store continuation from a filesystem signer or receiver.
-            let mut plan = RootAppendPlan { key: root, len: next.len(), predecessor: None,
-                placement: None, protected_data: None };
-            let (_, free) = pool.devices[0].store().pool_member_append_capacity().unwrap();
-            let available = free - pool.placement_receipt_record_bytes().unwrap();
-            pool.reserve_root_append(&mut plan, &[0], &mut BTreeMap::from([(0, available)])).unwrap();
-            assert_eq!(plan.predecessor, Some(prior.clone()));
-            let mut receipt = plan.placement.unwrap();
-            assert!(pool.replacement_generations_fit(1));
-            receipt.generation = pool.allocate_placement_receipt_generation().unwrap();
-            receipt.payload_digest = digest32(next);
-            let wire = pool.prepare_single_raw_checkpoint(&mut receipt, Some(&prior)).unwrap();
-            pool.devices[0].begin_prepublication_append_batch();
-            let (object, birth) = pool.append_raw_checkpoint(0, next, &receipt, &wire).unwrap();
-            let mut pending = pool.devices[0].store_mut().try_post_raw_checkpoint_prepare(birth, &wire).unwrap();
-            assert!(pending.is_some());
+            let SharedCheckpointStart::Posted(posted) = pool.start_hosted_shared_checkpoint(
+                &entries, next.len(), 0, &mut started, &mut || panic!("inline barrier while posting"),
+                |_| next.to_vec(),
+            ).unwrap() else { panic!("fixture must suspend the actual Pool publisher"); };
+            assert!(started);
+            assert_eq!(posted.dependencies[&existing], (b"already durable".to_vec(), reuse.clone(), false));
+            assert!(posted.dependencies[&fresh].2);
+            let fresh_receipt = posted.dependencies[&fresh].1.clone();
+            let receipt = posted.prepared.receipt.clone();
+            let birth = posted.prepared.prepared[0].1;
+            let mut pending = Some(posted);
             wait_for(&arm.with_extension("entered"));
             assert!(pool.raw_store_mutation_allowed.append_posted());
-            assert!(!pool.devices[0].store_mut().try_finish_posted_checkpoint_prepare(&mut pending).unwrap());
-            assert!(peer.devices[0].store_mut().try_finish_posted_checkpoint_prepare(&mut pending).is_err());
+            assert!(matches!(pool.put(IoClass::Data, root, b"must not write"),
+                Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::ResourceBusy));
+            assert!(!pool.try_finish_hosted_shared_checkpoint(&mut pending, &mut || panic!("still pending")).unwrap());
+            assert!(peer.try_finish_hosted_shared_checkpoint(&mut pending, &mut || panic!("foreign owner")).is_err());
             assert!(pending.is_some());
             let staged = selectors(&image);
             assert_eq!(&staged[..2], &old[..2]);
@@ -43019,6 +43025,10 @@ mod tests {
             let worker_for = |path: &Path| jobs.lines().find(|line| line.ends_with(path.to_str().unwrap()))
                 .unwrap().split_whitespace().nth(1).unwrap();
             assert_ne!(worker_for(image_path), worker_for(&peer_config.devices[0].path));
+            // Exactly one new dependency was staged, and it is first in the
+            // observed coalesced append. Wire offsets come from the real pwrite.
+            let offset: u64 = jobs.lines().find(|line| line.ends_with(image_path.to_str().unwrap()))
+                .unwrap().split_whitespace().nth(2).unwrap().parse().unwrap();
             assert_eq!(selectors(&image), staged);
 
             match mode {
@@ -43035,7 +43045,7 @@ mod tests {
                     image.write_all_at(&old[2], 290_816).unwrap();
                     fs::File::create(arm.with_extension("release")).unwrap();
                 }
-                "release" => { fs::File::create(arm.with_extension("release")).unwrap(); }
+                "release" | "dependency" => { fs::File::create(arm.with_extension("release")).unwrap(); }
                 _ => unreachable!(),
             }
             if let Some(posted) = &pending {
@@ -43044,14 +43054,17 @@ mod tests {
                 let duration = deadline.saturating_duration_since(Instant::now());
                 let timeout = rustix::event::Timespec::try_from(duration).unwrap();
                 assert_eq!(poll(&mut [PollFd::from_borrowed_fd(fd, PollFlags::IN)], Some(&timeout)).unwrap(), 1);
-                let result = pool.devices[0].store_mut().try_finish_posted_checkpoint_prepare(&mut pending);
+                assert_eq!(&selectors(&image)[..2], &old[..2]);
+                if mode == "dependency" {
+                    // The worker completed, but the committed prefix must still be checked.
+                    // Invalidate only the new dependency's header, after the predecessor.
+                    image.write_all_at(&[0; 8], offset).unwrap();
+                }
+                let result = pool.try_finish_hosted_shared_checkpoint(&mut pending,
+                    &mut || panic!("singleton selector covers the last barrier"));
+                assert!(pending.is_none());
                 if mode == "release" {
                     assert!(result.unwrap());
-                    assert_eq!(selectors(&image), staged);
-                    let store = pool.devices[0].store_mut();
-                    store.verify_raw_checkpoint_prefix(object.sequence, birth + 1).unwrap();
-                    pool.select_single_raw_checkpoint(next, &receipt, &wire, birth).unwrap();
-                    pool.finish_single_raw_checkpoint_attempt(next.len(), true);
                     assert!(pool.devices[0].store().selector_covers_final_barrier(birth));
                     assert!(selectors(&image).iter().zip(old).all(|(new, old)| *new != old));
                 } else {
@@ -43069,10 +43082,16 @@ mod tests {
             let pool = Pool::open(config, properties.clone(), &options).unwrap();
             let expected = if mode == "release" { (next.to_vec(), receipt) } else { (b"predecessor".to_vec(), prior) };
             assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(expected));
+            assert_eq!(pool.get_with_current_receipt(IoClass::Data, existing).unwrap(),
+                Some((b"already durable".to_vec(), reuse)));
+            if mode == "release" {
+                assert_eq!(pool.get_with_current_receipt(IoClass::Data, fresh).unwrap(),
+                    Some((b"new bytes".to_vec(), fresh_receipt)));
+            }
             let peer = Pool::open(peer_config, properties.clone(), &options).unwrap();
             assert_eq!(peer.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"peer next"[..]));
             assert_eq!(peer.get(IoClass::Data, dep).unwrap().as_deref(), Some(&b"peer bytes"[..]));
-            eprintln!("posted-root {mode}: exact selectors and cold roots; peer WRITE served before release");
+            eprintln!("posted-Pool-checkpoint {mode}: exact selectors and cold roots; peer WRITE served before release");
         }
     }
 
