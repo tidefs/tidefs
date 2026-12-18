@@ -506,7 +506,7 @@ impl RawMutationGate {
 /// One exact tentative tail; only the originating Store may collect it.
 #[cfg(target_os = "linux")]
 #[must_use = "an unsettled append fences the owner on drop"]
-struct PostedAppend {
+pub(crate) struct PostedAppend {
     gate: Arc<RawMutationGate>,
     transfer: host_write_batch::PostedWrite,
     start: u64,
@@ -516,6 +516,17 @@ struct PostedAppend {
     span: Option<raw_span_wire::Selector>,
     selection: Option<raw_receipt_selection::Selection>,
     consumed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedAppend {
+    pub(crate) fn belongs_to(&self, gate: &Arc<RawMutationGate>) -> bool {
+        Arc::ptr_eq(&self.gate, gate)
+    }
+
+    pub(crate) fn wait_ready(&self) -> io::Result<()> {
+        self.transfer.wait_ready()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -8124,6 +8135,32 @@ impl LocalObjectStore {
     #[cfg(target_os = "linux")]
     pub(crate) fn release_host_write_batch(&mut self) {
         self.host_write_batch = None;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_write_batch_enabled(&self) -> bool {
+        self.host_write_batch.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_post_prepublication_batch(&mut self) -> Result<Option<PostedAppend>> {
+        let Some(start) = self.prepublication_append_start else { return Ok(None); };
+        self.post_prepublication_append(start)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_finish_posted_prepublication_batch(&mut self, slot: &mut Option<PostedAppend>) -> Result<bool> {
+        if !self.try_finish_prepublication_append(slot)? {
+            return Ok(false);
+        }
+        // The worker installed the stop with the records. Never rewrite it
+        // here: a failed observation must fence, not repair the append.
+        if let Err(error) = self.verify_block_device_tail_terminator(self.current_offset) {
+            self.fence_raw_checkpoint_predecessor();
+            return Err(error);
+        }
+        self.prepublication_tail_verification_deferred = false;
+        Ok(true)
     }
 
     #[cfg(target_os = "linux")]

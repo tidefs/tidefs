@@ -2445,6 +2445,24 @@ struct PreparedDependencyBatch {
     direct_member_frontier: Option<u64>,
 }
 
+enum DependencyBatchStart {
+    Verified(PreparedDependencyBatch),
+    #[cfg(target_os = "linux")]
+    Posted(PostedDependencyBatch),
+}
+
+/// Private experiment. While pending, the Store's ordinary index is tentative.
+/// Do not dispatch general Pool reads or mutations through it.
+#[cfg(target_os = "linux")]
+#[must_use = "dropping a posted dependency batch fences the originating Pool"]
+struct PostedDependencyBatch {
+    transfer: Option<crate::store::PostedAppend>,
+    expectations: BTreeMap<ObjectKey, (Vec<u8>, PlacementReceipt, bool)>,
+    parents: Vec<ObjectKey>,
+    epoch: u64,
+    next_receipt_generation: u64,
+}
+
 struct PreparedMemberRead {
     payload: crate::store::LeasedRawRecord,
     copy: crate::store::LeasedRawRecord,
@@ -11039,8 +11057,13 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         parent: Option<BatchParent<'_, '_>>,
     ) -> Result<PreparedDependencyBatch> {
-        Ok(self.prepare_prepublication_batch(class, entries, parent, None)?
-            .expect("ordinary batches do not defer"))
+        let start = self.prepare_prepublication_batch(class, entries, parent, None, false)?
+            .expect("ordinary batches do not defer");
+        match start {
+            DependencyBatchStart::Verified(batch) => Ok(batch),
+            #[cfg(target_os = "linux")]
+            DependencyBatchStart::Posted(_) => unreachable!("caller kept the synchronous seal"),
+        }
     }
 
     fn prepare_prepublication_batch(
@@ -11049,7 +11072,15 @@ impl Pool {
         entries: &[(ObjectKey, &[u8])],
         mut parent: Option<BatchParent<'_, '_>>,
         mut staging: Option<&mut ReplacementCommitCredit>,
-    ) -> Result<Option<PreparedDependencyBatch>> {
+        postable: bool,
+    ) -> Result<Option<DependencyBatchStart>> {
+        // Keep the experiment's extra retained bytes and receipt rows bounded.
+        #[cfg(not(target_os = "linux"))]
+        let _ = postable;
+        #[cfg(target_os = "linux")]
+        let postable = postable && class == IoClass::Data && staging.is_none()
+            && self.devices.len() == 1
+            && matches!(&parent, Some(BatchParent::Immutable { protected_data: None, .. }));
         let operation = match class {
             IoClass::Data => "pool prepublication data batch",
             IoClass::Metadata => "pool prepublication metadata batch",
@@ -11066,10 +11097,10 @@ impl Pool {
             });
         }
         if entries.is_empty() && parent.is_none() {
-            return Ok(Some(PreparedDependencyBatch {
+            return Ok(Some(DependencyBatchStart::Verified(PreparedDependencyBatch {
                 placements: Vec::new(),
                 direct_member_frontier: None,
-            }));
+            })));
         }
         if self.requires_receipt_authority_recovery() {
             self.ensure_receipt_generation_authority_converged()?;
@@ -11464,6 +11495,26 @@ impl Pool {
                         // Even an empty batch can write the terminator here.
                         *started = true;
                     }
+                    #[cfg(target_os = "linux")]
+                    if postable && stage_error.is_none() && authority_indices == [0]
+                        && entries.len().saturating_add(dependent_keys.len()) <= 64
+                        && expected_payloads.values().fold(0usize, |n, (bytes, _)| n.saturating_add(bytes.len())) <= 2 << 20
+                    {
+                        let transfer = self.devices[0].store_mut().try_post_prepublication_batch()
+                            .inspect_err(|_| self.fail_staged_batch_readback(&[0]))?;
+                        if let Some(transfer) = transfer {
+                            if std::env::var_os("TIDEFS_QA_HOST_WRITE_TRACE").is_some() {
+                                eprintln!("qa-ordinary-dependencies-posted {} {}", expected_payloads.len(), dependent_keys.len());
+                            }
+                            let expectations = expected_payloads.into_iter().map(|(key, (bytes, _))| {
+                                (key, (bytes.to_vec(), expected_receipts.remove(&key).expect("staged or reused receipt"), newly_staged.contains(&key)))
+                            }).collect();
+                            return Ok(Some(DependencyBatchStart::Posted(PostedDependencyBatch {
+                                transfer: Some(transfer), expectations, parents: dependent_keys,
+                                epoch: self.placement_epoch, next_receipt_generation: self.next_placement_receipt_generation,
+                            })));
+                        }
+                    }
                     let mut tail_error = None;
                     for &idx in &authority_indices {
                         if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
@@ -11579,10 +11630,58 @@ impl Pool {
         if let Some(shared) = shared_root {
             self.select_shared_checkpoint(&authority_indices, shared)?;
         }
-        Ok(Some(PreparedDependencyBatch {
+        Ok(Some(DependencyBatchStart::Verified(PreparedDependencyBatch {
             placements,
             direct_member_frontier,
-        }))
+        })))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_finish_posted_dependencies(&mut self, slot: &mut Option<PostedDependencyBatch>) -> Result<Option<Vec<PlacementReceipt>>> {
+        let pending = slot.as_mut().ok_or(StoreError::InvalidOptions {
+            reason: "no posted dependency batch to collect",
+        })?;
+        if !pending.transfer.as_ref().expect("uncollected dependency transfer").belongs_to(&self.raw_store_mutation_allowed) {
+            return Err(StoreError::InvalidOptions { reason: "dependency batch belongs to another Pool owner" });
+        }
+        let result = (|| {
+            if self.class_map.get(IoClass::Data) != [0] || self.devices.len() != 1
+                || pending.epoch != self.placement_epoch
+                || pending.next_receipt_generation != self.next_placement_receipt_generation
+            {
+                return Err(StoreError::InvalidOptions { reason: "posted dependency authority changed" });
+            }
+            if !self.devices[0].store_mut().try_finish_posted_prepublication_batch(&mut pending.transfer)? {
+                return Ok(false);
+            }
+            self.sync_prepublication_batch(&[0])?;
+            self.devices[0].load_prepublication_batch_readback()?;
+            for (&key, (bytes, receipt, staged)) in &pending.expectations {
+                if *staged {
+                    self.verify_prepublication_batch_readback(IoClass::Data, &[0], key, bytes, receipt)?;
+                } else if self.get_with_current_receipt(IoClass::Data, key)?.as_ref()
+                    .is_none_or(|(current, placement)| current != bytes || placement != receipt)
+                {
+                    return Err(StoreError::InvalidOptions { reason: "posted dependency no longer matches its reused receipt and bytes" });
+                }
+            }
+            Ok(true)
+        })();
+        match result {
+            Ok(false) => Ok(None),
+            Ok(true) => {
+                self.devices[0].clear_prepublication_batch_readback();
+                let PostedDependencyBatch { parents, mut expectations, .. } =
+                    slot.take().expect("verified pending batch");
+                Ok(Some(parents.into_iter().map(|key| expectations.remove(&key)
+                    .expect("verified parent receipt").1).collect()))
+            }
+            Err(error) => {
+                drop(slot.take());
+                self.fail_staged_batch_readback(&[0]);
+                Err(error)
+            }
+        }
     }
 
     fn issue_funded_replacement_stage(
@@ -11962,11 +12061,12 @@ impl Pool {
         let Some(predecessor) = self.verify_replacement_selection(expected, &mut credit.read)? else {
             return Ok(None);
         };
-        let Some(batch) = self.prepare_prepublication_batch(
+        let Some(DependencyBatchStart::Verified(batch)) = self.prepare_prepublication_batch(
             IoClass::Data,
             entries,
             Some(parent),
             Some(credit),
+            false,
         )? else {
             return Ok(None);
         };
@@ -22236,6 +22336,36 @@ impl<'a> PoolStoreMut<'a> {
         Ok(published.pop().expect("batch contains its parent"))
     }
 
+    #[cfg(target_os = "linux")]
+    fn put_hosted_dependencies_with_parents(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        parents: &[PrepublicationParent],
+        mut encode_parent: impl FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8>,
+    ) -> Result<Vec<PlacementReceipt>> {
+        let start = self.pool.prepare_prepublication_batch(
+            IoClass::Data, entries,
+            Some(BatchParent::Immutable { parents, encode: &mut encode_parent, protected_data: None }),
+            None, true,
+        )?.expect("ordinary dependencies do not defer");
+        match start {
+            DependencyBatchStart::Verified(batch) => Ok(batch.placements.into_iter()
+                .skip(entries.len()).map(|(receipt, _)| receipt).collect()),
+            DependencyBatchStart::Posted(pending) => {
+                let mut slot = Some(pending);
+                loop {
+                    if let Some(verified) = self.pool.try_finish_posted_dependencies(&mut slot)? {
+                        return Ok(verified);
+                    }
+                    slot.as_ref().and_then(|pending| pending.transfer.as_ref()).expect("waiting on posted dependencies")
+                        .wait_ready().map_err(|source| StoreError::Io {
+                            operation: "wait for posted dependencies", path: self.pool.raw_primary_store().root().to_path_buf(), source,
+                        })?;
+                }
+            }
+        }
+    }
+
     /// Place and verify independent immutable parents and leaves in one durable batch.
     /// The encoder is called once per parent in input order with its exact leaf
     /// checksums and receipt generations. Return parent receipts in the same order, only after
@@ -22246,6 +22376,10 @@ impl<'a> PoolStoreMut<'a> {
         parents: &[PrepublicationParent],
         mut encode_parent: impl FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<Vec<PlacementReceipt>> {
+        #[cfg(target_os = "linux")]
+        if self.pool.devices.len() == 1 && self.pool.devices[0].store().host_write_batch_enabled() {
+            return self.put_hosted_dependencies_with_parents(entries, parents, encode_parent);
+        }
         self.pool
             .put_prepublication_batch_and_dependent(
                 IoClass::Data,
