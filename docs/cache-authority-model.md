@@ -663,6 +663,23 @@ Reject the change in carrier if correctness differs or the warm result
 cannot improve repeatably without worsening cold progress. Qualify
 against the native references before claiming parity.
 
+Measure whether the native mount cost pays back over repeated verified
+passes before changing either carrier. Start at import and report total
+time through each complete pass, including the first. Compare the same
+sealed mixed-size image, kernel, and virtual member on FUSE and native
+with the shipped read-ahead. Keep separate results for resident repeats
+and repeats after clean file-page discard. Confirm discard with a
+carrier-appropriate observation or label residency unknown; a successful
+advice call alone does not establish a miss. Count virtual member reads
+and FUSE owner hits separately from application reads. Check exact bytes,
+holes, EOF, exclusive custody, and the unchanged member digest.
+
+Keep FUSE as the default. A shorter warm pass alone does not establish
+payback. Require the total to cross over within the measured sequence
+in both carrier orders. A crossover in the resident sequence alone
+qualifies only that case. Neither sequence substitutes for a matched
+OpenZFS or CephFS comparison.
+
 [fixed warm comparison]: ../validation/owner-cache-scan/README.md#compare-fixed-warm-reopens-against-openzfs-and-cephfs
 [fixed authority check]: ../validation/owner-cache-scan/README.md#check-fixed-reopen-authority
 [linux no-open]: https://github.com/torvalds/linux/blob/v7.0/fs/fuse/file.c
