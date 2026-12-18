@@ -1980,8 +1980,20 @@ no samples during that interval and resumes with the same import ID
 and exact counters after the owner accepts connections again. It also
 checks that the watch stops on export and ends cleanly if the output
 reader closes while the queue is full. The fixture derives its bound
-from `net.core.somaxconn` (up to 4,096) and needs a soft file descriptor
-limit at least 66 above that value. It changes no kernel settings.
+from `net.core.somaxconn`. Set it to 16 inside a fresh network namespace
+(`unshare --net`) before starting the fixture in the private mount
+namespace. Do not change the setting in the host or guest's default
+network namespace. The small queue isolates reconnect behavior from the
+time it takes to drain thousands of sockets.
+
+With 17 pending connections, the release watch exited on `EAGAIN`.
+In two candidate runs the watch emitted nothing while the queue was
+full and then resumed on the original import. Each run recorded seven
+owner hits and one fill after recovery. Closing the pipe while the
+queue was full ended the watch cleanly. The final read matched and the
+member digest remained unchanged in both runs. The mounted import and
+scripted busy-reply checks also passed. This check covers the skipped
+connection, not the time to drain a production-sized backlog.
 
 On Linux `7.0.0-44-generic`, `tidefs/tidefs@9e632b9c9e` exited after the
 first retryable refusal. The candidate at `tidefs/tidefs@bbc8123c05`

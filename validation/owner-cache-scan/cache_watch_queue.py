@@ -8,7 +8,6 @@ import errno
 import json
 import os
 from pathlib import Path
-import resource
 from select import select
 import signal
 import socket
@@ -34,13 +33,13 @@ def stopped(process):
 def full_queue(pool):
     [manifest] = [row for p in Path('/run/tidefs/pools').glob('*/owner.json')
                   if (row := json.loads(p.read_bytes()))['pool_name'] == pool.name]
-    # The kernel caps listen() at somaxconn and can queue one extra socket.
-    # Read, but do not change, the guest setting.
-    limit = int(Path('/proc/sys/net/core/somaxconn').read_text()) + 2
-    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-    assert 2 <= limit <= 4098 and (soft == resource.RLIM_INFINITY or soft >= limit + 64), (limit, soft)
+    # Keep the recovery test independent of a large backlog of client
+    # handler threads. The launcher sets this only in its private netns.
+    backlog = int(Path('/proc/sys/net/core/somaxconn').read_text())
+    assert 1 <= backlog <= 64, 'use a private network namespace with a small somaxconn'
     with stopped(pool.owner), ExitStack() as clients:
-        for count in range(limit):
+        # Linux can queue one extra socket above the listen backlog.
+        for count in range(backlog + 2):
             conn = clients.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             conn.setblocking(False)
             result = conn.connect_ex(manifest['socket_path'])
