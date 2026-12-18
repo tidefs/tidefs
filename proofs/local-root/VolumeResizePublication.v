@@ -549,3 +549,57 @@ Print Assumptions offline_named_recovery_refuses_above_bound.
 Print Assumptions invalid_offline_named_request_never_attempts_retirement.
 Print Assumptions offline_named_retirement_requires_recovered_identity.
 Print Assumptions failed_offline_named_retirement_does_not_append_root.
+
+(* Exported creation admits a vacant name and the exact filesystem parent.
+   None denotes a valid pool-root child without a cataloged parent. The
+   caller still owns the fixed roster, and checks geometry and properties. *)
+Definition same_create_parent (inspected recovered : option nat) :=
+  match inspected, recovered with
+  | None, None => true
+  | Some p, Some q => p =? q
+  | _, _ => false
+  end.
+
+Definition may_retire_for_create claim due valid vacant inspected recovered :=
+  claim && due && valid && vacant && same_create_parent inspected recovered.
+
+Theorem create_retirement_preserves_admission claim due valid vacant inspected recovered :
+  may_retire_for_create claim due valid vacant inspected recovered = true ->
+  claim = true /\ due = true /\ valid = true /\ vacant = true /\ inspected = recovered.
+Proof.
+  unfold may_retire_for_create. repeat rewrite andb_true_iff.
+  intros [[[[Hc Hd] Hv] Hn] Hp]. repeat split; try assumption.
+  destruct inspected, recovered; simpl in Hp; try discriminate; auto.
+  now apply Nat.eqb_eq in Hp; subst.
+Qed.
+
+(* A selecting edit uses the post-turn Pool generation. Neither preparation
+   nor a failed turn can expose a name or sparse root. The root is empty at
+   the requested geometry; the model assumes the existing publisher selects
+   both fields together and enforces the credit test in [step]. *)
+Definition create_volume_selection credit protected semantic root (capacity : nat)
+    generation old (vacant same_parent valid settled selected : bool) :=
+  let phase := step credit protected 0 semantic root
+    (vacant && same_parent && valid && settled) selected in
+  match phase with
+  | Selected => Some (S generation, capacity, None : option nat)
+  | _ => old
+  end.
+
+Theorem failed_create_turn_keeps_catalog_and_typed_root
+    credit protected semantic root capacity generation old vacant same_parent valid selected :
+  create_volume_selection credit protected semantic root (capacity : nat)
+    generation old vacant same_parent valid false selected = old.
+Proof. unfold create_volume_selection, step. now rewrite andb_false_r, andb_false_r. Qed.
+
+Theorem successful_create_selects_sparse_root_at_current_birth
+    credit protected semantic root capacity planned settled old :
+  admission credit protected 0 semantic root = true ->
+  create_volume_selection credit protected semantic root (capacity : nat)
+    (planned + settled) old true true true true true =
+  Some (S (planned + settled), capacity, None).
+Proof. intro H. unfold create_volume_selection, step. now rewrite H. Qed.
+
+Print Assumptions create_retirement_preserves_admission.
+Print Assumptions failed_create_turn_keeps_catalog_and_typed_root.
+Print Assumptions successful_create_selects_sparse_root_at_current_birth.

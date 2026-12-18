@@ -1805,28 +1805,27 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             Ok(runtime) => runtime,
             Err(error) => return Err(recover(owner, format!("writable catalog open failed: {error}"))),
         };
-        let created = (|| {
-            recheck_create_admission(runtime.dataset_catalog(), &full_path, &parent, admitted_parent)?;
-            let dataset_id = if canonical_root {
-                tidefs_pool_runtime::ROOT_DATASET_ID
-            } else {
-                runtime.next_named_dataset_id().map_err(|error| error.to_string())?
-            };
-            let geometry = match object_type {
-                DatasetTypeArg::Filesystem => tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
+        let created = (|| match object_type {
+            DatasetTypeArg::Filesystem => {
+                recheck_create_admission(runtime.dataset_catalog(), &full_path, &parent, admitted_parent)?;
+                let dataset_id = if canonical_root {
+                    tidefs_pool_runtime::ROOT_DATASET_ID
+                } else {
+                    runtime.next_named_dataset_id().map_err(|error| error.to_string())?
+                };
+                tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
                     &mut runtime, &full_path, dataset_id, property_set.to_key_value_blob(),
                     DatasetFlags::default_create(), sync_guarantee, key.expect("filesystem key was validated"),
                 )
-                .map(|_| None)
-                .map_err(|error| format!("failed to create canonical Pool filesystem: {error}")),
-                DatasetTypeArg::Volume => runtime.create_volume(
-                    &full_path, dataset_id, capacity.expect("volume capacity was validated"),
-                    property_set.to_key_value_blob(), DatasetFlags::default_create(), sync_guarantee,
-                )
-                .map(Some)
-                .map_err(|error| format!("failed to create canonical Pool volume: {error}")),
-            }?;
-            Ok((dataset_id, geometry))
+                .map(|_| (dataset_id, None))
+                .map_err(|error| format!("failed to create canonical Pool filesystem: {error}"))
+            }
+            DatasetTypeArg::Volume => runtime.create_admitted_volume(
+                &full_path, admitted_parent, capacity.expect("volume capacity was validated"),
+                property_set.to_key_value_blob(), DatasetFlags::default_create(), sync_guarantee,
+            )
+            .map(|(id, geometry)| (id, Some(geometry)))
+            .map_err(|error| format!("failed to create canonical Pool volume: {error}")),
         })();
         let needs_reopen = runtime.publication_requires_reopen();
         drop(runtime);

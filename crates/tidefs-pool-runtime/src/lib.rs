@@ -2603,28 +2603,10 @@ impl PoolRuntime {
         metadata: &[(ObjectKey, Vec<u8>)],
     ) -> Result<DatasetRootRef> {
         self.ensure_publishable()?;
-        if self.pending_metadata.is_some() {
-            return Err(PoolRuntimeError::CorruptRoot(
-                "pending metadata must publish before dataset creation",
-            ));
-        }
-        if dataset_type != DatasetType::Snapshot {
-            self.root.catalog.check_creation_parent(path)?;
-        }
-        let kind = DatasetRootKind::from_dataset_type(dataset_type);
-        let reference = make_dataset_root_ref(id, kind, semantic_generation, semantic_root);
-        let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).create(
-            path,
-            id,
-            dataset_type,
-            next_generation(next.generation)?,
-            properties.0,
-            flags,
-            sync_guarantee,
+        let (next, reference) = self.plan_dataset_create(
+            path, id, dataset_type, properties, flags, sync_guarantee,
+            semantic_generation, semantic_root,
         )?;
-        next.dataset_roots.insert(id, reference);
-        next.generation = next_generation(next.generation)?;
 
         let protected = if !self.is_unpublished()
             && (dataset_type == DatasetType::Volume || !metadata.is_empty())
@@ -2653,6 +2635,84 @@ impl PoolRuntime {
         Ok(reference)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn plan_dataset_create(
+        &self,
+        path: &str,
+        id: DatasetId,
+        dataset_type: DatasetType,
+        properties: DatasetCreateProperties,
+        flags: DatasetFlags,
+        sync_guarantee: SyncGuarantee,
+        semantic_generation: u64,
+        semantic_root: &[u8],
+    ) -> Result<(CanonicalPoolRoot, DatasetRootRef)> {
+        if self.pending_metadata.is_some() {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "pending metadata must publish before dataset creation",
+            ));
+        }
+        if dataset_type != DatasetType::Snapshot {
+            self.root.catalog.check_creation_parent(path)?;
+        }
+        let kind = DatasetRootKind::from_dataset_type(dataset_type);
+        let reference = make_dataset_root_ref(id, kind, semantic_generation, semantic_root);
+        let mut next = self.root.clone();
+        Arc::make_mut(&mut next.catalog).create(
+            path,
+            id,
+            dataset_type,
+            next_generation(next.generation)?,
+            properties.0,
+            flags,
+            sync_guarantee,
+        )?;
+        next.dataset_roots.insert(id, reference);
+        next.generation = next_generation(next.generation)?;
+
+        Ok((next, reference))
+    }
+
+    /// Create a sparse volume under the exclusive exported Pool claim after
+    /// recovering the same filesystem parent admitted by the read-only owner.
+    pub fn create_admitted_volume(
+        &mut self,
+        path: &str,
+        admitted_parent: Option<DatasetId>,
+        capacity_bytes: u64,
+        properties: Vec<u8>,
+        flags: DatasetFlags,
+        sync_guarantee: SyncGuarantee,
+    ) -> Result<(DatasetId, VolumeGeometry)> {
+        self.ensure_publishable()?;
+        self.require_volume_create_parent(path, admitted_parent)?;
+        if self.exported_named_history_overflow() {
+            // Validate the request before changing inventory. The provisional
+            // ID and candidate below are never published or retained.
+            let root = VolumeRoot::empty(capacity_bytes)?;
+            let (next, _) = self.plan_dataset_create(
+                path, self.next_named_dataset_id()?, DatasetType::Volume,
+                DatasetCreateProperties::check(properties.clone())?, flags, sync_guarantee,
+                root.generation, &encode_volume_root(&root),
+            )?;
+            self.validate_root_candidate(&next)?;
+            self.checkpoint_exported_named_history()?;
+            self.require_volume_create_parent(path, admitted_parent)?;
+        }
+        let id = self.next_named_dataset_id()?;
+        let geometry = self.create_volume(path, id, capacity_bytes, properties, flags, sync_guarantee)?;
+        Ok((id, geometry))
+    }
+
+    fn require_volume_create_parent(&self, path: &str, admitted: Option<DatasetId>) -> Result<()> {
+        if self.root.catalog.check_creation_parent(path)? != admitted {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "create parent identity changed during writable recovery",
+            ));
+        }
+        Ok(())
+    }
+
     /// Atomically create a cataloged named volume and its empty sparse root.
     pub fn create_volume(
         &mut self,
@@ -2663,15 +2723,8 @@ impl PoolRuntime {
         flags: DatasetFlags,
         sync_guarantee: SyncGuarantee,
     ) -> Result<VolumeGeometry> {
-        let geometry = VolumeGeometry::new(capacity_bytes)?;
+        let volume_root = VolumeRoot::empty(capacity_bytes)?;
         let properties = DatasetCreateProperties::check(properties)?;
-        let volume_root = VolumeRoot {
-            geometry,
-            generation: 1,
-            resize_generation: 1,
-            snapshot_generation: 0,
-            map_root: None,
-        };
         self.create_dataset_with_initial_metadata(
             path,
             id,
@@ -2683,7 +2736,7 @@ impl PoolRuntime {
             &encode_volume_root(&volume_root),
             &[],
         )?;
-        Ok(geometry)
+        Ok(volume_root.geometry)
     }
 
     /// Atomically rename one cataloged dataset and every direct snapshot path.
@@ -5074,6 +5127,18 @@ struct VolumeRoot {
     resize_generation: u64,
     snapshot_generation: u64,
     map_root: Option<ImmutableObjectRef>,
+}
+
+impl VolumeRoot {
+    fn empty(capacity_bytes: u64) -> Result<Self> {
+        Ok(Self {
+            geometry: VolumeGeometry::new(capacity_bytes)?,
+            generation: 1,
+            resize_generation: 1,
+            snapshot_generation: 0,
+            map_root: None,
+        })
+    }
 }
 
 /// Canonical cross-mode snapshot object selected by a typed Pool root.
