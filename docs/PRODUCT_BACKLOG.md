@@ -28586,6 +28586,10 @@ kept predecessor pages byte-for-byte unchanged on a short write. It
 was slower than legacy in each matched pair and remains private. The
 first inventory, native handoff, span transitions, and split repair
 remain unqualified.
+A [read-only change at first inventory](design/foreground-storage-redesign.md#measure-first-inventory-with-the-existing-framing-layout)
+cut scanner reads from 10,621 to 912 without changing the layout or
+adding writes. It requested 3.8 times the bytes. Keep this as a private
+comparison for new layouts until the overfetch is priced on other media.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.

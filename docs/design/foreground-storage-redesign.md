@@ -10306,6 +10306,63 @@ split repair, and hardware failure behavior remain open.
 | Nine rotated Linux overwrite runs | `af59216d6642fe4dcca665876cbffc04688b39ee92a1e78cba77a7bbe36b61c5` |
 | Rocq 9.3 compile and kernel check | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
+#### Measure first inventory with the existing framing layout
+
+The aligned duplicate stream added writes before the first inventory.
+A separate trial measured how much of the inventory delay a read-only
+change could remove. It let the first online inventory use the same
+16 KiB dense-frame window as cold replay. The window stays local to the
+scanner, resets between spans, and falls back to an exact read after
+failed speculation. The trial leaves record order, exact receipt checks,
+index comparison, and the publication barriers unchanged. It adds no
+writes, workers, or format changes.
+
+Each arm mounted a fresh 64 MiB regular-file member with Strict FUSE.
+The first inventory followed three seals and 212 synced 128 KiB
+overwrites. The census counted 8,091 PUT and 1,263 RETIRE records in
+both arms, with no DELETE. The window traded about 5.6 MiB of extra
+submitted bytes for 9,709 fewer reads. These counts cover the scanner,
+not the selector and receipt reads or physical device transfers.
+
+| First-inventory scan | Exact reads | Exact bytes | Window reads | Window bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Three sealed spans | 6,688 | 1,393,616 | 655 | 5,637,809 |
+| Active span | 3,933 | 701,232 | 257 | 2,320,943 |
+| Total | 10,621 | 2,094,848 | 912 | 7,958,752 |
+
+In three separate timing pairs, the window shortened the scanner phase
+and the inventory-selecting `fsync`. Median scanner time fell from
+293.49 ms to 27.19 ms; median `fsync` fell from 808.22 ms to 591.31 ms.
+The exact scanner ranged from 43.08 ms to 323.43 ms, and the guest
+reported 33.0%–34.2% steal. The census pair went the other way on
+`fsync` despite a shorter scan. The result is a directional control
+for this workload, not a general latency or OpenZFS comparison. All
+eight arms reopened the last acknowledged data and an independent guard
+after the owner was killed.
+
+Two more mounted runs changed the first window read result without
+writing to the member. A short transfer with a damaged buffer retried
+the exact header and selected the inventory. A full transfer with a
+bad header returned `EIO` and left both span selectors unchanged. Both
+runs recovered the last acknowledged overwrite and guard. The existing
+[window model](../../proofs/local-root/ColdRawFramingWindow.v) still
+checks exact slices and fallback under stable reads. It neither models
+these transport faults nor changes the publisher's validation duties.
+
+Keep the trial private. Use it as the first-inventory control when
+pricing a new layout, not the scattered exact scanner alone. A new
+layout should reduce both read submissions and overfetch without
+slowing ordinary publication. Test the window's byte cost on sparse
+runs and less noisy backing media before considering it for delivery.
+The separate framing stream has not yet supplied the first inventory.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private same-binary online window trial | `f5fc5316370f9f19049212be1767cb97b06366b0` |
+| Separate first-inventory read census | `c3a24cc0864ea1f7cfb10a132793537931371fc68f260379fc3883e57dffe33f` |
+| Six rotated Linux timings | `cc68dba4b42df0478f58a2e9cc01b75ba9833509ebe01e1c0512f9639a0e6f2a` |
+| Mounted window faults and cold recovery | `cae64a5d37f7d45ed40fdb9a71a5e5bedd9231cbfc0e51d1a0e85f9c5de8a1f5` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
