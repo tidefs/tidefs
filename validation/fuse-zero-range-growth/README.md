@@ -28,6 +28,12 @@ Both direct and buffered reads must see the retained byte, the zero-filled
 hole, the new extent, and exact EOF. It tests Strict and Writeback live
 and after clean read-only reopen; it does not run the full upstream row.
 
+Use `--readonly-mounted-devices` for the device-node portion of `generic/306`.
+The fixture creates character devices 1:3 and 1:5, reopens the filesystem
+read-only with `dev`, and verifies read-write opens, positioned I/O, `O_TRUNC`,
+and `O_APPEND`. The same mount must reject ordinary file creation. External
+symlink and bind-mount cases from the upstream row are outside this fixture.
+
 Use `--mounted-character-device` for the `generic/184` operation. The
 fixture creates character device 1:3 on a writable local Linux FUSE mount
 with `dev`, writes through it, and checks EOF on read. Type, mode, and device

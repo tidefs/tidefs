@@ -611,6 +611,11 @@ after clean reopen. Mounting the same filesystem with `nodev` preserves its
 type and device number but refuses to open it. Guest and clustered special
 nodes are not qualified by this check.
 
+A read-only local Linux FUSE filesystem with `dev` can still open existing
+character devices read-write. `/dev/null` accepts positioned, truncating, and
+append writes, and `/dev/zero` returns zeros. The same mount refuses ordinary
+file creation. This does not make filesystem metadata writable.
+
 On a child filesystem attached to a local Pool, the daemon can serve a
 short final page from a complete file. It checks the whole inode for
 changes, including writes beyond the requested range. Closing a buffered

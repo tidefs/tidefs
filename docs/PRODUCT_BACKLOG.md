@@ -44107,12 +44107,17 @@ Changing the fixture to device 1:5 failed the use check. All 38 focused
 `mknod` tests and all 2,607 enabled daemon tests passed. No runtime changed;
 guest, clustered, block-device, FIFO, and socket behavior remain unqualified.
 
-**Taken — snajpagent a013, open mounted devices on a read-only filesystem.**
-Use the device-node portion of `generic/306`: create `/dev/null` and
-`/dev/zero` on a writable local Linux FUSE mount, cleanly reopen the
-filesystem read-only with `dev`, and use both nodes through read-write file
-descriptors while ordinary file creation is refused. Leave the row's
-external symlink and bind-mount cases, guest, and clustered mounts unchanged.
+**Read-only local Linux FUSE still permits existing character-device I/O.**
+The [mounted fixture](../validation/fuse-zero-range-growth/README.md) checks
+the device-node portion of `generic/306`. On Linux 6.8, a read-only mount
+with `dev` refused ordinary file creation but allowed read-write opens of
+1:3 and 1:5. `/dev/null` accepted positioned, truncating, and append writes;
+`/dev/zero` returned 512 zero bytes. Exact type, mode, and device numbers
+survived the reopen, matching ext4. Substituting 1:3 for `/dev/zero` failed
+the read check. All 38 focused `mknod` tests and all 2,607 enabled daemon
+tests passed. No runtime changed; the upstream row's external symlink and
+bind-mount cases, guest, clustered, block-device, FIFO, and socket behavior
+remain unqualified.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,

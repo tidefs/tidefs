@@ -542,6 +542,62 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
 
+    def readonly_mounted_devices():
+        null = mount / 'null'
+        zero = mount / 'zero'
+        devices = ((null, os.makedev(1, 3)), (zero, os.makedev(1, 5)))
+
+        def check_metadata(phase):
+            for path, device in devices:
+                observed = os.lstat(path)
+                assert stat.S_ISCHR(observed.st_mode), (phase, path.name, oct(observed.st_mode))
+                assert stat.S_IMODE(observed.st_mode) == 0o666, (phase, path.name,
+                                                                  oct(observed.st_mode))
+                assert observed.st_rdev == device, (phase, path.name,
+                                                      os.major(observed.st_rdev),
+                                                      os.minor(observed.st_rdev))
+
+        start('readonly-device-create', options=('--options', 'noatime,dev'))
+        for path, device in devices:
+            os.mknod(path, stat.S_IFCHR | 0o600, device)
+            os.chmod(path, 0o666)
+        check_metadata('created')
+        sync_dir()
+        stop()
+
+        start('readonly-device-use', options=('--read-only', '--options', 'noatime,dev'))
+        check_metadata('read-only')
+        assert os.statvfs(mount).f_flag & os.ST_RDONLY
+        try:
+            fd = os.open(mount / 'ordinary-create', os.O_CREAT | os.O_WRONLY, 0o600)
+        except OSError as error:
+            assert error.errno == errno.EROFS, ('ordinary-create', error.errno)
+        else:
+            os.close(fd)
+            raise AssertionError('read-only mount created an ordinary file')
+
+        fd = os.open(null, os.O_RDWR)
+        try:
+            assert os.pwrite(fd, b'fred', 0) == 4
+            assert os.pread(fd, 4, 0) == b''
+        finally:
+            os.close(fd)
+        fd = os.open(zero, os.O_RDWR)
+        try:
+            assert os.pread(fd, 512, 0) == bytes(512)
+        finally:
+            os.close(fd)
+        for flags in (os.O_WRONLY | os.O_TRUNC, os.O_WRONLY | os.O_APPEND):
+            fd = os.open(null, flags)
+            try:
+                assert os.write(fd, b'foo\n') == 4
+            finally:
+                os.close(fd)
+        check_metadata('read-only-after-io')
+        stop()
+        print('read-only filesystem allowed null/zero device I/O and refused ordinary create',
+              flush=True)
+
     def mounted_character_device():
         path = mount / 'null'
         device = os.makedev(1, 3)
@@ -1328,6 +1384,7 @@ finally:
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
+             'readonly-mounted-devices': readonly_mounted_devices,
              'mounted-character-device': mounted_character_device,
              'regular-file-readiness': regular_file_readiness,
              'advisory-lock-families': advisory_lock_families,
@@ -1447,6 +1504,9 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--readonly-mounted-devices', dest='mode', action='store_const',
+                      const='readonly-mounted-devices',
+                      help='check device I/O through a read-only filesystem')
     mode.add_argument('--mounted-character-device', dest='mode', action='store_const',
                       const='mounted-character-device', help='check a working 1:3 character device')
     mode.add_argument('--regular-file-readiness', dest='mode', action='store_const',
