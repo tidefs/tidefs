@@ -57564,12 +57564,20 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
-**Taken — session three, exported volume property edits at append exhaustion.**
-On VM104 `volume set ... access.readonly=on` refuses with `ENOSPC` and
-leaves the volume writable. Keep no-op and refused edits non-writing.
-Recheck the typed target and exact edit around bounded exported history
-retirement, then select the property through the ordinary publisher.
-Check that writable pool import enforces the selected volume policy.
+**Verified — set a volume read-only on an exhausted exported singleton.**
+The predecessor refused `access.readonly=on` with `ENOSPC` on the same
+64 MiB Linux loop members. The candidate selected the property with
+Strict and Writeback. Recovery before property selection kept the old
+policy; recovery afterward kept the new one and ublk rejected writes
+under a writable Pool import. All 256 MiB and the FUSE guard stayed
+exact; all 640 retained snapshot payloads scrubbed. Read-only import,
+refused requests, and unchanged assignments wrote no bytes. The healthy
+mounted and standalone read-only authority regression also passed.
+See [the fixture](../validation/named-ublk-geometry/README.md#set-a-volume-read-only-on-an-exhausted-exported-singleton).
+Logs SHA-256: Strict `cbf2808b8c9e527b8b2f36a60d52077331bcf8ae98b0b75bed8de351e813987d`,
+Writeback `126b06b1663fd22ee9a66b230eeec9f8b499d1ba47ae1511c561801598b8ee11`.
+The checked `DatasetPropertyRoot` model covers exact edit admission, not
+Rust refinement or device power-loss behavior.
 
 **Verified — destroy a volume on an exhausted exported singleton.**
 On VM104 the predecessor returned `ENOSPC` without writing on both 64 MiB

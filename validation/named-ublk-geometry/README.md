@@ -379,3 +379,26 @@ import drains that plan. Both cuts check the unrelated 256 MiB volume
 through ublk, the retained snapshot's 640 payloads, and the FUSE guard
 file. Read-only import and export must not write the member. These are
 process cuts on a loop member, not power-loss or throughput tests.
+
+## Set a volume read-only on an exhausted exported singleton
+
+Follow the [named filesystem setup](#create-a-named-filesystem-on-an-exhausted-exported-singleton)
+to produce an exhausted member for each profile. Keep the sources detached.
+With a symbol-bearing candidate and a CLI from before the property fix, run
+this verifier in a fresh scratch directory for each source and profile:
+
+```sh
+unshare --mount --propagation private python3 -I -B -u \
+  validation/named-ublk-geometry/exported-volume-property.py \
+  "$CANDIDATE" "$OFFLINE_CONTROL" "$SCRATCH/cut-at-symbol" \
+  "$MEMBER" "$VERIFY_SCRATCH" --profile "$profile" --cuts
+```
+
+Require `EXPORTED-VOLUME-PROPERTY-PASS`. The control returns `ENOSPC`
+without writing. The candidate selects `access.readonly=on`, and after
+writable Pool import the kernel exposes a read-only ublk device and refuses
+a write. No-op edits, a missing target, a forbidden placement edit, and
+read-only Pool imports leave the member unchanged. A process cut before
+property selection preserves the previous policy; a cut after selection
+preserves the new one. Both cases verify the entire block volume, the FUSE
+guard, and the retained snapshot. This does not test physical power loss.
