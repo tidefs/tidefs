@@ -28,6 +28,12 @@ Both direct and buffered reads must see the retained byte, the zero-filled
 hole, the new extent, and exact EOF. It tests Strict and Writeback live
 and after clean read-only reopen; it does not run the full upstream row.
 
+Use `--mounted-character-device` for the `generic/184` operation. The
+fixture creates character device 1:3 on a writable local Linux FUSE mount
+with `dev`, writes through it, and checks EOF on read. Type, mode, and device
+number must survive clean reopen. A matched `nodev` reopen must preserve the
+metadata node but refuse to open it.
+
 Use `--regular-file-readiness` on local Linux FUSE to compare `poll()` and
 `select()` for read-only, write-only, and read-write descriptors. Regular
 files must report normal read and write readiness without priority or band

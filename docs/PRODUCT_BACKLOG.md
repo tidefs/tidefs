@@ -44097,11 +44097,15 @@ The preallocation regression and all 2,607 enabled daemon tests passed.
 the connection fallback, requested-event mask and unchanged I/O admission.
 Guest, clustered and non-Linux behavior are unchanged.
 
-**Taken — snajpagent a013, check a working mounted character device.**
-Use the `generic/184` `/dev/null` operation on an ordinary local Linux FUSE
-mount with `dev`: create character device 1:3, write through it, and verify
-kind and `rdev` after clean reopen. A matched `nodev` mount must preserve the
-metadata node but refuse opening it. Leave guest and clustered mounts unchanged.
+**A local Linux FUSE character device works after clean reopen.**
+The [mounted fixture](../validation/fuse-zero-range-growth/README.md) runs
+the `generic/184` `/dev/null` operation. On Linux 6.8, a 1:3 character node
+created with `dev` retained its type, mode, and device number, discarded a
+write, and returned EOF on read before and after clean reopen. A matched
+`nodev` reopen kept the metadata but refused to open the node, matching ext4.
+Changing the fixture to device 1:5 failed the use check. All 38 focused
+`mknod` tests and all 2,607 enabled daemon tests passed. No runtime changed;
+guest, clustered, block-device, FIFO, and socket behavior remain unqualified.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,

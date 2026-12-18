@@ -605,6 +605,12 @@ local mounts. `poll()` and `select()` report normal read and write readiness
 independently of the descriptor's access mode; the read and write calls still
 enforce that mode. Guest and clustered frontends retain daemon replies.
 
+On a writable local Linux FUSE mount with `dev`, character-device metadata
+is usable by the kernel. A mounted 1:3 node behaves as `/dev/null`, including
+after clean reopen. Mounting the same filesystem with `nodev` preserves its
+type and device number but refuses to open it. Guest and clustered special
+nodes are not qualified by this check.
+
 On a child filesystem attached to a local Pool, the daemon can serve a
 short final page from a complete file. It checks the whole inode for
 changes, including writes beyond the requested range. Closing a buffered

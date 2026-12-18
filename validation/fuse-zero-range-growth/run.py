@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import select
 import signal
+import stat
 import subprocess as sp
 import sys
 import tempfile
@@ -540,6 +541,50 @@ def run(cli, scratch, mode):
             stop()
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
+
+    def mounted_character_device():
+        path = mount / 'null'
+        device = os.makedev(1, 3)
+
+        def check_metadata(phase):
+            observed = os.lstat(path)
+            assert stat.S_ISCHR(observed.st_mode), (phase, oct(observed.st_mode))
+            assert stat.S_IMODE(observed.st_mode) == 0o666, (phase, oct(observed.st_mode))
+            assert observed.st_rdev == device, (phase, os.major(observed.st_rdev),
+                                                  os.minor(observed.st_rdev))
+
+        def use_device(phase):
+            fd = os.open(path, os.O_RDWR)
+            try:
+                assert os.write(fd, b'fred\n') == 5, phase
+                assert os.read(fd, 1) == b'', phase
+            finally:
+                os.close(fd)
+
+        start('character-device-create', options=('--options', 'noatime,dev'))
+        os.mknod(path, stat.S_IFCHR | 0o600, device)
+        os.chmod(path, 0o666)
+        check_metadata('created')
+        use_device('created')
+        sync_dir()
+        stop()
+
+        start('character-device-reopen', options=('--options', 'noatime,dev'))
+        check_metadata('reopened')
+        use_device('reopened')
+        stop()
+
+        start('character-device-nodev', options=('--options', 'noatime,nodev'))
+        check_metadata('nodev')
+        try:
+            fd = os.open(path, os.O_WRONLY)
+        except OSError as error:
+            assert error.errno in (errno.EACCES, errno.EPERM), ('nodev', error.errno)
+        else:
+            os.close(fd)
+            raise AssertionError('nodev opened character device')
+        stop()
+        print('character device 1:3 worked after dev reopen and nodev refused open', flush=True)
 
     def regular_file_readiness():
         mismatches = []
@@ -1283,6 +1328,7 @@ finally:
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
+             'mounted-character-device': mounted_character_device,
              'regular-file-readiness': regular_file_readiness,
              'advisory-lock-families': advisory_lock_families,
              'direct-truncate-eof': direct_truncate_eof,
@@ -1401,6 +1447,8 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--mounted-character-device', dest='mode', action='store_const',
+                      const='mounted-character-device', help='check a working 1:3 character device')
     mode.add_argument('--regular-file-readiness', dest='mode', action='store_const',
                       const='regular-file-readiness', help='check regular-file poll and select')
     mode.add_argument('--advisory-lock-families', dest='mode', action='store_const',
