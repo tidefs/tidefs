@@ -161,3 +161,27 @@ scrub. Read-only reopen must not change the member. Look for
 `OFFLINE-RESIZE-PASS`. An early resize failure still runs the cold checks and
 then exits nonzero. This tests offline resize and cold reopen on a complete
 raw singleton, not a physical power cut, mirrors or performance.
+
+## Repeat mounted volume snapshot turnover
+
+Use the same loop, FUSE, ublk, and private mount namespace as above. Pass
+one CLI for both arguments so that it owns the whole live run. Run once
+with the control and once with the candidate:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CLI" "$CLI" "$SCRATCH" "$profile" --mounted-snapshots --rounds 2048
+done
+```
+
+Keep one volume snapshot and reuse one temporary snapshot name for 2,048
+create/destroy cycles. Duplicate creates of the retained name must be
+refused. After clean export, a fresh read-only owner verifies the exact
+ublk volume, the synced FUSE file, and an inventory containing only the
+retained volume snapshot, which must pass scrub. Read-only import and
+export must not change the member. Look for `MOUNTED-SNAPSHOT-PASS`.
+The control still checks the cold state if an operation returns early.
+This covers mounted turnover and cold reopen, not physical power loss or
+an OpenZFS comparison.

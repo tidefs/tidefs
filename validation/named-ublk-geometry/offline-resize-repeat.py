@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Recover an exported singleton's old resize history, then keep resizing."""
+"""Exercise administrative turnover and verify a fresh raw singleton attachment."""
 
 import argparse
 import hashlib
@@ -8,7 +8,6 @@ import json
 import mmap
 import os
 from pathlib import Path
-import signal
 import subprocess as sp
 import tempfile
 import time
@@ -69,7 +68,26 @@ def volume_image(disk, *, write=False):
         os.close(fd)
 
 
-def case(candidate, control, work, profile, precondition, rounds):
+def rotate_snapshots(cli, target, snapshot, rounds):
+    rotating = target + '@rotate'
+    for step in range(rounds):
+        if step % 128 == 0:
+            refusal = sp.run([cli, 'snapshot', 'create', snapshot],
+                             text=True, capture_output=True, timeout=30)
+            assert refusal.returncode == 1 and 'already exists' in refusal.stderr, refusal
+        for verb in ('create', 'destroy'):
+            p = sp.run([cli, 'snapshot', verb, rotating], text=True,
+                       capture_output=True, timeout=30)
+            if p.returncode:
+                failure = (step + 1, verb, p.stdout, p.stderr)
+                print('stopped', failure, flush=True)
+                return failure
+        if (step + 1) % 128 == 0:
+            print('snapshot cycles', step + 1, flush=True)
+    return None
+
+
+def case(candidate, control, work, profile, precondition, rounds, mounted_snapshots):
     member = work / 'member'
     with member.open('xb') as f:
         f.truncate(64 << 20)
@@ -77,6 +95,7 @@ def case(candidate, control, work, profile, precondition, rounds):
     pool = 'offresize' + work.name.rsplit('.', 1)[-1].lower()
     target = f'{pool}/vol'
     snapshot = target + '@retained'
+    guard_bytes = b'keep through exported resize retirement'
 
     def ctl(cli, *args, **kw):
         return run(cli, *args, **kw)
@@ -145,10 +164,11 @@ def case(candidate, control, work, profile, precondition, rounds):
         ctl(control, 'pool', 'create', pool, '--no-mount', '--zero', '--devices', loop)
         ctl(control, 'volume', 'create', target, '--size', str(LOW), '--devices', loop)
         last = LOW
-        with owner(control, 'warm') as mounted:
+        warm_cli = candidate if mounted_snapshots else control
+        with owner(warm_cli, 'warm') as mounted:
             guard = mounted / 'guard'
             with guard.open('xb') as f:
-                f.write(b'keep through exported resize retirement')
+                f.write(guard_bytes)
                 f.flush()
                 os.fsync(f.fileno())
             directory = os.open(mounted, os.O_RDONLY | os.O_DIRECTORY)
@@ -156,10 +176,12 @@ def case(candidate, control, work, profile, precondition, rounds):
                 os.fsync(directory)
             finally:
                 os.close(directory)
-            with attach(control, 'warm') as disk:
+            with attach(warm_cli, 'warm') as disk:
                 volume_image(disk, write=True)
-            ctl(control, 'snapshot', 'create', snapshot)
-            for step in range(precondition):
+            ctl(warm_cli, 'snapshot', 'create', snapshot)
+            if mounted_snapshots:
+                failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
+            for step in range(0 if mounted_snapshots else precondition):
                 size = HIGH if step % 2 == 0 else LOW
                 report = json.loads(ctl(control, 'volume', 'resize', target,
                                         '--size', str(size), '--json'))
@@ -169,36 +191,40 @@ def case(candidate, control, work, profile, precondition, rounds):
                     print('precondition', step + 1, flush=True)
         print('exported', last, digest().hex(), flush=True)
 
-        before = digest()
-        refused = sp.run([candidate, 'volume', 'resize', target, '--size', str(last),
-                          '--devices', loop, '--json'], text=True, capture_output=True, timeout=30)
-        assert refused.returncode == 1, refused
-        report = json.loads(refused.stdout)
-        assert not report['ok'] and 'already matches' in report['error'], report
-        assert digest() == before, 'invalid resize changed the member'
+        if not mounted_snapshots:
+            before = digest()
+            refused = sp.run([candidate, 'volume', 'resize', target, '--size', str(last),
+                              '--devices', loop, '--json'], text=True, capture_output=True, timeout=30)
+            assert refused.returncode == 1, refused
+            report = json.loads(refused.stdout)
+            assert not report['ok'] and 'already matches' in report['error'], report
+            assert digest() == before, 'invalid resize changed the member'
 
-        failure = None
-        started = time.monotonic()
-        for step in range(rounds):
-            size = HIGH if last == LOW else LOW
-            p = sp.run([candidate, 'volume', 'resize', target, '--size', str(size),
-                        '--devices', loop, '--json'], text=True, capture_output=True, timeout=60)
-            if p.returncode != 0:
-                failure = (step, p.stdout, p.stderr)
-                print('stopped', failure, flush=True)
-                break
-            report = json.loads(p.stdout)
-            assert report['ok'] and report['size'] == size, report
-            last = size
-            if (step + 1) % 128 == 0:
-                print('offline', step + 1, round(time.monotonic() - started, 2), flush=True)
+            failure = None
+            started = time.monotonic()
+            for step in range(rounds):
+                size = HIGH if last == LOW else LOW
+                p = sp.run([candidate, 'volume', 'resize', target, '--size', str(size),
+                            '--devices', loop, '--json'], text=True, capture_output=True, timeout=60)
+                if p.returncode != 0:
+                    failure = (step, p.stdout, p.stderr)
+                    print('stopped', failure, flush=True)
+                    break
+                report = json.loads(p.stdout)
+                assert report['ok'] and report['size'] == size, report
+                last = size
+                if (step + 1) % 128 == 0:
+                    print('offline', step + 1, round(time.monotonic() - started, 2), flush=True)
 
         before = digest()
         with owner(candidate, 'cold', read_only=True) as mounted:
             with attach(candidate, 'cold') as disk:
                 assert int(run('blockdev', '--getsize64', disk)) == last
                 volume_image(disk)
-            assert (mounted / 'guard').read_bytes() == b'keep through exported resize retirement'
+            assert (mounted / 'guard').read_bytes() == guard_bytes
+            if mounted_snapshots:
+                inventory = json.loads(ctl(candidate, 'snapshot', 'list', pool, '--json'))
+                assert [row['path'] for row in inventory['volume_snapshots']] == ['vol@retained'], inventory
             report = json.loads(ctl(candidate, 'snapshot', 'scrub', snapshot, '--json'))
             assert report['pass'] and report['payloads'] > 0, report
         assert digest() == before, 'read-only reopen changed the member'
@@ -217,6 +243,7 @@ def main():
     parser.add_argument('control', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('profile', choices=('strict', 'writeback'))
+    parser.add_argument('--mounted-snapshots', action='store_true')
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
@@ -229,10 +256,10 @@ def main():
     run('mount', '-t', 'tmpfs', '-o', 'size=8m,mode=700', 'tmpfs', '/run/tidefs')
     try:
         case(args.candidate.resolve(strict=True), args.control.resolve(strict=True), work,
-             args.profile, args.precondition, args.rounds)
+             args.profile, args.precondition, args.rounds, args.mounted_snapshots)
     finally:
         run('umount', '/run/tidefs')
-    print('OFFLINE-RESIZE-PASS', flush=True)
+    print('MOUNTED-SNAPSHOT-PASS' if args.mounted_snapshots else 'OFFLINE-RESIZE-PASS', flush=True)
 
 
 if __name__ == '__main__':

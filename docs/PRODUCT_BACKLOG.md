@@ -57311,15 +57311,30 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
-**Taken — session three, repeat mounted named volume snapshot turnover.**
-On a 64 MiB Linux loop singleton with a synced ublk image, FUSE file and
-retained volume snapshot, the ordinary owner admitted 1,535 create/destroy
-cycles of one temporary name and then refused creation with `ENOSPC`.
-Fresh read-only FUSE and ublk verified the accepted volume, retained
-snapshot and synced file. Correct the bounded retirement path so deleted
-snapshots do not end a fixed working set. Retain the protected admission
-plan under held file and volume credit. This does not claim file snapshots,
-mirror/offline snapshot publication, or performance parity.
+**Verified — mounted volume snapshots reuse bounded named history.**
+The shared FUSE owner validates volume snapshot creation before the same
+quiescent, authenticated retirement turn used by volume resize. It plans
+again against the selected inventory and still protects outstanding file
+and volume credit. A failed checkpoint cannot authorize the snapshot.
+
+The [ordinary VM104 loop/FUSE/ublk gate](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-snapshot-turnover)
+kept a 40 MiB synced block image, a synced FUSE file, and one retained
+snapshot on a 64 MiB singleton. The control refused creation on cycle
+1,536 with `ENOSPC`. The fixed CLI completed 2,048 create/destroy cycles
+of one temporary name in each of Strict and Writeback. Both refused
+duplicate creates of the retained name. Fresh read-only attachments
+verified the entire 256 MiB volume and synced FUSE file; only the
+retained snapshot was listed, it passed scrub, and the member did not
+change during read-only reopen. No format change. The checked
+`VolumeResizePublication` model covers the admission order, not Rust
+refinement or device I/O. This does not qualify offline or mirrored
+snapshot publication, physical power loss, or performance parity.
+
+CLI SHA-256 `3adc13c10a09af2e953af127469db98bf19edbcca04bd89fe87347a4295661dd`.
+Control / Strict / Writeback log SHA-256:
+`a985d220115e66b44d5885258d5faa59aaf91a21038c9973aee61feb35a54e32` /
+`a2ef80bb1a281f2f37946621331d35cf2429cee8f0d9d32999537c6fe099224a` /
+`af030e73c498fa1537141698c3570477a5058e5f49a382bddfe4359ed2e83194`.
 
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
