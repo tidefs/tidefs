@@ -37635,25 +37635,29 @@ ioctl type mismatch; a diagnostic build past that point lacked FUSE
 development libraries. The matched ublk quota-refusal/refill test and
 performance comparison did not run. No runtime change landed on `master`.
 
-**Taken — snajpagent a013, compare strict auxiliary reservation on live ublk.**
-Rebase `experiment/strict-pack-reserve` (`7ccc8df71`) for a matched Linux
-ext4 quota refusal and refill trial against current `master`. Check where
-EDQUOT occurs, that the failed inode releases its charge, that both live
-attachments retain exact bytes, and that both members reopen. Compare
-cost with and without reservation under the same workload before deciding
-whether to keep it. No change to authoritative packs or quota policy.
-
-The matched ublk refusal and refill check passed on Linux `7.0.0-44-generic`
-with ext4 project and group quotas. At a 12 KiB project limit, stock
+**Measured — keep strict auxiliary preallocation out of the default path.**
+On Linux `7.0.0-44-generic` with ext4 project and group quotas, stock
 `1b7658e8c9` received `EDQUOT` from `pwrite` at an apparent inode length of
-12 KiB. The rebased experiment received `EDQUOT` from `fallocate` at zero
-length, before any payload write. Both anonymous inodes had 8 KiB allocated at refusal;
-closing them returned the charge to the 4 KiB directory before the quota
-increase. Both arms kept the sibling pack and the original attachments,
-verified a refill at 16 KiB, and reopened both members with exact bytes.
-This avoids payload submission, not the failed allocation's temporary
-charge. The healthy-path cost comparison is still open; no runtime change
-landed.
+12 KiB. Candidate `2ca81ce2d3` received `EDQUOT` from `fallocate` at zero
+length, before any payload write. Both anonymous inodes held 8 KiB of
+allocation at refusal under a 12 KiB project limit. Closing them returned
+the charge to the 4 KiB directory before the quota increase. Both arms
+kept the sibling pack and original attachments, refilled at 16 KiB, and
+reopened both members with exact bytes.
+
+The healthy comparison ran three rounds per binary on the same KVM guest
+with fresh members, 32 durable 4 KiB overwrites per round, and a 28 KiB
+project limit. Each round verified exact reads from the refreshed pack, old
+pack retirement and charge release, unchanged attachment identity, and
+exact cold reopen. No arm bypassed the pack on quota or space errors.
+Median batch throughput including retirement fell from 1.67 to 1.33
+writes/s with reservation (−20.6%); median run p95 from write to exact pack
+read rose from 915 to 1,182 ms (+29.2%). Both metrics varied substantially
+between rounds. This trial does not isolate the cost of `fallocate` or
+compare against OpenZFS. It does not justify adding a syscall to every
+healthy strict pack publication to avoid payload writes at refusal. Keep
+the experiment unmerged. Guest log SHA-256:
+`9aebb71ac07ecf4832593448052ed07667d741e8c339dd8daef745c45bc39461`.
 
 **Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
 also requires enforced, nonzero hard block limits at or below both
