@@ -67481,10 +67481,13 @@ object framer, and transfer paths are unchanged.
 Removed the unused `SegmentCleaner` planning wrapper. The cleaner service,
 driver, and liveness queue format are unchanged.
 
-**Taken — snajpagent a013, remove the stale direct segment-free test.**
-Cover capacity accounting and repeated reopen at the receipt-authorized
-Store boundary. Do not change the allocator, the cleaner adapter, or raw
-reclaim.
+**Integrated — verify segment capacity through receipt replay.**
+`546a85c26f` removes a direct cleaner-adapter test that expected an already
+free segment to add capacity. The existing receipt replay test now checks
+that a second reopen does not credit the same segment again, while the
+replacement remains readable. No production code changed. On Linux, all
+19 focused tests and Clippy passed after rebase. The prior full Store run
+had 1,462 passes, two ignored tests, and four known Pool failures.
 
 Removed the unused segment cleaner ledger codec. The cleanup queue, its
 recovery, and receipt-bound reclaim are unchanged.
