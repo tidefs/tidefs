@@ -25459,9 +25459,12 @@ Pool publication. The final barrier took 0.045 ms median in this
 workload. The [deeper trace](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#locate-reclaim-verification-and-the-shared-raw-checkpoint-seal)
 found selected reclaim page checks at 7.98 ms median and confirmed the
 shared raw publisher in all 288 syncs. Its witness and prepare barrier
-took 5.32 ms median. Test bounded, exact reclaim checks off the owner
-and isolate the costs within the witness and selector intervals without
-changing publication order.
+took 5.32 ms median. The [posted reclaim trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#park-reclaim-verification-without-publishing-on-the-read-service)
+let peer reads on the same mount and another Pool finish with two
+workers while reclaim waited. It was slower than the local-check
+control in four of six matched rounds, so keep it private. Measure
+scattered reclaim reads, handoff and rejoin separately from witness
+and selector work before changing layout or publication order.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

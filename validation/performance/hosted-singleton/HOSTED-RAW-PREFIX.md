@@ -776,6 +776,69 @@ instrumentation and workload fixture remain private.
 | Mounted candidate | `d094ae8537d48fd84a33394a1f0a958a6463a1c6c5f65f96a0c9eca5ed3671a5` |
 | Trace log | `0480dcc2a41579e6571aba6f1207615c310c36a183c4ac30d7aa7a528ab97499` |
 
+## Park reclaim verification without publishing on the READ service
+
+A posted reclaim check lets a disjoint direct read on the same mount
+and a direct read through another Pool complete while the first Pool
+waits for reclaim. Both completed on a second worker in the same host
+READ service. With one worker both waited behind the held member I/O.
+With posting off, the sync made no reclaim request to the service.
+The successful mounted cases scrubbed clean. Both Pools reopened with
+exact file, peer, and guard bytes in each of the six mounted cases.
+
+The private native FUSE prototype checks the exact selected index and
+quotes up to 160 pages, with a 1 MiB cap on the raw request's returned
+frames. After the content append, it parks the original `fsync()` while
+the shared READ service fetches the quoted receipt, payload, and receipt
+frames. The Pool owner retains the publication turn. On rejoin it
+validates the frames and compares the selected root, index, and page
+births before consuming a check. It compares the binding again at use,
+after commit preparation. This moves the member reads, not all checksum
+or receipt work, off the owner. It does not admit a second same-Pool
+mutation while the sync waits.
+
+Timeout, READ-service death, and a flipped byte in a currently selected
+page all returned `EIO` without changing any of the three selector and
+witness regions. The corruption fixture restored the byte before the
+cold reopen; this does not prove recovery on a persistently damaged
+member. After timeout and owner death the live worker still held
+import exclusion. The claim became available when the worker died.
+The formal model checks rejoin decisions, not the kernel's descriptor
+lifetime. No mounted test retired the checked generation during the
+wave. The test also did not inject damage after provider completion
+and before publication; those observations are distinct from a stale
+birth check.
+
+Do not promote the runtime. Holding I/O proves independent progress,
+but the posted path did not improve elapsed time consistently. It lost
+to the same TideFS build with posting off in four of six matched
+rounds. OpenZFS finished first in all six.
+
+| Pools | Local check, median s | Posted check, median s | OpenZFS, median s |
+| ---: | ---: | ---: | ---: |
+| 1 | 7.26 | 7.37 | 1.25 |
+| 2 | 7.19 | 7.33 | 1.31 |
+
+Each Pool ran 32 positioned 128 KiB overwrites with `fsync()` and
+512 combined direct reads from two readers. All 18 untraced runs and
+two separate trace runs reopened with exact data. The traced runs
+posted and collected 96 reclaim waves for 96 syncs. Guest CPU steal
+ranged from 29% to 44%. The applications and scratch filesystem
+matched; TideFS used a file member and OpenZFS used a loop over its
+file. The tests did not establish equivalent cache or member I/O
+behavior.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private rejoin model | `ce5ee02bfb7203f2fcf33e43eeae08fef3de765e` |
+| Private native parked reclaim implementation | `7c6cb0b797e0bfae62514c3a835c83ce3efea2b6` |
+| Runtime candidate | `244063b128a926eaee46dd25b6c3ffb7324442bdf21dc859db8c180b5f24b23c` |
+| Mounted hold fixture | `8b63f3f1a077d3c113e64a2bf37027a901b63888` |
+| Timeout custody fixture | `019ed5a4155d51144f150bf4e7ea4ca09a882f51` |
+| On-member corruption log | `1f5182a293ff138b0635638f9eccbefdc731907d8f5688f6c6854395cc693e8b` |
+| Matched workload fixture | `791e35b798325d1eb5b9daa8899a36900b9b2489` |
+| Matched and traced workload log | `bf6d4f04e927c41c9102a016959aff6dfa2ab91a317104bd10039b4e5dd960cf` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -785,31 +848,24 @@ changing view capacity or admitting more file types. A small or
 otherwise ineligible file going through the owner does not prove a
 missed admission for a qualifying file.
 
-On the WRITE side, keep these two changes separate:
+Measure the storage work before adding more READ capacity. Count member
+reads and result copies per selected reclaim page, and separate owner
+quote, rejoin verification, and time in the READ queue. Treat the
+posted path as a progress control rather than a speed improvement.
+Reduce the number of scattered reads without changing the existing
+damage-refusal contract. For any replacement, test a stale selection
+and both sides of the physical verification boundary, including reuse
+with a late result. Do not equate exact indexed births with a fresh
+observation of media bytes.
 
-1. Test a bounded reclaim read against the exact selected generation.
-   Verify the index and every selected page and receipt. Quote the
-   exact bytes, pin their lifetimes, and use the shared host READ pool
-   for a posted check. The Pool owner must recheck the complete
-   binding before using the result or reporting its corruption.
-   A stale result cannot authorize publication or fence the new
-   generation. A corrupt current result must fail closed. Saturation
-   must leave a bounded path to progress. A digest cache or a queue
-   encoding optimization does not address these requirements.
-2. Separate append flushing, the prepare barrier, witness readback,
-   selector-copy installation, and the final Pool barrier. Measure
-   syscall counts and elapsed time on the same native branch. Preserve
-   the predecessor until the new selection is recoverable; no relaxed
-   readback or reordered sync may enter the comparison.
-
-Hold a reclaim page read and show unrelated requests make progress on
-the same mount and through another Pool. Repeat with one and two
-shared READ workers, a stale generation, a corrupt page, timeout,
-worker loss, and owner loss. Check the acknowledged generation and
-exact bytes after reopening, then scrub. Separately test selector and
-barrier cuts at each boundary. An untraced candidate must improve the
-same TideFS control and close the gap to matched OpenZFS with verified
-cache and member behavior before runtime promotion.
+Measure the shared raw publisher separately. Split append flushing,
+the prepare barrier, witness readback, selector-copy installation, and
+the final Pool barrier. Count their syscalls on the same native branch.
+Preserve the predecessor until the new selection is recoverable and
+exercise process cuts on both sides of each changed boundary. Before
+promoting a runtime change, show that it improves the untraced TideFS
+control and narrows the OpenZFS gap with verified cache and member
+behavior.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
