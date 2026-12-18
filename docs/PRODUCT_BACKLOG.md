@@ -38659,6 +38659,13 @@ signed QA bundle in a fresh store. Keep this revision pinned for the next
 recovery and installed-carrier checks. This does not claim a new read-path
 implementation, a new performance comparison, or a release signature.
 
+**Taken — session b851, installed recovery and changed proofs on `5c68cd976`.**
+Use the pinned signed package in an empty disconnected store for the
+external-boot QEMU NVMe recovery fixture, then check the four changed
+Rocq models against the pinned source with the locked tools. This is not a
+physical power cut, a new full correspondence pass, or a read-path timing
+or integrity-cost attribution claim.
+
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
 includes the local-FUSE regular-file poll change and verifies all 42 paths
