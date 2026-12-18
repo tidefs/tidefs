@@ -1075,6 +1075,43 @@ The provider-loss case is a process cut, not a power-loss test.
 | Linux test and regression log | `6cde071f305dc0f5b49e137f1eb63e13c5628ec6af780b67ea8b2663807242a2` |
 | Rocq compilation and assumption check | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+## Verify dependencies before selecting a posted Pool checkpoint
+
+The Pool fixture uses the same planner and selector as synchronous
+shared checkpoints. It posts the combined append through the host
+WRITE service and retains the root, one new dependency, and one reused
+dependency. A foreign Pool cannot consume the completion. The
+originating Pool refuses another mutation while the append is pending.
+Without a provider, admission declines before encoding or changing a
+selector.
+
+The fixture held the positioned write against the first Pool's
+file-backed member. In all five runs, a second Pool checkpointed on
+another worker in the same service before the first append resumed.
+The first Pool kept both normal selector regions byte-identical while
+waiting. After a successful release, its owner verified the exact
+prefix and dependency receipts before selecting. Cold reopen returned
+the exact successor and both dependencies, including the original
+receipt for the reused dependency.
+
+Four cuts left the normal selectors unchanged and forced the first
+Pool to reopen: kill the provider, drop the pending token, replace the
+witness with its predecessor bytes, or damage the new dependency
+after the worker replies. The last case shows that an exact reply and
+a valid witness do not replace prefix verification. Cold reopen
+returned the exact predecessor and reused dependency after each cut;
+the peer recovered its acknowledged data in all five runs. These are
+Pool tests on disposable media, without FUSE or a power-loss cut.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private Pool continuation | `569d56b957` |
+| Private Linux fixture | `5493624e0aa692c1fe12f89bf10faa84fcb74897` |
+| Private Rocq model | `c72f407c5ca9bf2a402882a4e10553d8604a1386` |
+| Linux test and regression log | `f3cc928e6a0ca2e194ffde1931ab97746dfb3f9bbe252d372d77fe914168a155` |
+| Linux test binary | `32f1b6e0958c0933ce8aba3beae5f8d05cc926a0398193f02f9b9b00e3122a5e` |
+| Rocq compilation and assumption check | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -1095,8 +1132,7 @@ with a late result. Do not equate exact indexed births with a fresh
 observation of media bytes.
 
 Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
-Carry the posted append through the existing Pool publisher and
-native receiver poll. The Pool owner retains the witness, exact
+Carry the posted Pool checkpoint through the native receiver poll. The Pool owner retains the witness, exact
 readback, both durability decisions, and the right to select. Verify
 that an admitted clean READ can finish before the held root append
 on the same mount.

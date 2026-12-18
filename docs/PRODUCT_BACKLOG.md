@@ -25473,8 +25473,10 @@ control. Keep the runtime private. The [signed native prepare fixture](../valida
 required no separate content seal and recovered the exact successor.
 It ran without FUSE. The [posted root append fixture](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#post-the-native-root-append-without-handing-off-selection)
 kept selection with the Pool owner and verified cross-Pool progress.
-Carry the continuation through the existing native FUSE poll before
-claiming same-mount progress. A
+The [Pool checkpoint cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#verify-dependencies-before-selecting-a-posted-pool-checkpoint)
+rejected a damaged dependency after a successful WRITE reply and
+reopened on the exact predecessor. Carry the continuation through the
+existing native FUSE poll before claiming same-mount progress. A
 [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause
