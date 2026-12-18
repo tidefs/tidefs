@@ -25423,8 +25423,10 @@ recovered exact expected data. This is preparation overlap on the private
 parked prefix, not completion or a qualified performance gain on the
 ordinary batch. The [ordinary content transfer split](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#separate-the-ordinary-content-transfer-from-its-seal)
 verified nonblocking collection and import custody at the Store boundary.
-The mounted caller still joins inline. Carry the exact placements and
-pending file materialization before releasing the Pool turn.
+The [Pool continuation](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#retain-exact-dependencies-across-the-ordinary-content-append)
+retains exact dependencies and returns parent receipts after verification.
+The mounted caller still joins inline; pending file materialization and
+its dirty-buffer charge must cross the wait before releasing the Pool turn.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

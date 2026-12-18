@@ -269,22 +269,54 @@ between transfer and verification. Keep the runtime private.
 | Private model and fixture | `73c3df52924ca76467e87fa3cddd7a15bf212562`, `406a0c59ff038a50b6dc171577a400905c02ad7a` |
 | Five focused Linux tests and three mounted controls | `43fa2e63daf91f9735b165e24e70173c710b321cc7ec442334fd29070a81f0ef`, `24a1e08fb8b8952defd76f7715c22269083db32bf6b0b4721a608f96449e8e8f` |
 
+## Retain exact dependencies across the ordinary content append
+
+The Pool continuation retains its expected payloads, placement receipts,
+and parent order once staging finishes. The trial limits the retained copy
+of logical payloads to 2 MiB and the input to 64 leaf and parent entries.
+Only the originating Pool may collect the transfer. It checks the raw
+frontier and placement authority, crosses the member barrier, then checks
+newly staged records and reused dependencies before returning the parent
+receipts. The continuation cannot select an inode or a filesystem root.
+
+A held-write Pool test verified that another Pool cannot consume the
+continuation. The originating Pool reported busy, not recovery required,
+while the worker was held. Changing the caller's source buffer did not
+change verification. The success arm returned two parent receipts in
+input order, including a parent built from a reused leaf. An injected
+readback error and an abandoned transfer each fenced the originating
+Pool. All three arms recovered the same selected predecessor on read-only
+reopen.
+
+On a disposable FUSE mount, an ordinary buffered overwrite and `fsync()`
+reached the continuation. The worker held the 132,738-byte content append
+while all receipt selectors still matched the predecessor. File sync
+succeeded after release and read-only reopen returned the exact bytes.
+Short-write and worker-loss controls refused the original request and
+retry, and recovered the predecessor. With the route disabled, the same
+binary used no host transfer. A second same-mount writer still could not
+post its append during the hold, even with a spare worker. Keep the
+prototype private; the filesystem still waits in the Pool turn.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `7ea73a0047acad87ac3f3ca53a0640ea5cfeaee9` |
+| Private abstract model and fixture | `df07ffaa3bf418208739a7679bd2bdff86a1269d`, `cea63fdc125c942ce956f325d7c799507b0de53a` |
+| Focused Linux tests, mounted hold, mounted controls | `11295c4644188bae4cd352b8c5415013cb085c273320b604ed688865101da6ff`, `2bc0ec71ff76a71b6588163a0ca2a3aa337c0a3532347e4b0f492c88e4c54b79`, `a007fd0abe5593ea2cc33c8804650346bb18c5d68c4976a46c798c907561c5ad` |
+
 ## Next gate
 
-Carry the ordinary content append through a Pool-owned continuation.
-Freeze exact source bytes and receipts when staging finishes. Only the
-original owner may collect the transfer, verify the barrier and readback,
-return placements, and resume the file's metadata update. Do not release
-the Pool turn until this continuation owns the pending materialization
-and the filesystem can distinguish a busy owner from one requiring reopen.
-Check every alternate mutation entry, including close and reclaim. A clean
-read must use a pinned committed view, not the tentative Store index.
-Independent writes may prepare outside the candidate, but cannot install
-there or overtake selection. Reuse the [native reply park](HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
-for readiness and cancellation. The first mounted test must hold the
-**content** append, not the later selecting append. Require real independent
-same-mount work before release, ordered sync replies, and exact recovery.
-Then measure the combined carrier against stock TideFS and matched OpenZFS.
+Carry pending file materialization and its dirty-buffer charge across the
+same wait. The original owner must resume the metadata update only after
+verified dependencies. Keep common filesystem operations, including close
+and reclaim, away from the tentative Store index. A concurrent read needs
+a pinned committed view. Independent writers may prepare outside the
+candidate but cannot install there or overtake selection. Reuse the
+[native reply park](HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
+for readiness and cancellation. Hold the **content** append again and
+require real independent same-mount work before release, ordered sync
+replies, and exact recovery. Then measure the combined carrier against
+stock TideFS and matched OpenZFS.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
