@@ -11384,3 +11384,55 @@ progress and apply a guest-steal cutoff before ranking throughput.
 | Private stock route census | `0716ceb7d7f764b8c58f228968eeac65a9f99f91` |
 | Configured versus unconfigured stock | `bfdde28be08a59124deed8bd20b23d12c4b6a429d42c1ae77c6fb476338e540b` |
 | Shared-service mounted capacity repeat | `2ee523872d5077e6b199ae43a3819ae65cf2f886bf25394a79a9c87cc4c3a7f5` |
+
+### Route aligned buffered misses through the shared read service
+
+The private prototype routed every aligned 128 KiB buffered miss on
+one fixed read-only singleton mount through the shared READ service.
+It returned 16 of 16 such replies for a 2 MiB file and 768 of 768 for
+a 96 MiB file; neither same-binary control submitted a READ job. The
+owner checked the returned frames, receipt, and selected birth before
+replying. The service performed the positioned reads; the owner still
+performed the expensive verification. Both sizes returned exact live
+and snapshot bytes after clean export, with unchanged selectors and
+witness.
+
+The mounted stall test confirmed cross-Pool capacity and exposed a
+same-mount limit. With one lane, the second Pool submitted a buffered
+read while the first worker was held, but its member saw no I/O until
+release. With two lanes, a second worker returned the second Pool's
+exact bytes before release. In both tests, a read of a different inode
+on the first mount waited behind the held request. The adapter holds
+one posted READ per mount. Both Pools reopened with exact live and
+snapshot bytes.
+
+Two fault tests exposed a gap in shared-only routing. With a corrupted
+worker payload or a worker exit during the read, the owner replied with
+an error to the original 128 KiB FUSE request. Linux then retried the
+same range as 32 separate 4 KiB reads. This prototype serves that size
+inline, so the application received the exact bytes even after losing
+the shared attempt. No corrupted worker bytes reached the application.
+The selectors and witness stayed unchanged, and a fresh mount read the
+exact live and snapshot data. Do not count those retries as shared
+replies or claim application-visible failure from the first FUSE error.
+
+Keep this runtime private. In the single 96 MiB pair, the shared scan
+was slower (12.31 s versus 6.64 s); both arms ran at about 37% guest CPU
+steal. That run does not qualify performance. The next experiment must
+cover the 4 KiB retry shape and admit independent read replies on the
+same mount with fixed work and byte limits. Each reply needs its own
+request identity, selected birth, cancellation, and terminal worker
+state. Keep WRITE publication ordered and separate. Measure owner-side
+verification and the two service round trips per miss before repeating
+the matched OpenZFS gate.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private aligned buffered route | `4c2e633865223c7a49496957e06d101c12d1f9ca` |
+| Private FUSE retry instrumentation | `967d13979a84d1fb78bf9ca2da7e37569015cb1d` |
+| 2 MiB mounted scan | `92605190b76719b1e57c10cfdafa8e2794da76b63cc1ab53d4381cc3038dad0b` |
+| 96 MiB mounted scan | `5463b73c9b9e737d2d7862b4437b5ccb6a7ea5247f9b344dcc489cfefbfbee14` |
+| One-lane capacity | `1201fff11097f816968befc6957cae349e5715ddd3a0ebeba6d182a260fae09c` |
+| Two-lane capacity | `07afc65853030c28d2a1b51f60a83b210c374452ee1724c1ab0a3b6382d60213` |
+| Corrupt result and Linux retries | `817b5cee8f6dbdcc2ecd50208d0f360325241ab9b568e7e33b0868cf52cbd165` |
+| Worker exit and Linux retries | `88841df7a47be81b7b703e570359dc44027d5763349b2b21281c0405845920a8` |

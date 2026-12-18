@@ -22727,8 +22727,11 @@ attributed roughly two-thirds of the request-thread CPU time to raw
 frame verification and the independent placement payload digest, with
 no host workers configured. The [worker route comparison](design/foreground-storage-redesign.md#distinguish-shared-admission-from-shared-read-execution)
 found no clear gain from reusing checksum setup. The configured stock
-path ran on Pool-local threads. The private direct-read service shared
-execution across Pool processes; ordinary buffered routing is still open.
+path ran on Pool-local threads. The [private buffered test](design/foreground-storage-redesign.md#route-aligned-buffered-misses-through-the-shared-read-service)
+shared aligned 128 KiB misses across Pool owners. Same-mount reads still
+serialized, and Linux retried failed worker requests as inline 4 KiB
+reads. Keep the runtime private until the shared path covers retries
+and qualifies same-mount progress and performance.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
