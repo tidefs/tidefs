@@ -51,3 +51,30 @@ Proof. reflexivity. Qed.
 Theorem a_joined_idle_mount_can_export_after_retiring_the_lender :
   may_export true false false = true.
 Proof. reflexivity. Qed.
+
+(* The first ordinary carrier keeps the receiver in strict order on both
+   sides of a parked read. No read can bypass an older deferred frame. *)
+Definition may_lend_ordinary occupied older_deferred bound clean :=
+  negb occupied && negb older_deferred && bound && clean.
+Definition may_apply_later_mutation s :=
+  negb (match completion s with NoReply => true | _ => false end) && reuse_allowed s.
+
+Theorem no_ordinary_lend_without_an_exact_clean_binding_and_receiver_turn :
+  forall occupied older_deferred bound clean,
+    may_lend_ordinary occupied older_deferred bound clean = true ->
+    occupied = false /\ older_deferred = false /\ bound = true /\ clean = true.
+Proof.
+  intros occupied older_deferred bound clean H.
+  unfold may_lend_ordinary in H.
+  repeat rewrite andb_true_iff in H.
+  destruct H as [[[Ho Hd] Hb] Hc].
+  apply negb_true_iff in Ho, Hd. auto.
+Qed.
+
+Theorem no_later_mutation_before_retirement_or_after_an_unknown_retirement :
+  forall s, live_lent_io s = true -> may_apply_later_mutation s = false.
+Proof. destruct s; cbv; intro H; try discriminate; reflexivity. Qed.
+
+Theorem exact_reply_or_worker_eof_allows_later_mutation :
+  may_apply_later_mutation CheckedBytes = true /\ may_apply_later_mutation ClosedPeer = true.
+Proof. split; reflexivity. Qed.
