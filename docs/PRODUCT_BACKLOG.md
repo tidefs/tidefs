@@ -57526,6 +57526,15 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, exported volume destroy at append exhaustion.**
+On VM104 the predecessor refuses `volume destroy` with `ENOSPC` for
+an independent populated volume with no snapshots. Plan the exact typed
+release before one bounded exported history turn, then plan again and
+use the existing atomic deletion and reclaim handoff. Verify that cuts
+preserve the correct catalog and data, that the selected reclaim can
+resume, and that snapshots and other datasets stay protected. Mounted
+destroy and filesystem destroy are not part of this slice.
+
 **Verified — rename a volume on an exhausted exported singleton.**
 The prior CLI returned `ENOSPC` on the same legacy member without changing
 it. Read-only preflight uses the ordinary catalog rename planner. Under
