@@ -57372,14 +57372,40 @@ Control / Strict / Writeback log SHA-256:
 `a2ef80bb1a281f2f37946621331d35cf2429cee8f0d9d32999537c6fe099224a` /
 `af030e73c498fa1537141698c3570477a5058e5f49a382bddfe4359ed2e83194`.
 
-**Taken — session three, restore exported volume snapshot creation after named-history exhaustion.**
-The operator CLI with explicit devices refuses the first temporary
-snapshot on the exported 64 MiB singleton exhausted by the mounted
-control above. Listing and scrub still find the exact retained snapshot.
-Reuse the bounded retirement under exclusive roster custody, without
-allowing a changed source, touching file grants or changing the format.
-Verify on the same exhausted media and with repeated exported creates
-and destroys. This does not claim mirror or filesystem snapshot work.
+**Verified — exported volume snapshots recover bounded named history.**
+After writable recovery, the explicit-device CLI checks the source volume
+identity admitted by read-only inspection. Under the exclusive fixed-roster
+claim it uses the same bounded singleton retirement as exported resize,
+then plans snapshot creation again. It does not change the on-disk format
+or the mirrored, mounted, and filesystem snapshot paths.
+
+The control refused the first exported create with `ENOSPC` on the same
+64 MiB singleton exhausted by the mounted control. The fixed CLI completed
+128 cycles on a byte-for-byte copy and kept the retained snapshot. In
+[fresh VM104 runs](../validation/named-ublk-geometry/README.md#recover-exported-volume-snapshot-turnover),
+both mounted controls exhausted history on cycle 1,536. The fixed CLI
+then completed 384 exported create/destroy cycles in each profile. An
+invalid duplicate left the member unchanged. Read-only FUSE and ublk
+verified the entire 256 MiB volume, the synced guard, and the retained
+snapshot without changing the member.
+
+On the integrated build, killing the CLI after retirement but before the
+snapshot append recovered just the retained snapshot. Killing it after
+snapshot publication but before export recovered both snapshots. Fresh
+read-only and writable imports agreed; the volume bytes, FUSE file and
+snapshot scrubs passed, and read-only import did not write the member.
+These are owner-process cuts, not whole-machine or physical power cuts.
+`VolumeResizePublication` checks the abstract ordering and bound, not
+Rust refinement or device I/O. No performance claim.
+
+Turnover CLI SHA-256 `29c1d8be06f448dc02a82fcb07aee2bf06aee3d85250d95da46ccd5f985b4c42`.
+Control / Strict / Writeback log SHA-256:
+`7469bb0b6a66208b89b2d26ab6b8fe68f424d7f1d75584945f474f69fee5314f` /
+`854dbff44e08b31bb836bb64abc38476a573ea338c9c6f48985418b9dbf1b2e2` /
+`ffe2d2614ded27f6a407e89f349bbd35fc6ca8f1d23fb66d92d9e5ebd308bb48`.
+Integrated CLI / process-cut log SHA-256:
+`4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
+`55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the

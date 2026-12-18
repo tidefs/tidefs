@@ -68,15 +68,15 @@ def volume_image(disk, *, write=False):
         os.close(fd)
 
 
-def rotate_snapshots(cli, target, snapshot, rounds):
+def rotate_snapshots(cli, target, snapshot, rounds, devices=()):
     rotating = target + '@rotate'
     for step in range(rounds):
         if step % 128 == 0:
-            refusal = sp.run([cli, 'snapshot', 'create', snapshot],
+            refusal = sp.run([cli, 'snapshot', 'create', snapshot, *devices],
                              text=True, capture_output=True, timeout=30)
             assert refusal.returncode == 1 and 'already exists' in refusal.stderr, refusal
         for verb in ('create', 'destroy'):
-            p = sp.run([cli, 'snapshot', verb, rotating], text=True,
+            p = sp.run([cli, 'snapshot', verb, rotating, *devices], text=True,
                        capture_output=True, timeout=30)
             if p.returncode:
                 failure = (step + 1, verb, p.stdout, p.stderr)
@@ -87,7 +87,7 @@ def rotate_snapshots(cli, target, snapshot, rounds):
     return None
 
 
-def case(candidate, control, work, profile, precondition, rounds, mounted_snapshots):
+def case(candidate, control, work, profile, precondition, rounds, snapshot_turnover):
     member = work / 'member'
     with member.open('xb') as f:
         f.truncate(64 << 20)
@@ -164,7 +164,7 @@ def case(candidate, control, work, profile, precondition, rounds, mounted_snapsh
         ctl(control, 'pool', 'create', pool, '--no-mount', '--zero', '--devices', loop)
         ctl(control, 'volume', 'create', target, '--size', str(LOW), '--devices', loop)
         last = LOW
-        warm_cli = candidate if mounted_snapshots else control
+        warm_cli = candidate if snapshot_turnover == 'mounted' else control
         with owner(warm_cli, 'warm') as mounted:
             guard = mounted / 'guard'
             with guard.open('xb') as f:
@@ -179,9 +179,14 @@ def case(candidate, control, work, profile, precondition, rounds, mounted_snapsh
             with attach(warm_cli, 'warm') as disk:
                 volume_image(disk, write=True)
             ctl(warm_cli, 'snapshot', 'create', snapshot)
-            if mounted_snapshots:
+            if snapshot_turnover == 'mounted':
                 failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
-            for step in range(0 if mounted_snapshots else precondition):
+            elif snapshot_turnover == 'exported':
+                exhausted = rotate_snapshots(control, target, snapshot, precondition)
+                assert exhausted is not None, 'control did not exhaust named history'
+                _, verb, _, stderr = exhausted
+                assert verb == 'create' and 'no space left on device' in stderr, exhausted
+            for step in range(0 if snapshot_turnover else precondition):
                 size = HIGH if step % 2 == 0 else LOW
                 report = json.loads(ctl(control, 'volume', 'resize', target,
                                         '--size', str(size), '--json'))
@@ -191,7 +196,15 @@ def case(candidate, control, work, profile, precondition, rounds, mounted_snapsh
                     print('precondition', step + 1, flush=True)
         print('exported', last, digest().hex(), flush=True)
 
-        if not mounted_snapshots:
+        if snapshot_turnover == 'exported':
+            devices = ('--devices', loop)
+            before = digest()
+            refusal = sp.run([candidate, 'snapshot', 'create', snapshot, *devices],
+                             text=True, capture_output=True, timeout=30)
+            assert refusal.returncode == 1 and 'already exists' in refusal.stderr, refusal
+            assert digest() == before, 'invalid exported snapshot creation changed the member'
+            failure = rotate_snapshots(candidate, target, snapshot, rounds, devices)
+        elif not snapshot_turnover:
             before = digest()
             refused = sp.run([candidate, 'volume', 'resize', target, '--size', str(last),
                               '--devices', loop, '--json'], text=True, capture_output=True, timeout=30)
@@ -222,7 +235,7 @@ def case(candidate, control, work, profile, precondition, rounds, mounted_snapsh
                 assert int(run('blockdev', '--getsize64', disk)) == last
                 volume_image(disk)
             assert (mounted / 'guard').read_bytes() == guard_bytes
-            if mounted_snapshots:
+            if snapshot_turnover:
                 inventory = json.loads(ctl(candidate, 'snapshot', 'list', pool, '--json'))
                 assert [row['path'] for row in inventory['volume_snapshots']] == ['vol@retained'], inventory
             report = json.loads(ctl(candidate, 'snapshot', 'scrub', snapshot, '--json'))
@@ -243,7 +256,11 @@ def main():
     parser.add_argument('control', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('profile', choices=('strict', 'writeback'))
-    parser.add_argument('--mounted-snapshots', action='store_true')
+    snapshots = parser.add_mutually_exclusive_group()
+    snapshots.add_argument('--mounted-snapshots', dest='snapshot_turnover',
+                           action='store_const', const='mounted')
+    snapshots.add_argument('--exported-snapshots', dest='snapshot_turnover',
+                           action='store_const', const='exported')
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
@@ -256,10 +273,11 @@ def main():
     run('mount', '-t', 'tmpfs', '-o', 'size=8m,mode=700', 'tmpfs', '/run/tidefs')
     try:
         case(args.candidate.resolve(strict=True), args.control.resolve(strict=True), work,
-             args.profile, args.precondition, args.rounds, args.mounted_snapshots)
+             args.profile, args.precondition, args.rounds, args.snapshot_turnover)
     finally:
         run('umount', '/run/tidefs')
-    print('MOUNTED-SNAPSHOT-PASS' if args.mounted_snapshots else 'OFFLINE-RESIZE-PASS', flush=True)
+    print(f'{args.snapshot_turnover.upper()}-SNAPSHOT-PASS' if args.snapshot_turnover
+          else 'OFFLINE-RESIZE-PASS', flush=True)
 
 
 if __name__ == '__main__':

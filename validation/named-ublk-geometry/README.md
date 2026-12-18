@@ -185,3 +185,27 @@ export must not change the member. Look for `MOUNTED-SNAPSHOT-PASS`.
 The control still checks the cold state if an operation returns early.
 This covers mounted turnover and cold reopen, not physical power loss or
 an OpenZFS comparison.
+
+## Recover exported volume snapshot turnover
+
+Run with a mounted control without the named snapshot history fix and the
+candidate for the exported commands and cold read-only check. The control
+must first exhaust the singleton's append history and refuse creation of
+`vol@rotate` with `ENOSPC`. The runner then cleanly exports the Pool, rejects
+an offline duplicate of `vol@retained` without modifying the member, and
+reuses `vol@rotate` through the public CLI with explicit member devices.
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CANDIDATE" "$CONTROL" "$SCRATCH" "$profile" \
+    --exported-snapshots --precondition 2304 --rounds 384
+done
+```
+
+Look for `EXPORTED-SNAPSHOT-PASS`. The fresh read-only attachment reads
+all 256 MiB of the volume, checks the synced FUSE file, and lists and
+scrubs the only retained volume snapshot. The member must be byte-identical
+across read-only import and export. This does not test mirrored pools,
+interrupted device writes, or performance.
