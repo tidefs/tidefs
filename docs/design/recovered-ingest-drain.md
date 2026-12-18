@@ -521,10 +521,12 @@ allocating a bit or writing a descriptor, and test fresh import at each
 guard cut.
 
 `with_exported_ingest_inspection` takes a local diagnostic import record
-before it opens the exported singleton. It passes the closed Pool to a
-read-only callback on the retained member, drops the member, then releases
-only the exact import record. This excludes competing local imports, not
-native writers. The caller must exclude writes outside local import.
+before it opens the exported singleton. The callback consumes the read-only
+Pool and must finish all member I/O before returning. The import helper
+then releases only the exact import record; if both the callback and the
+release fail, it reports both errors. This excludes competing local
+imports, not native writers. The caller must exclude writes outside local
+import.
 
 Before Store replay, closed inspection also checks that the raw member
 identity matches the labels and that the destroy witness is clear on the
@@ -1668,9 +1670,15 @@ ordinary member replay lower bound distinct from the exactly committed
 inventory frontier. The latter is checked on the sealed checkpoint,
 not against the cursor after ordinary replay.
 
-Derive the bytes from the verified predecessor, frozen assignment and
-exact signed coverage, then quote and stage the typed root and receipt
-in the exact landing slots. Bind the projected inventory before encoding
+Closed filesystem inspection derives signed coverage in the existing
+bounded graph walk. The `tidefs:ingest:signed-coverage:v1` BLAKE3 context
+binds the selected freeze receipt digest and births, member and topology,
+both filesystem root references, the exact terminal, target inode and
+length, and the ordered logical intervals and receipt identities. It hashes
+only after the signed graphs and unchanged-state checks pass. This is
+point-in-time evidence, not a grant. The owner that can select `R1` must
+verify it afresh before quoting and staging the typed root and receipt in
+the exact landing slots. Bind the projected inventory before encoding
 the root: mask only the checksums in these two rows, and authenticate
 both frames separately. A separately stored retirement record would add a body
 and receipt and would introduce two more checksum-dependent rows to
