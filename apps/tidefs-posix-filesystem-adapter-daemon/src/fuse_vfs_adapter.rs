@@ -3351,6 +3351,8 @@ pub struct FuseVfsAdapter {
     native_successor: Option<NativeSuccessor>,
     #[cfg(target_os = "linux")]
     park_native_sync: bool,
+    #[cfg(target_os = "linux")]
+    park_native_read: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
@@ -3502,6 +3504,8 @@ impl FuseVfsAdapter {
             native_successor: None,
             #[cfg(target_os = "linux")]
             park_native_sync: false,
+            #[cfg(target_os = "linux")]
+            park_native_read: false,
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
@@ -8048,7 +8052,36 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn with_parked_native_file_sync(mut self) -> Self {
         self.park_native_sync = true;
+        self.park_native_read = std::env::var_os("TIDEFS_QA_NATIVE_ORDINARY_READ").is_some();
         self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_native_shared_read(
+        &self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
+    ) -> Result<Box<dyn tidefs_vfs_engine::ParkedFileRead>, &'static str> {
+        if self.native_clean_read.is_some() {
+            return Err("read-slot-occupied");
+        }
+        if self.native_successor.as_ref().is_some_and(|body| body.request.is_some()) {
+            return Err("older-write-body");
+        }
+        if self.timestamp_policy != TimestampPolicy::NoAtime || offset < 0 {
+            return Err("mount-or-offset");
+        }
+        let Ok(file) = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0)) else {
+            return Err("handle");
+        };
+        // Governor checks may prune, including via the ordinary owner. Here
+        // only attempt the already clean view when pressure is absent.
+        if self.governor.global_backpressure() != BackpressureSignal::None {
+            return Err("pressure");
+        }
+        let Ok(engine) = self.engine.try_lock() else { return Err("engine-busy"); };
+        let Some(work) = engine.try_pinned_file_read(&file, offset as u64, size) else {
+            return Err("engine-ineligible-or-post-error");
+        };
+        Ok(work)
     }
 
     #[cfg(target_os = "linux")]
@@ -10463,28 +10496,10 @@ impl Filesystem for FuseVfsAdapter {
         if sync.dirty.inode.get() == ino {
             return refused("same-inode");
         }
-        if self.native_clean_read.is_some() {
-            return refused("read-slot-occupied");
-        }
-        if self.native_successor.as_ref().is_some_and(|body| body.request.is_some()) {
-            return refused("older-write-body");
-        }
-        if self.timestamp_policy != TimestampPolicy::NoAtime || offset < 0 {
-            return refused("mount-or-offset");
-        }
-        let Ok(file) = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0)) else {
-            return refused("handle");
+        let work = match self.prepare_native_shared_read(ino, fh, offset, size, lock_owner) {
+            Ok(work) => work,
+            Err(why) => return refused(why),
         };
-        // Governor checks may prune, including via the ordinary owner. Here
-        // only attempt the already clean view when pressure is absent.
-        if self.governor.global_backpressure() != BackpressureSignal::None {
-            return refused("pressure");
-        }
-        let Ok(engine) = self.engine.try_lock() else { return refused("engine-busy"); };
-        let Some(work) = engine.try_pinned_file_read(&file, offset as u64, size) else {
-            return refused("engine-ineligible-or-post-error");
-        };
-        drop(engine);
         if trace {
             eprintln!("qa-native-read-decision posted");
         }
@@ -11161,6 +11176,16 @@ impl Filesystem for FuseVfsAdapter {
                     "workload materialized"
                 );
                 self.signature_cache.refresh(stats);
+            }
+        }
+        // A hosted read keeps its reply here; the native receiver defers later
+        // ordinary frames until it retires. Do not mix it with the older direct
+        // read helper once a worker has received the pinned member.
+        #[cfg(target_os = "linux")]
+        if self.park_native_read && !self.guest_transport && flags & libc::O_DIRECT != 0 {
+            if let Ok(work) = self.prepare_native_shared_read(ino, fh, offset, size, lock_owner) {
+                self.native_clean_read = Some(NativeCleanRead { work, reply });
+                return;
             }
         }
         // The request flag is only a shortcut. Admission checks the saved
