@@ -188,6 +188,17 @@ def configure(policy):
     return directory
 
 
+def assert_bypass_reason(pool, reason):
+    field = 'mounted_cache_host_bypass_reason'
+    full = pool.status()
+    narrow = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-only', '--json'))
+    assert full[field] == narrow[field] == reason, (full, narrow)
+    assert full['mounted_cache_host_admission'] == narrow['mounted_cache_host_admission'], narrow
+    lines = pool.status(text=True).splitlines()
+    found = [line.strip() for line in lines if line.strip().startswith('mounted cache host bypass reason:')]
+    assert found == ([] if reason is None else [f'mounted cache host bypass reason: {reason}']), found
+
+
 def assert_locked(slot, held):
     with slot.open('rb') as f:
         assert_file_locked(f, held)
@@ -2922,6 +2933,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         a.mount('unconfigured')
         with ExitStack() as reads:
             a.read(reads, 'not_configured')
+            assert_bypass_reason(a, None)
         a.export()
         policy = configure('one')
         slot = policy / 'slot-0'
@@ -2930,12 +2942,15 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         with ExitStack() as reads:
             a.read(reads, 'reserved')
             b.read(reads, 'bypassed')
+            assert_bypass_reason(a, None)
+            assert_bypass_reason(b, 'slots_busy')
             assert_locked(slot, True)
         a.export()
         assert_locked(slot, False)
         # A mount that was denied doesn't change its budget mid-generation.
         with ExitStack() as reads:
             b.read(reads, 'bypassed')
+            assert_bypass_reason(b, 'slots_busy')
         b.export()
         b.mount('after-export')
         # Keep the payload resident through owner death. Closing this exact
@@ -2944,6 +2959,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         killed = False
         try:
             b.read(reads, 'reserved')
+            assert_bypass_reason(b, None)
             assert_locked(slot, True)
             b.kill()
             killed = True
@@ -3058,6 +3074,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
             a.mount(case)
             with ExitStack() as reads:
                 a.read(reads, 'bypassed')
+                assert_bypass_reason(a, 'policy_disabled' if case == 'zero' else 'policy_error')
             a.export()
         print('missing slot, malformed policy and zero limit: exact uncached reads', flush=True)
 
