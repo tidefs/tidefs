@@ -27131,12 +27131,18 @@ keeps ordinary userspace and native open out of reclaim and orders guarded
 mate repair before allowing any trial append. No runtime change.
 
 
-**Taken — snajpagent a013, classify the span copies for verified ingest reclaim.**
-Under the read-only exported-member claim, distinguish two matching span
-copies, one invalid copy, and a directly linked predecessor mate. Require
-all three receipt copies and the exact typed completion and projection.
-Unread or contradictory choices must refuse. No repair, return of space,
-change to ordinary import, or receipt split handling.
+**Typed ingest reclaim reports the observed span copies without repairing them.**
+The exported-member inspector distinguishes a settled span, a fully read
+invalid copy, and a directly linked predecessor at the assigned prepared
+metadata offset. It still requires all three receipt copies and the exact
+typed completion and projection. A short read, an unrelated predecessor,
+and a change to an invalid copy refuse. Linux file and 64 MiB loop checks
+passed without changing the member; all 96 raw Store block-open tests and
+the Rocq observation property passed. Ten Linux 7.3.8 KVM boots confirmed
+that ordinary native import still refuses the marked states without
+changing the member and can open the restored ordinary image. Console
+manifest SHA-256: `e4f2be7c670050accf49b61e553499094a0bc590f7a27ac2cd037f98b3c87804`.
+Receipt split handling, repair, and access to the returned space remain open.
 
 **Model checked — switch from guarded ingest reclaim without changing the receipt.**
 The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handoff-without-another-root-choice)

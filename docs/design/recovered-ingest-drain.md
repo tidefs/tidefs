@@ -1639,9 +1639,16 @@ or rewrite the selected image or completion. A failed repair ends this
 attempt; on reopen start from observed bytes again. Grant the trial
 append window only after rereading both selector sets against the exact
 verified choice. Keep the first carrier on `R1`: no new receipt choice,
-ordinary checkpoint or startup cleanup in the trial. The reclaim marker
-fences ordinary open; the read-only inspector does not repair either
-selector set. A successful observation is not a durable handoff.
+ordinary checkpoint or startup cleanup in the trial.
+
+The read-only typed inspector requires all three receipt copies to settle
+on `R1`. It reports a settled span, a fully read but invalid span copy,
+or an immediate predecessor whose pointer matches the marked descriptor
+and whose offset matches the assigned prepared metadata. It rereads both
+span copies byte-for-byte after checking the inventory and frames. Short
+reads, changed bytes, and contradictory valid choices refuse. It neither
+repairs nor exposes the returned range. Ordinary open remains fenced;
+a successful observation is not a durable handoff.
 
 Do the check once per acquired member, not per file open or I/O request.
 A settled startup adds no writes. A recoverable split needs at most two
