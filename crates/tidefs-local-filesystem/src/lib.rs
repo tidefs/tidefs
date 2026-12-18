@@ -6609,8 +6609,9 @@ impl PoolDatasetOwner {
         snapshot_path: &str,
     ) -> Result<tidefs_pool_runtime::VolumeCloneSummary> {
         self.ensure_mutation_allowed("create Pool volume clone")?;
-        let result = self.store.create_volume_clone(clone_path, snapshot_path);
-        self.finish_volume_clone_creation(result)
+        let mut check = self.store.begin_live_volume_clone(clone_path, snapshot_path)?;
+        while !check.step(&self.store)? {}
+        self.select_checked_volume_clone_dataset(clone_path, snapshot_path, check)
     }
 
     /// Select a clone after the serving owner verifies the complete capture.
@@ -6618,14 +6619,10 @@ impl PoolDatasetOwner {
         &mut self, clone: &str, source: &str, check: tidefs_pool_runtime::VolumeCloneCheck,
     ) -> Result<tidefs_pool_runtime::VolumeCloneSummary> {
         self.ensure_mutation_allowed("create Pool volume clone")?;
+        if self.store.pool().has_complete_raw_protection_mirror() {
+            self.retire_named_history_before_admin(|store| store.check_live_volume_clone(clone, source, &check))?;
+        }
         let result = self.store.select_live_volume_clone(clone, source, check);
-        self.finish_volume_clone_creation(result)
-    }
-
-    fn finish_volume_clone_creation(
-        &mut self,
-        result: tidefs_pool_runtime::Result<tidefs_pool_runtime::VolumeCloneSummary>,
-    ) -> Result<tidefs_pool_runtime::VolumeCloneSummary> {
         if matches!(
             &result,
             Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))
@@ -6658,7 +6655,17 @@ impl PoolDatasetOwner {
         path: &str,
     ) -> Result<tidefs_pool_runtime::VolumeCloneDestroyResult> {
         self.ensure_mutation_allowed("destroy Pool volume clone")?;
-        let result = self.store.destroy_volume_clone(path);
+        let mut admission = None;
+        if self.store.pool().has_complete_raw_protection_mirror() {
+            self.retire_named_history_before_admin(|store| {
+                admission = Some(store.check_volume_clone_destroy(path)?);
+                Ok(())
+            })?;
+        }
+        let result = match admission {
+            Some(checked) => self.store.destroy_checked_volume_clone(path, checked),
+            None => self.store.destroy_volume_clone(path),
+        };
         if matches!(
             &result,
             Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))

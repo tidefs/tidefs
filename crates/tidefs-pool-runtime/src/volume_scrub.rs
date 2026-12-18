@@ -134,16 +134,29 @@ impl PoolRuntime {
         })
     }
 
+    /// Recheck the complete source capture and destination before writing
+    /// any administrative history checkpoint.
+    pub fn check_live_volume_clone(&self, clone: &str, source: &str, check: &VolumeCloneCheck) -> Result<()> {
+        let prepared = self.prepare_checked_live_volume_clone(clone, source, check)?;
+        self.validate_root_candidate(&prepared.next)
+    }
+
     /// Create only from the verified graph and the currently admitted parent.
     pub fn select_live_volume_clone(
         &mut self, clone: &str, source: &str, check: VolumeCloneCheck,
     ) -> Result<VolumeCloneSummary> {
+        let prepared = self.prepare_checked_live_volume_clone(clone, source, &check)?;
+        self.publish_volume_clone(prepared)
+    }
+
+    fn prepare_checked_live_volume_clone(
+        &self, clone: &str, source: &str, check: &VolumeCloneCheck,
+    ) -> Result<PreparedVolumeClone> {
         self.ensure_volume_clone_publishable()?;
         let roots = self.volume_clone_roots(clone, source)?;
         check.retained.require_exact(self, roots.admission.snapshot_reference)?;
         check.admission.require_exact(roots.admission)?;
-        let prepared = self.prepare_volume_clone(clone, source, roots)?;
-        self.publish_volume_clone(prepared)
+        self.prepare_volume_clone(clone, source, roots)
     }
 
     /// Check every current placement target of a captured immutable root.

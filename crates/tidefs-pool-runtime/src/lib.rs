@@ -3693,6 +3693,13 @@ impl PoolRuntime {
             drop(next);
             self.checkpoint_exported_named_history()?;
         }
+        self.destroy_checked_volume_clone(path, admitted)
+    }
+
+    /// Delete only the clone and lineage validated before mounted retirement.
+    pub fn destroy_checked_volume_clone(
+        &mut self, path: &str, admitted: VolumeCloneDestroyAdmission,
+    ) -> Result<VolumeCloneDestroyResult> {
         self.destroy_volume_clone_inner(path, Some(admitted))
     }
 

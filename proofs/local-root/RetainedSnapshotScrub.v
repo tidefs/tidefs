@@ -614,3 +614,51 @@ Qed.
 Print Assumptions unverified_rollback_cannot_retire.
 Print Assumptions retirement_needs_quiescence_and_exact_roots.
 Print Assumptions rollback_retirement_is_not_a_selection.
+
+(* Creating a clone may take the bounded mirror history turn only after
+   the same exact, complete check used by publication. The turn itself
+   installs no clone; publication must pass that check again. *)
+Definition clone_creation_may_retire mirror quiet current captured owner placement admit walk :=
+  match clone_initial_graph current captured owner placement admit walk with
+  | Some _ => mirror && quiet
+  | None => false
+  end.
+
+Theorem unverified_clone_cannot_retire mirror quiet current captured owner placement admit :
+  clone_creation_may_retire mirror quiet current captured owner placement admit Failed = false.
+Proof. reflexivity. Qed.
+
+Theorem clone_history_turn_requires_exact_graph mirror quiet reachable verify
+    current captured owner placement admit :
+  clone_creation_may_retire mirror quiet current captured owner placement admit
+    (complete_volume_scrub reachable verify captured) = true ->
+  mirror = true /\ quiet = true /\ owner = true /\ placement = true /\ admit = true /\
+  current = captured /\ forall obj, In obj (reachable captured) -> verify captured obj = true.
+Proof.
+  unfold clone_creation_may_retire.
+  destruct (clone_initial_graph current captured owner placement admit
+    (complete_volume_scrub reachable verify captured)) as [chosen |] eqn:Exact; try discriminate.
+  apply clone_requires_complete_exact_admitted_graph in Exact.
+  rewrite andb_true_iff. intuition.
+Qed.
+
+(* Deletion uses an admitted release plan and must match both typed
+   identities after an optional history turn. A turn is not a deletion. *)
+Definition clone_delete_after_turn settled publishable release_ok
+    (clone source admitted_clone admitted_source : nat) : bool :=
+  settled && publishable && release_ok && (clone =? admitted_clone) && (source =? admitted_source).
+
+Theorem clone_history_turn_cannot_delete_changed_lineage settled publishable release_ok
+    clone source admitted_clone admitted_source :
+  clone_delete_after_turn settled publishable release_ok clone source admitted_clone admitted_source = true ->
+  settled = true /\ publishable = true /\ release_ok = true /\
+  clone = admitted_clone /\ source = admitted_source.
+Proof.
+  unfold clone_delete_after_turn. repeat rewrite andb_true_iff.
+  intros [[[[Settled Publishable] Release] Clone] Source].
+  apply Nat.eqb_eq in Clone, Source. intuition.
+Qed.
+
+Print Assumptions unverified_clone_cannot_retire.
+Print Assumptions clone_history_turn_requires_exact_graph.
+Print Assumptions clone_history_turn_cannot_delete_changed_lineage.
