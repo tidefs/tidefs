@@ -2421,8 +2421,29 @@ enum CanonicalWriteStart<'a> {
 /// Per-member framed bound for a bounded shared checkpoint preparation.
 pub const MAX_SHARED_PREPARE_BYTES: u64 = 256 * 1024;
 
+/// A live receipt order, not an allocation or a durable receipt. The
+/// filesystem may use the four generation values in a private draft.
+#[doc(hidden)]
+pub struct OverwritePrefixQuote {
+    owner: Arc<RawMutationGate>,
+    selected: RawCanonicalSelection,
+    next_record: u64,
+    first_generation: u64,
+    reserved_through: u64,
+    pair_keys: [ObjectKey; 4],
+}
+
+impl OverwritePrefixQuote {
+    /// Leaf and manifest generations for each overwrite, in that order.
+    pub fn generations(&self) -> [[u64; 2]; 2] {
+        let first = self.first_generation;
+        [[first, first + 1], [first + 2, first + 3]]
+    }
+}
+
 struct SharedCheckpoint<'a> {
     root: RootAppendPlan,
+    ordered_prefix: Option<&'a OverwritePrefixQuote>,
     inventory_owns_mirror_predecessor: bool,
     encode: &'a mut dyn FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     write_started: &'a mut bool,
@@ -11284,6 +11305,21 @@ impl Pool {
         }
 
         let mut planned_generations = BTreeMap::new();
+        if let Some(BatchParent::SharedCheckpoint(shared)) = parent.as_ref() {
+            if let Some(quote) = shared.ordered_prefix {
+                // The four quoted dependencies and the rest of this trial's
+                // closure must all be new. A reused key would move a receipt.
+                if absent.len() != entries.len() || !self.overwrite_prefix_is_current(quote) {
+                    return Err(StoreError::InvalidOptions { reason: "ordered overwrite dependencies changed at preflight" });
+                }
+                absent.clear();
+                for (i, (key, _)) in entries.iter().enumerate() {
+                    let (payload, checksum) = expected_payloads[key];
+                    planned_generations.insert(*key, quote.first_generation + i as u64);
+                    absent.push((*key, payload, checksum));
+                }
+            }
+        }
         let mut dependent_keys = Vec::new();
         if let Some(BatchParent::Immutable { parents, encode, protected_data }) = parent.as_mut() {
             let mut payload_bytes = entries.iter().fold(0usize, |n, (_, bytes)| n.saturating_add(bytes.len()));
@@ -11884,6 +11920,11 @@ impl Pool {
         let mut receipt = shared.root.placement.take().ok_or(StoreError::InvalidOptions {
             reason: "shared checkpoint lost its reserved placement",
         })?;
+        if shared.ordered_prefix.is_some_and(|quote|
+            quote.first_generation.checked_add(dependencies as u64) != Some(self.next_placement_receipt_generation))
+        {
+            return Err(StoreError::InvalidOptions { reason: "ordered overwrite root generation changed after staging" });
+        }
         receipt.generation = self.allocate_placement_receipt_generation()?;
         receipt.payload_digest = digest32(&bytes);
         let (encoded, obsolete) = if indices == [0] {
@@ -13337,6 +13378,74 @@ impl Pool {
         inventory_owns_mirror_predecessor: bool,
         write_started: &mut bool,
         before_unscoped: &mut dyn FnMut(),
+        encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<bool> {
+        self.try_publish_shared_checkpoint(entries, len, protected_data, inventory_owns_mirror_predecessor,
+            write_started, before_unscoped, None, encode)
+    }
+
+    /// Capture the order for two leaf/manifest pairs without changing Pool state.
+    #[doc(hidden)]
+    pub fn quote_overwrite_prefix(&self, pair_keys: [ObjectKey; 4]) -> Option<OverwritePrefixQuote> {
+        let selected = self.raw_canonical_selection()?;
+        let first_generation = self.next_placement_receipt_generation;
+        let reserved_through = self.reserved_placement_receipt_generation_through;
+        if self.is_read_only() || self.mutation_requires_reopen() || first_generation == 0
+            || first_generation.checked_add(4).is_none_or(|last| last == u64::MAX || last > reserved_through)
+            || !self.ordered_prefix_vacancy_hint(pair_keys.into_iter())
+        {
+            return None;
+        }
+        Some(OverwritePrefixQuote {
+            owner: Arc::clone(&self.raw_store_mutation_allowed), selected,
+            next_record: self.raw_primary_store().raw_member_next_record()?,
+            first_generation, reserved_through, pair_keys,
+        })
+    }
+
+    fn overwrite_prefix_is_current(&self, quote: &OverwritePrefixQuote) -> bool {
+        Arc::ptr_eq(&quote.owner, &self.raw_store_mutation_allowed)
+            && self.raw_canonical_selection() == Some(quote.selected)
+            && self.raw_primary_store().raw_member_next_record() == Some(quote.next_record)
+            && self.next_placement_receipt_generation == quote.first_generation
+            && self.reserved_placement_receipt_generation_through == quote.reserved_through
+    }
+
+    fn ordered_prefix_vacancy_hint(&self, keys: impl Iterator<Item = ObjectKey>) -> bool {
+        let mut unique = BTreeSet::new();
+        keys.into_iter().all(|key| unique.insert(key) && self.absent_data_has_no_raw_retirement(key))
+    }
+
+    /// Join the new leaves and their manifests to the existing shared
+    /// checkpoint. False is an unmoved refusal; after an attempt the
+    /// same publication fence applies as for the ordinary checkpoint.
+    #[doc(hidden)]
+    pub fn try_publish_ordered_overwrite_checkpoint(
+        &mut self, quote: &OverwritePrefixQuote, entries: &[(ObjectKey, &[u8])], len: usize,
+        protected_data: u64, write_started: &mut bool,
+        encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<bool> {
+        self.ensure_writable("prepare ordered overwrite checkpoint")?;
+        if *write_started || self.mutation_requires_reopen() {
+            return Err(StoreError::InvalidOptions { reason: "ordered overwrite requires an untouched attempt and writable authority" });
+        }
+        if !self.overwrite_prefix_is_current(quote)
+            || !(4..128).contains(&entries.len())
+            || !entries.iter().take(4).map(|(key, _)| *key).eq(quote.pair_keys)
+            || !self.ordered_prefix_vacancy_hint(entries.iter().map(|(key, _)| *key))
+            || !self.can_append_combined_raw_checkpoint(entries, len, protected_data)?
+        {
+            return Ok(false);
+        }
+        self.try_publish_shared_checkpoint(entries, len, protected_data, false, write_started,
+            &mut || {}, Some(quote), encode)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_publish_shared_checkpoint(
+        &mut self, entries: &[(ObjectKey, &[u8])], len: usize, protected_data: u64,
+        inventory_owns_mirror_predecessor: bool, write_started: &mut bool,
+        before_unscoped: &mut dyn FnMut(), ordered_prefix: Option<&OverwritePrefixQuote>,
         mut encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
         // Bound both the positioned append and its post-barrier readback,
@@ -13420,7 +13529,7 @@ impl Pool {
         let inventory_owns_mirror_predecessor = mirror && inventory_owns_mirror_predecessor
             && root.predecessor.as_ref().is_some_and(|receipt| receipt.epoch == self.placement_epoch);
         let mut attempt = SharedCheckpoint {
-            root, inventory_owns_mirror_predecessor,
+            root, ordered_prefix, inventory_owns_mirror_predecessor,
             encode: &mut encode, write_started, before_unscoped,
         };
         let result = self.put_prepublication_batch_and_dependent(
