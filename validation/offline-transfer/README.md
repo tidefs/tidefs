@@ -3326,3 +3326,28 @@ QA-disk evidence manifest SHA-256:
 `a762573104156a77709153b80ab1c7276b64b6435feb9d04f65f2ed6abbc7f9f`.
 These are same-host software checks, not independent-domain failure,
 physical ownership fencing, or an equal-guarantee comparison.
+
+#### Same-host clustered guest carriers on `5c68cd976`
+
+Fresh disconnected installs of the same bundle passed six Linux guest
+rows. In the raw-voter virtiofs rows the guest kept its inode through
+updates and a minority, then handed exact bytes back to host FUSE. After
+a leader VM died with its edit reply withheld, guest fsync recovered the
+exact edit without another commit or publication. The two process-voter
+controls checked recall and a stopped guest with its committed reply
+lost: the drained grant returned in the former, and the successor stayed
+fenced in the latter. For vhost-user-blk, the lost receipt and voter cut
+recovered exact blocks through guest/ublk/guest handback. The minority
+returned EIO and the healed majority retained the faulted grant.
+
+| Record | SHA-256 |
+| --- | --- |
+| Raw-voter virtiofs check list | `a6852f6c6db0b9082714666e3e21f506cd96e115b722bd34d5b741e6b41d4829` |
+| Guest block check list | `69850f38f47fec808a2588cc34e8c4dda63b54d253eda9f972c3614e3c77286c` |
+| Process-voter virtiofs check list | `1e1297673aa532343653be32ef9e188ff1882f082d222bb2c450091229a57d14` |
+| QA-disk guest evidence manifest | `72973baa3a272b12e9c8544460231454471684e21783fa8bca65fee8ccaad0a7` |
+
+Together with the host rows above, these checks exercised all six software
+carriers locally and with same-host quorum backing on this installed revision.
+The physical M2 and M5 fault envelopes, on-board M6, equal-guarantee
+performance, and independent M7 build and installation are not qualified.

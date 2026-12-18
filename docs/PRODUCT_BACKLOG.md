@@ -38715,11 +38715,11 @@ The [six block rows](../validation/offline-transfer/README.md#same-host-clustere
 verified exact native/ublk/native handback, direct origin, minority refusal,
 control death, and staged-read recall.
 
-**Taken — session b851, installed same-host clustered guest carriers on `5c68cd976`.**
-Check the existing software virtiofs and vhost-user-blk Linux guest rows
-for exact reopen and retry, minority refusal, recall, and lost reply. Use
-this signed install; this does not cover card handback, physical fencing,
-or new clustered adapter behavior.
+**Installed same-host clustered guest checks passed on `5c68cd976`.** The
+[six guest rows](../validation/offline-transfer/README.md#same-host-clustered-guest-carriers-on-5c68cd976)
+complete this pin's six-carrier same-host QA matrix. They checked exact
+reopen and retry, minority refusal, recall, and lost reply. Real independent
+failure domains, physical FPGA and release acceptance remain open.
 
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
