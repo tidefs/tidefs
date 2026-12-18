@@ -46788,6 +46788,12 @@ damage. Writable import and the extra damage cases in the
 refused without changing members. Missing-member import, power loss, and
 performance parity remain unqualified.
 
+**Taken — session b851, combined offline host recovery on `a060acde5`.**
+Run the empty-store gate after the selected-filesystem recovery change.
+Check two guest cuts, FUSE-to-native VFS handoff, and native-block replay
+through ublk from one installed profile. Qualify the exact package and
+fixture, not physical cuts, erasure with an absent member, or performance.
+
 **Installed cold raw erasure admission passed on `a060acde5`.**
 The [offline-installed comparison](../validation/offline-transfer/README.md#disconnected-qa-install-and-cold-erasure-admission-on-a060acde5)
 ran the same fixture in Strict and Writeback. The new package returned
