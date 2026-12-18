@@ -1366,6 +1366,21 @@ Compare exact mounted reads and worker syscalls on the same baseline.
 Check a short transfer, a changed frame and an overwrite during the hold.
 Reject the transport if the mixed workload shows a repeatable regression.
 
+### Test vectored transport on the ordinary raw read
+
+Reuse the bounded header-and-tail transfer for direct bound raw members
+when a strict Pool payload read requests the stored checksum. Keep both
+receipt observations, all frame checks and the Pool placement digest.
+The inode and its manifest still decide whether the result serves the
+read. Raw append readback, reclaim, scrub and recovery retain their
+existing transport. Do not retry a complete but invalid vectored frame;
+a short or failed transfer uses the existing split reader.
+
+Compare exact mounted bytes and the same warm-reader and cold-scan
+workload in both build orders. Check layout limits, damaged framing,
+receipt errors and short-transfer fallback. Do not ship for syscall
+count alone or if the scan loses throughput or warm-read latency.
+
 ### Reuse the compact checksum from the verified raw frame
 
 Pass the compact checksum from the exact stored frame through the member

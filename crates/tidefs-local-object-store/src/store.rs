@@ -8804,7 +8804,9 @@ impl LocalObjectStore {
     /// Use [`LocalObjectStore::get_verified`] for a one-step read with
     /// content-address verification built in.
     pub fn get(&self, key: ObjectKey) -> Result<Option<Vec<u8>>> {
-        Ok(self.get_with_stored_checksum(key)?.map(|(bytes, _)| bytes))
+        Ok(self
+            .get_indexed_payload(key, false)?
+            .map(|(bytes, _)| bytes))
     }
 
     /// Report a checksum only for unchanged bytes from the verified frame.
@@ -8812,17 +8814,28 @@ impl LocalObjectStore {
         &self,
         key: ObjectKey,
     ) -> Result<Option<(Vec<u8>, Option<IntegrityDigest64>)>> {
+        self.get_indexed_payload(key, true)
+    }
+
+    fn get_indexed_payload(
+        &self,
+        key: ObjectKey,
+        vectored: bool,
+    ) -> Result<Option<(Vec<u8>, Option<IntegrityDigest64>)>> {
         if is_strict_pool_authority_key(key) {
-            return self.get_pool_internal_replica_consensus(
-                key,
-                "strict pool authority store replica is unavailable",
-                "strict pool authority conflicts across store replicas",
-            ).map(|result| result.map(|bytes| (bytes, None)));
+            return self
+                .get_pool_internal_replica_consensus(
+                    key,
+                    "strict pool authority store replica is unavailable",
+                    "strict pool authority conflicts across store replicas",
+                )
+                .map(|result| result.map(|bytes| (bytes, None)));
         }
 
         let result = match self.index_location(&key) {
             Some(location) => {
-                let (payload, compression) = self.read_location_stored_payload(location)?;
+                let (payload, compression) =
+                    self.read_indexed_stored_payload(location, vectored)?;
                 let checksum = (compression == 0).then_some(location.payload_checksum);
                 Self::decode_location_payload(location, payload, compression)
                     .map(|payload| Some((payload, checksum)))
@@ -13713,6 +13726,16 @@ impl LocalObjectStore {
     }
 
     fn read_location_stored_payload(&self, location: ObjectLocation) -> Result<(Vec<u8>, u8)> {
+        self.read_indexed_stored_payload(location, false)
+    }
+
+    fn read_indexed_stored_payload(
+        &self,
+        location: ObjectLocation,
+        vectored: bool,
+    ) -> Result<(Vec<u8>, u8)> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = vectored;
         Self::validate_indexed_payload_offset(location)?;
         if self.block_device_mode {
             let path = &self.root;
@@ -13730,6 +13753,18 @@ impl LocalObjectStore {
                 return Ok((payload, record.compression_algorithm));
             }
             if self.pool_bound_block_member {
+                #[cfg(target_os = "linux")]
+                if vectored {
+                    if let Some(frame) = Self::try_read_vectored_raw_frame(
+                        &self.current_file,
+                        path,
+                        location,
+                        data_end,
+                    ) {
+                        return frame
+                            .map(|frame| (frame.payload, frame.header.compression_algorithm));
+                    }
+                }
                 return Self::read_bound_raw_record(&self.current_file, path, data_end, location);
             }
             return Self::read_raw_record(&self.current_file, path, data_end, location);
@@ -17185,34 +17220,61 @@ mod block_device_open_tests {
         let image = create_block_image(&dir);
         let mut store = LocalObjectStore::open_block_device_writable_existing(
             &image,
-            StoreOptions { max_segment_bytes: 1024 * 1024, ..StoreOptions::test_fast() },
+            StoreOptions {
+                max_segment_bytes: 1024 * 1024,
+                ..StoreOptions::test_fast()
+            },
             block_test_identity(),
-        ).unwrap();
+        )
+        .unwrap();
         let key = ObjectKey::from_name(b"vectored raw data record");
         let payload = vec![0x6a; size];
         store.put_pool_internal(key, &payload).unwrap();
         store.sync_strict_pool_authority().unwrap();
         let location = store.location_of(key).unwrap();
         let file = &store.current_file;
-        let end = location.record_offset + LocalObjectStore::checked_record_total_len_u64(location.payload_len);
-        let vectored = |bound| LocalObjectStore::try_read_vectored_raw_frame(file, &image, location, bound)
-            .map(|result| validate_location_record(location, result?));
+        let end = location.record_offset
+            + LocalObjectStore::checked_record_total_len_u64(location.payload_len);
+        let vectored = |bound| {
+            LocalObjectStore::try_read_vectored_raw_frame(file, &image, location, bound)
+                .map(|result| validate_location_record(location, result?))
+        };
         let split = || LocalObjectStore::read_bound_raw_record(file, &image, end, location);
         assert_eq!(vectored(end).unwrap().unwrap(), (payload.clone(), 0));
-        assert_eq!(split().unwrap(), (payload, 0));
+        assert_eq!(split().unwrap(), (payload.clone(), 0));
+        assert_eq!(
+            store.get_with_stored_checksum(key).unwrap(),
+            Some((payload.clone(), Some(location.payload_checksum)))
+        );
         assert!(vectored(end - 1).is_none());
         for payload_len in [32 * 1024 - 1, 256 * 1024 + 1] {
-            let outside = ObjectLocation { payload_len, ..location };
-            assert!(LocalObjectStore::try_read_vectored_raw_frame(file, &image, outside, u64::MAX).is_none());
+            let outside = ObjectLocation {
+                payload_len,
+                ..location
+            };
+            assert!(
+                LocalObjectStore::try_read_vectored_raw_frame(file, &image, outside, u64::MAX)
+                    .is_none()
+            );
         }
-        for offset in [location.record_offset, location.payload_offset, location.payload_offset + location.payload_len] {
+        for offset in [
+            location.record_offset,
+            location.payload_offset,
+            location.payload_offset + location.payload_len,
+            location.payload_offset + location.payload_len + RECORD_FOOTER_LEN_U64,
+        ] {
             let mut original = [0];
             file.read_exact_at(&mut original, offset).unwrap();
             file.write_all_at(&[original[0] ^ 1], offset).unwrap();
             assert!(vectored(end).unwrap().is_err());
             assert!(split().is_err());
+            assert!(store.get_with_stored_checksum(key).is_err());
             file.write_all_at(&original, offset).unwrap();
         }
+        assert_eq!(
+            store.get_with_stored_checksum(key).unwrap(),
+            Some((payload, Some(location.payload_checksum)))
+        );
         file.set_len(end - 1).unwrap();
         assert!(vectored(end).is_none());
         assert!(matches!(split(), Err(StoreError::Io { source, .. })
