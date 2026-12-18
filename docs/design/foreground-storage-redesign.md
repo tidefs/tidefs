@@ -11712,3 +11712,42 @@ by a change from admission through selection and replay.
 | Mounted comparison and classification trace | `a4401c3292dca22a4b9b1fbcd8a76d9de4eeccb1ff966dd7f6619e108eb51b07` |
 | Untraced rotated runs | `049f72757fa06da7f6b57f63eceeff5745b227b5503cadab502899b549304b47` |
 | Retained leaf fault and predecessor reopen | `be849386f48af76fc1e63ebf5169a5363a6a9893629254a10b0c2b931496ca52` |
+
+### Read one selected mixed frame on an ordinary mount
+
+A private Linux build opened a signed mixed-layout root on a read-only
+FUSE mount. The fixture selected a 4 KiB replacement for one page in a
+128 KiB file. The mounted reader fetched the selected pointer and map,
+then verified the exact frame named by the requested range. Both the
+ordinary range path and the read-only buffered manifest path must
+recognize the selected pointer. Updating only the ordinary path left
+buffered `pread()` returning `EIO`.
+
+| Buffered request | Data frames read | Raw reads for map and data pairs | Raw bytes charged for those pairs |
+| --- | ---: | ---: | ---: |
+| 4 KiB replacement page | 1 | 4 | 5,350 |
+| 4 KiB retained page | 1 | 4 | 132,326 |
+
+These counts exclude the pointer lookup and the import verification.
+The selected root still verifies all its named frames during import.
+The retained page still requires its entire predecessor frame. This
+trial bounds the frames fetched per request; it does not establish a
+proportional physical read cost, shared worker execution, or faster
+replay.
+
+After import, a one-byte fault in the retained frame left the
+replacement page readable. Reading the damaged page returned `EIO`
+with a frame checksum mismatch. After restoring the byte, the full
+file, unrelated guard and old snapshot matched exactly. The member
+image was unchanged after read-only unmount, snapshot extraction and a
+refused writable import. The publisher was the offline fixture; the
+mounted writer still cannot consume this layout. Keep the runtime
+private pending a bounded mounted write, exact replay and retirement,
+and matched performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Prior offline trial base | `979f0690873d06f2779009fe7d5fa545e89fd8de` |
+| Private mounted reader and fixture tip | `6ede9e4a076a26558378ca918b1e4b2ae440fdd8` |
+| Mounted range and snapshot | `5d7abf26af4fe69359f97f220330aad627843dfec3f5a12b0eb99a34c1526830` |
+| Mounted frame fault and writable refusal | `6bd221e9f919db37ba56b06f33bf5d2f2439936feba3b6d298f9c7f81f967f4f`, `9b82f9bc424e1f4a7ce6f923b877c46b66086ce1df56c480415e93c7472d2e07` |
