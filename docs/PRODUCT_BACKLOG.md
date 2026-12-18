@@ -38668,6 +38668,12 @@ matched all 40 reads and traced the vectored transfer on the owned loop
 member in both writable and read-only mounts. No timing or physical-device
 claim follows from this test.
 
+**Taken — session b851, locked software correspondence on `5c68cd976`.**
+Run the frame, receipt and publication correspondence checks with the
+pinned source and vendor closure. Use the existing exact recovery and
+changed-proof results as inputs rather than repeating them. This is the
+software proof and digital-gateware work, not a physical M2 or M6 pass.
+
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
 includes the local-FUSE regular-file poll change and verifies all 42 paths
