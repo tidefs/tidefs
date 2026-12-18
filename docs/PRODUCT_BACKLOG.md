@@ -39220,6 +39220,11 @@ verified local virtiofs and vhost-user-blk host readback, reset and guest
 replacement, including the ARM64 virtiofs control. This is not a
 clustered or physical acceptance result.
 
+**Taken — session b851, installed native handoffs on `1ca86f8a9`.**
+Use both new modules from the signed QA install. Check the FUSE-to-native
+file path and native-to-ublk exact replay after the first native flush;
+also verify held rename descriptors and both FUSE readback cut points.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
