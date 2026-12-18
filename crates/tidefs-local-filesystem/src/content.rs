@@ -4237,6 +4237,16 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
             &encode_content_manifest_sparse(&manifest),
         );
     }
+    Ok(verified_sparse_batch_outcome(store, record, manifest, receipt, &chunk_batch))
+}
+
+fn verified_sparse_batch_outcome<S: ContentWriteStore>(
+    store: &S,
+    record: &InodeRecord,
+    manifest: ContentManifestObject,
+    receipt: PlacementReceipt,
+    chunk_batch: &[PreparedChunk],
+) -> ContentWriteOutcome {
     let mut outcome = ContentWriteOutcome::chunked(manifest, receipt);
     // Strict Pool batch success means readback verified these exact submitted
     // bytes. The parent used the checksum returned for the same input slot,
@@ -4257,7 +4267,66 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
                 .then(|| (store.physical_key(chunk.key), reference.clone(), birth))
         }).collect();
     }
-    Ok(outcome)
+    outcome
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct HostedFileManifest {
+    manifest: ContentManifestObject,
+    chunk: Option<PreparedChunk>,
+}
+
+#[cfg(target_os = "linux")]
+impl HostedFileManifest {
+    pub(crate) fn start_overwrite(
+        store: &mut FilesystemContentWriteStore<PoolStoreMut<'_>>,
+        record: &InodeRecord,
+        old: &ContentManifestObject,
+        patch: ContentOverlayPatch<'_>,
+        compression: &ContentCompressionPolicy,
+    ) -> Result<(Self, tidefs_local_object_store::pool::HostedDependencyStart)> {
+        let grain = old.chunk_size;
+        let index = patch.offset / u64::from(grain);
+        // Same resolved layout as write_sparse_patch_batch. A zero chunk
+        // only disappears if it replaces a hole, not if it replaces data.
+        let old_is_hole = find_chunk_in_manifest(old, index).is_none_or(ContentChunkRef::is_hole);
+        let chunk = if old_is_hole && patch.bytes.iter().all(|&byte| byte == 0) {
+            None
+        } else {
+            Some(prepare_encoded_chunk(record, index, patch.bytes, compression)?)
+        };
+        let mut inherited = Some(old.chunks.iter().filter(|row| row.chunk_index != index)
+            .map(|row| (row.chunk_index, row.clone())).collect());
+        let key = store.physical_key(content_object_key_for_version(record.inode_id, record.data_version));
+        let chunks = chunk.as_slice();
+        let payloads = chunks.iter().map(|row| (store.physical_key(row.key), row.encoded.as_slice())).collect::<Vec<_>>();
+        let mut manifest = None;
+        let start = store.inner.start_hosted_dependencies(&payloads, &[PrepublicationParent { key, leaves: 0..chunks.len() }], |_, leaves| {
+            let value = sparse_manifest_with_placement(grain, record, inherited.take().unwrap(), chunks, leaves);
+            let bytes = encode_content_manifest_sparse(&value);
+            manifest = Some(value);
+            bytes
+        })?;
+        Ok((Self { manifest: manifest.expect("one immutable parent"), chunk }, start))
+    }
+
+    pub(crate) fn verified(
+        self,
+        store: &FilesystemContentWriteStore<PoolStoreMut<'_>>,
+        record: &InodeRecord,
+        receipts: Vec<PlacementReceipt>,
+        dedup: &mut DedupIndex,
+    ) -> Result<ContentWriteOutcome> {
+        let key = store.physical_key(content_object_key_for_version(record.inode_id, record.data_version));
+        let [receipt]: [PlacementReceipt; 1] = receipts.try_into().map_err(|_| FileSystemError::CorruptState {
+            reason: "hosted content must return one parent receipt",
+        })?;
+        if receipt.object_key != key {
+            return Err(FileSystemError::CorruptState { reason: "hosted content returned a different parent" });
+        }
+        dedup.record_chunks_written(self.chunk.is_some() as u64);
+        Ok(verified_sparse_batch_outcome(store, record, self.manifest, receipt, self.chunk.as_slice()))
+    }
 }
 
 fn write_sparse_size_change<S: ContentWriteStore>(

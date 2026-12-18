@@ -2451,16 +2451,32 @@ enum DependencyBatchStart {
     Posted(PostedDependencyBatch),
 }
 
-/// Private experiment. While pending, the Store's ordinary index is tentative.
-/// Do not dispatch general Pool reads or mutations through it.
+/// Result of starting an ordinary immutable batch on the hosted WRITE carrier.
+#[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub enum HostedDependencyStart {
+    Verified(Vec<PlacementReceipt>),
+    Posted(PostedDependencyBatch),
+}
+
+/// While pending, the Store's ordinary index is tentative. This token is
+/// transferable between turns of the same Pool owner, not between Pools.
+#[doc(hidden)]
 #[cfg(target_os = "linux")]
 #[must_use = "dropping a posted dependency batch fences the originating Pool"]
-struct PostedDependencyBatch {
+pub struct PostedDependencyBatch {
     transfer: Option<crate::store::PostedAppend>,
     expectations: BTreeMap<ObjectKey, (Vec<u8>, PlacementReceipt, bool)>,
     parents: Vec<ObjectKey>,
     epoch: u64,
     next_receipt_generation: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedDependencyBatch {
+    pub fn wait_ready(&self) -> std::io::Result<()> {
+        self.transfer.as_ref().expect("pending dependency transfer").wait_ready()
+    }
 }
 
 struct PreparedMemberRead {
@@ -22337,33 +22353,35 @@ impl<'a> PoolStoreMut<'a> {
     }
 
     #[cfg(target_os = "linux")]
-    fn put_hosted_dependencies_with_parents(
+    #[doc(hidden)]
+    pub fn has_hosted_dependencies(&self) -> bool {
+        self.pool.devices.len() == 1 && self.pool.devices[0].store().host_write_batch_enabled()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn start_hosted_dependencies(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
         parents: &[PrepublicationParent],
         mut encode_parent: impl FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8>,
-    ) -> Result<Vec<PlacementReceipt>> {
+    ) -> Result<HostedDependencyStart> {
         let start = self.pool.prepare_prepublication_batch(
             IoClass::Data, entries,
             Some(BatchParent::Immutable { parents, encode: &mut encode_parent, protected_data: None }),
             None, true,
         )?.expect("ordinary dependencies do not defer");
-        match start {
-            DependencyBatchStart::Verified(batch) => Ok(batch.placements.into_iter()
+        Ok(match start {
+            DependencyBatchStart::Verified(batch) => HostedDependencyStart::Verified(batch.placements.into_iter()
                 .skip(entries.len()).map(|(receipt, _)| receipt).collect()),
-            DependencyBatchStart::Posted(pending) => {
-                let mut slot = Some(pending);
-                loop {
-                    if let Some(verified) = self.pool.try_finish_posted_dependencies(&mut slot)? {
-                        return Ok(verified);
-                    }
-                    slot.as_ref().and_then(|pending| pending.transfer.as_ref()).expect("waiting on posted dependencies")
-                        .wait_ready().map_err(|source| StoreError::Io {
-                            operation: "wait for posted dependencies", path: self.pool.raw_primary_store().root().to_path_buf(), source,
-                        })?;
-                }
-            }
-        }
+            DependencyBatchStart::Posted(pending) => HostedDependencyStart::Posted(pending),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn try_finish_hosted_dependencies(&mut self, pending: &mut Option<PostedDependencyBatch>) -> Result<Option<Vec<PlacementReceipt>>> {
+        self.pool.try_finish_posted_dependencies(pending)
     }
 
     /// Place and verify independent immutable parents and leaves in one durable batch.
@@ -22377,8 +22395,21 @@ impl<'a> PoolStoreMut<'a> {
         mut encode_parent: impl FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<Vec<PlacementReceipt>> {
         #[cfg(target_os = "linux")]
-        if self.pool.devices.len() == 1 && self.pool.devices[0].store().host_write_batch_enabled() {
-            return self.put_hosted_dependencies_with_parents(entries, parents, encode_parent);
+        if self.has_hosted_dependencies() {
+            match self.start_hosted_dependencies(entries, parents, encode_parent)? {
+                HostedDependencyStart::Verified(receipts) => return Ok(receipts),
+                HostedDependencyStart::Posted(pending) => {
+                    let mut slot = Some(pending);
+                    loop {
+                        if let Some(verified) = self.try_finish_hosted_dependencies(&mut slot)? {
+                            return Ok(verified);
+                        }
+                        slot.as_ref().expect("pending dependencies").wait_ready().map_err(|source| StoreError::Io {
+                            operation: "wait for posted dependencies", path: self.pool.raw_primary_store().root().to_path_buf(), source,
+                        })?;
+                    }
+                }
+            }
         }
         self.pool
             .put_prepublication_batch_and_dependent(

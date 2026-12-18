@@ -2520,6 +2520,21 @@ struct MountedCommitAttempt {
     published: bool,
 }
 
+#[cfg(target_os = "linux")]
+#[must_use = "retain the buffer pin until checked dependency completion"]
+struct HostedMaterialization {
+    dataset: [u8; 16],
+    group: TxnGroupId,
+    base: InodeRecord,
+    record: InodeRecord,
+    pin: write_buffer::PinnedWriteExtents,
+    predecessor: MountedPatchPredecessor,
+    manifest: HostedFileManifest,
+    replaced_bytes: u64,
+    #[cfg(feature = "policy-observation")]
+    new_blocks: u64,
+}
+
 struct PreparedMountedCommit {
     checkpoint: Option<PreparedMountedCheckpoint>,
     had_intent_log_entries: bool,
@@ -14073,7 +14088,7 @@ impl PoolDatasetOwner {
                 &content_write,
             )
         })();
-        let (mut rewrite_trim_plan, receipted_allocation_entries) = match prepared {
+        let (rewrite_trim_plan, receipted_allocation_entries) = match prepared {
             Ok(plan) => plan,
             Err(err) => {
                 if !uses_pending_version {
@@ -14082,6 +14097,27 @@ impl PoolDatasetOwner {
                 return Err(err);
             }
         };
+        self.install_rewrite(
+            record, uses_pending_version, planned_tick, dirty_allocation_bytes,
+            replaced_data_bytes, rewrite_trim_plan, receipted_allocation_entries,
+            #[cfg(feature = "policy-observation")]
+            new_blocks,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_rewrite(
+        &mut self,
+        record: InodeRecord,
+        uses_pending_version: bool,
+        planned_tick: u64,
+        dirty_allocation_bytes: u64,
+        replaced_data_bytes: u64,
+        mut rewrite_trim_plan: RewriteTrimPlan,
+        receipted_allocation_entries: Option<BTreeMap<ObjectKey, u64>>,
+        #[cfg(feature = "policy-observation")] new_blocks: u64,
+    ) -> Result<InodeRecord> {
+        let inode_id = record.inode_id;
         if uses_pending_version {
             self.filesystem.mutation_recorded_commit_group_write = true;
         }
@@ -14398,6 +14434,140 @@ impl PoolDatasetOwner {
         result
     }
 
+    // No owner locks may be carried in this value. The accepted buffer and
+    // its space claim stay in the normal maps until checked completion.
+    #[cfg(target_os = "linux")]
+    fn start_hosted_materialization(
+        &mut self,
+        inode: InodeId,
+    ) -> Result<Option<(HostedMaterialization, tidefs_local_object_store::pool::HostedDependencyStart)>> {
+        if self.filesystem.mounted_dataset_id != ROOT_DATASET_ID || !self.allows_detached_file_encoding()
+            || !self.store.pool_mut().pool_store_mut().has_hosted_dependencies()
+        {
+            return Ok(None);
+        }
+        let fs = &mut self.filesystem;
+        let (Some(base), Some(record), Some(claim), Some(buffer)) = (
+            fs.buffered_write_base_records.get(&inode), fs.state.inodes.get(&inode),
+            fs.buffered_space.get(&inode), fs.write_buffers.get_mut(&inode),
+        ) else { return Ok(None); };
+        let grain = u64::from(claim.grain);
+        {
+            let mut segments = buffer.segments();
+            let Some((offset, bytes)) = segments.next() else { return Ok(None); };
+            if segments.len() != 0 || !matches!(record.kind(), NodeKind::File) || record.size != base.size
+                || grain > 128 * 1024 || bytes.len() as u64 != grain || offset % grain != 0
+                || offset.checked_add(grain).is_none_or(|end| end > record.size)
+            {
+                return Ok(None);
+            }
+        }
+        let (base, record, grain) = (base.clone(), record.clone(), claim.grain);
+        let pin = buffer.pin_write_extents().expect("one bounded overwrite extent");
+        let mut predecessor = self.mounted_content_reader().read_patch_predecessor(inode, &base)?;
+        predecessor.select_claim_grain(grain)?;
+        let ContentLayout::Chunked(old) = predecessor.layout() else { return Ok(None); };
+        if old.chunks.len() > 64 { return Ok(None); }
+        let (offset, bytes) = pin.segments().next().expect("pinned overwrite extent");
+        let patch = ContentOverlayPatch { offset, bytes };
+        let entries = planned_chunk_allocation_entries_for_patch_batch_layout(
+            predecessor.layout(), &record, &[patch], true,
+        )?;
+        #[cfg(feature = "policy-observation")]
+        let new_blocks = {
+            let new_bytes = allocation_bytes(&entries)?;
+            let blocks = new_bytes.div_ceil(u64::from(content_chunk_size()));
+            if new_bytes > self.authenticated_live_content_allocation_bytes(&base)? {
+                self.ensure_obligation_capacity("staging_dirty", blocks, Some(inode))?;
+            }
+            blocks
+        };
+        self.ensure_content_capacity_with_planned_inode(Some(inode), entries)?;
+        let replaced_bytes = Self::materialized_layout_bytes_in_ranges(predecessor.layout(), base.size, &[(offset, u64::from(grain))])?;
+        let dataset = self.filesystem.mounted_dataset_id;
+        let mut store = FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), DatasetId::from_bytes(dataset));
+        let (manifest, start) = match HostedFileManifest::start_overwrite(
+            &mut store, &record, old, patch, &self.filesystem.content_compression_policy,
+        ) {
+            Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(None),
+            result => result?,
+        };
+        Ok(Some((HostedMaterialization {
+            dataset, group: self.filesystem.commit_group.current_commit_group(), base, record,
+            pin, predecessor, manifest, replaced_bytes,
+            #[cfg(feature = "policy-observation")]
+            new_blocks,
+        }, start)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_hosted_materialization(
+        &mut self,
+        work: HostedMaterialization,
+        receipts: Vec<tidefs_local_object_store::pool::PlacementReceipt>,
+    ) -> Result<()> {
+        let HostedMaterialization { dataset, group, base, record, pin, predecessor, manifest, replaced_bytes,
+            #[cfg(feature = "policy-observation")]
+            new_blocks, } = work;
+        let inode = record.inode_id;
+        if self.filesystem.mounted_dataset_id != dataset || self.filesystem.commit_group.current_commit_group() != group
+            || self.filesystem.buffered_write_base_records.get(&inode) != Some(&base)
+            || self.filesystem.state.inodes.get(&inode) != Some(&record)
+            || !self.filesystem.buffered_space.contains_key(&inode)
+            || !self.filesystem.write_buffers.get(&inode).is_some_and(|buffer| buffer.still_pins(&pin))
+        {
+            return Err(FileSystemError::CorruptState { reason: "accepted buffered write changed before hosted content verification" });
+        }
+        let mut content = {
+            let store = FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), DatasetId::from_bytes(dataset));
+            manifest.verified(&store, &record, receipts, &mut self.filesystem.dedup_index.borrow_mut())?
+        };
+        self.filesystem.publication_chunk_evidence.record_checked_batch(&mut content);
+        let (trim, allocation) = self.rewrite_side_state_after_content_write(inode, predecessor.layout(),
+            predecessor.is_implicit_empty(), &record, &content)?;
+        let version = record.data_version;
+        self.snapshot_write_buffers_for_rollback();
+        self.install_rewrite(record, true, version, 0, replaced_bytes, trim, allocation,
+            #[cfg(feature = "policy-observation")]
+            new_blocks,
+        )?;
+        let buffer = self.filesystem.write_buffers.remove(&inode).expect("exact verified write buffer");
+        self.finalize_write_buffer(inode, &buffer);
+        self.commit_mutation(())
+    }
+
+    // Inline hold control until a native FUSE turn can defer followers and
+    // revalidate the original reply's dirty boundary on completion.
+    #[cfg(target_os = "linux")]
+    fn flush_hosted_materialization(&mut self, inode: InodeId) -> Result<bool> {
+        use tidefs_local_object_store::pool::HostedDependencyStart;
+        let Some((work, start)) = self.start_hosted_materialization(inode)? else { return Ok(false); };
+        let receipts = match start {
+            HostedDependencyStart::Verified(receipts) => receipts,
+            HostedDependencyStart::Posted(pending) => {
+                if std::env::var_os("TIDEFS_QA_HOST_WRITE_TRACE").is_some() {
+                    let claim = &self.filesystem.buffered_space[&inode];
+                    eprintln!("qa-ordinary-materialization-held {} {} {}", inode.get(),
+                        self.filesystem.write_buffers[&inode].buffered_bytes(), claim.claim.reserved_bytes());
+                }
+                let mut pending = Some(pending);
+                loop {
+                    if let Some(receipts) = self.store.pool_mut().pool_store_mut().try_finish_hosted_dependencies(&mut pending)? {
+                        break receipts;
+                    }
+                    pending.as_ref().expect("uncollected dependency").wait_ready().map_err(|source| StoreError::Io {
+                        operation: "wait for mounted content append", path: self.store.pool().raw_primary_store().root().to_path_buf(), source,
+                    })?;
+                }
+            }
+        };
+        self.finish_hosted_materialization(work, receipts).inspect_err(|_| self.arm_mutation_reopen_fence())?;
+        if std::env::var_os("TIDEFS_QA_HOST_WRITE_TRACE").is_some() {
+            eprintln!("qa-ordinary-materialization-installed {}", inode.get());
+        }
+        Ok(true)
+    }
+
     // A buffered shrink leaves the old immutable base readable internally.
     // Before allowing its logical EOF to grow, materialize the clipped
     // version so the new extent can inherit only the surviving prefix.
@@ -14476,6 +14646,13 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         prepared: Option<PreparedFileChunks>,
     ) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        if prepared.is_none() {
+            self.ensure_mutation_allowed("flush inode write buffer")?;
+            if self.flush_hosted_materialization(inode_id)? {
+                return Ok(true);
+            }
+        }
         let materialized = self.materialize_write_buffer(inode_id, prepared)?;
         if materialized {
             // Accepted buffered bytes already belong to this commit group.
