@@ -27,7 +27,7 @@ def sample(import_id, hits):
     return {'version': 1, 'exit_code': 0, 'body': {'kind': 'machine_json', 'value': json.dumps(value)}}
 
 
-def serve(cli, replies):
+def serve(cli, replies, *, close_output=False):
     registry = Path('/run/tidefs/pools')
     row = registry / UUID
     endpoint = row / 'owner.sock'
@@ -48,10 +48,13 @@ def serve(cli, replies):
         with sp.Popen([cli, 'pool', 'status', POOL, '--cache-activity-only', '--json', '--watch-ms', '60'],
                       stdout=sp.PIPE, stderr=sp.PIPE, text=True) as watch:
             try:
-                # Discovery connects to the endpoint without sending a request.
-                with listener.accept()[0] as probe:
-                    probe.settimeout(3)
-                    assert not probe.recv(1), 'expected the connection used for discovery'
+                # Name lookup and exact-UUID manifest lookup each probe reachability.
+                for _ in range(2):
+                    with listener.accept()[0] as probe:
+                        probe.settimeout(3)
+                        assert not probe.recv(1), 'expected a reachability probe'
+                if close_output:
+                    watch.stdout.close()
                 for response in replies:
                     try:
                         conn, _ = listener.accept()
@@ -70,6 +73,9 @@ def serve(cli, replies):
                             name: {'type': 'bool', 'value': True} for name in ('activity_only', 'cache_only')
                         }, received
                         conn.sendall((json.dumps(response) + '\n').encode())
+                if close_output:
+                    assert watch.wait(timeout=3) == 0, watch.stderr.read()
+                    return
                 out, err = watch.communicate(timeout=6)
                 assert watch.returncode == 1, (out, err, watch.returncode)
                 return list(map(json.loads, out.splitlines())), err
@@ -93,7 +99,9 @@ def run(cli):
                      refusal('owner_busy')):
         rows, err = serve(cli, [rejected])
         assert not rows and 'fixture status refusal' in err, (rows, err)
-    print(json.dumps(dict(busy_polls_skipped=4, samples=2, successor_refused=True, other_errors_refused=5)))
+    serve(cli, [busy], close_output=True)
+    print(json.dumps(dict(busy_polls_skipped=4, samples=2, successor_refused=True,
+                          other_errors_refused=5, closed_pipe_while_busy=True)))
 
 
 if __name__ == '__main__':
