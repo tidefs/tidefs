@@ -78,3 +78,34 @@ Proof. destruct s; cbv; intro H; try discriminate; reflexivity. Qed.
 Theorem exact_reply_or_worker_eof_allows_later_mutation :
   may_apply_later_mutation CheckedBytes = true /\ may_apply_later_mutation ClosedPeer = true.
 Proof. split; reflexivity. Qed.
+
+(* The receiver can use a second slot only for a different inode, with
+   the same clean binding requirement and no older deferred frame. *)
+Definition may_lend_peer first peer second_occupied older_deferred bound clean :=
+  negb (Nat.eqb first peer) &&
+    may_lend_ordinary second_occupied older_deferred bound clean.
+
+Theorem no_peer_admission_past_a_conflict_or_the_receiver_bound :
+  forall first peer occupied deferred bound clean,
+    may_lend_peer first peer occupied deferred bound clean = true ->
+    first <> peer /\ occupied = false /\ deferred = false /\ bound = true /\ clean = true.
+Proof.
+  intros first peer occupied deferred bound clean H.
+  apply andb_true_iff in H as [Hi Ha].
+  apply negb_true_iff, Nat.eqb_neq in Hi.
+  apply no_ordinary_lend_without_an_exact_clean_binding_and_receiver_turn in Ha.
+  auto.
+Qed.
+
+Definition pair_allows_mutation first second :=
+  may_apply_later_mutation first && may_apply_later_mutation second.
+
+Theorem one_checked_read_does_not_discharge_the_other_lend :
+  forall first, live_lent_io first = true ->
+    completion CheckedBytes = ExactBytes /\ pair_allows_mutation first CheckedBytes = false.
+Proof.
+  intros first H. split; [reflexivity |].
+  unfold pair_allows_mutation.
+  rewrite (no_later_mutation_before_retirement_or_after_an_unknown_retirement first H).
+  reflexivity.
+Qed.
