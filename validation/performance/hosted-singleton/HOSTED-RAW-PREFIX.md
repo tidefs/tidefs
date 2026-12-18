@@ -1004,6 +1004,45 @@ process-level cuts, not power-loss tests.
 | Cut and release | `eebcd3e040da6eafdb61f6a12eaf2079c6b241435abbd69a3c7e096e1c354ea2` |
 | Rocq model, five closed obligations | `79d0e1a248cd1682d8fbaed5fa4cddcb2f14263a` |
 
+### Put two signed overwrites in the native prepare prefix
+
+The December 18, 2026 Linux fixture put two compressed 128 KiB
+replacements and their manifests ahead of the typed root, its metadata,
+and reclaim queue in the native raw checkpoint. The Store trace showed
+one prepare `fdatasync`, one selector `fdatasync`, and no standalone
+content seal for this selection. The Pool's final publication check
+reused selector coverage. The fixture ran ordinary commit cleanup
+after selection, outside these counters. This was a file-backed member
+fixture, not a FUSE mount or a physical flush count.
+
+The fixture used two admitted overwrites of existing two-chunk files.
+On read-only cold open it recovered both edited ranges, both unchanged
+ranges, and the original files in a retained snapshot. It also checked
+the signed root, selected reclaim index, extent maps, and space
+counters. A stale quote left both buffered claims, the queue, the
+selected root, and the append frontier unchanged. A closure larger
+than the shared prepare bound also left the selected root, frontier,
+and claims unchanged. Separate Pool tests checked owner replacement,
+receipt order, lack of credit, and a post-append readback error. The
+error fenced the owner; cold open recovered the predecessor.
+
+The [December 17 mounted trial](HOST-SELECTOR-PAIR.md#combine-content-and-checkpoint-prepare-on-mounted-fsync)
+used an older posted checkpoint path. Its combined prepare beat the
+TideFS control but lost to OpenZFS in all four untraced rounds. The
+native code measured here submits the append to the shared WRITE
+provider but waits for the reply inline. Routing mounted fsync into
+that call would keep the receiver from serving qualifying reads during
+the wait. Leave the fixture off the mounted path.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Native base | `02002b3e3a3e32839bc9bec3afde69d22b5727d5` |
+| Private fixture and publisher | `3e78ea281063caf0a4ecb59cbd211b9f283f90cd` |
+| Linux Pool tests | `3d8f81a973ee5b8c255a2edb1d52202ec3aaddf0568c19fe30ccc6ce4945805c` |
+| Linux signed recovery tests | `750f89fa475966aa2060017a1532161cde1d405d689c27f515fc552fbda98363` |
+| Store call trace | `4c0fb0f1dadb3f7cc91b4bbc19ac155c9a7a626e6018e5699d5e2c3292cabd54` |
+| Rocq quote and dependency assumption checks | `6ec02478379155588877d3276bd10ca1b256c175244c75fb0721a0491c1e75af` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -1024,9 +1063,13 @@ with a late result. Do not equate exact indexed births with a fresh
 observation of media bytes.
 
 Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
-Try moving the ready pair's content into the existing prepare prefix.
-The [signed overwrite fixture](HOST-SELECTOR-PAIR.md#recover-a-signed-checkpoint-for-two-admitted-overwrites)
-provides a checked projection; it does not yet serve the native mount.
+Split the native prepare at its existing shared WRITE submission.
+Post only the bounded append. The Pool owner retains the prepare
+witness, exact readback, both durability decisions and the only right
+to select. Route the completion through the native receiver's existing
+poll path so an admitted clean READ can finish before the held append.
+Keep dirty claims and the selected predecessor until rejoin; a missing
+or mismatched WRITE result fences the Pool without a retry.
 Require one prepare and one selector call with no separate content seal
 for the qualified pair. A lone writer must not wait for a peer. The Pool
 retains authority, installs no projected result before selection and
