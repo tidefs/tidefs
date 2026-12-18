@@ -1641,11 +1641,18 @@ append window only after rereading both selector sets against the exact
 verified choice. Keep the first carrier on `R1`: no new receipt choice,
 ordinary checkpoint or startup cleanup in the trial.
 
-The read-only typed inspector requires all three receipt copies to settle
-on `R1`. It reports a settled span, a fully read but invalid span copy,
-or an immediate predecessor whose pointer matches the marked descriptor
-and whose offset matches the assigned prepared metadata. It rereads both
-span copies byte-for-byte after checking the inventory and frames. Short
+The read-only typed inspector requires three matching receipt copies
+unless the caller supplies the exact `R1` generation, birth, and digest
+from independently verified preparation. With that expectation, one
+matching copy is enough only if every other copy matches or was fully
+read and failed authentication. A valid `R0`, even in the witness slot,
+is a contradiction, not a missing copy. The inspector reports which
+receipt copies are invalid; it does not apply ordinary witness rules.
+
+It also reports a settled span, a fully read but invalid span copy, or
+an immediate predecessor whose pointer matches the marked descriptor and
+whose offset matches the assigned prepared metadata. After verifying the
+inventory and frames, it rereads both selector sets byte-for-byte. Short
 reads, changed bytes, and contradictory valid choices refuse. It neither
 repairs nor exposes the returned range. Ordinary open remains fenced;
 a successful observation is not a durable handoff.
