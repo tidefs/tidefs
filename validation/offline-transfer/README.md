@@ -3633,6 +3633,28 @@ Check list SHA-256:
 This tested owner death on a running kernel, not a VM cut, physical
 power loss, or performance.
 
+### Installed mirror inventory cuts on `d3db7e519`
+
+A fresh disconnected install used the stock CLI and Linux 7.3.8 under
+KVM. The unchanged concurrent FUSE/ublk fixture used two fresh 64 MiB
+members for each VM cut. The host inspected both selector copies per
+member on the stopped media, before starting the cold recovery guest.
+
+| Cut | Member A selectors | Member B selectors | Acknowledged / issued |
+| --- | --- | --- | ---: |
+| Before the first inventory selector write | 2/2 | 2/2 | 812 / 813 |
+| After the first inventory selector sync | 2/3 | 2/2 | 810 / 811 |
+
+Both cold boots verified the acknowledged prefix, allowing only old or
+complete new bytes for the one in-flight operation. They checked the
+saved file and clone, volume rollback, and clean export. This is the
+concurrent overwrite path, not the separate near-full discard interim
+handoff. It does not establish physical power-loss durability.
+
+The four consoles and logs remain in `d3db-inventory-cut-exact.GMht0d`.
+Check list SHA-256:
+`214c2deb63030ae9fc752fcc2bb7a87e49c55207980620c2b08ae97f4e3e6ad9`.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
