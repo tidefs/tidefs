@@ -39204,11 +39204,11 @@ left an incomplete replacement with an exact degraded read-only view.
 The wrong target was refused without writing any disk. The original
 target finished under its persisted identity and reopened exactly.
 
-**Taken — session b851, disconnected installed `1ca86f8a9` package.**
-Pin the stock build after exported resize and recovered-ingest changes.
-Re-evaluate the exact Cargo vendor and build graph, then verify the
-signed QA bundle in a fresh disconnected receiver before running
-carrier gates. This is not a release-signed independent rebuild.
+**Disconnected QA install passed on `1ca86f8a9`.** The
+[stock package](../validation/offline-transfer/README.md#disconnected-qa-install-on-1ca86f8a9)
+includes fresh userspace and both native modules. An empty disconnected
+receiver rejected unsigned and wrong-revision bundles and installed all
+42 paths of the selected bundle. This is not a release-signed rebuild.
 
 **Recovery model delta checked on `1ca86f8a9`.** Rocq kernel-checked
 [typed ingest completion and volume geometry](../validation/offline-transfer/README.md#recovery-model-delta-on-1ca86f8a9)

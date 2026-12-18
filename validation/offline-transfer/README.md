@@ -3709,6 +3709,31 @@ in `d3db-missing-member.BwEXgm`. Check list SHA-256:
 This does not test foreground progress during rebuild or loss of physical
 power.
 
+### Disconnected QA install on `1ca86f8a9`
+
+The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,
+source tree `83aaa8ba2ac62d781c9b3cc0a622265c6f9d9adf`. It built the
+exact locked Cargo vendor directory, workspace and both native modules
+without network access and checked the unchanged Linux 7.3.8 kernel
+hash. No additional cache dependencies were needed. The shared Pool root
+decoder changed both module derivations; their old outputs were not fed
+to the new build.
+
+An empty disconnected receiver with builds disabled rejected the unsigned
+bundle and the signed bundle selected under a wrong revision before any
+paths were imported. It then installed all 42 paths of the selected
+QA-signed bundle and verified the runtime hashes and module vermagic.
+This uses a temporary QA signer and is not an independent release rebuild.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Source archive | `f875a9d86bb29535be44ff3fe77958a61a6e5fbbc72b874eee98f81511f185e8` |
+| Signed manifest | `39993f0522939bd90d03a98df5c0c8e4e5c8562a80e49fa6e1c3e6a2e3164443` |
+| Nix transfer | `78f0257174df957e13166271436d67824a86df6e601d7aae6a49e72c78763447` |
+| Build and install check list | `29564ec7bf4753fc4f1b11926563cccafb37a1d46200b7e8486f8fbe9a74da08` |
+
+The signed bundle and logs remain in `exact-1ca-stock-checked.xl2E9D`.
+
 ### Recovery model delta on `1ca86f8a9`
 
 Rocq 9.3.0 compiled and kernel-checked `IngestCompletionWorkspace` and
