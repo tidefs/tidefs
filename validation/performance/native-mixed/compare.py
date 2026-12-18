@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 base, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count, repeats = sys.argv[3:7]
 count, repeats = int(count), int(repeats)
-pair_arms = ('pair-control', 'pair', 'pair-openzfs', 'pair-route')
+pair_arms = ('pair-control', 'pair', 'pair-openzfs', 'pair-route', 'sync-breakdown')
 assert arm in {*pair_arms, 'stock', 'inline', 'shared', 'openzfs', 'route', 'attribute', 'ordinary', 'ordinary-route'}
 assert count in (1, 2) and 1 <= repeats <= 64
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -117,12 +117,14 @@ class Pool:
                            TIDEFS_QA_HOSTED_READ=str(service))
                 if traced_route:
                     env['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
-                if arm in ('ordinary', 'ordinary-route', 'pair-control', 'pair', 'pair-route'):
+                if arm in ('ordinary', 'ordinary-route', 'pair-control', 'pair', 'pair-route', 'sync-breakdown'):
                     env['TIDEFS_QA_NATIVE_ORDINARY_READ'] = '1'
-                if arm in ('pair', 'pair-route'):
+                if arm in ('pair', 'pair-route', 'sync-breakdown'):
                     env['TIDEFS_QA_NATIVE_ORDINARY_READ_PAIR'] = '1'
-                if arm in ('attribute', 'pair-route'):
+                if arm in ('attribute', 'pair-route', 'sync-breakdown'):
                     env['TIDEFS_QA_NATIVE_ATTRIBUTION'] = '1'
+                if arm == 'sync-breakdown':
+                    env['TIDEFS_QA_NATIVE_SYNC_BREAKDOWN'] = '1'
             ro = ['--read-only'] if readonly else []
             with self.log.open('ab') as log:
                 self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
@@ -170,7 +172,7 @@ def guest_ticks():
 
 with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
     root = Path(root)
-    service = root / 'service' if arm in ('shared', 'route', 'attribute', 'ordinary', 'ordinary-route', 'pair', 'pair-control', 'pair-route') else None
+    service = root / 'service' if arm in ('shared', 'route', 'attribute', 'ordinary', 'ordinary-route', 'pair', 'pair-control', 'pair-route', 'sync-breakdown') else None
     if service:
         service.mkdir(mode=0o700)
     pools = [Pool(root / str(i), i) for i in range(count)]
@@ -249,7 +251,7 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
             print('ROUTE worker member preads:', len(physical), flush=True)
         for pool in pools:
             pool.close_mount()
-            if arm in ('attribute', 'pair-route'):
+            if arm in ('attribute', 'pair-route', 'sync-breakdown'):
                 rows = pool.log.read_text().splitlines()
                 intake, = [tuple(map(int, row.split()[1:])) for row in rows if row.startswith('qa-native-read-intake ')
                            and row != 'qa-native-read-intake 0 0 0']
@@ -260,6 +262,13 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                                                     'qa-native-read-transport ')))
                 assert sum(intake) == readers_per_pool * 8 * repeats and sum(decisions.values()) == intake[1], (intake, decisions)
                 assert len(phases) == repeats and all(len(row) == 6 for row in phases), phases
+                if arm == 'sync-breakdown':
+                    sync_phases = [tuple(map(int, row.split()[1:])) for row in rows if row.startswith('qa-native-sync-ns ')]
+                    assert len(sync_phases) == repeats and all(len(row) == 8 and row[3] > 0 for row in sync_phases)
+                    assert all(0 <= older[4] * 1000 + 999 - sum(split) < 100000
+                               for older, split in zip(phases, sync_phases)), (phases, sync_phases)
+                    print('SYNC', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
+                        phases_ns=sync_phases)), flush=True)
                 print('ATTR', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
                     outside=intake[0], considered=intake[1], behind=intake[2], decisions=decisions,
                     detail=detail, write_phases_us=phases)), flush=True)
