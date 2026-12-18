@@ -27144,6 +27144,13 @@ changing the member and can open the restored ordinary image. Console
 manifest SHA-256: `e4f2be7c670050accf49b61e553499094a0bc590f7a27ac2cd037f98b3c87804`.
 Receipt split handling, repair, and access to the returned space remain open.
 
+**Taken — snajpagent a013, distinguish invalid receipt copies during typed ingest reclaim.**
+Keep the settled diagnostic strict by default. For split diagnostics require
+an independently known receipt generation, birth and digest, at least one
+exact surviving copy, and conclusively invalid bytes in every other slot.
+Reject unread, changed, and different authenticated choices. Do not repair,
+expose the returned window, or change ordinary opening.
+
 **Model checked — switch from guarded ingest reclaim without changing the receipt.**
 The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handoff-without-another-root-choice)
 keeps mixed span choices guarded and requires a separately funded no-copy
