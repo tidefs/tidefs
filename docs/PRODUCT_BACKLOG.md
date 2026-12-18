@@ -59342,6 +59342,13 @@ and `range_get_at_location_reports_short_payload_eof` expects a different I/O
 error label. Keep these full-suite failures open; the targeted receipt,
 raw checkpoint, mirror prepare and compact inventory tests passed.
 
+**Taken — snajpagent a013, validate indexed segment identity before reading the body.**
+On a directory-backed Store, an exact-location read must reject a mismatched
+record header before allocating or reading its payload. Keep raw Pool frame
+handling and the admitted segment bound intact. Cover this through the
+persisted Store read and correct the stale short-payload assertion without
+changing the distinction between corruption and a short transfer after admission.
+
 **Not shipped — direct sector writes to the existing bounded mirror receipt slots.**
 The installed `0c1aba3dd` trial used aligned 512-byte writes for the witness
 and both selectors on the ordinary mounted path. It retained the two
