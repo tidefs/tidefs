@@ -25431,8 +25431,10 @@ The [Pool continuation](../validation/performance/hosted-singleton/HOSTED-RAW-PR
 retains exact dependencies and returns parent receipts after verification.
 The [file materialization trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#keep-the-dirty-buffer-through-the-content-append)
 retained the dirty buffer and its charge until verification in a mounted
-overwrite. The caller still joins inline. Park the original sync reply
-and release the Pool turn before retesting same-mount progress.
+overwrite. The [owner-only hold test](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#release-the-mutex-without-opening-the-tentative-index)
+released the mutex while excluding ordinary Pool borrows. The FUSE caller
+still joins inline. Park its original sync reply before testing same-mount
+progress.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

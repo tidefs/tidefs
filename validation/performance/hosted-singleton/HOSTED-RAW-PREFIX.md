@@ -330,12 +330,32 @@ prototype stays private; this test does not qualify performance.
 | Linux CLI and WRITE worker | `2aae066b5073cb8ad1e032ce50f85f074e7b2f35c5f8c1875c2f1356b9e22cc9`, `ee312e42f83f10b4e6838467f6c87fcf519e66d498d4d9c92b09eb485958aa2e` |
 | Mounted hold, route-off, short, lost and same-mount controls | `f808ded9b60ca4fe030336556dde16706a46877761694be175ff4eed50231949` |
 
+## Release the mutex without opening the tentative index
+
+A private owner test parked the ordinary content append while a shared
+WRITE worker held its member write. The Pool mutex was free, but ordinary
+owner borrows waited, and a nonblocking borrow refused the turn. All
+three on-disk selector records stayed unchanged during the hold.
+
+The original continuation kept the dirty buffer and could poll without
+waiting. After verification, it installed the layout and completed the
+normal file sync before admitting a waiting caller. Dropping the
+continuation or killing the worker instead fenced mutations. A read-only
+reopen returned the exact replacement in the success case and the exact
+predecessor in both failure cases. This test invoked the owner directly;
+the native FUSE callback still joins inline.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and Linux test | `35ec21ba81226dd5a1dca937cdc8e79ea679fcd6`, `0dd956726eeff31d07e8198c65046f8ce6f86346` |
+| Kernel-checked abstract model | `d4a953bf0e07b35ff8396039e1c4272ff17cf6642c5d9c649f2361f633edc23d` |
+| Linux held-write, abandonment, and worker-loss log | `13c3111f432b96b1d1fce3a8621342f760559b4185e7b3396f0b4e271b271b47` |
+
 ## Next gate
 
-Carry the original native file-sync reply with the pending materialization
-and release the Pool turn. The original owner must resume only after
-verified dependencies. Keep common filesystem operations, including close
-and reclaim, away from the tentative Store index. A concurrent read needs
+Carry the original native file-sync reply with the pending materialization.
+The receiver must not call a blocking owner entry while it owes a
+completion. Keep close and conflicting requests behind the pending turn. A concurrent read needs
 a pinned committed view. Independent writers may prepare outside the
 candidate but cannot install there or overtake selection. Reuse the
 [native reply park](HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
