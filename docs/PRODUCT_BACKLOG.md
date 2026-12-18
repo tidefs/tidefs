@@ -46788,11 +46788,13 @@ damage. Writable import and the extra damage cases in the
 refused without changing members. Missing-member import, power loss, and
 performance parity remain unqualified.
 
-**Taken — session b851, combined offline host recovery on `a060acde5`.**
-Run the empty-store gate after the selected-filesystem recovery change.
-Check two guest cuts, FUSE-to-native VFS handoff, and native-block replay
-through ublk from one installed profile. Qualify the exact package and
-fixture, not physical cuts, erasure with an absent member, or performance.
+**Combined offline host recovery passed on `a060acde5`.**
+The [empty-store repeat](../validation/offline-transfer/README.md#combined-offline-host-recovery-on-a060acde5)
+recovered the acknowledged FUSE rename and ublk flush after two guest
+cuts, handed off the exact file and hard link across native VFS and FUSE,
+and recovered all 2,048 volume blocks after cutting a native writer
+with a pending index edit. Both runs verified the exact installed bytes.
+This does not qualify physical cuts, missing-member erasure, or performance.
 
 **Installed cold raw erasure admission passed on `a060acde5`.**
 The [offline-installed comparison](../validation/offline-transfer/README.md#disconnected-qa-install-and-cold-erasure-admission-on-a060acde5)

@@ -3998,6 +3998,37 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Combined offline host recovery on `a060acde5`
+
+The archived `check.sh` ran twice with disposable QA keys in a disconnected
+VM. Both runs recreated the byte-identical transfer stream from the
+stock `a060acde5` package and verified the exact 42 paths. Each refused six
+invalid inputs before import and both signed inconsistent bundles before
+publishing a profile. All recovery used one fresh installed profile per run
+with the packaged Linux 7.3.8 kernel and modules.
+
+| History | Observed on both runs |
+| --- | --- |
+| Mounted FUSE and ublk, two guest cuts | Recovered the acknowledged rename and volume flush after cutting the VM again during recovery. Both deliberately damaged reads returned `EIO`; writable import refused. |
+| FUSE to native VFS and back | Selected the exact root after a cut before the backup descriptor write, reopened read-only, and recovered the selected file bytes and hard link through FUSE. |
+| Native block to ublk | Cut after the native flush with an index-growth edit pending. ublk replay recovered the exact 2,048 blocks, including the removed row, and retained them on reopen. |
+
+The unmodified gate and all three runners exited zero on both runs. The
+outer QA wrappers exited nonzero afterward because they compared module
+paths at the output root with the receiver's `lib/modules` paths. The
+separate binding check compared each installed path under its exact output
+root and matched all four SHA-256 values, source archive, and signed
+closure. The original wrapper results are preserved.
+
+| Retained check list | SHA-256 |
+| --- | --- |
+| `a060acde5-offline-host-recovery.0CjBDY` (seven consoles) | `aaef29319e2ab7391156b04c68a3be7019aafeb2a5c2d569d7f432c1e07f5cc7` |
+| `a060acde5-offline-host-repeat.hFlQNr` (seven consoles) | `6f172f813357f39550344162bd4ffb30671c57d6e085f1e1959c5c3cbd54b065` |
+| `a060acde5-offline-host-binding.vsMT6c` | `1aca54ba32c798cc9324b4730e3fe0ec16f99b7aba6e063da7d67ac3459057d1` |
+
+These are local carrier and VM fault histories, not physical power-loss,
+cluster, performance, or independent release evidence.
+
 ### Disconnected QA install and cold erasure admission on `a060acde5`
 
 The stock build used commit `a060acde568215593a5610cd513f0b89ed141df0`,
