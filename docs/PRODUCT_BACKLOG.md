@@ -25486,7 +25486,9 @@ finished during the held pair and rejected damaged content and receipt
 frames. The [short LZ4 comparison](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#compare-the-lz4-paths-with-openzfs)
 recovered exact bytes but missed the read-tail gate. Keep the runtime
 private. Shared decode needs [independent decoded byte evidence](design/foreground-storage-redesign.md#verify-decoded-bytes-independently-of-the-codec-worker)
-and a repeat on a quieter host. A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
+and a repeat on a quieter host. The [signed-grain trial](design/foreground-storage-redesign.md#check-a-decoded-digest-through-signed-range-recovery)
+verified the digest on disposable offline media. It did not route
+mounted reads to a codec worker. A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause
 remains open. Reduce scattered reclaim reads without weakening damage

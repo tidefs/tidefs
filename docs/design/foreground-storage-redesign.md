@@ -7089,6 +7089,41 @@ retention walker before qualifying writable use.
 | Signed recovery and retention test | `6044a718a0ab68b2ae5b85b47f20d78a7a861a954d29ef5d3c85317f7497d483` |
 | Rocq reachability model | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+#### Check a decoded digest through signed range recovery
+
+A disposable offline Linux trial added a full-grain BLAKE3 digest to
+each signed range row. The fixture computed it from the original
+128 KiB input before encoding. The updated row still carried the exact
+stored-frame checksum and receipt generation and digest. The test
+confirmed that the overwritten grain was an LZ4 frame of 573 bytes.
+
+The signer refused a staged graph with the correct stored frame and
+receipt but a wrong decoded digest. The fixture gave the altered page,
+directory and pointer valid, distinct keys. No selector changed. When
+the test replaced the digest check with a length-only check, the
+refusal assertion failed. The digest check therefore adds evidence
+that the existing stored-frame checks cannot supply.
+
+Both healthy selections reopened with exact live and snapshot bytes.
+The second selection reused the unchanged page. Its replacement page,
+directory and pointer grew from 2,032 to 3,056 bytes compared with the
+plain range-directory trial. That count excludes the data, receipts,
+other transaction metadata and member framing. Recovery and retention
+kept the same damage and credit refusals.
+
+The test decoder runs inline and walks all 64 grains. The trial does
+not change the product format or test a shared codec worker. The next
+cut should verify a single selected row's output from the codec lane,
+including a same-length wrong result and a late result after withdrawal,
+without adding any decode to ordinary publication or retention.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private Linux test-only trial | `34256ad9bb7a0515c0efbd77d70b23c60733e343` |
+| Linux test executable with `data-policy` | `3f0a4cf4cc7739d83b2c8ffe2e5fd693715efef02e0d5d9ffbf9efe5111d444f` |
+| Recovery, retention and refusal | `07f1c91d7368dab63369bd4f43b5cde1990b9a02e5c1e3003718491cb4d61f5a` |
+| Length-only control | `4c55a8d6acfdbfaec4d97c587d4186fa130ed88c9e96c88c15be1e570be9c651` |
+
 #### Limit successor verification under an exclusive Pool owner
 
 An offline Linux trial verified all 64 predecessor frames under one
