@@ -41134,12 +41134,18 @@ mod tests {
             let body = [0x72; 4096];
             let entries = [(leaf, body.as_slice())];
             let next = [0x31; 8192];
-            // Burn the unused numbers except the last. Only the root needs
-            // a new number, but the marker must precede the leaf everywhere.
+            // The leaf uses the last reserved generation; the root needs
+            // one more. The marker must precede both appends on each member.
             let last = pool.reserved_placement_receipt_generation_through;
             pool.next_placement_receipt_generation = last;
             let roster = pool.class_map.get(IoClass::Data).to_vec();
-            let mut credit = pool.batch_member_credit(IoClass::Data, &roster, 2, true).unwrap();
+            // This call publishes immediately. These members are too small
+            // for a serial seal, so padding cannot change the marker charge.
+            let marker_len = RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64;
+            let frame = LocalObjectStore::checked_record_total_len_u64;
+            let mut credit = pool
+                .batch_member_credit_at(IoClass::Data, &roster, 2, true, true)
+                .unwrap();
             let held = 8192;
             let mut plan = RootAppendPlan {
                 key: root, len: next.len(), predecessor: None, placement: None, protected_data: Some(held),
@@ -41152,11 +41158,17 @@ mod tests {
             let short = roster.len() - 1;
             let (total, free) = capacity(&pool, short);
             let pad = data_append_credit(total, free) - bound[short] - held;
-            let frame = LocalObjectStore::checked_record_total_len_u64;
             pool.devices[short].store_mut().put_prepublication_pool_internal(
                 ObjectKey::from_name(b"padding"), &vec![7; (pad - frame(0)) as usize],
             ).unwrap();
             pool.sync_all().unwrap();
+            for &idx in &roster {
+                assert_eq!(
+                    pool.devices[idx].store().next_receipt_generation_append_cost(marker_len),
+                    frame(marker_len),
+                    "the padded fixture must not introduce a serial seal"
+                );
+            }
             assert_eq!(data_append_credit(total, capacity(&pool, short).1), bound[short] + held);
             let before: Vec<_> = roster.iter().map(|&idx| capacity(&pool, idx).1).collect();
             let images = || config.devices.iter()
