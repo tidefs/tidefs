@@ -9550,17 +9550,28 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
 
     #[cfg(target_os = "linux")]
     fn try_pinned_file_read(&self, file: &EngineFileHandle, offset: u64, len: u32) -> Option<Box<dyn tidefs_vfs_engine::ParkedFileRead>> {
-        let client = self.native_host_read.as_ref()?;
+        let trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some();
+        let miss = |why| { if trace { eprintln!("qa-native-read-engine {why}"); } None };
+        let Some(client) = self.native_host_read.as_ref() else { return miss("no-client"); };
         if self.timestamp_policy != TimestampPolicy::Noatime {
-            return None;
+            return miss("timestamp");
         }
-        let handle = self.validate_file_handle(file).ok()?;
+        let Ok(handle) = self.validate_file_handle(file) else { return miss("live-binding"); };
         if handle.open_flags & tidefs_posix_semantics::O_DIRECT == 0
             || !open_flags_allow_read(handle.open_flags) || open_flags_allow_write(handle.open_flags)
         {
-            return None;
+            return miss("open-flags");
         }
-        let read = self.fs.post_pinned_open_read(client, file.inode_id, (file.fh_id.0, handle.generation), offset, len).ok()??;
+        let read = match self.fs.post_pinned_open_read(client, file.inode_id, (file.fh_id.0, handle.generation), offset, len) {
+            Ok(Some(read)) => read,
+            Ok(None) => return miss("view-or-range"),
+            Err(ref error) => {
+                if trace {
+                    eprintln!("qa-native-read-engine post-error {error}");
+                }
+                return None;
+            }
+        };
         Some(Box::new(NativeHostRead { client: Arc::clone(client), read }))
     }
 

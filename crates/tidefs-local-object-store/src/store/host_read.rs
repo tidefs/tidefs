@@ -58,7 +58,12 @@ impl HostReadClient {
             .ok_or_else(|| io::Error::other("mounted READ lending has stopped"))?;
         let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
-        connect(&socket, &SocketAddrUnix::new(self.directory.join("read"))?)?;
+        if let Err(error) = connect(&socket, &SocketAddrUnix::new(self.directory.join("read"))?) {
+            if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
+                eprintln!("qa-native-read-transport connect {}", error.raw_os_error());
+            }
+            return Err(error.into());
+        }
         root_peer(&socket)?;
         let output = File::from(memfd_create("tidefs-read-result", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
         let len = ranges.iter().map(|&(_, len)| len).sum::<usize>();

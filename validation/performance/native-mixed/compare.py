@@ -244,11 +244,14 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                            and row != 'qa-native-read-intake 0 0 0']
                 decisions = Counter(row.split()[1] for row in rows if row.startswith('qa-native-read-decision '))
                 phases = [tuple(map(int, row.split()[1:])) for row in rows if row.startswith('qa-native-write-phase ')]
+                detail = Counter(row.split(maxsplit=1)[1] for row in rows
+                                 if row.startswith(('qa-native-read-view ', 'qa-native-read-engine ',
+                                                    'qa-native-read-transport ')))
                 assert sum(intake) == 8 * repeats and sum(decisions.values()) == intake[1], (intake, decisions)
                 assert len(phases) == repeats and all(len(row) == 6 for row in phases), phases
                 print('ATTR', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
                     outside=intake[0], considered=intake[1], behind=intake[2], decisions=decisions,
-                    write_phases_us=phases)), flush=True)
+                    detail=detail, write_phases_us=phases)), flush=True)
             pool.start(readonly=True)
             pool.verify(pool.edits[-1])
             pool.close_mount()
