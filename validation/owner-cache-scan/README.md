@@ -1537,6 +1537,42 @@ accounting: the experiment identifies a rare overlap, but does not
 establish the cost of a replacement on every foreground hit or show
 a throughput effect.
 
+### Check a persistent watch as mount count increases
+
+On Linux `7.0.0-44-generic`, the release build at
+`tidefs/tidefs@768fa7c883` compared one registered FUSE mount with 16
+mounts in the same Pool. Only the root served foreground reads. The
+other 15 mounts held empty datasets. The test reimported the same
+member read-only for each block, in order 1, 16, 16, 1, and reversed
+the order of watch and no-watch batches within each block.
+
+The watcher used one `--cache-activity-only --json --watch-ms 20`
+process per watch batch, with startup outside the timed interval. Both
+arms made 3,072 buffered reads of the same 32 files of 8 KiB per batch,
+dropped clean Linux pages before each read, and compared the bytes.
+Across all 16 batches, the owner counted 49,152 hits with no miss, fill,
+eviction, or invalidation. The final import checked all 32 files again.
+The exported member digest did not change.
+
+| Mounts | Complete / incomplete read samples | Watch rows/s | Median batch p99, no watch / watch |
+| ---: | ---: | ---: | ---: |
+| 1 | 1,210 / 18 | 35.7–39.7 | 64.4 / 18.6 ms |
+| 16 | 1,296 / 17 | 34.3–41.4 | 49.4 / 25.1 ms |
+
+Incomplete rows withheld the aggregate and accounted for every mount
+in coverage. All measured GETATTR samples reported complete coverage.
+Guest CPU steal ranged from 36.5% to 39.0% per batch, and neither
+topology sustained 50 rows/s. The lower observed p99 with polling does
+not establish a polling speedup or isolate cache-lock cost. These
+results cover one active dataset and one watcher, not hosts with
+many active datasets or many watchers. Keep sampling unchanged.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `b4f4dca4e5729dc905de18680c7c6364192627a4509057716b2176673d92062a` |
+| Diagnostic runner | `2cf0714a2439318f0c8ffd2e8562b169bab378c68b14a817f259f65eff2324c7` |
+| Mounted run | `a9df376347ea2c4207a211a2b28e98af78eb1ba9fad1c290897649879489559c` |
+
 ### Check cache status across dataset mounts
 
 Run the lifecycle check in a [private mount namespace](#run-the-workload).

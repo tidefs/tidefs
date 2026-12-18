@@ -34450,11 +34450,12 @@ cut median idle `--cache-activity-only` CLI time from 33–34 ms to
 4.2–4.5 ms. The listener still checks for shutdown after an idle tick.
 Export, detached drain, and reimport kept the same status contract.
 
-**Taken — measure cache watch cost as mounted datasets increase (session `1550dd71`).**
-Use one persistent activity-only watcher and hold the read workload and
-Pool constant while changing the number of registered FUSE mounts.
-Compare coverage and foreground reads to a no-watch arm; do not change
-accounting or add work on a cache hit without evidence.
+**Check persistent cache watch coverage with 16 mounted datasets.**
+The [one-versus-16-mount comparison](../validation/owner-cache-scan/README.md#check-a-persistent-watch-as-mount-count-increases)
+verified 49,152 exact owner-cache hits. The watch reported incomplete
+read samples in 18 of 1,228 rows at one mount and 17 of 1,313 at 16
+mounts. Guest scheduling limited the latency comparison. Keep the
+existing counters and sampling path.
 
 **Measure foreground cost of cache polling after socket readiness.**
 The [no-poll and peer-Pool controls](../validation/owner-cache-scan/README.md#measure-foreground-cost-at-matched-poll-cadences)
