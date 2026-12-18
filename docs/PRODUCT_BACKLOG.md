@@ -39373,10 +39373,11 @@ checked virtiofs and vhost-user-blk reset, guest replacement and exact
 host readback. This does not cover clustered ownership or a physical
 card.
 
-**Taken — session b851, installed local host owner and queue loss on `6d39d4b8f`.**
-Check pending FUSE and ublk I/O refuses success on owner loss, the old
-ublk descriptor stays fenced after fatal queue failure, and a fresh owner
-recovers the exact acknowledged bytes. Local only, not quorum fencing.
+**Installed local host owner and queue loss passed on `6d39d4b8f`.**
+[Pending I/O failed rather than reporting success](../validation/offline-transfer/README.md#installed-local-host-owner-and-queue-loss-on-6d39d4b8f).
+The old ublk descriptor stayed fenced after fatal queue failure, and a
+cold owner recovered the exact file and volume. Local only, not quorum
+fencing.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native

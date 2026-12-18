@@ -3810,6 +3810,22 @@ Check list SHA-256:
 `63eb6464f2e09354ea6315ded75d09d345d2c3e7a2f4d552f67917085c2a4761`.
 This does not qualify clustered owners, physical power loss or a board.
 
+### Installed local host owner and queue loss on `6d39d4b8f`
+
+The disconnected stock package ran both unchanged fixtures in the
+installed kernel. Killing a host owner with a request held returned
+`ECONNABORTED` to FUSE and `EIO` to ublk. A fresh owner recovered both
+carriers without committing the held write. In the named ublk stop
+check, a fatal queue poll fenced the old descriptor and reported a
+failed close while an opener remained. Cold readback checked the live
+file and every byte of the volume.
+
+The three consoles and logs are in `6d39-host-owner-loss.qUbtgd`.
+Check list SHA-256:
+`1ecd4bf203f21135adfe8ed7d819817a0e6addfa8f3140279e52d319f4b9034e`.
+These are local process and queue failures, not independent-node fencing
+or physical power loss.
+
 ### Disconnected QA install on `1ca86f8a9`
 
 The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,
