@@ -10148,6 +10148,56 @@ open.
 | Mounted Linux cold import and staged cuts | `ced10f47275101f1bdeafddf5fa0049f6c60461d85d988501b440ecf4eff27b7` |
 | Mounted Linux first-normal write failure | `e773efada3c9f52770819ffe0a970ce83b57d30da21254740d4072e0ecdf5d42` |
 
+#### Reject the whole-prefix scan on the write path
+
+The interleaved frontier trial took 1.61–2.37 times as long as legacy
+TideFS in each of three rotated sets. Both TideFS arms ran the same
+uninstrumented binary. Only the format of the fresh member differed.
+OpenZFS completed the same application workload faster than either arm
+in all three sets. Keep the frontier trial as a recovery control.
+
+Each arm used one client, the same deterministic bytes, and 24 aligned
+128 KiB overwrites at offset zero, each followed by `fsync`. The 64 MiB
+preallocated regular-file members used the same disposable ext4 backing.
+TideFS used Strict FUSE with access times off and stayed in its first
+span. The OpenZFS file vdev used `ashift=12`, 128 KiB records, `sync=standard`,
+BLAKE3 checksums, and compression and access times off. The VM reported
+OpenZFS user tools `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1`, and
+Linux `7.0.0-44-generic`. All nine arms verified the final overwrite and
+an independent guard after clean export and read-only import. This
+matches the application and backing file; it does not match usable
+capacity, filesystem authentication, or the kernel and userspace paths.
+
+| Arm | Median time for 24 writes and syncs (ms) | Median run p50 `fsync` (ms) | Median run p95 `fsync` (ms) |
+| --- | ---: | ---: | ---: |
+| Legacy TideFS | 1,555.17 | 53.52 | 134.86 |
+| Interleaved frontier | 3,027.83 | 86.73 | 288.54 |
+| OpenZFS file vdev | 346.53 | 10.57 | 42.45 |
+
+Guest CPU steal ranged from 27.3% to 36.1% across these short runs.
+The numbers describe this workload, not a general performance ranking.
+No arm exercised TideFS's first inventory, a crash during the timed
+sequence, or a hardware flush failure.
+
+A separate count-only run traced the 24 mounted frontier publications.
+Each publication read the proposed prefix, verified the previous prefix,
+and checked the proposed prefix again after the prepare barrier. These
+passes submitted 2,199 reads for 141,756,009 bytes, about 135.2 MiB for
+3 MiB acknowledged. The legacy arm did not enter this verifier. The
+count excludes the rest of Store I/O and measures submitted reads, not
+physical device traffic. It does not isolate a contribution to latency.
+The next candidate must publish from independently bounded framing
+rather than re-reading retained payload. Give its append, replay, and
+first-inventory verification separate budgets and keep the mounted
+refusal and recovery checks.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private same-binary timing source | `f3453da75439303aa306804e0450709d496dc4dd` |
+| Nine rotated Linux runs | `67c7eb86c17bbfb102e7f1d6ad574ed31f4a21afa7036a8a0ff3ab8c7cdd1958` |
+| Private mounted census source | `f7cc0b79ab61c46097071ae09bad6e63b6b211cc` |
+| Separate Linux read census | `d2131cd136273276f8947ed4e03b3518eb1cddbcca8fc4b61cf8dd69e96f75a9` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

@@ -28562,9 +28562,12 @@ existing CLI refused the new member marker without changing the image.
 A [mounted interleaved frontier trial](design/foreground-storage-redesign.md#validate-the-selected-frontier-before-activating-mount-labels)
 reopened exact acknowledged bytes and fenced an injected first-normal
 write failure. A split choice has to refuse before label activation to
-leave the entire member unchanged. Keep this trial private: it rereads
-the prefix and does not qualify aligned layout, native handoff, span
-transitions, or split repair.
+leave the entire member unchanged. A
+[matched overwrite trial](design/foreground-storage-redesign.md#reject-the-whole-prefix-scan-on-the-write-path)
+found the frontier slower in all three sets and measured about 135 MiB
+of verifier reads for 3 MiB acknowledged. Keep it as a private recovery
+control. Aligned layout, native handoff, span transitions, and split
+repair remain unqualified.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
