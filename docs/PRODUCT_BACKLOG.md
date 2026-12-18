@@ -25442,8 +25442,12 @@ Pool processes and that separate Pools can publish independently.
 The [unheld mixed trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#measure-mixed-demand-without-holding-io)
 found no repeatable gain over the same binary with hosting off. Few reads
 reached the shared service, and OpenZFS finished faster on this guest.
-Keep the runtime private. Broader admission and cross-Pool fairness
-remain unproven.
+The [admission trace](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#locate-missed-read-admissions-and-serial-fsync-time)
+found that 88% of reads arrived outside the parked turn. Reads that
+missed after consideration lacked a live view for the handle. On the
+write side, `sync_inode` took longer than the worker interval in 285 of
+288 syncs. Keep the runtime private. Broader admission and cross-Pool
+fairness remain unproven.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

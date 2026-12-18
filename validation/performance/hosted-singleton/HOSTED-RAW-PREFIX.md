@@ -515,14 +515,69 @@ reopen in the matrix.
 | Guest OpenZFS userland / kernel module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
 | Full run with two additional route-only arms | `8ba38cf5efebea8c1295066d86e6189f6256ea6da784d25c31fc795878cc0e46` |
 
+## Locate missed READ admissions and serial fsync time
+
+The FUSE receiver counted 2,304 READ requests across three unheld mixed
+rounds at each Pool count. It received 2,030 requests outside a parked
+turn, where it could not offer the request to the shared READ service.
+It received 274 requests during a turn. No older deferred frame blocked
+a read in this workload. The adapter posted 213 of those 274 requests.
+A post is not a completion count.
+
+| Pools | Received outside parked turn | Considered | Posted | No live view for the handle |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 674 | 94 | 84 | 10 |
+| 2 | 1,356 | 180 | 129 | 51 |
+
+All 61 refusals after consideration stopped before a raw lease attempt:
+the view table had no entry for the live dataset, inode, handle and
+handle generation. The trial does not identify which invalidation or
+admission path removed or failed to populate that entry. A larger
+socket backlog or more READ workers would not make these requests
+eligible.
+
+The 288 successful native syncs spent more time in `sync_inode` than
+waiting for worker completion in 285 cases. The timings are wall clock
+from the owner, with tracing enabled. The worker interval includes
+receiver scheduling; the `sync_inode` interval includes more than
+selector writes. This split locates the remaining serial work without
+measuring the cost of the transport or any individual durable barrier.
+
+| Native fsync phase | Median, ms | p95, ms |
+| --- | ---: | ---: |
+| Prepare and post member append | 1.58 | 21.59 |
+| Post to receiver resumption | 0.57 | 5.64 |
+| Collect and verify worker result | 3.53 | 9.01 |
+| Install content layout | 0.22 | 0.56 |
+| Run `sync_inode` | 12.71 | 62.12 |
+
+All six runs exported cleanly and reopened with exact data. These
+traced runs did not replace the untraced performance matrix.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private attribution revision | `b34d13ec373b7b5ef99f298a09d5f4dabe617440` |
+| Linux candidate | `a35b10a41673081ee41b49155ed2c582f68d532b51d33b4db5b7bdd89eaac21b` |
+| Full attribution log | `8339cdd07bb6c7b02ed2870d023278ac22ce7581d92becc4272ed2f059e88bda` |
+
 ## Next gate
 
-Keep the runtime private. Separate the cost of each ownership handoff
-from the cost of allocation and selector publication. Measure why
-otherwise clean reads miss admission, then test whether the same
-validated read view can outlive a single parked write. Repeat the
-mixed comparison with stable CPU availability and verified cache and
-member I/O behavior before drawing a deployment conclusion.
+Put qualified READ admission on the ordinary receiver path without
+requiring a parked write. Keep the one shared READ service. An admitted
+request needs an exact opened-file identity and a committed, immutable
+view that can be used without the tentative writer index. Serialize
+admission with withdrawal when an edit or reclaim would invalidate the
+view. Keep the physical lease charged until the worker retires the
+request. A lease alone does not authorize an old read to bypass an
+already accepted conflicting request.
+
+First prove ordinary READ routing with no writer, then with unheld
+writes, same-inode edits and raw reuse. Record view admission and
+withdrawal reasons before changing cache policy. On the WRITE side,
+split `sync_inode` at the allocation, metadata and selector durability
+boundaries. Repeat the mixed comparison with stable CPU availability
+and verified cache and member I/O behavior. Keep the runtime private
+until it passes the correctness and performance gates.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
