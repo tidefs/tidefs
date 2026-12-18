@@ -25462,9 +25462,14 @@ shared raw publisher in all 288 syncs. Its witness and prepare barrier
 took 5.32 ms median. The [posted reclaim trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#park-reclaim-verification-without-publishing-on-the-read-service)
 let peer reads on the same mount and another Pool finish with two
 workers while reclaim waited. It was slower than the local-check
-control in four of six matched rounds, so keep it private. Measure
-scattered reclaim reads, handoff and rejoin separately from witness
-and selector work before changing layout or publication order.
+control in four of six matched rounds, so keep it private. The
+[raw checkpoint counters](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#count-the-two-durable-writes-in-the-native-raw-checkpoint)
+found two separate `fdatasync` calls, each about 2.23 ms median. The final
+Pool check reused selector coverage. Keep the existing order and test
+amortizing both barriers across already-ready syncs. Isolate the lost
+WRITE status seen in one background reclaim run before widening the
+carrier, and reduce scattered reclaim reads without weakening damage
+refusal.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

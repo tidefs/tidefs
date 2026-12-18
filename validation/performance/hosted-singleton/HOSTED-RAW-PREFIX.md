@@ -839,6 +839,65 @@ behavior.
 | Matched workload fixture | `791e35b798325d1eb5b9daa8899a36900b9b2489` |
 | Matched and traced workload log | `bf6d4f04e927c41c9102a016959aff6dfa2ab91a317104bd10039b4e5dd960cf` |
 
+## Count the two durable writes in the native raw checkpoint
+
+The owner spent most of the measured prepare and selection intervals
+inside two distinct `fdatasync` calls. This narrows the target: moving
+selector verification to another thread would leave both waits. The
+separate final Pool check reused the selector barrier in all 288 syncs.
+
+The trial traced three one-Pool runs and three two-Pool runs on a
+scratch Linux guest. Each Pool issued 32 positioned 128 KiB overwrites
+with `fsync()` and 512 direct reads. Posted reclaim was off. The trace
+matched each foreground sync to its combined filesystem checkpoint,
+singleton shared raw prepare, and prepared selection. All six runs and
+all nine cold reopens matched the expected bytes. The base build without
+the new counters passed a separate repeat of the same matrix. Neither
+set is an untraced performance or OpenZFS comparison.
+
+| Owner interval | Median ms | P95 ms |
+| --- | ---: | ---: |
+| Prepare, entire Store interval | 3.103 | 22.842 |
+| Verify old copies and stage witness, including prepare checks | 0.041 | 0.086 |
+| Flush staged append, including shared WRITE round trip if used | 0.642 | 7.980 |
+| Read stop header before prepare sync | 0.007 | 0.016 |
+| Prepare `fdatasync` call | 2.230 | 6.284 |
+| Read stop header and witness after prepare sync | 0.015 | 0.027 |
+| Prepared selection, entire Store interval | 2.318 | 10.302 |
+| Selector `fdatasync` call | 2.225 | 9.736 |
+| Final Pool check with selector coverage | 0.041 | — |
+
+Each prepare took six single-attempt positioned reads, one owner write
+and one `fdatasync` through the raw I/O wrapper. The reads checked three
+predecessor copies, the stop header twice, and the prepared witness. The
+write staged the witness. The prepare sync call exceeded the elapsed
+append interval in 237 of 288 observations. Prepared selector activation
+instead read the two normal copies and the witness before changing the
+normals, issued two normal writes and one `fdatasync`, then checked all
+three copies. The single-attempt calls exclude the WRITE provider and
+other Store read paths, including decoding the receipt at its birth;
+they are not a count of physical I/Os. Guest CPU steal ranged from 33%
+to 39%. These are elapsed times, not device service times or a measure
+of physical persistence.
+
+An earlier traced run stopped in the third two-Pool round. A background
+reclaim checkpoint received a missing or malformed shared WRITE status
+and required reopen. A subsequent foreground `pwrite()` returned `EIO`.
+The failure did not recur in the traced or base rerun. The failed run
+did not verify cold contents. The client symptom does not identify a
+send failure, worker exit, or another cause. The private provider does
+not record whether its nonblocking status send succeeded; capture
+accept, transfer, status send and owner receive before drawing a cause.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Additional counters | `c14fe8df20517ff4fcf200b42308638d07e793ec` |
+| Fixture | `f082c3b51fb0e6ee97608cf40bb33fbe5026a0a1` |
+| Trial `tidefsctl` | `6dffbfafd915ac04ef7da730cb009423728b69faa6d48887475d6b061a67d4e6` |
+| Complete trace | `b404eaff546b80b7491049d09a25834400ed5920ffadf71c84268a2738a4e3c5` |
+| Base control repeat | `47099619dbc51b87519486d49078f739a45759cfbc521a9306183e1e11d60220` |
+| Interrupted trace | `8321408d4880b0c3df53f0bce0dc82bcc9857f46d9a4e5572b732a8f56eedfb2` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -858,14 +917,18 @@ and both sides of the physical verification boundary, including reuse
 with a late result. Do not equate exact indexed births with a fresh
 observation of media bytes.
 
-Measure the shared raw publisher separately. Split append flushing,
-the prepare barrier, witness readback, selector-copy installation, and
-the final Pool barrier. Count their syscalls on the same native branch.
-Preserve the predecessor until the new selection is recoverable and
-exercise process cuts on both sides of each changed boundary. Before
-promoting a runtime change, show that it improves the untraced TideFS
-control and narrows the OpenZFS gap with verified cache and member
-behavior.
+Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
+Test whether a bounded prefix of already-ready, exact filesystem syncs
+can pay one prepare and one selector barrier for the group. A lone
+ready sync must not wait to fill the group. The Pool owns the group,
+installs no per-request result before selection, and fences on an
+uncertain barrier or completion. Compare one and two same-Pool writers
+and two independent Pools. Count durability calls per acknowledged
+sync and measure lone-writer and peer-read latency as well as throughput.
+Test exact predecessors and successors at the prepare and selector
+cuts, including a lost reply. Before promoting a runtime change, show
+that it improves the untraced TideFS control and narrows the OpenZFS
+gap with verified cache and member behavior.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
