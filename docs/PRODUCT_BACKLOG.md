@@ -39397,6 +39397,11 @@ used the locked inputs, built both changed native modules, and imported
 kernel checking. Neither check substitutes for runtime tests or the
 release-signed independent build.
 
+**Taken — session b851, installed local NVMe cuts on `727428d27`.**
+Run the two-cut VM rehearsal on the disconnected package after the raw
+receipt and import changes. Verify acknowledged data and damaged reads
+through FUSE and ublk. This is not a physical cut or signed-ingest test.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
