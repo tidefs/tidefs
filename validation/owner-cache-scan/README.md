@@ -2234,6 +2234,38 @@ We changed no runtime behavior.
 | First run | `5a016129cd67de8f5da4f124e40dee6cee5a25b6a98da53d6b6876c4f5a66df6` |
 | Repeat | `75cee5aa9327dfbf06ae7f37d0659b30da52b08d340eee7bb2fd948257a92654` |
 
+#### Split time at receive entry
+
+With `--delivery --scheduler`, the fixture also matches `/dev/fuse`
+read entries to their returns on the same thread. It counts only time
+after the kernel sends the matched request. If the read was in progress
+when tracing began and its entry is missing, the fixture reports the
+interval as unmatched.
+
+In two six-round runs with the idle burner paused, the guest recorded
+zero steal ticks during the traced reopen batches. Each run matched
+192 `OPEN` and 192 `RELEASE` requests, checked 768 reads, and verified
+32 files after read-only reimport. The held-descriptor trace had no
+FUSE requests, and warm reopens changed no owner payload counters.
+
+| Request | Before matching `read`, first / repeat | In matching `read`, first / repeat | Unmatched, first / repeat |
+| --- | ---: | ---: | ---: |
+| `OPEN` | 88.1% / 89.2% | 5.2% / 5.0% | 6.6% / 5.8% |
+| `RELEASE` | 0.0% / 0.0% | 100.0% / 100.0% | 0.0% / 0.0% |
+
+The table divides the interval from request send to receive return,
+not total request time. Six `OPEN` reads per run had no captured entry.
+In both runs, 91% of `OPEN` time the dispatcher spent in Linux's
+running state before receive return was before the matching `read`
+entry. The trace does not identify which earlier work used that time.
+It does not support optimizing the current `read` to address most of
+the observed warm `OPEN` delay. No runtime behavior changed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `19a533b65ffdda682e60508bcacd2d12c7942e854ea5c6117a6ccb6c653a27a5` |
+| Repeat | `dcdb068837a93a016ae13dbbe6485df267dc4a2a2e7ce1f6f16b349a88ae10cb` |
+
 ### Compare the open and release handle-table changes
 
 Run `python3 -B validation/owner-cache-scan/open_close_paired.py CONTROL CANDIDATE SCRATCH`
