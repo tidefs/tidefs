@@ -3112,7 +3112,33 @@ discard) went from 163 to 126 ms in one narrow comparison and from 94 to
 113 to 257 ms even though its cache counters didn't change. The trial
 therefore shows fewer owner misses in the narrow layout, but doesn't
 establish a latency win or identify the cause of the slower control.
-The prototype has not changed the shipped policy.
+
+For the follow-up, we rebuilt the baseline in the prototype's worktree
+with the same toolchain and release settings. We sampled owner CPU time
+across 128 reads after the first two requests. The table shows CPU and
+wall time per read; wall time includes page-discard advice.
+
+| Layout | Pair | Baseline → prototype owner CPU (µs/read) | Baseline → prototype wall time (ms/read) |
+| --- | ---: | ---: | ---: |
+| 96 KiB | 1 | 1,260 → 2,378 | 5.40 → 7.13 |
+| 96 KiB | 2 | 619 → 1,379 | 5.85 → 7.29 |
+| 64 KiB | 1 | 3,474 → 2,371 | 11.73 → 9.23 |
+| 64 KiB | 2 | 6,017 → 4,044 | 9.80 → 12.51 |
+
+Both narrow pairs went from 130 requester misses to two, with two
+additional donor misses on reread. The wide pairs still recorded two
+requester misses and one donor miss per arm. The two same-binary wide
+controls ranged from 766 to 3,278 µs of owner CPU per read, so this run
+cannot attribute the wide increases to the prototype. All 1,584
+requester reads and 855 file checks after read-only reimport matched.
+The member digest did not change during the read-only verification.
+The matched run log's SHA-256 is
+`2f6d9cf2b79746ac2c6d1feff55f447d3d3d3cdaab8db5709fbdacc07d8a7e59`.
+
+Keep the single-entry policy. The narrow miss reduction did not produce
+a repeatable latency win, and the wide controls did not rule out a
+regression. This comparison does not measure storage throughput or rank
+the policy against OpenZFS or CephFS.
 
 ### Scan past warm files of different sizes
 

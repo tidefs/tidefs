@@ -34416,14 +34416,13 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — test bounded cold sibling pairs (session `1550dd71`).**
-After the existing single-entry probes fail, try two individually
-undersized cold whole-file entries from one sibling. Keep the existing
-budget, donor floor, and window policy. The
-[mounted trial](../validation/owner-cache-scan/README.md#two-entry-donation-trial)
-measured 15 fewer requester misses and two additional donor misses per
-narrow trial. Keep the candidate off `master` until matched builds can
-separate scheduler noise from a slowdown in the single-entry control.
+**Keep single-entry sibling donation.**
+The [mounted trial](../validation/owner-cache-scan/README.md#two-entry-donation-trial)
+found that a bounded two-entry fallback cut requester misses from 130
+to two in both narrow comparisons and added two donor misses on reread.
+The matched builds did not establish a latency win or clear a possible
+CPU regression in the wide control. Keep the prototype out of the
+shipped policy.
 
 **Measure sibling refill granularity at the Pool limit.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#check-sibling-donor-width)
