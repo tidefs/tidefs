@@ -39468,10 +39468,10 @@ left an honest pending state. A wrong target was refused without writes;
 the recorded identity resumed and preserved exact live and retained data.
 This does not cover near-full reclaim or physical power.
 
-**Taken — session b851, installed native block reply loss on `727428d27`.**
-Cut the voter leader after a committed native write and before delivering
-its reply. Check one mutation, the exact receipt and fenced handbacks.
-This covers same-host software voters, not the card, renewal or RDMA.
+**Installed native block recovered a lost reply on `727428d27`.** The
+[three-voter VM case](../validation/offline-transfer/README.md#installed-native-block-reply-loss-on-727428d27)
+reconciled the committed write after the leader cut without resubmitting
+its data. This does not cover independent hardware fencing.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native

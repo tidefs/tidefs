@@ -3984,6 +3984,20 @@ Check list SHA-256:
 `f7eb2e8fc0667be54cb893f1df26310b1c664db675930ebe36fe1e8f30eb0388`.
 These are VM cuts, not evidence of physical power-loss behavior.
 
+### Installed native block reply loss on `727428d27`
+
+The unchanged relay delivered the first write reply and withheld the
+entire second reply. The fixture cut the leader and recovered the second
+write's exact committed receipt from the surviving quorum. The relay saw
+two data submissions total. Both native holders read the exact data and
+returned their grants at committed indices 7 and 10; the cut voter also
+reopened its own journal.
+
+The nine logs are in `727428-native-reply-loss.liB2a6`. Check list
+SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
+The three Linux voters ran on one authorized host. This is not a physical
+owner cut or independent-node fencing acceptance.
+
 ### Installed local native handoffs on `727428d27`
 
 The installed kernel, CLI and both changed native modules passed the
