@@ -3772,6 +3772,27 @@ The nine consoles and restored member are in
 `c9fa8f5b829359a89986694807d06a94999504b54830bcae08bf1e8faa2c1164`.
 This verifies native VFS admission, not native block or physical power loss.
 
+### Installed local native handoffs on `6d39d4b8f`
+
+The disconnected stock package ran five unchanged fixtures with its
+installed kernel, CLI and native modules:
+
+- A FUSE-created dataset reopened through native VFS. After a cut before
+  the backup descriptor write, a cold read-only FUSE mount recovered the
+  exact file bytes and hard link at generation 99.
+- Native block excluded an alternate writer name and acknowledged the
+  first flush with a height change pending. Cold named ublk replayed it
+  and checked all 2,048 blocks before and after the replayed root was
+  selected.
+- Live native rename preserved the identities of the held inodes. Cuts
+  before the backup and primary writes recovered generations 104 and 105,
+  respectively, with exact descriptor pairs and FUSE readback.
+
+The six consoles and logs are in `6d39-native-handoffs.QST61D`.
+Check list SHA-256:
+`bdc164fcaf13623e1d2654ae6368d298dd1bf199163b69cd2d826111b8b3e2d9`.
+This does not cover clustered handoff or physical power loss.
+
 ### Disconnected QA install on `1ca86f8a9`
 
 The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,

@@ -39356,10 +39356,12 @@ member stayed unchanged; the unmarked and restored controls reopened
 exactly. See the [fixture result](../validation/offline-transfer/README.md#installed-native-vfs-reclaim-fence-on-6d39d4b8f).
 The separate signed ingest image was not used.
 
-**Taken — session b851, installed local native handoffs on `6d39d4b8f`.**
-Check the new userspace package against the rebuilt-identical native VFS
-and block modules: FUSE import, first native volume flush, held rename
-and its two selector cut points. This does not cover clustered handoff.
+**Installed local native handoffs passed on `6d39d4b8f`.** FUSE
+read the exact file and hard link after native VFS was cut. Cold ublk
+replayed the pending change after the first native block flush and
+verified all 2,048 blocks. Held rename identities and both descriptor
+cuts also passed. See the [five cases](../validation/offline-transfer/README.md#installed-local-native-handoffs-on-6d39d4b8f).
+These are local VM checks, not clustered or physical acceptance.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
