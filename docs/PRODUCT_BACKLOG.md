@@ -16828,8 +16828,22 @@ checked in `OrdinaryNativeAppend.v`. The quote includes an inline-to-paged
 map transition and no credit for dropping the old short tail. The current
 native growth plan does not bind selected intent coverage; the writer
 remains disabled for this trial. The [installed one-root growth control](../validation/offline-transfer/README.md#installed-native-growth-control-on-64150fa37)
-now also passes on `64150fa37`. Next verify one funded covering root and
-its interrupted retirement through both readers.
+now also passes on `64150fa37`. The retained trial's quote was still four
+bytes short per extent map; the encoder size check caught the omitted
+deferred-free count and passed after the correction. A private trial now
+binds the resident, checked prefix to the existing native growth graph,
+checks space for that graph and retirement in the same window, and lets
+FUSE finish retirement only after verifying the selected covering root.
+The userspace library compiles offline; the exact module build and mounted
+cut checks have not run. No append producer or format change landed.
+
+Next build against exact Linux 7.3.8, then open the same two-entry prefix
+through both readers before fold, with one normal selector, after selecting
+the covering root, and after interrupted retirement. Reject inadequate
+credit and a correctly framed but different covering graph without moving
+the selected prefix. The private patch and failing/passing quote checks
+are retained on the QA disk (archive manifest SHA-256
+`1d9956f18e613709668fa44991647129f50aba7e2de274d8f14c4060249358ea`).
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
