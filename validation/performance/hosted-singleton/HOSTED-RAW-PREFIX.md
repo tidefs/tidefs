@@ -560,24 +560,76 @@ traced runs did not replace the untraced performance matrix.
 | Linux candidate | `a35b10a41673081ee41b49155ed2c582f68d532b51d33b4db5b7bdd89eaac21b` |
 | Full attribution log | `8339cdd07bb6c7b02ed2870d023278ac22ce7581d92becc4272ed2f059e88bda` |
 
+## Route ordinary direct READ without a parked write
+
+A private native Linux FUSE receiver submitted a qualified, clean direct
+read to the existing shared READ service before posting any WRITE work.
+The worker stopped in a member `pread`. A later write to the same inode
+could not change the selectors or reach the WRITE service until the read
+retired. The read returned the exact old range. The write then synced,
+readback matched, scrub checked six clean blocks, and cold reopen matched
+all three files. A buffered read and the same binary with the ordinary
+READ switch off did not use the worker in this fixture.
+
+Killing the READ worker returned `EIO` for the pending read. After
+confirmed worker loss, the queued overwrite synced and cold reopen
+matched. With a timed-out worker still in `pread`, both operations
+returned `EIO` and the selectors stayed unchanged. The worker retained
+the import lock after the owner died. The lock became available on
+worker death, and cold reopen selected the exact predecessor. These
+cuts cover ordered FUSE requests and import custody, not arbitrary
+concurrent live controls, reclaim or interrupt behavior.
+
+The trial retains strict receiver order around a single pending READ.
+It uses the same service for both ordinary dispatch and the qualified
+read during a parked WRITE. No extra executor or media authority is
+involved. The checked model covers the order and retirement rules; it
+does not model every Linux carrier or member mutation.
+
+Three paired, untraced rounds compared the same binary with ordinary
+READ admission off and on. Both arms still used shared WRITE and allowed
+qualified READ during its parked append. Each Pool issued 32 positioned
+128 KiB overwrites with `fsync()` and 256 direct 64 KiB reads on a peer
+file. Every run reopened with exact data. These are medians of the
+three per-run results on the disposable guest.
+
+| Pools | Median elapsed, off / on | Read p95, off / on | Write p95, off / on |
+| --- | ---: | ---: | ---: |
+| 1 | 3.01 / 3.16 s | 52.20 / 56.55 ms | 168.52 / 216.01 ms |
+| 2 | 5.02 / 4.50 s | 67.02 / 59.97 ms | 170.14 / 156.68 ms |
+
+Elapsed time rose in all three one-Pool pairs and fell in all three
+two-Pool pairs. Separate traced runs recorded 284 worker member `pread`
+calls with one Pool and 100 with two. These calls are not FUSE request
+counts. This test did not attribute admission misses or prove that
+strict ordering caused the one-Pool regression. It did not repeat the
+matched OpenZFS comparison. Keep the runtime private.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `3295e0c90bb77a970db378faf0f797774389c616` |
+| Mounted fixture | `43e7c742230f7192a0312d7053df205466d3ade6` |
+| Mixed fixture | `ebcda51fb7380c8dda85ddc571237f9b5f62ba8d` |
+| Checked model | `41ca94cc7ba3cd9fb5ae378c03ca2ae3b21f9282` |
+| Linux candidate | `7958387c78747c303261049a64ab407b5836d6086a9d3302bf46044862e00be8` |
+| Mounted order and scrub log | `978a3066a3de58ced746fcb277b6d83dfe082d4e4c2327df0d071e8b9cf664dc` |
+| Worker loss log | `eb9b43ba7713abcbb1e60dd6600bd6ca3674fdcf9d05692d35dd0208330c54b9` |
+| Timeout and import custody log | `26d65a220635d86a9682eb3dfffe7ba56ebb1cd6df2807d726a6b44ae3d0d456` |
+| Mixed comparison log | `230752be78186538970bd412e80448d66120a4db2af8cf0cd3fe090aa1c9707a` |
+
 ## Next gate
 
-Put qualified READ admission on the ordinary receiver path without
-requiring a parked write. Keep the one shared READ service. An admitted
-request needs an exact opened-file identity and a committed, immutable
-view that can be used without the tentative writer index. Serialize
-admission with withdrawal when an edit or reclaim would invalidate the
-view. Keep the physical lease charged until the worker retires the
-request. A lease alone does not authorize an old read to bypass an
-already accepted conflicting request.
-
-First prove ordinary READ routing with no writer, then with unheld
-writes, same-inode edits and raw reuse. Record view admission and
-withdrawal reasons before changing cache policy. On the WRITE side,
-split `sync_inode` at the allocation, metadata and selector durability
-boundaries. Repeat the mixed comparison with stable CPU availability
-and verified cache and member I/O behavior. Keep the runtime private
-until it passes the correctness and performance gates.
+Use strict order as the control for testing independent progress.
+A later disjoint request must finish while a worker holds a read. A
+conflicting edit or older deferred request must still retain its order.
+Serialize admission with view withdrawal and test live control and
+reclaim cuts that would invalidate or reuse the pinned range. Keep the
+physical lease charged until confirmed retirement or a reuse fence.
+Record view admission and withdrawal reasons before changing cache
+policy. On the WRITE side, split `sync_inode` at the allocation,
+metadata and selector durability boundaries. Repeat the mixed OpenZFS
+comparison with stable CPU availability and verified cache and member
+I/O behavior before promoting the runtime.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

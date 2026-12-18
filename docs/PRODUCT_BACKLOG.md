@@ -25446,8 +25446,12 @@ The [admission trace](../validation/performance/hosted-singleton/HOSTED-RAW-PREF
 found that 88% of reads arrived outside the parked turn. Reads that
 missed after consideration lacked a live view for the handle. On the
 write side, `sync_inode` took longer than the worker interval in 285 of
-288 syncs. Keep the runtime private. Broader admission and cross-Pool
-fairness remain unproven.
+288 syncs. The [ordinary READ trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#route-ordinary-direct-read-without-a-parked-write)
+proved no-writer routing, same-inode order and import custody after a
+worker timeout. Mixed performance diverged at one and two Pools. Keep
+the runtime private pending conflict-aware progress, live control and
+reclaim cuts, and a matched performance repeat. Cross-Pool fairness
+remains unproven.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)
