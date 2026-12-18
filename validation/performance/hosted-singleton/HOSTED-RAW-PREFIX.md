@@ -1195,6 +1195,45 @@ retention under the mounted pair, or matched OpenZFS performance.
 | Release, kill, witness log | `6d5a06830abaa10696deae9234f2382a44e96153444611465454824c862236c5` |
 | Compressed mount read failure log | `91d1b301bb5a8cd97e1b0df4407509fba657518d403ce59f2843d9220344f316` |
 
+## Read a plain chunk on an LZ4 mount during the held pair
+
+On December 18, 2026, the shared READ service returned a 4 KiB direct
+read from an untouched file on the same LZ4 mount while the signed pair
+waited in the shared WRITE service. This file contained one 128 KiB
+chunk stored without compression. The test counted four member reads:
+the manifest, its receipt, the content frame, and its receipt.
+
+The opt-in path checks the small manifest when opening a clean file.
+It uses the indexed frame size to screen out compressed chunks. The
+size is only a hint: the Pool must still match the current manifest
+locations and validate the raw frames, exact receipt generation,
+payload checksums, and plain chunk identity on every read. The trial
+leaves other read and mutation paths unchanged.
+
+The release, worker kill, and replaced-witness runs each returned exact
+read bytes before releasing or killing the held writer. In two further
+runs, the fixture damaged the untouched chunk's raw frame or receipt.
+The direct read returned `EIO` without changing the normal selectors
+or completing the writer. After the fixture restored the bytes, a new
+read succeeded before release. Both Pools recovered exact bytes in all
+five runs. The release runs passed online scrub and still counted one
+prepare and one selector barrier without a separate content seal.
+
+This path does not decode an LZ4 frame. It covers one plain-stored
+chunk, not mixed or compressed ranges, and does not qualify performance.
+The Rocq model checks that an open-time size match cannot substitute
+for verification at reply. It does not model media or the kernel.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `81169acc580826160de4ab308ca2701cf6126b54` |
+| Private Rocq model | `1aaee93cf4b95296d44c73662b855f59d18d215f` |
+| Linux CLI | `354345193a4d8407d09549bb6b33fa938c6338edd5379645368e9f6c0f763792` |
+| Linux WRITE service | `8ed8562295571c487e181b93aad3f63440b79f9d11d54ef7a3b0a955a60e9898` |
+| Linux READ service | `8987af59c44c321f2503e7ec9e5ad9776da45c27b5ea9e31c769c9462aca572f` |
+| Mounted fixture | `a6ca948603163c27cfa8a75119ed25f16bb9ddf7c8ad7347ce241c6ac5a4c9a9` |
+| Five mounted cuts | `8b18fcece2ae1ae73814be89e0c20e16058d3f9a99ade12402f80f478da4c2eb` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -1217,7 +1256,8 @@ observation of media bytes.
 Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
 Keep the uncompressed mounted root cut as a control. Check
 cancellation and late status on the mounted signed-pair path, and
-repeat the untouched-file read while the LZ4 pair is held. The Pool owner retains exact readback, both durability
+repeat the untouched-file read with a chunk that requires decode
+while the LZ4 pair is held. The Pool owner retains exact readback, both durability
 decisions, and the right to select.
 Keep dirty claims and the selected predecessor until rejoin; a missing
 or mismatched WRITE result fences the Pool without a retry.

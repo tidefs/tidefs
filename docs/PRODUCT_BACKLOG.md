@@ -25481,9 +25481,10 @@ held. The opt-in trial retains the separate content seal. Use it as
 a control for the [mounted signed-pair cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#post-two-signed-overwrites-in-one-mounted-checkpoint).
 The LZ4 pair counted one prepare and one selector barrier without a
 separate content seal. Both Pools recovered exact bytes across three
-cuts. An untouched file could not use the plain READ path with LZ4
-on. Keep the LZ4 runtime private pending shared READ progress and
-matched performance. A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
+cuts. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
+finished during the held pair and rejected damaged content and receipt
+frames. Keep the runtime private pending shared decode for compressed
+chunks and matched performance. A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause
 remains open. Reduce scattered reclaim reads without weakening damage
