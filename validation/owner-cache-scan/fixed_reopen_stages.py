@@ -18,7 +18,7 @@ from time import monotonic_ns, sleep
 from concurrent_warm import cpu_steal, seed, tide_mount
 from fixed_remount_timing import sample, tide_remount, verify
 from warm_read_delivery import stage
-from warm_timing import capture, scan, summary, tracer, WIDTH
+from warm_timing import capture, scan, schedule_events, summary, Timeline, tracer, trace_tasks, WIDTH
 
 FILES = 32
 SEND = re.compile(r'^opcode \d+ \((FUSE_\w+)\) len (\d+)$')
@@ -26,15 +26,19 @@ END = re.compile(r'^len \d+ error (-?\d+)$')
 PROBES = {'FUSE_OPEN': 'dispatch_open_entry', 'FUSE_RELEASE': 'dispatch_release'}
 
 
-def attribute(raw, calls, held, channels=None):
+def attribute(raw, calls, held, channels=None, scheduler=False):
     sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
     sends, ends, lengths = {}, {}, {}
     reads, writes, probes, completions = (defaultdict(list) for _ in range(4))
+    schedules = []
     for tid, sec, frac, name, extra in events:
         tid = int(tid)
         stamp = int(sec) * 10**9 + int(frac.ljust(9, '0'))
+        if scheduler and name in ('sched_switch', 'sched_wakeup'):
+            schedules.append((tid, stamp, name, extra))
+            continue
         if channels is not None:
             if name in ('sys_exit_read', 'sys_read'):
                 result = int(stage.RESULT.search(extra)[1], 16)
@@ -109,11 +113,17 @@ def attribute(raw, calls, held, channels=None):
     if channels is not None:
         if held:
             assert not probes, probes
-        result['delivery'] = owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions)
+        timelines = None
+        if scheduler:
+            assert held or schedules, 'missing dispatcher scheduler events'
+            changes = schedule_events(schedules, set(completions))
+            timelines = {tid: Timeline(changes[tid], 'unknown') for tid in completions}
+        result['delivery'] = owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions,
+                                            timelines)
     return result
 
 
-def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions):
+def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions, timelines):
     intervals = defaultdict(lambda: defaultdict(list))
     for tid, done in completions.items():
         for stamp, key in done:
@@ -137,6 +147,11 @@ def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, com
             for label, lo, hi in zip(labels, marks[:-1], marks[1:], strict=True):
                 assert lo <= hi, (opcode, key, marks)
                 intervals[opcode][label].append(hi - lo)
+            if timelines is not None:
+                # Attribute to the dispatcher that received and replied to
+                # this request, not the submitter or every daemon thread.
+                for state, elapsed in timelines[tid].split(sent, received[0]).items():
+                    intervals[opcode][f'dispatcher_{state}'].append(elapsed)
             intervals[opcode]['request'].append(stamp - sent)
     for opcode in PROBES:
         expected = sum(key[0] in connections and op == opcode for key, (_, op, _) in sends.items())
@@ -171,7 +186,7 @@ def file_offsets(cli):
 
 
 @contextmanager
-def hook_owner(trace, pool, offsets):
+def hook_owner(trace, pool, offsets, scheduler):
     events = trace / 'events'
     control = trace.parents[1] / 'uprobe_events'
     name = f'tfs_open_delivery_{os.getpid()}'
@@ -180,6 +195,9 @@ def hook_owner(trace, pool, offsets):
     channels = stage.trace_filters(events, pool, os.getpid())
     (events / 'sched/sched_switch/enable').write_text('0\n')
     tasks = sorted(int(p.name) for p in (Path('/proc', str(pool.owner.pid), 'task')).iterdir())
+    if scheduler:
+        trace_tasks(trace, tasks)
+        (trace / 'buffer_size_kb').write_text('512\n')
     condition = ' || '.join(f'common_pid == {tid}' for tid in tasks)
     with ExitStack() as cleanup:
         for method, offset in offsets.items():
@@ -224,11 +242,11 @@ def calls_for(paths, bodies, order, fds=()):
     return calls
 
 
-def measure(pool, bodies, trial, offsets):
+def measure(pool, bodies, trial, offsets, scheduler):
     paths = [pool.mnt / f'entry-{i}' for i in range(len(bodies))]
     order = list(range(len(paths)))
     random.Random(trial).shuffle(order)
-    with tracer(False) as trace, (hook_owner(trace, pool, offsets) if offsets else nullcontext()) as channels:
+    with tracer(False) as trace, (hook_owner(trace, pool, offsets, scheduler) if offsets else nullcontext()) as channels:
         # Include background request sends; match the mount connection using
         # the caller's synchronous requests instead of using process identity alone.
         (trace / 'events/fuse/fuse_request_send/filter').write_text('0\n')
@@ -257,11 +275,11 @@ def measure(pool, bodies, trial, offsets):
                            application={kind: summary(stop - start for k, start, stop in calls if k == kind)
                                         for kind in sorted(set(k for k, _, _ in calls))})
                 if traced:
-                    row.update(attribute((trace / 'trace').read_text(), calls, held, channels))
+                    row.update(attribute((trace / 'trace').read_text(), calls, held, channels, scheduler))
                 print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds, delivery):
+def run(cli, scratch, rounds, delivery, scheduler):
     scan.require_private_runtime()
     offsets = file_offsets(cli) if delivery else None
     scan.configure('one')
@@ -274,7 +292,7 @@ def run(cli, scratch, rounds, delivery):
                 seed(mounted, bodies)
             with tide_remount(pool, 'fixed-stages'):
                 for trial in range(rounds):
-                    measure(pool, bodies, trial, offsets)
+                    measure(pool, bodies, trial, offsets, scheduler)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 verify(mounted, bodies)
         finally:
@@ -288,6 +306,9 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', choices=(1, 6), default=6, type=int)
     parser.add_argument('--delivery', action='store_true', help='join FUSE receives and replies to owner handler probes')
+    parser.add_argument('--scheduler', action='store_true', help='split pre-receive time by dispatcher state')
     args = parser.parse_args()
     assert __debug__ and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.delivery)
+    if args.scheduler and not args.delivery:
+        parser.error('--scheduler requires --delivery')
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.delivery, args.scheduler)
