@@ -9851,6 +9851,73 @@ runtime and makes no foreground worker routing claim.
 | Mounted framing counts and exact reopen | `95bd2a97f2010c23657d42a386acc2eca35572e7de9cdb489a48a910930e6341` |
 | Rocq 9.3.0 compile and check | `6c2fee8bf1befdd3f3f8cf1ff9c5a7ba2e86ea7d32943bb65f7638fd4296ca5b` |
 
+#### Separate framing needs a sector-safe append
+
+Six Linux file-image tests exercised a test-only layout that stores
+TideFS record headers, footers, and integrity trailers apart from
+payload. A reader opened a new file handle at each staged state. It
+recovered the old state until a complete first successor selector, and
+the new state after that selector. The new state kept the guard,
+removed the deleted key, and retired only the old birth of the
+replaced key. A complete selector over incomplete framing or an
+incomplete receipt failed without falling back to an older generation.
+A substituted tombstone with valid record framing also failed the
+selected framing digest. Damage to a PUT body that replay had not read
+was caught when that body was fetched. These were staged file states,
+not power cuts or tests of the Pool importer.
+
+The trial wrote packed 224-byte frames. A new append can share a
+sector with previously acknowledged framing, which an exact-range
+file write does not protect from a later torn sector write. The
+predecessor must stay usable until the publication protocol releases
+it. Rounding each independent framing and body append to a sector
+boundary avoids this overlap at the tested granularity, but the
+ordinary write path often has few records to amortize the padding.
+
+In a separate mounted run, 212 Strict 128 KiB overwrites with `fsync`
+reached the first inventory on a 64 MiB disposable regular-file member.
+The current writer submitted 562 coalesced appends, each with a zero
+stop header. The median was four records per append; the range was one
+to 96. This counts successful coalesced append submissions, not user
+writes or durability barriers. The test recovered the acknowledged
+file and guard after killing the owner.
+
+| Append packing on the same recorded batches | Submitted bytes | Write submissions |
+| --- | ---: | ---: |
+| Existing interleaved writes, observed | 33,420,274 | 562 |
+| Separate framing and body, each rounded to 4 KiB, estimated | 36,278,272 | 1,098 |
+| One sector-rounded batch with a 96-byte envelope, estimated | 34,791,424 | 562 |
+
+The first estimate includes a framing envelope of up to 128 bytes per
+append and omits the body submission for tombstone-only batches. The
+second places framing before payload within a single contiguous append.
+The 96-byte envelope takes the place of the old stop header for this
+arithmetic only; the new layout still needs a durable stop protocol.
+Neither estimate includes device traffic, split I/O, allocator gaps,
+inventory data, or any extra receipt or barrier work. The separate
+streams add 8.6% in submitted bytes before those costs. A combined
+batch adds 4.1% and keeps the original submission count in this trace.
+Its framing is contiguous within each batch, not across the whole span.
+It cannot use the 34-read estimate for a separate framing area.
+
+Test the combined batch next on disposable media. Use immutable
+sector-aligned batches, with a checked framing prefix and a separate
+body cursor within each batch, under the existing append barrier.
+Charge the reads needed to find and verify each prefix. Require a
+member-bound, receipt-selected frontier that cannot confuse stale bytes
+with another acknowledged batch. Test a torn append next to an
+acknowledged one, both selector cuts, exact cold reopen, and the same
+mounted write path before choosing a format. The file-image codec and
+diagnostics remain private. Neither qualifies a mounted format,
+establishes a latency win, or changes the foreground worker routing.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private file-image trial | `98e2958a93a9b1c7c42a4a6d859a2874d84dcc51` |
+| Six Linux file-image tests | `327ae19282abf5439242de7cfc1ac690560702a8c94e191edb56de04affffe2b` |
+| Private mounted write census source | `b62d0238e5f1d72604bf96ae2c2b66102acc97bd` |
+| Mounted write census and exact reopen | `4205467bf612a2c9ca421ab51b76b91fd0b1c1616e98530b2da525bb6b2a0334` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

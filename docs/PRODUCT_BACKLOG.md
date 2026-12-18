@@ -28522,6 +28522,12 @@ retirements. Prototype a separate authoritative framing area on fresh
 media. Preserve exact replay and measure the extra append work before
 choosing a format. The page proof covers ordering and selection only.
 
+The [file-image and append census](design/foreground-storage-redesign.md#separate-framing-needs-a-sector-safe-append)
+rejected incomplete selected framing and priced sector alignment against
+562 real append submissions. Test a single sector-aligned batch with a
+framing prefix before choosing two write streams. Exact sector-safe
+recovery and matched mounted performance remain open.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the
