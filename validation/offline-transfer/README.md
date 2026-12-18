@@ -3400,6 +3400,26 @@ QA-disk proof evidence manifest SHA-256:
 This is an exact-source proof check, not a package build, model-to-code
 refinement check, or rerun of the six-carrier baseline on the newer pin.
 
+### Local-root proof delta on `b347e143b`
+
+On December 18, 2026, Rocq 9.3.0 compiled and `rocqchk -silent` checked
+all ten changed local-root models between `64150fa37` and `b347e143b`:
+`AlignedFramingShortWrite`, `AlignedReplayAppend`, `CloneProtection`,
+`DatasetPropertyRoot`, `FirstInventoryFramingPages`,
+`MountedCacheImportIdentity`, `MountedRamSlots`, `OrdinaryNativeAppend`,
+`SnapshotReclaimPublication`, and `VolumeResizePublication`. The run
+also compiled their four prerequisites and compiled and checked
+`ClusteredVolumeGeometry`, which imports the changed resize model.
+Source archive SHA-256 matched the signed QA install's source archive:
+`d9ad1c9c93ef83c0b56547a794213193e6c0ef57c36e54665cb9107cd66db4bd`.
+
+Run check list SHA-256:
+`a4a7ff4061ae9a80fa49c79d1c0a6ed6eeb048bfde946887b5f48a831d087cdf`.
+Proof transcript SHA-256:
+`9843ab16f7432aeef7aad65c751e0a15cf597b9c8ae255f95ce6e619f4fc4faf`.
+This checks the models and their dependencies, not runtime refinement
+or the complete software and circuit correspondence gate.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging

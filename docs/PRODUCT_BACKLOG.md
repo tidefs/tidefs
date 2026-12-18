@@ -39024,12 +39024,12 @@ VM cut during recovery. Both corruption reads returned `EIO` and five
 scratch identity controls refused without writes. This is local VM
 rehearsal, not prepared-ingest, electrical power loss or block parity.
 
-**Taken — session b851, local-root proof delta on `b347e143b`.**
-Compile and kernel-check the models changed since the `64150fa37` check,
-plus their local prerequisites and direct proof consumers. Use the same
-archive as the signed QA install. Do not equate this with a new
-software-to-circuit check or a proof that the installed code refines the
-models.
+**Local-root proof delta checked on `b347e143b`.** The
+[same source as the installed QA package](../validation/offline-transfer/README.md#local-root-proof-delta-on-b347e143b)
+passed compilation and kernel checking of all ten changed models and the
+clustered volume geometry model that imports the changed resize model.
+This does not establish a model-to-runtime refinement or replace the
+software-to-circuit correspondence check.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
