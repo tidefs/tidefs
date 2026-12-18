@@ -7124,6 +7124,36 @@ without adding any decode to ordinary publication or retention.
 | Recovery, retention and refusal | `07f1c91d7368dab63369bd4f43b5cde1990b9a02e5c1e3003718491cb4d61f5a` |
 | Length-only control | `4c55a8d6acfdbfaec4d97c587d4186fa130ed88c9e96c88c15be1e570be9c651` |
 
+#### Check a codec subprocess reply against the selected grain
+
+An offline Linux test routed the selected LZ4 grain to a separate
+process on the file-read path. The parent checked the stored frame and
+its placement receipt before sending the frame. The child received no
+member or import handle, selected mapping, or expected decoded digest.
+The parent required the exact reply ticket, full decoded length, and
+writer's selected digest before returning any file bytes.
+
+The fixture rejected a same-length result with one byte changed, a
+result with the wrong ticket, and a connection that closed without
+returning a result. It compared all selector bytes after each refusal.
+A fresh child returned exact file bytes twice on one connection. The
+full signed-range test also checked the preceding recovery and snapshot
+cases. Recovery, signing, and retention continued to decode inline.
+
+The synchronous socket is a test control, not the shared codec service.
+It uses a whole-file walk and copies the decoded grain over the socket.
+The test does not qualify mounted progress, late completion after
+withdrawal, scheduling across Pool processes, encode routing, or cost.
+The next trial should take one authenticated row, park the request, and
+check the same refusal cases at the live completion boundary with bounded
+slot custody. Recover credit only after terminal release and retirement.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private Linux test-only trial | `c8dfb4be09614b1380345c72a5043f1acf750345` |
+| Linux test executable with `data-policy` | `07126750bdf3d9ddd33cdc32fe3cdf0a03f450dd3554ea2f4638123903f95d4c` |
+| Signed file read and subprocess fault test | `fac0b8a4e76aae049c973bc8ac329c0e8a63f97019bee33c43013c0603ccf467` |
+
 #### Limit successor verification under an exclusive Pool owner
 
 An offline Linux trial verified all 64 predecessor frames under one
