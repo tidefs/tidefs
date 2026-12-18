@@ -18,14 +18,14 @@ scratch = Path(sys.argv[1]).resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert sp.check_output(['stat', '-f', '-c', '%T', '/run']).strip() == b'tmpfs'
 assert Path('/run').stat().st_dev == Path('/run/tidefs').stat().st_dev
-assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt', 'native-read', 'native-read-loss', 'native-read-timeout')
+assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt', 'native-read', 'native-read-loss', 'native-read-timeout', 'native-body', 'native-body-one', 'native-body-loss')
 mode = sys.argv[3]
 cli = scratch / 'trial'
 case = Path(tempfile.mkdtemp(prefix='host-batch-', dir=scratch))
 provider_dir, arm, trace = (case / name for name in ('provider', 'arm', 'trace'))
 provider_dir.mkdir(mode=0o700)
 env = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='37' * 32)
-workers = 2 if mode in ('two', 'same') else 1
+workers = 2 if mode in ('two', 'same', 'native-body', 'native-body-loss') else 1
 seed = bytes(range(251)) * 522 + b'a' * 50
 replacement = seed.translate(bytes(range(255, -1, -1)))
 assert len(seed) == 131072
@@ -86,6 +86,8 @@ class Pool:
         mode_env = {'TIDEFS_QA_HOST_WRITE_BATCH': str(provider_dir), 'TIDEFS_QA_HOST_WRITE_TRACE':'1'} if hosted else {}
         if hosted and mode.startswith('native-read'):
             mode_env['TIDEFS_QA_HOSTED_READ'] = str(provider_dir)
+        if hosted and mode.startswith('native-body'):
+            mode_env['TIDEFS_QA_NATIVE_SUCCESSOR_BODY'] = '1'
         if hosted and mode.startswith('native-'):
             mode_env['TIDEFS_QA_NATIVE_CONTENT_FSYNC'] = '1'
         with self.log.open('xb') as out:
@@ -113,6 +115,9 @@ class Pool:
         sp.run(['umount', self.mount], check=True, timeout=15)
         assert self.owner.wait(timeout=25) == 0, self.log.read_text()
         self.owner = None
+        if mode.startswith('native-body'):
+            sp.run([cli, 'pool', 'set', self.name, 'compression.algorithm=zstd', '--devices', self.image],
+                   check=True, env=env, timeout=30)
         self.start('live', hosted=mode != 'dependency-stock')
         assert (self.mount / 'data').read_bytes() == seed
 
@@ -145,6 +150,8 @@ def setup_provider(a):
     assert provider is None
     kwargs = {'LD_PRELOAD': str(scratch / 'hold.so'), 'QA_HELD_MEMBER': str(a.image),
               'QA_ARM': str(arm), 'QA_PROVIDER_TRACE': str(trace)}
+    if mode.startswith('native-body'):
+        kwargs['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
     if mode == 'short':
         kwargs['QA_SHORT'] = '1'
     with (case / 'provider.log').open('xb') as out:
@@ -213,6 +220,9 @@ print(ctypes.get_errno(), flush=True)
         if mode.startswith('native-read'):
             cold_peer = os.open(a.mount / 'other', os.O_RDONLY | os.O_DIRECT)
             conflicting = os.open(a.mount / 'data', os.O_RDONLY | os.O_DIRECT)
+        if mode.startswith('native-body'):
+            peer_fd = os.open(a.mount / 'other', os.O_RDWR)
+            head_fd = os.open(a.mount / 'data', os.O_RDWR)
         first = jobs.submit(a.overwrite, replacement)
         try:
             if mode not in ('smoke', 'dependency-stock'):
@@ -363,6 +373,53 @@ print(ctypes.get_errno(), flush=True)
                             # The kernel still issues FLUSH on close; a fenced
                             # live Pool must reject it without touching media.
                             if mode != 'native-read-timeout' or error.errno != errno.EIO:
+                                raise
+            elif mode.startswith('native-body'):
+                peer_data = b"peer\x00" * (len(seed) // 5) + b"!" * (len(seed) % 5)
+                try:
+                    later = jobs.submit(os.pwrite, peer_fd, peer_data, 0)
+                    if mode != 'native-body-one':
+                        wait_for(lambda: b'qa-successor-body-collected held=true' in a.log.read_bytes(),
+                                 'peer body prepared on shared WRITE before release', timeout=1.8)
+                    else:
+                        time.sleep(0.35)
+                        assert b'qa-successor-body-collected ' not in a.log.read_bytes()
+                    assert not first.done() and not later.done() and slots(a.image) == old
+                    assert not arm.with_suffix('.release').exists()
+                    worker = (case / 'provider.log').read_text() if mode != 'native-body-one' else ''
+                    if mode != 'native-body-one':
+                        assert 'qa-successor-worker ' in worker and ' 131072 ' in worker, worker
+                    if mode == 'native-body-loss':
+                        kill(provider)
+                        assert first.result(timeout=15) == errno.EIO
+                        assert later.exception(timeout=15).errno == errno.EIO
+                        assert slots(a.image) == old and b'qa-successor-body-attached' not in a.log.read_bytes()
+                        print(mode, 'prepared body rejected after head worker loss; selectors unchanged', flush=True)
+                    else:
+                        conflicting = jobs.submit(os.pwrite, head_fd, replacement, 0)
+                        time.sleep(0.1)
+                        assert not conflicting.done() and not first.done() and not later.done()
+                        arm.with_suffix('.release').touch()
+                        assert first.result(timeout=15) == 0
+                        assert later.result(timeout=15) == len(peer_data)
+                        assert b'qa-successor-body-attached ' in a.log.read_bytes()
+                        assert conflicting.result(timeout=15) == len(replacement)
+                        os.fsync(peer_fd)
+                        os.fsync(head_fd)
+                        a.other_expected = peer_data
+                        scrub = sp.run([cli, 'pool', 'scrub', a.name, '--json'], env=env,
+                                       check=True, capture_output=True, timeout=30)
+                        result = json.loads(scrub.stdout)
+                        assert result['pass'] and result['blocks_clean'] > 0, result
+                        print(mode, 'worker:', (case / 'provider.log').read_text().strip(),
+                              'clean blocks:', result['blocks_clean'], flush=True)
+                finally:
+                    arm.with_suffix('.release').touch(exist_ok=True)
+                    for fd in (peer_fd, head_fd):
+                        try:
+                            os.close(fd)
+                        except OSError as error:
+                            if mode != 'native-body-loss' or error.errno != errno.EIO:
                                 raise
             elif mode == 'native-order':
                 assert not first.done() and slots(a.image) == old
