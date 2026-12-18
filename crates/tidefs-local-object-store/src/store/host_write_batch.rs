@@ -146,7 +146,110 @@ impl PostedWrite {
     }
 }
 
-fn transfer(socket: &OwnedFd) -> io::Result<()> {
+/// Independent preparation carries no member or import descriptor.
+#[doc(hidden)]
+pub const BODY_BYTES: usize = 128 * 1024;
+
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct BodyCodec {
+    pub algorithm: u16,
+    pub level: i16,
+    pub min_savings: u32,
+}
+
+/// The connected socket remains the custody credit until status or EOF. The
+/// worker sends exactly one status after dropping the received FDs.
+#[doc(hidden)]
+pub struct PostedBody {
+    socket: OwnedFd,
+    output: File,
+    deadline: Instant,
+}
+
+impl PostedBody {
+    pub fn readiness(&self) -> (std::os::fd::BorrowedFd<'_>, Instant) {
+        (self.socket.as_fd(), self.deadline)
+    }
+
+    pub fn try_collect(&self) -> io::Result<Option<Vec<u8>>> {
+        let mut status = [0; 4];
+        match recv(&self.socket, &mut status[..], RecvFlags::TRUNC) {
+            Ok((_, 4)) if status == [0; 4] => read_sealed(&self.output, 2..=BODY_BYTES + 2).map(Some),
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => Ok(None),
+            Ok(_) => Err(invalid("shared WRITE preparation failed")),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn post_host_write_body(directory: &Path, input: &[u8], codec: BodyCodec) -> io::Result<PostedBody> {
+    if input.len() != BODY_BYTES {
+        return Err(invalid("shared WRITE preparation requires a full body"));
+    }
+    check_directory(directory)?;
+    let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+    connect(&socket, &SocketAddrUnix::new(directory.join("write"))?)?;
+    root_peer(&socket)?;
+    let image = File::from(memfd_create("tidefs-write-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+    image.write_all_at(input, 0)?;
+    fcntl_add_seals(&image, SEALED)?;
+    let output = File::from(memfd_create("tidefs-write-output", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?);
+    let mut wire = [0; WIRE_BYTES];
+    wire[..4].copy_from_slice(b"TWP1");
+    wire[4..6].copy_from_slice(&codec.algorithm.to_le_bytes());
+    wire[6..8].copy_from_slice(&codec.level.to_le_bytes());
+    wire[8..12].copy_from_slice(&codec.min_savings.to_le_bytes());
+    let mut buffer = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+    let mut control = SendAncillaryBuffer::new(&mut buffer);
+    let rights = [image.as_fd(), output.as_fd()];
+    if !control.push(SendAncillaryMessage::ScmRights(&rights))
+        || sendmsg(&socket, &[IoSlice::new(&wire)], &mut control, SendFlags::NOSIGNAL)? != wire.len() {
+        return Err(invalid("incomplete shared WRITE preparation submission"));
+    }
+    Ok(PostedBody { socket, output, deadline: Instant::now() + Duration::from_secs(2) })
+}
+
+fn read_sealed(file: &File, allowed: std::ops::RangeInclusive<usize>) -> io::Result<Vec<u8>> {
+    if !fcntl_get_seals(file)?.contains(SEALED) {
+        return Err(invalid("unsealed shared WRITE body"));
+    }
+    let len = usize::try_from(file.metadata()?.len()).map_err(|_| invalid("invalid body length"))?;
+    if !allowed.contains(&len) {
+        return Err(invalid("shared WRITE body exceeds its byte bound"));
+    }
+    let mut bytes = vec![0; len];
+    file.read_exact_at(&mut bytes, 0)?;
+    Ok(bytes)
+}
+
+fn prepare(wire: &[u8; WIRE_BYTES], input: File, output: File,
+    encode: impl FnOnce(BodyCodec, &[u8]) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    if wire[12..] != [0; 8] || !fcntl_get_seals(&output)?.is_empty() || output.metadata()?.len() != 0 {
+        return Err(invalid("invalid shared WRITE preparation frame"));
+    }
+    let codec = BodyCodec {
+        algorithm: u16::from_le_bytes(wire[4..6].try_into().unwrap()),
+        level: i16::from_le_bytes(wire[6..8].try_into().unwrap()),
+        min_savings: u32::from_le_bytes(wire[8..12].try_into().unwrap()),
+    };
+    let input = read_sealed(&input, BODY_BYTES..=BODY_BYTES)?;
+    let result = encode(codec, &input)?;
+    if std::env::var_os("TIDEFS_QA_HOST_WRITE_TRACE").is_some() {
+        eprintln!("qa-successor-worker {:?} {} {}", std::thread::current().name(), input.len(), result.len());
+    }
+    if !(2..=BODY_BYTES + 2).contains(&result.len()) {
+        return Err(invalid("invalid shared WRITE result length"));
+    }
+    output.write_all_at(&result, 0)?;
+    fcntl_add_seals(&output, SEALED)?;
+    Ok(())
+}
+
+fn transfer(socket: &OwnedFd, encode: impl FnOnce(BodyCodec, &[u8]) -> io::Result<Vec<u8>>) -> io::Result<()> {
     root_peer(socket)?;
     rustix::net::sockopt::set_socket_timeout(socket, rustix::net::sockopt::Timeout::Recv,
         Some(Duration::from_secs(2)))?;
@@ -154,7 +257,7 @@ fn transfer(socket: &OwnedFd) -> io::Result<()> {
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let message = recvmsg(socket, &mut [IoSliceMut::new(&mut wire)], &mut control, RecvFlags::CMSG_CLOEXEC)?;
-    if message.bytes != wire.len() || &wire[..4] != b"TWB1"
+    if message.bytes != wire.len() || !matches!(&wire[..4], b"TWB1" | b"TWP1")
         || message.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
         return Err(invalid("malformed shared WRITE batch"));
     }
@@ -163,7 +266,15 @@ fn transfer(socket: &OwnedFd) -> io::Result<()> {
         return Err(invalid("shared WRITE descriptors missing"));
     };
     let mut next = || rights.next().map(File::from).ok_or_else(|| invalid("shared WRITE descriptor missing"));
-    let (member, import, body) = (next()?, next()?, next()?);
+    let first = next()?;
+    let second = next()?;
+    if &wire[..4] == b"TWP1" {
+        if rights.next().is_some() || ancillary.next().is_some() {
+            return Err(invalid("extra shared WRITE preparation descriptors"));
+        }
+        return prepare(&wire, first, second, encode);
+    }
+    let (member, import, body) = (first, second, next()?);
     if rights.next().is_some() || ancillary.next().is_some() {
         return Err(invalid("extra shared WRITE descriptors"));
     }
@@ -190,13 +301,13 @@ fn transfer(socket: &OwnedFd) -> io::Result<()> {
     result
 }
 
-fn serve(listener: &OwnedFd) -> io::Result<()> {
+fn serve(listener: &OwnedFd, encode: &impl Fn(BodyCodec, &[u8]) -> io::Result<Vec<u8>>) -> io::Result<()> {
     loop {
         let socket = match accept_with(listener, SocketFlags::CLOEXEC) {
             Err(rustix::io::Errno::INTR) => continue,
             result => result?,
         };
-        let status = transfer(&socket).map_or_else(|error| error.raw_os_error().unwrap_or(5), |()| 0);
+        let status = transfer(&socket, encode).map_or_else(|error| error.raw_os_error().unwrap_or(5), |()| 0);
         let _ = send(&socket, &status.to_le_bytes(), SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
     }
 }
@@ -204,6 +315,13 @@ fn serve(listener: &OwnedFd) -> io::Result<()> {
 /// Private service for the prepared-batch experiment. It does not own Pool publication.
 #[doc(hidden)]
 pub fn run_host_write_batch(directory: &Path, workers: usize) -> io::Result<()> {
+    run_host_write_batch_with_body(directory, workers, |_, _| Err(io::ErrorKind::Unsupported.into()))
+}
+
+#[doc(hidden)]
+pub fn run_host_write_batch_with_body(directory: &Path, workers: usize,
+    encode: impl Fn(BodyCodec, &[u8]) -> io::Result<Vec<u8>> + Send + Sync + 'static,
+) -> io::Result<()> {
     if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
         return Err(invalid("shared WRITE needs root and 1 to 16 workers"));
     }
@@ -213,11 +331,13 @@ pub fn run_host_write_batch(directory: &Path, workers: usize) -> io::Result<()> 
     bind(&listener, &SocketAddrUnix::new(&path)?)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     listen(&listener, 8)?;
+    let encode = std::sync::Arc::new(encode);
     let mut threads = Vec::with_capacity(workers);
     for id in 0..workers {
         let fd = listener.try_clone()?;
+        let encode = encode.clone();
         threads.push(std::thread::Builder::new().name(format!("tidefs-write-{id}"))
-            .spawn(move || serve(&fd))?);
+            .spawn(move || serve(&fd, &*encode))?);
     }
     for thread in threads {
         thread.join().map_err(|_| io::Error::other("shared WRITE worker panicked"))??;

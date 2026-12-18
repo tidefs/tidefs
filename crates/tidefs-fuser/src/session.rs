@@ -406,7 +406,7 @@ impl<FS: Filesystem> Session<FS> {
                 } else {
                     CompletionSources::default()
                 };
-                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some()
+                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some() || sources.body.is_some()
                     || sources.deadline.is_some())
                 {
                     // A request can disappear between poll and read. Yield back
@@ -455,7 +455,7 @@ impl<FS: Filesystem> Session<FS> {
                         if !req.bypasses_native_owner_turn() {
                             if deferred.is_empty() {
                                 let _demand = demand.as_deref().map(DispatchDemand::enter);
-                                if req.try_read_during_native_turn(&mut self.dispatch) {
+                                if req.try_overlap_during_native_turn(&mut self.dispatch) {
                                     continue;
                                 }
                             }

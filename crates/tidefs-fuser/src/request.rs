@@ -370,19 +370,30 @@ impl<'a> Request<'a> {
         matches!(self.request.operation(), Ok(ll::Operation::Interrupt(_) | ll::Operation::Destroy(_)))
     }
 
-    // READ is among the kernel operations allowed by every native SessionACL.
-    // Never use this exception for guest transport or other native opcodes.
+    // READ and WRITE originate in the kernel and are allowed by the native
+    // SessionACL. The callback still validates the exact live file handle.
     #[cfg(target_os = "linux")]
-    pub(crate) fn try_read_during_native_turn<FS: Filesystem>(&self, se: &mut DispatchState<FS>) -> bool {
+    pub(crate) fn try_overlap_during_native_turn<FS: Filesystem>(&self, se: &mut DispatchState<FS>) -> bool {
         if !matches!(&self.ch, RequestSender::Host(_)) || se.guest.is_some()
             || !se.initialized || se.destroy_result.is_some()
         {
             return false;
         }
-        let Ok(ll::Operation::Read(x)) = self.request.operation() else { return false; };
-        se.filesystem.try_read_during_native_turn(self, self.request.nodeid().into(),
-            x.file_handle().into(), x.offset(), x.size(), x.flags(), x.lock_owner().map(Into::into),
-            &|| self.reply())
+        match self.request.operation() {
+            Ok(ll::Operation::Read(x)) => se.filesystem.try_read_during_native_turn(self, self.request.nodeid().into(),
+                x.file_handle().into(), x.offset(), x.size(), x.flags(), x.lock_owner().map(Into::into),
+                &|| self.reply()),
+            Ok(ll::Operation::Write(x)) => {
+                let registry = se.abort_registry();
+                let unique = self.unique();
+                se.filesystem.try_prepare_during_native_turn(self, self.request.nodeid().into(),
+                    x.file_handle().into(), x.offset(), x.data(), x.write_flags(), x.flags(), &|| {
+                        self.attach_abort(registry.register(unique));
+                        Reply::new(unique, AbortClearingReplySender::new(self.ch.clone(), registry.clone(), unique))
+                    })
+            },
+            _ => false,
+        }
     }
 
     /// Dispatch request to the given filesystem.

@@ -3948,6 +3948,18 @@ impl PredecessorChunkPayload {
 }
 
 impl PreparedFileChunks {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn from_host_body(record: &InodeRecord, offset: u64, len: usize,
+        encoded: std::sync::Arc<Vec<u8>>,
+    ) -> Self {
+        let index = offset / u64::from(content_chunk_size());
+        let key = content_chunk_object_key_for_version(record.inode_id, record.data_version, index);
+        Self {
+            batch: vec![PreparedChunk { key, encoded: std::sync::Arc::unwrap_or_clone(encoded), index, len: len as u32 }],
+            zero_chunks: Vec::new(), predecessors: None, retained_manifest: None,
+        }
+    }
+
     pub(crate) fn encode<'a>(
         record: &InodeRecord,
         extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,
@@ -4405,6 +4417,7 @@ impl HostedFileManifest {
         old: &ContentManifestObject,
         patch: ContentOverlayPatch<'_>,
         compression: &ContentCompressionPolicy,
+        prepared: Option<&std::sync::Arc<Vec<u8>>>,
     ) -> Result<(Self, tidefs_local_object_store::pool::HostedDependencyStart)> {
         let grain = old.chunk_size;
         let index = patch.offset / u64::from(grain);
@@ -4414,7 +4427,11 @@ impl HostedFileManifest {
         let chunk = if old_is_hole && patch.bytes.iter().all(|&byte| byte == 0) {
             None
         } else {
-            Some(prepare_encoded_chunk(record, index, patch.bytes, compression)?)
+            Some(match prepared {
+                Some(frame) => PreparedChunk { key: content_chunk_object_key_for_version(record.inode_id, record.data_version, index),
+                    encoded: frame.as_ref().clone(), index, len: patch.bytes.len() as u32 },
+                None => prepare_encoded_chunk(record, index, patch.bytes, compression)?,
+            })
         };
         let mut inherited = Some(old.chunks.iter().filter(|row| row.chunk_index != index)
             .map(|row| (row.chunk_index, row.clone())).collect());

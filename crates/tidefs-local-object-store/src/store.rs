@@ -378,7 +378,7 @@ mod raw_span;
 mod host_write_batch;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
-pub use host_write_batch::run_host_write_batch;
+pub use host_write_batch::{post_host_write_body, run_host_write_batch, run_host_write_batch_with_body, BodyCodec, PostedBody, BODY_BYTES};
 #[cfg(target_os = "linux")]
 pub(crate) mod host_read;
 #[cfg(target_os = "linux")]

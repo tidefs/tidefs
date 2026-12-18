@@ -9524,6 +9524,31 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
     }
 
     #[cfg(target_os = "linux")]
+    fn quote_successor_write(&self, file: &EngineFileHandle, offset: u64) -> Option<tidefs_vfs_engine::NativeWriteQuote> {
+        let handle = self.validate_file_handle(file).ok()?;
+        if self.read_only || !open_flags_allow_write(handle.open_flags)
+            || handle.open_flags & (O_APPEND | tidefs_posix_semantics::O_SYNC | tidefs_posix_semantics::O_DSYNC) != 0
+        {
+            return None;
+        }
+        self.fs.quote_successor_write(file.inode_id, offset)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_with_prepared_body(&self, file: &EngineFileHandle, offset: u64, data: &[u8],
+        body: tidefs_vfs_engine::NativePreparedBody<'_>, _ctx: &RequestCtx,
+    ) -> Result<u32, Errno> {
+        self.ensure_writable()?;
+        let handle = self.validate_file_handle(file)?;
+        if !open_flags_allow_write(handle.open_flags) || handle.open_flags & (O_APPEND | tidefs_posix_semantics::O_SYNC | tidefs_posix_semantics::O_DSYNC) != 0 {
+            return Err(Errno::EBADF);
+        }
+        self.fs.write_open_handle_with_preparation(file.inode_id, offset, data, self.timestamp_policy, body)
+            .map_err(|error| map_errno(&error))?;
+        Ok(data.len() as u32)
+    }
+
+    #[cfg(target_os = "linux")]
     fn try_pinned_file_read(&self, file: &EngineFileHandle, offset: u64, len: u32) -> Option<Box<dyn tidefs_vfs_engine::ParkedFileRead>> {
         let client = self.native_host_read.as_ref()?;
         if self.timestamp_policy != TimestampPolicy::Noatime {

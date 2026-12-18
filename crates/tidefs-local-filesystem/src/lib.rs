@@ -4133,6 +4133,87 @@ impl SharedPoolDatasetOwner {
         result
     }
 
+    #[cfg(target_os = "linux")]
+    fn quote_successor_write(&self, inode: InodeId, offset: u64) -> Option<tidefs_vfs_engine::NativeWriteQuote> {
+        use tidefs_local_object_store::store::BODY_BYTES;
+        let owner = self.owner.try_lock().ok()?;
+        if self.attached || self.dataset != ROOT_DATASET_ID || !owner.content_turn_parked
+            || owner.filesystem.mounted_dataset_id != self.dataset || content_chunk_size() as usize != BODY_BYTES
+            || offset % BODY_BYTES as u64 != 0 || !owner.allows_detached_file_encoding()
+            || owner.filesystem.in_transaction || owner.filesystem.auto_commit
+            || owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode)
+        {
+            return None;
+        }
+        let policy = &owner.filesystem.content_compression_policy;
+        if policy.algorithm == ContentCompressionAlgorithm::None || policy.min_savings_bytes > BODY_BYTES {
+            return None;
+        }
+        let mut cache = owner.filesystem.inode_cache.borrow_mut();
+        let row = owner.filesystem.state.inodes.get(&inode).or_else(|| cache.get(inode).map(|row| &row.inode))?;
+        if row.kind() != NodeKind::File || row.nlink == 0 || row.size < offset.checked_add(BODY_BYTES as u64)?
+            || owner.filesystem.state.corrupted_inodes.contains(&inode)
+        {
+            return None;
+        }
+        Some(tidefs_vfs_engine::NativeWriteQuote { inode, version: row.data_version, size: row.size,
+            algorithm: policy.algorithm.as_u16(), level: policy.level as i16, min_savings: policy.min_savings_bytes as u32 })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_open_handle_with_preparation(&self, inode: InodeId, offset: u64, bytes: &[u8],
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+        body: tidefs_vfs_engine::NativePreparedBody<'_>,
+    ) -> Result<()> {
+        use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        use tidefs_local_object_store::store::{BodyCodec, BODY_BYTES};
+        let quote = body.quote;
+        if bytes.len() != BODY_BYTES || inode != quote.inode || offset % BODY_BYTES as u64 != 0 {
+            return Err(FileSystemError::CorruptState { reason: "invalid shared WRITE preparation range" });
+        }
+        let codec = BodyCodec { algorithm: quote.algorithm, level: quote.level, min_savings: quote.min_savings };
+        let algorithm = encoding::verify_host_write_body(codec, bytes, body.image).map_err(|_| FileSystemError::CorruptState {
+            reason: "shared WRITE preparation did not reproduce the original bytes",
+        })?;
+        let owner = self.lock_selected();
+        owner.ensure_mutation_allowed("join independent write body")?;
+        let record = owner.inode(inode)?;
+        let policy = &owner.filesystem.content_compression_policy;
+        if record.data_version != quote.version || record.size != quote.size || record.kind() != NodeKind::File
+            || record.nlink == 0 || !owner.allows_detached_file_encoding()
+            || owner.filesystem.in_transaction || owner.filesystem.auto_commit
+            || policy.algorithm.as_u16() != quote.algorithm || policy.level != i32::from(quote.level)
+            || policy.min_savings_bytes != quote.min_savings as usize
+            || owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode)
+        {
+            // Speculative preparation never changes the ordinary write contract.
+            drop(owner);
+            let mut offset = offset;
+            return self.write_open_handle(inode, &mut offset, false, bytes, timestamp);
+        }
+        let mut selected = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
+        selected.prepare_first_raw_file_write(inode)?;
+        self.scoped_file_change_locked(selected.owner, Some(inode), false, false, |owner| {
+            let live = owner.write_file_by_inode(inode, offset, bytes)?;
+            if let Some(buffer) = owner.filesystem.write_buffers.get_mut(&inode) {
+                let exact = {
+                    let mut segments = buffer.segments();
+                    segments.len() == 1 && segments.next() == Some((offset, bytes))
+                };
+                if exact {
+                    let stored = if algorithm == ContentCompressionAlgorithm::None { bytes } else { &body.image[2..] };
+                    let frame = encoding::bind_host_write_body(algorithm, stored, inode, live.data_version, offset / BODY_BYTES as u64);
+                    buffer.set_host_body(live.data_version, Arc::new(frame));
+                    if std::env::var_os("TIDEFS_QA_HOST_WRITE_TRACE").is_some() {
+                        eprintln!("qa-successor-body-attached {} {}", inode.get(), stored.len());
+                    }
+                }
+            }
+            let _ = owner.apply_deferred_timestamp_update(inode, TimestampUpdate::Write, timestamp);
+            Ok(())
+        })
+    }
+
     fn write_open_handle(
         &self,
         inode: InodeId,
@@ -4649,7 +4730,7 @@ impl SharedPoolDatasetOwner {
 
     fn flush_open_handle(&self, inode: InodeId) -> Result<bool> {
         let mut owner = self.lock_selected();
-        if owner.detached_file_image_size(inode).is_none() {
+        if owner.detached_file_image_size(inode).is_none() || owner.has_host_preparation(inode) {
             let preserve_view = !owner.has_buffered_file_state(inode);
             return self.scoped_file_change_locked(owner, Some(inode), false, preserve_view, |owner| {
                 owner.flush_write_buffer_with_prepared(inode, None)
@@ -14514,6 +14595,14 @@ impl PoolDatasetOwner {
                 .is_some_and(|buffer| buffer.still_pins(&image.extents))
     }
 
+    fn has_host_preparation(&self, _inode: InodeId) -> bool {
+        #[cfg(target_os = "linux")]
+        if let (Some(buffer), Some(record)) = (self.filesystem.write_buffers.get(&_inode), self.filesystem.state.inodes.get(&_inode)) {
+            return buffer.host_body(record.data_version).is_some();
+        }
+        false
+    }
+
     fn materialize_write_buffer(
         &mut self,
         inode_id: InodeId,
@@ -14553,6 +14642,12 @@ impl PoolDatasetOwner {
             }
             let patches = buffer.as_ref().map_or_else(Vec::new, |buffer| {
                 Self::coalesced_write_buffer_patches(buffer.segments())
+            });
+            #[cfg(target_os = "linux")]
+            let prepared = prepared.or_else(|| {
+                let [patch] = patches.as_slice() else { return None; };
+                buffer.as_ref()?.host_body(pending.data_version).map(|body|
+                    PreparedFileChunks::from_host_body(&pending, patch.offset, patch.bytes.len(), body.clone()))
             });
             self.rewrite_content_with_patch_batch(
                 inode_id,
@@ -14607,6 +14702,7 @@ impl PoolDatasetOwner {
             }
         }
         let (base, record, grain) = (base.clone(), record.clone(), claim.grain);
+        let prepared = (grain == content_chunk_size()).then(|| buffer.host_body(record.data_version).cloned()).flatten();
         let pin = buffer.pin_write_extents().expect("one bounded overwrite extent");
         let mut predecessor = self.mounted_content_reader().read_patch_predecessor(inode, &base)?;
         predecessor.select_claim_grain(grain)?;
@@ -14632,6 +14728,7 @@ impl PoolDatasetOwner {
         let mut store = FilesystemContentWriteStore::new(self.store.pool_mut().pool_store_mut(), DatasetId::from_bytes(dataset));
         let (manifest, start) = match HostedFileManifest::start_overwrite(
             &mut store, &record, old, patch, &self.filesystem.content_compression_policy,
+            prepared.as_ref(),
         ) {
             Err(FileSystemError::Store(StoreError::ImmutableKeyOccupied { .. })) => return Ok(None),
             result => result?,

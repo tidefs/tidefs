@@ -3315,6 +3315,27 @@ struct NativeFileSync {
 }
 
 #[cfg(target_os = "linux")]
+struct NativeSuccessor {
+    dependency: Option<tidefs_local_object_store::store::PostedBody>,
+    request: Option<NativeSuccessorRequest>,
+    result: Option<Result<Vec<u8>, Errno>>,
+}
+
+#[cfg(target_os = "linux")]
+struct NativeSuccessorRequest {
+    unique: u64,
+    ctx: RequestCtx,
+    ino: u64,
+    fh: u64,
+    offset: i64,
+    request_flags: i32,
+    write_flags: u32,
+    bytes: Box<[u8]>,
+    quote: tidefs_vfs_engine::NativeWriteQuote,
+    reply: ReplyWrite,
+}
+
+#[cfg(target_os = "linux")]
 struct NativeCleanRead {
     work: Box<dyn tidefs_vfs_engine::ParkedFileRead>,
     reply: ReplyData,
@@ -3326,6 +3347,8 @@ pub struct FuseVfsAdapter {
     native_sync: Option<NativeFileSync>,
     #[cfg(target_os = "linux")]
     native_clean_read: Option<NativeCleanRead>,
+    #[cfg(target_os = "linux")]
+    native_successor: Option<NativeSuccessor>,
     #[cfg(target_os = "linux")]
     park_native_sync: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3475,6 +3498,8 @@ impl FuseVfsAdapter {
             native_sync: None,
             #[cfg(target_os = "linux")]
             native_clean_read: None,
+            #[cfg(target_os = "linux")]
+            native_successor: None,
             #[cfg(target_os = "linux")]
             park_native_sync: false,
             engine: Arc::clone(&engine),
@@ -6498,8 +6523,14 @@ impl FuseVfsAdapter {
         )
     }
 
-    #[tracing::instrument(skip(self, ctx, data), fields(ino = %ino, fh = %fh, offset = %offset, data_len = data.len(), op = "write"))]
-    fn dispatch_write_with_request_flags(
+    fn dispatch_write_with_request_flags(&self, ctx: &RequestCtx, ino: u64, fh: u64,
+        offset: i64, data: &[u8], flags: WriteDispatchFlags,
+    ) -> Result<u32, Errno> {
+        self.dispatch_write_inner(ctx, ino, fh, offset, data, flags, #[cfg(target_os = "linux")] None)
+    }
+
+    #[tracing::instrument(skip_all, fields(ino = %ino, fh = %fh, offset = %offset, data_len = data.len(), op = "write"))]
+    fn dispatch_write_inner(
         &self,
         ctx: &RequestCtx,
         ino: u64,
@@ -6507,6 +6538,7 @@ impl FuseVfsAdapter {
         offset: i64,
         data: &[u8],
         flags: WriteDispatchFlags,
+        #[cfg(target_os = "linux")] prepared: Option<tidefs_vfs_engine::NativePreparedBody<'_>>,
     ) -> Result<u32, Errno> {
         let write_flags = flags.write;
         let request_open_flags = flags.request_open;
@@ -6905,11 +6937,19 @@ impl FuseVfsAdapter {
                     } else {
                         current_append.filter(|&flag| flag != saved_append)
                     };
-                    let result = if let Some(append) = append_override {
+                    let ordinary = || if let Some(append) = append_override {
                         e.write_with_append(&efh, effective_offset as u64, data, append, ctx)
                     } else {
                         e.write(&efh, effective_offset as u64, data, ctx)
                     };
+                    #[cfg(target_os = "linux")]
+                    let result = match prepared.filter(|_| !daemon_append && sync_datasync.is_none()
+                        && !page_cache_write && effective_offset == offset) {
+                        Some(body) => e.write_with_prepared_body(&efh, effective_offset as u64, data, body, ctx),
+                        None => ordinary(),
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let result = ordinary();
                     match result {
                         Ok(written) => {
                             if written > 0 {
@@ -8039,6 +8079,9 @@ impl FuseVfsAdapter {
             Err(errno) => {
                 crate::observability::FuseErrorCode::from_errno(errno, "fsync", ino).emit();
                 reply.reply_errno(errno);
+                if let Some(request) = self.native_successor.as_mut().and_then(|body| body.request.take()) {
+                    request.reply.reply_errno(Errno::EIO);
+                }
             }
         }
     }
@@ -10401,6 +10444,7 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn holds_native_owner_turn(&self) -> bool {
         self.native_sync.is_some() || self.native_clean_read.is_some()
+            || self.native_successor.as_ref().is_some_and(|body| body.request.is_some())
     }
 
     #[cfg(target_os = "linux")]
@@ -10410,6 +10454,7 @@ impl Filesystem for FuseVfsAdapter {
     ) -> bool {
         let Some(sync) = self.native_sync.as_ref() else { return false; };
         if sync.dirty.inode.get() == ino || self.native_clean_read.is_some()
+            || self.native_successor.as_ref().is_some_and(|body| body.request.is_some())
             || self.timestamp_policy != TimestampPolicy::NoAtime || offset < 0
         {
             return false;
@@ -10428,6 +10473,37 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
+    fn try_prepare_during_native_turn(
+        &mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64, data: &[u8],
+        write_flags: u32, request_flags: i32, reply: &dyn Fn() -> ReplyWrite,
+    ) -> bool {
+        use tidefs_local_object_store::store::{post_host_write_body, BodyCodec, BODY_BYTES};
+        let Some(sync) = self.native_sync.as_ref() else { return false; };
+        if std::env::var_os("TIDEFS_QA_NATIVE_SUCCESSOR_BODY").is_none() {
+            return false;
+        }
+        if sync.dirty.inode.get() == ino || self.native_successor.is_some() || self.native_clean_read.is_some()
+            || self.read_only || self.writeback_cache_enabled || !self.local_linux_request_flags
+            || self.dataset_id.is_some_and(|id| id != ROOT_DATASET_ID) || offset < 0 || data.len() != BODY_BYTES
+            || validate_fuse_write_flags(write_flags).is_err() || write_flags & FUSE_WRITE_CACHE != 0
+            || request_flags & (libc::O_APPEND | libc::O_SYNC | libc::O_DSYNC) != 0
+            || self.governor.global_backpressure() != BackpressureSignal::None
+        {
+            eprintln!("qa-successor-refused shape: head={} inode={ino} len={} flags={write_flags:x}/{request_flags:x} wb={} local={} dataset={:?} pressure={:?}", sync.dirty.inode.get(), data.len(), self.writeback_cache_enabled, self.local_linux_request_flags, self.dataset_id, self.governor.global_backpressure());
+            return false;
+        }
+        let Some(directory) = std::env::var_os("TIDEFS_QA_HOST_WRITE_BATCH") else { return false; };
+        let Ok(file) = self.resolve_file_handle(ino, fh, 0) else { eprintln!("qa-successor-refused handle"); return false; };
+        let Some(quote) = self.engine.try_lock().ok().and_then(|e| e.quote_successor_write(&file, offset as u64)) else { eprintln!("qa-successor-refused quote"); return false; };
+        let codec = BodyCodec { algorithm: quote.algorithm, level: quote.level, min_savings: quote.min_savings };
+        let dependency = match post_host_write_body(std::path::Path::new(&directory), data, codec) { Ok(work) => work, Err(error) => { eprintln!("qa-successor-refused provider: {error}"); return false; } };
+        self.native_successor = Some(NativeSuccessor { dependency: Some(dependency), result: None,
+            request: Some(NativeSuccessorRequest { unique: req.unique(), ctx: Self::ctx_from_req(req),
+                ino, fh, offset, request_flags, write_flags, bytes: data.into(), quote, reply: reply() }) });
+        true
+    }
+
+    #[cfg(target_os = "linux")]
     fn interrupts_native_file_sync(&self) -> bool {
         self.park_native_sync
     }
@@ -10438,6 +10514,12 @@ impl Filesystem for FuseVfsAdapter {
             self.settle_native_sync(Err(Errno::EINTR));
             return true;
         }
+        if let Some(body) = &mut self.native_successor {
+            if body.request.as_ref().is_some_and(|request| request.unique == unique) {
+                body.request.take().unwrap().reply.reply_errno(Errno::EINTR);
+                return true;
+            }
+        }
         false
     }
 
@@ -10445,10 +10527,14 @@ impl Filesystem for FuseVfsAdapter {
     fn completion_sources(&self) -> fuser::CompletionSources<'_> {
         let write = self.native_sync.as_ref().map(|sync| sync.work.completion());
         let read = self.native_clean_read.as_ref().map(|read| read.work.completion());
+        let body = self.native_successor.as_ref().and_then(|body| body.dependency.as_ref()
+            .map(|work| (work.readiness(), body.request.is_some())));
         fuser::CompletionSources {
             read: read.map(|(fd, _)| fd),
             write: write.map(|(fd, _)| fd),
-            deadline: read.into_iter().chain(write).map(|(_, deadline)| deadline).min(),
+            body: body.map(|((fd, _), _)| fd),
+            deadline: read.into_iter().chain(write).map(|(_, deadline)| deadline)
+                .chain(body.filter(|(_, requested)| *requested).map(|((_, deadline), _)| deadline)).min(),
         }
     }
 
@@ -10473,11 +10559,47 @@ impl Filesystem for FuseVfsAdapter {
                 }
             }
         }
+        if let Some(body) = self.native_successor.as_mut() {
+            if let Some(work) = body.dependency.as_ref() {
+                if body.request.is_some() && std::time::Instant::now() >= work.readiness().1 {
+                    body.request.take().unwrap().reply.reply_errno(Errno::EIO);
+                    // Keep the worker credit until status or EOF. No member
+                    // descriptors are lent, so aborting cannot fence media.
+                }
+                if ready.body {
+                    let result = work.try_collect().map_err(|_| Errno::EIO);
+                    if !matches!(&result, Ok(None)) {
+                        body.dependency = None;
+                        body.result = result.transpose();
+                        if body.result.as_ref().is_some_and(Result::is_ok)
+                            && std::env::var_os("TIDEFS_QA_HOST_WRITE_TRACE").is_some()
+                        {
+                            eprintln!("qa-successor-body-collected held={}", self.native_sync.is_some());
+                        }
+                    }
+                }
+            }
+        }
         if let Some(sync) = self.native_sync.as_mut().filter(|_| ready.write || ready.expired) {
             match sync.work.try_finish() {
                 Ok(false) => (),
                 Ok(true) => self.settle_native_sync(Ok(())),
                 Err(errno) => self.settle_native_sync(Err(errno)),
+            }
+        }
+        if self.native_sync.is_none() && self.native_successor.as_ref().is_some_and(|body| body.dependency.is_none()) {
+            let NativeSuccessor { result, request, .. } = self.native_successor.take().unwrap();
+            if let Some(request) = request {
+                let result = result.expect("settled shared WRITE body").and_then(|image| {
+                    self.admit_fuse_request(FuseAdmissionOp::Write)?;
+                    self.dispatch_write_inner(&request.ctx, request.ino, request.fh, request.offset, &request.bytes,
+                        WriteDispatchFlags { write: request.write_flags, request_open: request.request_flags as u32, host_callback: true },
+                        Some(tidefs_vfs_engine::NativePreparedBody { quote: request.quote, image: &image }))
+                });
+                match result {
+                    Ok(written) => request.reply.written(written),
+                    Err(errno) => request.reply.reply_errno(errno),
+                }
             }
         }
         Ok(())
@@ -10590,6 +10712,9 @@ impl Filesystem for FuseVfsAdapter {
     fn destroy(&mut self) -> Result<(), i32> {
         #[cfg(target_os = "linux")]
         {
+            if let Some(request) = self.native_successor.take().and_then(|work| work.request) {
+                request.reply.reply_errno(Errno::EIO);
+            }
             if let Some(NativeCleanRead { work, reply }) = self.native_clean_read.take() {
                 drop(work);
                 reply.reply_errno(Errno::EINTR);

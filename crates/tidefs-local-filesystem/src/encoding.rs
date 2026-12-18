@@ -1574,6 +1574,76 @@ fn prepare_chunk_payload<'a>(
     Ok(PreparedChunkPayload { algorithm, stored })
 }
 
+/// Run the ordinary content codec for one full chunk without an inode or Pool identity.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn prepare_host_write_body(codec: tidefs_local_object_store::store::BodyCodec,
+    input: &[u8],
+) -> std::io::Result<Vec<u8>> {
+    use tidefs_local_object_store::store::BODY_BYTES;
+    let policy = host_write_policy(codec)?;
+    if input.len() != BODY_BYTES {
+        return Err(std::io::Error::other("invalid complete WRITE body length"));
+    }
+    let body = prepare_chunk_payload(input, &policy).map_err(std::io::Error::other)?;
+    let tag = body.algorithm.as_u16().to_le_bytes();
+    match body.stored {
+        Cow::Borrowed(_) => Ok(tag.to_vec()), // The original immutable input is the plain result.
+        Cow::Owned(bytes) => {
+            let mut out = Vec::with_capacity(tag.len() + bytes.len());
+            out.extend_from_slice(&tag);
+            out.extend_from_slice(&bytes);
+            Ok(out)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn host_write_policy(codec: tidefs_local_object_store::store::BodyCodec) -> std::io::Result<ContentCompressionPolicy> {
+    use tidefs_local_object_store::store::BODY_BYTES;
+    let invalid = || std::io::Error::other("invalid host WRITE codec parameters");
+    let policy = ContentCompressionPolicy {
+        algorithm: ContentCompressionAlgorithm::from_u16(codec.algorithm).ok_or_else(invalid)?,
+        level: i32::from(codec.level),
+        min_savings_bytes: usize::try_from(codec.min_savings).map_err(|_| invalid())?,
+    };
+    if policy.min_savings_bytes > BODY_BYTES || policy.validate().is_err() { return Err(invalid()); }
+    Ok(policy)
+}
+
+#[cfg(target_os = "linux")]
+pub fn bind_host_write_body(algorithm: ContentCompressionAlgorithm, stored: &[u8],
+    inode: InodeId, version: u64, index: u64,
+) -> Vec<u8> {
+    PreparedChunkPayload { algorithm, stored: Cow::Borrowed(stored) }.bind(inode, version, index)
+}
+
+/// Bind only checked preparation to the unchanged original write input.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn verify_host_write_body(codec: tidefs_local_object_store::store::BodyCodec,
+    original: &[u8], result: &[u8],
+) -> std::io::Result<ContentCompressionAlgorithm> {
+    use tidefs_local_object_store::store::BODY_BYTES;
+    let invalid = || std::io::Error::other("host WRITE body does not reproduce original bytes");
+    let policy = host_write_policy(codec)?;
+    let (tag, stored) = result.split_at_checked(2).ok_or_else(invalid)?;
+    let algorithm = ContentCompressionAlgorithm::from_u16(u16::from_le_bytes(tag.try_into().unwrap())).ok_or_else(invalid)?;
+    if original.len() != BODY_BYTES { return Err(invalid()); }
+    if algorithm == ContentCompressionAlgorithm::None {
+        return if stored.is_empty() { Ok(algorithm) } else { Err(invalid()) };
+    }
+    if algorithm != policy.algorithm || stored.is_empty()
+        || stored.len().checked_add(policy.min_savings_bytes).is_none_or(|len| len >= original.len())
+    {
+        return Err(invalid());
+    }
+    let frame = PreparedChunkPayload { algorithm, stored: Cow::Borrowed(stored) }.bind(InodeId::new(0), 0, 0);
+    let decoded = decode_content_chunk_exact(&frame, BODY_BYTES as u32).map_err(std::io::Error::other)?;
+    if decoded.bytes != original { return Err(invalid()); }
+    Ok(algorithm)
+}
+
 pub(crate) struct ContentChunkFrame<'a> {
     pub(crate) inode_id: InodeId,
     pub(crate) data_version: u64,

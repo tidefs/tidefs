@@ -30,6 +30,8 @@ pub struct WriteBuffer {
     config: WriteBufferConfig,
     segments: BTreeMap<u64, DirtyBytes>,
     total_bytes: usize,
+    #[cfg(target_os = "linux")]
+    host_body: Option<(u64, Arc<Vec<u8>>)>,
 }
 
 // Keep dirty writes as Vecs until a flush needs to retain one outside
@@ -81,7 +83,20 @@ impl WriteBuffer {
             config,
             segments: BTreeMap::new(),
             total_bytes: 0,
+            #[cfg(target_os = "linux")]
+            host_body: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_host_body(&mut self, version: u64, body: Arc<Vec<u8>>) {
+        debug_assert_eq!(self.segments.len(), 1);
+        self.host_body = Some((version, body));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn host_body(&self, version: u64) -> Option<&Arc<Vec<u8>>> {
+        self.host_body.as_ref().and_then(|(v, body)| (*v == version).then_some(body))
     }
 
     fn segment_end(offset: u64, data: &[u8]) -> u64 {
@@ -114,6 +129,8 @@ impl WriteBuffer {
             return 0;
         }
 
+        #[cfg(target_os = "linux")]
+        { self.host_body = None; }
         let before_total = self.total_bytes;
         let write_end = offset.saturating_add(buf.len() as u64);
         let scan_start = self.first_segment_start_ending_at_or_after(offset);
@@ -306,6 +323,8 @@ impl WriteBuffer {
     /// internal state.
     #[cfg(test)]
     pub fn drain(&mut self) -> Vec<(u64, Vec<u8>)> {
+        #[cfg(target_os = "linux")]
+        { self.host_body = None; }
         let result = std::mem::take(&mut self.segments).into_iter().map(|(offset, bytes)| {
             let bytes = match bytes {
                 DirtyBytes::Local(bytes) => bytes,
@@ -323,6 +342,8 @@ impl WriteBuffer {
     /// segment that straddles the size boundary.  Used by setattr(size)
     /// to prevent fsync from restoring data past a truncation point.
     pub fn truncate(&mut self, size: u64) -> usize {
+        #[cfg(target_os = "linux")]
+        { self.host_body = None; }
         let before_total = self.total_bytes;
         self.segments.retain(|&offset, data| {
             if offset >= size {
@@ -346,6 +367,8 @@ impl WriteBuffer {
             return 0;
         }
 
+        #[cfg(target_os = "linux")]
+        { self.host_body = None; }
         let end = offset.checked_add(length).unwrap_or(u64::MAX);
         let mut kept = BTreeMap::new();
         let mut cleared = 0usize;

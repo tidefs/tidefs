@@ -425,6 +425,8 @@ pub struct CompletionReady {
     pub read: bool,
     /// A write completion source is ready.
     pub write: bool,
+    /// A successor write-body source is ready.
+    pub body: bool,
     /// The earliest parked-work deadline has elapsed. The filesystem checks
     /// which requests expired before consuming results or making a reply.
     pub expired: bool,
@@ -439,6 +441,8 @@ pub struct CompletionSources<'a> {
     pub read: Option<std::os::fd::BorrowedFd<'a>>,
     /// Write work completion source, when write work is pending.
     pub write: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Successor preparation on the shared WRITE service.
+    pub body: Option<std::os::fd::BorrowedFd<'a>>,
     /// Earliest absolute deadline of parked work, even if it has no descriptor.
     pub deadline: Option<std::time::Instant>,
 }
@@ -491,6 +495,14 @@ pub trait Filesystem {
     ) -> bool {
         false
     }
+
+    /// Optionally prepare a native WRITE while another write owns publication.
+    /// A refusal must not call `reply` or execute normal dispatch.
+    #[cfg(target_os = "linux")]
+    fn try_prepare_during_native_turn(
+        &mut self, _req: &Request<'_>, _ino: u64, _fh: u64, _offset: i64, _data: &[u8],
+        _write_flags: u32, _flags: i32, _reply: &dyn Fn() -> ReplyWrite,
+    ) -> bool { false }
 
     /// Register interrupts for native file sync requests on this filesystem.
     #[cfg(target_os = "linux")]

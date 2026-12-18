@@ -80,7 +80,8 @@ impl Channel {
     ) -> io::Result<SessionEvent> {
         let mut fds = [stop.map(|fd| fd.as_raw_fd()).unwrap_or(-1), self.0.as_raw_fd(),
             sources.read.map(|fd| fd.as_raw_fd()).unwrap_or(-1),
-            sources.write.map(|fd| fd.as_raw_fd()).unwrap_or(-1)]
+            sources.write.map(|fd| fd.as_raw_fd()).unwrap_or(-1),
+            sources.body.map(|fd| fd.as_raw_fd()).unwrap_or(-1)]
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
         if !receive_kernel {
             // Honor hangup/error, but leave ordinary frames in the kernel
@@ -102,7 +103,7 @@ impl Channel {
                 }
                 return Err(error);
             }
-            let [stop, kernel, read, write] = fds.map(|fd| fd.revents);
+            let [stop, kernel, read, write, body] = fds.map(|fd| fd.revents);
             if stop & libc::POLLIN != 0 {
                 return Ok(SessionEvent::Stop);
             }
@@ -113,14 +114,15 @@ impl Channel {
             if kernel & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
                 return Ok(SessionEvent::Kernel);
             }
-            if (read | write) & libc::POLLNVAL != 0 {
+            if (read | write | body) & libc::POLLNVAL != 0 {
                 return Err(io::Error::other("FUSE completion descriptor is invalid"));
             }
             let expired = sources.deadline.is_some_and(|deadline| Instant::now() >= deadline);
-            if (expired || read != 0 || write != 0) && !(kernel != 0 && prefer_kernel) {
+            if (expired || read != 0 || write != 0 || body != 0) && !(kernel != 0 && prefer_kernel) {
                 return Ok(SessionEvent::Completion(CompletionReady {
                     read: read != 0,
                     write: write != 0,
+                    body: body != 0,
                     expired,
                 }));
             }
@@ -203,8 +205,8 @@ mod tests {
         let (read, mut read_worker) = UnixStream::pair().unwrap();
         let (write, write_worker) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
-        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()), deadline: None };
-        let ready = SessionEvent::Completion(CompletionReady { read: true, write: true, expired: false });
+        let sources = || CompletionSources { read: Some(read.as_fd()), write: Some(write.as_fd()), body: None, deadline: None };
+        let ready = SessionEvent::Completion(CompletionReady { read: true, write: true, body: false, expired: false });
 
         read_worker.write_all(b"completion").unwrap();
         drop(write_worker);
@@ -226,14 +228,15 @@ mod tests {
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
         let sources = || CompletionSources {
             write: Some(write.as_fd()),
+            body: None,
             deadline: Some(Instant::now()),
             ..CompletionSources::default()
         };
         assert_eq!(channel.wait_for_event(None, sources(), false, true).unwrap(),
-            SessionEvent::Completion(CompletionReady { read: false, write: false, expired: true }));
+            SessionEvent::Completion(CompletionReady { read: false, write: false, body: false, expired: true }));
         drop(_silent_worker);
         assert_eq!(channel.wait_for_event(None, sources(), false, true).unwrap(),
-            SessionEvent::Completion(CompletionReady { read: false, write: true, expired: true }));
+            SessionEvent::Completion(CompletionReady { read: false, write: true, body: false, expired: true }));
         signal_stop.write_all(b"stop").unwrap();
         assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false, true).unwrap(), SessionEvent::Stop);
     }

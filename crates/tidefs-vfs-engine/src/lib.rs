@@ -2059,6 +2059,28 @@ pub trait ParkedFileRead: Send {
     fn try_finish(&mut self) -> Result<Option<alloc::vec::Vec<u8>>, Errno>;
 }
 
+/// Pure, resident inputs for preparing one full write body off the owner.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct NativeWriteQuote {
+    pub inode: InodeId,
+    pub version: u64,
+    pub size: u64,
+    pub algorithm: u16,
+    pub level: i16,
+    pub min_savings: u32,
+}
+
+/// Checked no earlier than the ordinary WRITE admission and accepted only by
+/// an owner with a current matching base.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub struct NativePreparedBody<'a> {
+    pub quote: NativeWriteQuote,
+    pub image: &'a [u8],
+}
+
 /// Extension trait for filesystem statistics.
 ///
 /// `statfs` is not a core VFS Engine operation because it is typically
@@ -2083,6 +2105,20 @@ pub trait VfsEngineStatFs: VfsEngine {
     #[doc(hidden)]
     fn try_pinned_file_read(&self, _file: &EngineFileHandle, _offset: u64, _len: u32) -> Option<alloc::boxed::Box<dyn ParkedFileRead>> {
         None
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    fn quote_successor_write(&self, _file: &EngineFileHandle, _offset: u64) -> Option<NativeWriteQuote> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    fn write_with_prepared_body(&self, _file: &EngineFileHandle, _offset: u64, _data: &[u8],
+        _body: NativePreparedBody<'_>, _ctx: &RequestCtx,
+    ) -> Result<u32, Errno> {
+        Err(Errno::EIO)
     }
 
     /// Handle an imported-pool admin request owned by this live engine.
