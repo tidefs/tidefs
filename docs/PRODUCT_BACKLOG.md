@@ -17043,6 +17043,14 @@ before retiring the witness. Read-only behavior and the wire format do
 not change. A tear without a matching witness still does not authorize
 writable recovery.
 
+**Store fixture still expects the old writable behavior.** On Linux,
+`raw_intent_bound_refuses_to_mount_through_an_early_stop` failed on
+`d885cebec6` without the ingest reclaim changes. It injected a nonzero
+stop, read the selected intent successfully, then expected writable reopen.
+The writer returned `writable filesystem intent replay requires a zero raw
+stop header`, as intended. Update the fixture to check refusal on the damaged
+member and run its fold checks only after restoring the original stop.
+
 The [exact signed QA install of `67ddb6080`](../validation/offline-transfer/README.md#offline-verified-67ddb6080)
 re-ran all 79 boots with no runtime overlays, then passed the emulated
 NVMe two-cut recovery and the two installed host handoffs. The same
