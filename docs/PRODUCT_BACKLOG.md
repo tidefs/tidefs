@@ -37607,6 +37607,18 @@ attachments retain exact bytes, and that both members reopen. Compare
 cost with and without reservation under the same workload before deciding
 whether to keep it. No change to authoritative packs or quota policy.
 
+The matched ublk refusal and refill check passed on Linux `7.0.0-44-generic`
+with ext4 project and group quotas. At a 12 KiB project limit, stock
+`1b7658e8c9` received `EDQUOT` from `pwrite` at an apparent inode length of
+12 KiB. The rebased experiment received `EDQUOT` from `fallocate` at zero
+length, before any payload write. Both anonymous inodes had 8 KiB allocated at refusal;
+closing them returned the charge to the 4 KiB directory before the quota
+increase. Both arms kept the sibling pack and the original attachments,
+verified a refill at 16 KiB, and reopened both members with exact bytes.
+This avoids payload submission, not the failed allocation's temporary
+charge. The healthy-path cost comparison is still open; no runtime change
+landed.
+
 **Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
 also requires enforced, nonzero hard block limits at or below both
 declared ceilings. The [Linux ublk check](../validation/auxiliary-project-quota/#require-enforced-hard-block-limits)
