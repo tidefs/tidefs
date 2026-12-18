@@ -168,12 +168,23 @@ try:
             if mode == 'dependency':
                 wait_for(lambda: b'qa-ordinary-dependencies-posted ' in a.log.read_bytes(),
                          'mounted caller posted immutable leaves and parent')
+                def owner_charge():
+                    for row in a.log.read_text().splitlines():
+                        if row.startswith('qa-ordinary-materialization-held '):
+                            _, inode, retained, charged = row.split()
+                            return int(inode), int(retained), int(charged)
+                wait_for(owner_charge, 'accepted materialization owns dirty bytes and claim')
+                inode, retained, charged = owner_charge()
+                assert retained == len(replacement) and charged > retained
+                installed = f'qa-ordinary-materialization-installed {inode}'.encode()
+                assert installed not in a.log.read_bytes()
                 rows = trace_lines()[old_count:]
                 assert len(rows) == 1 and rows[0].endswith(str(a.image)), rows
                 assert not first.done() and slots(a.image) == old
                 print(mode, 'held ordinary content append:', rows[0].split()[2:4], flush=True)
                 arm.with_suffix('.release').touch()
-                assert first.result(timeout=15) == 0
+                assert first.result(timeout=15) == 0 and installed in a.log.read_bytes()
+                print('materialization: retained dirty bytes and storage claim:', retained, charged, flush=True)
             elif mode == 'dependency-stock':
                 assert first.result(timeout=15) == 0
                 assert a.submissions() == a_submitted == 0 and not trace_lines()
