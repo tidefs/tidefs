@@ -11624,3 +11624,47 @@ matched performance gates.
 | Private slot trace | `06ea9944306a5e766139f8ca7d20d31efddbf598` |
 | Deadline and kernel retry | `5d96b9fbe2690d3c7363fd67c0bd6233229e16c58b7003c0748904ea090617e6` |
 | Caller exit before deadline | `5d67090898892efe4768790976cf3121e2f9f6f7eb035983b89801ab53d8ab27` |
+
+### Reusing the verified reply buffer did not show a repeatable gain
+
+The shared READ collector already compares the verified raw compact
+checksum with the manifest-selected chunk checksum. It still needs the
+raw trailer checks and the placement digest. The trailer uses separated
+hash inputs and binds the record framing. The placement receipt carries
+an unkeyed digest of the stored payload. Matching one of these values
+cannot replace the others.
+
+The private trial kept all checks and returned the requested range from
+the owned, verified frame buffer. This avoids shifting the frame body and
+copying the selected bytes into a second reply allocation for a single
+plain chunk. It still reads the sealed worker result into userspace, and
+FUSE still sends the reply to the kernel. Mixed ranges keep their bounded
+assembly buffer. The same binary could run the earlier copy path.
+
+Each arm read the same 96 MiB file through ordinary buffered FUSE after
+a fresh owner import. All arms returned exact live and snapshot data with
+unchanged selectors and witness. The traced arms each had 768 shared
+replies and 767 manifest hits. The untraced arms kept the same service and
+manifest policy.
+
+| Run | Arm order | Elapsed in arm order (s) | Owner CPU ticks | Guest CPU steal |
+| --- | --- | --- | --- | --- |
+| Traced | copy, range, range, copy | 3.125, 5.063, 4.456, 2.157 | 201, 321, 310, 156 | 35.9%, 36.6%, 35.7%, 32.9% |
+| Untraced | range, copy, copy, range | 3.340, 3.062, 3.644, 2.895 | 215, 188, 236, 174 | 35.9%, 33.5%, 37.4%, 35.2% |
+
+The range variant lost both traced pairs. The untraced results crossed
+over in wall time and owner CPU, so these runs do not establish a gain
+or qualify against OpenZFS. Short-tail, mixed sparse fault, and held-slot
+deadline checks still passed. Keep the runtime private. A further CPU
+trial should measure dispatch and verification separately on a less
+contended host, while retaining verification of the bytes actually sent
+to FUSE.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `b0ea2b71a409d9f9168868ac279b8fef64f57a27` |
+| Traced rotated read | `4f5fa235d158eaf81b0b5f63edef548fb6164566e8c3401cb5675980b0d73540` |
+| Untraced rotated read | `de10c4c5b16a464811af49bc364eac978d6b89d7efc090eab7609aa6fc9760de` |
+| Short-tail regression | `c8529091e0683e5e78c64c4a477031cbd671eed3016bb543404bfec7d6acfe0c` |
+| Mixed corruption and worker exit | `a8bc4770f1b3878bb3a791302b46b2a9c6c42838c25103f27f11299f65c605fa`, `f403e34f49b6635fc713dde04ff7f54e54dcf1fd6e58771378dc57d4e2f4ce1d` |
+| Held-slot deadline | `c2bac2a7b4480beb9fd497993222bf1cecab6a8be3f4386e65b15d27f2b5dc22` |

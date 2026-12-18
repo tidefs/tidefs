@@ -22740,8 +22740,10 @@ service without hiding worker failure. The [sparse follow-up](design/foreground-
 returned verified holes without masking failures in named chunks. A
 [mounted deadline test](design/foreground-storage-redesign.md#retain-the-read-slot-until-the-worker-finishes)
 showed that another inode and another Pool could finish while an
-expired read retained its slot. Keep the runtime private pending
-writable buffered coverage and matched performance.
+expired read retained its slot. [Returning a range from the verified
+buffer](design/foreground-storage-redesign.md#reusing-the-verified-reply-buffer-did-not-show-a-repeatable-gain)
+removed copies without a repeatable gain. Keep the runtime private
+pending writable buffered coverage and matched performance.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
