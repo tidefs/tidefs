@@ -107,6 +107,8 @@ def attribute(raw, calls, held, channels=None):
                   request_ns={op: summary(values) for op, values in receive.items()},
                   release_complete=completed, release_after_close=after_close)
     if channels is not None:
+        if held:
+            assert not probes, probes
         result['delivery'] = owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions)
     return result
 
@@ -183,9 +185,8 @@ def hook_owner(trace, pool, offsets):
         for method, offset in offsets.items():
             for kind, probe in [('p', method), ('r', method + '_return')]:
                 target = f'{name}/{probe}'
-                with control.open('a') as f:
-                    f.write(f'{kind}:{target} {pool.cli}:{offset:#x}\n')
-                cleanup.callback(remove_probe, control, target)
+                probe_command(control, f'{kind}:{target} {pool.cli}:{offset:#x}')
+                cleanup.callback(probe_command, control, f'-:{target}')
                 event = events / target
                 (event / 'filter').write_text(condition + '\n')
                 enable = event / 'enable'
@@ -194,9 +195,14 @@ def hook_owner(trace, pool, offsets):
         yield channels
 
 
-def remove_probe(control, target):
-    with control.open('a') as f:
-        f.write(f'-:{target}\n')
+def probe_command(control, command):
+    # Do not seek on tracefs or truncate other probe definitions.
+    fd = os.open(control, os.O_WRONLY)
+    try:
+        line = (command + '\n').encode()
+        assert os.write(fd, line) == len(line), command
+    finally:
+        os.close(fd)
 
 
 def calls_for(paths, bodies, order, fds=()):
