@@ -3305,8 +3305,21 @@ enum FixedReadRoute {
     MetadataBuffered,
 }
 
+#[cfg(target_os = "linux")]
+struct NativeFileSync {
+    unique: u64,
+    reply: ReplyEmpty,
+    start: std::time::Instant,
+    work: Box<dyn tidefs_vfs_engine::ParkedFileSync>,
+    dirty: FileSyncDirtyBoundary,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
+    #[cfg(target_os = "linux")]
+    native_sync: Option<NativeFileSync>,
+    #[cfg(target_os = "linux")]
+    park_native_sync: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
@@ -3450,6 +3463,10 @@ impl FuseVfsAdapter {
         let base_dentry_policy = DentryPolicy::default();
         let governor = Governor::new(GovernorConfig::default()).map_err(|_| Errno::EINVAL)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            native_sync: None,
+            #[cfg(target_os = "linux")]
+            park_native_sync: false,
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
@@ -7978,6 +7995,44 @@ impl FuseVfsAdapter {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_parked_native_file_sync(mut self) -> Self {
+        self.park_native_sync = true;
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_begin_native_sync(&self, ino: u64, fh: u64) -> Result<Option<(Box<dyn tidefs_vfs_engine::ParkedFileSync>, FileSyncDirtyBoundary)>, Errno> {
+        if self.read_only || self.block_volume.lock().unwrap().is_some() {
+            return Ok(None);
+        }
+        let file = self.resolve_file_handle(ino, fh, 0)?;
+        let _guard = self.write_cache_reconciliation.lock(ino);
+        let Some(work) = self.engine.lock().unwrap().begin_parked_file_sync(&file)? else {
+            return Ok(None);
+        };
+        Ok(Some((work, self.capture_file_sync_dirty(file.inode_id))))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn settle_native_sync(&mut self, result: Result<(), Errno>) {
+        let NativeFileSync { work, reply, dirty, start, .. } = self.native_sync.take().expect("parked native sync");
+        // If this is an interrupt or destroy, fence and release the owner
+        // before clearing adapter ownership or running shutdown.
+        drop(work);
+        let ino = dirty.inode.get();
+        let _guard = self.write_cache_reconciliation.lock(ino);
+        let result = self.finish_file_sync_dirty(dirty, false, result);
+        crate::observability::HIST_FSYNC.record(start.elapsed());
+        match result {
+            Ok(()) => reply.ok(),
+            Err(errno) => {
+                crate::observability::FuseErrorCode::from_errno(errno, "fsync", ino).emit();
+                reply.reply_errno(errno);
+            }
+        }
+    }
+
     fn dispatch_fsync_file_handle(
         &self,
         ctx: &RequestCtx,
@@ -10333,6 +10388,44 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 }
 
 impl Filesystem for FuseVfsAdapter {
+    #[cfg(target_os = "linux")]
+    fn holds_native_owner_turn(&self) -> bool {
+        self.native_sync.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupts_native_file_sync(&self) -> bool {
+        self.park_native_sync
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_native_file_sync(&mut self, unique: u64) -> bool {
+        if self.native_sync.as_ref().is_some_and(|sync| sync.unique == unique) {
+            self.settle_native_sync(Err(Errno::EINTR));
+            return true;
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn completion_sources(&self) -> fuser::CompletionSources<'_> {
+        let Some(sync) = self.native_sync.as_ref() else { return Default::default(); };
+        let (fd, deadline) = sync.work.completion();
+        fuser::CompletionSources { write: Some(fd), deadline: Some(deadline), read: None }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
+        if let Some(sync) = self.native_sync.as_mut().filter(|_| ready.write || ready.expired) {
+            match sync.work.try_finish() {
+                Ok(false) => (),
+                Ok(true) => self.settle_native_sync(Ok(())),
+                Err(errno) => self.settle_native_sync(Err(errno)),
+            }
+        }
+        Ok(())
+    }
+
     fn request_demand(&self) -> Option<Arc<AtomicBool>> {
         self.request_demand.clone()
     }
@@ -10438,6 +10531,10 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
+        #[cfg(target_os = "linux")]
+        if self.native_sync.is_some() {
+            self.settle_native_sync(Err(Errno::EINTR));
+        }
         #[cfg(target_os = "linux")]
         self.directory_cache_policy.store(0, Ordering::Release);
         // The FUSE loop will admit no more jobs. Let the captured member
@@ -11059,6 +11156,23 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _start = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if self.park_native_sync && !datasync && req.abort_handle().is_some() {
+            match self.try_begin_native_sync(ino, fh) {
+                Ok(Some((work, dirty))) => {
+                    debug_assert!(self.native_sync.is_none());
+                    self.native_sync = Some(NativeFileSync { unique: req.unique(), work, dirty, reply, start: _start });
+                    return;
+                }
+                Ok(None) => (),
+                Err(errno) => {
+                    crate::observability::HIST_FSYNC.record(_start.elapsed());
+                    crate::observability::FuseErrorCode::from_errno(errno, "fsync", ino).emit();
+                    reply.reply_errno(errno);
+                    return;
+                }
+            }
+        }
         let (op, hist): (&'static str, &crate::observability::LatencyHistogram) = if datasync {
             ("fdatasync", &crate::observability::HIST_FDATASYNC)
         } else {

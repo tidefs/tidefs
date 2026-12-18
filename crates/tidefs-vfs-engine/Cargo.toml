@@ -27,3 +27,6 @@ tidefs-permission = { workspace = true }
 [features]
 default = ["alloc"]
 alloc = ["tidefs-types-vfs-core/alloc"]
+
+# Local native transport only; portable VFS users keep the no_std interface.
+native-file-sync = []

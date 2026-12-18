@@ -380,9 +380,27 @@ impl<FS: Filesystem> Session<FS> {
         );
         #[cfg(target_os = "linux")]
         let (mut polling, mut prefer_kernel) = (false, false);
+        // A single native receiver owns these frames. Four maximum-sized
+        // requests are the entire extra memory envelope. No slot or copy is
+        // used when the filesystem does not suspend an exclusive owner.
+        #[cfg(target_os = "linux")]
+        const FOLLOWERS: usize = 4;
+        #[cfg(target_os = "linux")]
+        let mut deferred: std::collections::VecDeque<Box<[u8]>> = Default::default();
         loop {
             #[cfg(target_os = "linux")]
             {
+                let held = self.dispatch.filesystem.holds_native_owner_turn();
+                if !held && self.dispatch.destroy_result.is_none() {
+                    if let Some(frame) = deferred.pop_front() {
+                        buf[..frame.len()].copy_from_slice(&frame);
+                        let req = Request::from_receive_buffer(self.ch.sender(), buf, frame.len())
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid deferred FUSE request"))?;
+                        let _demand = demand.as_deref().map(DispatchDemand::enter);
+                        req.dispatch(&mut self.dispatch);
+                        continue;
+                    }
+                }
                 let sources = if self.dispatch.initialized && self.dispatch.destroy_result.is_none() {
                     self.dispatch.filesystem.completion_sources()
                 } else {
@@ -397,7 +415,7 @@ impl<FS: Filesystem> Session<FS> {
                     polling = true;
                 }
                 if polling {
-                    match self.ch.wait_for_event(stop, sources, prefer_kernel)? {
+                    match self.ch.wait_for_event(stop, sources, prefer_kernel, !held || deferred.len() < FOLLOWERS)? {
                         SessionEvent::Stop => break,
                         SessionEvent::Kernel => prefer_kernel = false,
                         SessionEvent::Completion(ready) => {
@@ -428,7 +446,19 @@ impl<FS: Filesystem> Session<FS> {
                         "FUSE device closed",
                     ))
                 }
-                Ok(size) => match Request::from_receive_buffer(self.ch.sender(), buf, size) {
+                Ok(size) => {
+                    #[cfg(target_os = "linux")]
+                    if self.dispatch.filesystem.holds_native_owner_turn() {
+                        let req = Request::new(self.ch.sender(), &buf[..size]).ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "invalid FUSE request during owner turn")
+                        })?;
+                        if !req.bypasses_native_owner_turn() {
+                            debug_assert!(deferred.len() < FOLLOWERS);
+                            deferred.push_back(buf[..size].into());
+                            continue;
+                        }
+                    }
+                    match Request::from_receive_buffer(self.ch.sender(), buf, size) {
                     // Dispatch request
                     Some(req) => {
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
@@ -440,7 +470,8 @@ impl<FS: Filesystem> Session<FS> {
                             "invalid FUSE request",
                         ))
                     }
-                },
+                    }
+                }
                 Err(err) => match err.raw_os_error() {
                     // Operation interrupted. Accordingly to FUSE, this is safe to retry
                     Some(ENOENT) => continue,

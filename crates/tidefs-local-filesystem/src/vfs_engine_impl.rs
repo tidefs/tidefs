@@ -9471,7 +9471,30 @@ impl VfsLocalFileSystem {
 
 // ── VfsEngineStatFs ───────────────────────────────────────────────────────
 
+#[cfg(target_os = "linux")]
+impl tidefs_vfs_engine::ParkedFileSync for crate::ParkedContentTurn {
+    fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.completion()
+    }
+
+    fn try_finish(&mut self) -> Result<bool, Errno> {
+        self.try_finish().map_err(|error| map_errno(&error))
+    }
+}
+
 impl VfsEngineStatFs for VfsLocalFileSystem {
+    #[cfg(target_os = "linux")]
+    fn begin_parked_file_sync(&self, file: &EngineFileHandle) -> Result<Option<Box<dyn tidefs_vfs_engine::ParkedFileSync>>, Errno> {
+        if self.read_only || self.sync_guarantee != SyncGuarantee::Local {
+            return Ok(None);
+        }
+        self.ensure_session_unfenced("post native file sync")?;
+        let file = self.validate_file_handle(file)?;
+        self.fs.try_park_content_turn(file.inode_id)
+            .map(|posted| posted.map(|work| Box::new(work) as Box<dyn tidefs_vfs_engine::ParkedFileSync>))
+            .map_err(|error| map_errno(&error))
+    }
+
     fn statfs(&self, _ctx: &RequestCtx) -> std::result::Result<StatFs, Errno> {
         self.fs.borrow_mut().status_statfs()
     }

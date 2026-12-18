@@ -31,6 +31,8 @@
 //! `docs/REQUEST_CONTRACT.md`.
 
 extern crate alloc;
+#[cfg(all(target_os = "linux", feature = "native-file-sync"))]
+extern crate std;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -2038,6 +2040,17 @@ pub trait VfsEngine {}
 
 // ── StatFs convenience ────────────────────────────────────────────────────
 
+/// The exact native file sync that owns a suspended durability boundary.
+#[cfg(all(target_os = "linux", feature = "native-file-sync"))]
+#[doc(hidden)]
+pub trait ParkedFileSync: Send {
+    /// Status socket and absolute deadline; notification is not durability.
+    fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant);
+    /// Try to verify and complete the original barrier. Dropping an unfinished
+    /// object must prevent a successor from selecting its unverified state.
+    fn try_finish(&mut self) -> Result<bool, Errno>;
+}
+
 /// Extension trait for filesystem statistics.
 ///
 /// `statfs` is not a core VFS Engine operation because it is typically
@@ -2049,6 +2062,13 @@ pub trait VfsEngineStatFs: VfsEngine {
     /// This is an auxiliary VFS/statfs operation rather than a per-dataset
     /// namespace mutation.
     fn statfs(&self, ctx: &RequestCtx) -> Result<StatFs, Errno>;
+
+    /// Try the qualified native full file sync before its inline pre-flush.
+    #[cfg(all(target_os = "linux", feature = "native-file-sync"))]
+    #[doc(hidden)]
+    fn begin_parked_file_sync(&self, _file: &EngineFileHandle) -> Result<Option<alloc::boxed::Box<dyn ParkedFileSync>>, Errno> {
+        Ok(None)
+    }
 
     /// Handle an imported-pool admin request owned by this live engine.
     ///

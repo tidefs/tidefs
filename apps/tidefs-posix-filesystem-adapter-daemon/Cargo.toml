@@ -49,7 +49,7 @@ tidefs-types-package-profile-catalog = { workspace = true, optional = true }
 tidefs-types-posix-filesystem-adapter-core = { workspace = true }
 tidefs-types-vfs-core = { workspace = true }
 tidefs-types-dataset-feature-flags-core = { workspace = true }
-tidefs-vfs-engine = { workspace = true }
+tidefs-vfs-engine = { workspace = true, features = ["native-file-sync"] }
 tidefs-auth = { workspace = true, optional = true }
 tidefs-transport = { workspace = true, optional = true }
 tidefs-vfs-rpc = { workspace = true, optional = true }

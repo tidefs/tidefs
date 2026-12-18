@@ -34,7 +34,7 @@ tidefs-local-object-store = { workspace = true }
 tidefs-pool-runtime = { workspace = true }
 tidefs-durability-layout = { workspace = true }
 tidefs-types-vfs-core = { workspace = true, features = ["alloc"] }
-tidefs-vfs-engine = { workspace = true }
+tidefs-vfs-engine = { workspace = true, features = ["native-file-sync"] }
 rustix = { version = "1", features = ["fs"] }
 tidefs-types-vfs-owned = { workspace = true }
 tidefs-types-claim-ledger-core = { workspace = true, optional = true }

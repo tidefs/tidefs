@@ -2195,6 +2195,14 @@ fn prepare_mount(
     if !config.mount_authority.is_cluster_authorized() {
         adapter = adapter.with_local_linux_request_flags();
     }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("TIDEFS_QA_NATIVE_CONTENT_FSYNC").is_some()
+        && std::env::var_os("TIDEFS_QA_HOST_WRITE_BATCH").is_some()
+        && mount && managed_root && !snapshot_export && !effective_mode.read_only
+        && !config.mount_authority.is_cluster_authorized() && !writable_block_sibling
+    {
+        adapter = adapter.with_parked_native_file_sync();
+    }
 
     if !effective_mode.read_only {
         adapter = adapter

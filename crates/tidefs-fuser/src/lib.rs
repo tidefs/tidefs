@@ -473,6 +473,26 @@ pub trait Filesystem {
         Err(io::Error::other("filesystem did not handle completion readiness"))
     }
 
+    /// Keep ordinary native requests off a suspended exclusive owner turn.
+    /// Interrupt and destroy still reach dispatch. The receiver maintains a
+    /// bounded FIFO and leaves further traffic in the kernel when it fills.
+    #[cfg(target_os = "linux")]
+    fn holds_native_owner_turn(&self) -> bool {
+        false
+    }
+
+    /// Register interrupts for native file sync requests on this filesystem.
+    #[cfg(target_os = "linux")]
+    fn interrupts_native_file_sync(&self) -> bool {
+        false
+    }
+
+    /// Settle the interrupted exact native file-sync reply, if still parked.
+    #[cfg(target_os = "linux")]
+    fn interrupt_native_file_sync(&mut self, _unique: u64) -> bool {
+        false
+    }
+
     /// Initialize filesystem.
     /// Called before any other filesystem method.
     /// The kernel module connection can be configured using the KernelConfig object

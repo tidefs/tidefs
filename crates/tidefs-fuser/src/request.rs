@@ -365,6 +365,11 @@ impl<'a> Request<'a> {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn bypasses_native_owner_turn(&self) -> bool {
+        matches!(self.request.operation(), Ok(ll::Operation::Interrupt(_) | ll::Operation::Destroy(_)))
+    }
+
     /// Dispatch request to the given filesystem.
     /// This calls the appropriate filesystem operation method for the
     /// request and sends back the returned reply to the kernel
@@ -607,6 +612,10 @@ impl<'a> Request<'a> {
                 // been dispatched yet.
                 let target: u64 = x.unique().into();
                 let _signalled = se.signal_abort(target);
+                #[cfg(target_os = "linux")]
+                if _signalled && se.filesystem.interrupt_native_file_sync(target) {
+                    return Ok(None);
+                }
                 #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
                 if se.test_interrupt_fsync && _signalled {
                     return Ok(None);
@@ -769,10 +778,13 @@ impl<'a> Request<'a> {
                 );
             }
             ll::Operation::FSync(x) => {
-                #[cfg(not(all(target_os = "linux", feature = "test-receive-gate")))]
-                let reply = self.reply();
+                let interruptible = false;
+                #[cfg(target_os = "linux")]
+                let interruptible = interruptible || (matches!(&self.ch, RequestSender::Host(_))
+                    && se.filesystem.interrupts_native_file_sync());
                 #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
-                let reply = if se.test_interrupt_fsync {
+                let interruptible = interruptible || se.test_interrupt_fsync;
+                let reply = if interruptible {
                     let unique = self.unique();
                     self.attach_abort(se.register_abort(unique));
                     Reply::new(

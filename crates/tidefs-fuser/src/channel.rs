@@ -76,11 +76,17 @@ impl Channel {
         stop: Option<BorrowedFd<'_>>,
         sources: CompletionSources<'_>,
         prefer_kernel: bool,
+        receive_kernel: bool,
     ) -> io::Result<SessionEvent> {
         let mut fds = [stop.map(|fd| fd.as_raw_fd()).unwrap_or(-1), self.0.as_raw_fd(),
             sources.read.map(|fd| fd.as_raw_fd()).unwrap_or(-1),
             sources.write.map(|fd| fd.as_raw_fd()).unwrap_or(-1)]
             .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+        if !receive_kernel {
+            // Honor hangup/error, but leave ordinary frames in the kernel
+            // until the suspended owner can consume one from the FIFO.
+            fds[1].events = 0;
+        }
         loop {
             let timeout = sources.deadline.map_or(-1, |deadline| {
                 // Round up without moving the absolute deadline. Linux poll
@@ -202,14 +208,14 @@ mod tests {
 
         read_worker.write_all(b"completion").unwrap();
         drop(write_worker);
-        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), true).unwrap(), ready);
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), true, true).unwrap(), ready);
         kernel.write_all(b"request").unwrap();
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(), ready);
-        assert_eq!(channel.wait_for_event(None, sources(), true).unwrap(), SessionEvent::Kernel);
+        assert_eq!(channel.wait_for_event(None, sources(), false, true).unwrap(), ready);
+        assert_eq!(channel.wait_for_event(None, sources(), true, true).unwrap(), SessionEvent::Kernel);
         drop(kernel);
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(), SessionEvent::Kernel);
+        assert_eq!(channel.wait_for_event(None, sources(), false, true).unwrap(), SessionEvent::Kernel);
         signal_stop.write_all(b"stop").unwrap();
-        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false).unwrap(), SessionEvent::Stop);
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false, true).unwrap(), SessionEvent::Stop);
     }
 
     #[test]
@@ -223,13 +229,13 @@ mod tests {
             deadline: Some(Instant::now()),
             ..CompletionSources::default()
         };
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(),
+        assert_eq!(channel.wait_for_event(None, sources(), false, true).unwrap(),
             SessionEvent::Completion(CompletionReady { read: false, write: false, expired: true }));
         drop(_silent_worker);
-        assert_eq!(channel.wait_for_event(None, sources(), false).unwrap(),
+        assert_eq!(channel.wait_for_event(None, sources(), false, true).unwrap(),
             SessionEvent::Completion(CompletionReady { read: false, write: true, expired: true }));
         signal_stop.write_all(b"stop").unwrap();
-        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false).unwrap(), SessionEvent::Stop);
+        assert_eq!(channel.wait_for_event(Some(stop.as_fd()), sources(), false, true).unwrap(), SessionEvent::Stop);
     }
 
 }
