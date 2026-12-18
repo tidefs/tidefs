@@ -8602,7 +8602,12 @@ impl VfsEngine for VfsLocalFileSystem {
             && self.timestamp_policy == TimestampPolicy::Noatime
         {
             if let Ok(live) = self.validate_file_handle(&fh) {
-                self.fs.publish_open_read(inode, fh.fh_id.0, live.generation);
+                #[cfg(target_os = "linux")]
+                let native_single_plain = self.native_host_read.is_some()
+                    && std::env::var_os("TIDEFS_QA_NATIVE_LZ4_PLAIN_READ").is_some();
+                #[cfg(not(target_os = "linux"))]
+                let native_single_plain = false;
+                self.fs.publish_direct_read(inode, fh.fh_id.0, live.generation, native_single_plain);
             }
         }
         Ok(fh)

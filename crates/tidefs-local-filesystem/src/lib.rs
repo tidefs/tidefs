@@ -3026,6 +3026,8 @@ enum OpenReadRegistration {
 
 struct OpenFileRead {
     file: FileContentIdentity,
+    #[cfg(target_os = "linux")]
+    single_plain_open: Option<content::SinglePlainOpen>,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
     manifest: Mutex<Option<CachedDirectManifest>>,
     charge: OpenFileReadCharge,
@@ -3985,15 +3987,25 @@ impl SharedPoolDatasetOwner {
 
     // Remember distinct inodes, never a byte range, chunk location or
     // payload. Reserve primary views independently of attached views.
+    #[cfg(test)]
     fn publish_open_read(&self, inode: InodeId, handle: u64, generation: u64) {
-        if !self.supports_open_read() {
-            return;
+        self.publish_direct_read(inode, handle, generation, false);
+    }
+
+    fn publish_direct_read(&self, inode: InodeId, handle: u64, generation: u64, native_single_plain: bool) {
+        if self.supports_open_read() {
+            self.publish_open_read_view(&self.borrow(), inode, (handle, generation), native_single_plain);
         }
-        self.publish_open_read_selected(&self.borrow(), inode, (handle, generation));
     }
 
     fn publish_open_read_selected(
         &self, owner: &PoolDatasetOwner, inode: InodeId, binding: (u64, u64),
+    ) -> OpenReadRegistration {
+        self.publish_open_read_view(owner, inode, binding, false)
+    }
+
+    fn publish_open_read_view(
+        &self, owner: &PoolDatasetOwner, inode: InodeId, binding: (u64, u64), native_single_plain: bool,
     ) -> OpenReadRegistration {
         // The installed inode may still describe a predecessor after an
         // uncertain publication. Reopen, not a new handle, restores authority.
@@ -4025,7 +4037,7 @@ impl SharedPoolDatasetOwner {
                 return OpenReadRegistration::Full;
             }
         }
-        let Some(read) = self.charge_clean_open_read(owner, inode) else {
+        let Some(read) = self.charge_clean_open_read(owner, inode, native_single_plain) else {
             return OpenReadRegistration::Unavailable;
         };
         // The Pool owner excludes another publisher; releases can only free slots.
@@ -4036,17 +4048,31 @@ impl SharedPoolDatasetOwner {
         OpenReadRegistration::Shared
     }
 
-    fn charge_clean_open_read(&self, owner: &PoolDatasetOwner, inode: InodeId) -> Option<Arc<OpenFileRead>> {
+    fn charge_clean_open_read(&self, owner: &PoolDatasetOwner, inode: InodeId, _native_single_plain: bool) -> Option<Arc<OpenFileRead>> {
         // A later file sync can fold pending work for other inodes. Park
         // only a clean view; subsequent ingress withdraws it before editing.
         if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
             return None;
         }
+        #[cfg(target_os = "linux")]
+        let try_single_plain = _native_single_plain && !self.attached && self.dataset == ROOT_DATASET_ID
+            && !owner.filesystem.dedup_enabled
+            && owner.filesystem.content_compression_policy.algorithm == ContentCompressionAlgorithm::Lz4
+            && !owner.filesystem.state.corrupted_inodes.contains(&inode);
+        #[cfg(not(target_os = "linux"))]
+        let try_single_plain = false;
         let file = owner.with_stored_inode(inode, |record| {
             (record.size >= MemberReadPlan::MIN_DETACHED_BYTES as u64
-                && Self::plain_member_file(owner, record)).then(|| FileContentIdentity::from(record))
+                && (Self::plain_member_file(owner, record) || (try_single_plain && record.kind() == NodeKind::File)))
+                .then(|| FileContentIdentity::from(record))
         }).ok()??;
-        let source = owner.store.pool().detached_member_source().ok()??;
+        let source = Arc::new(owner.store.pool().detached_member_source().ok()??);
+        #[cfg(target_os = "linux")]
+        let single_plain_open = if try_single_plain {
+            Some(content::SinglePlainOpen::observe(&source.pin()?, FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset)), file).ok()??)
+        } else {
+            None
+        };
         // Charge the view, source and file allocations and the owned pathname.
         // The fixed slot table and shared owner index are not duplicated.
         let weight = (std::mem::size_of::<OpenFileRead>() + std::mem::size_of_val(&source)
@@ -4055,7 +4081,9 @@ impl SharedPoolDatasetOwner {
         let (governor, dataset) = self.read_cache_budget();
         let credit = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight).ok()?;
         Some(Arc::new(OpenFileRead {
-            file, source: Arc::new(source), manifest: Mutex::default(),
+            file, source, manifest: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            single_plain_open,
             charge: OpenFileReadCharge { governor, credit },
         }))
     }
@@ -4079,7 +4107,12 @@ impl SharedPoolDatasetOwner {
     fn pin_open_range(
         &self, inode: InodeId, handle: u64, generation: u64,
     ) -> Option<(Arc<OpenFileRead>, tidefs_local_object_store::pool::DetachedMemberRead)> {
-        self.pin_open_range_inner(inode, handle, generation, false)
+        self.pin_open_range_inner(inode, handle, generation, false).filter(|(view, _)| {
+            #[cfg(target_os = "linux")]
+            { view.single_plain_open.is_none() }
+            #[cfg(not(target_os = "linux"))]
+            { let _ = view; true }
+        })
     }
 
     fn pin_open_range_inner(&self, inode: InodeId, handle: u64, generation: u64, trace: bool)
@@ -4177,7 +4210,7 @@ impl SharedPoolDatasetOwner {
                 OpenReadRegistration::Full if buffered => {
                     // The fixed import and exact handle were checked above.
                     // This view never enters the retained registry.
-                    let view = self.charge_clean_open_read(&selected, inode)?;
+                    let view = self.charge_clean_open_read(&selected, inode, false)?;
                     let reader = view.source.pin()?;
                     Some((view, reader, false))
                 }

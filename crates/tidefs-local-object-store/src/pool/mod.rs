@@ -2745,6 +2745,23 @@ impl DetachedMemberSource {
 }
 
 impl DetachedMemberRead {
+    /// Bounded eligibility hint, not a read or receipt proof. A subsequent
+    /// read must verify the live births, receipt, frame and digest as usual.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn host_read_size_hint(&self, key: ObjectKey, payload_len: u64) -> bool {
+        self.host_read_bounded_size_hint(key, payload_len) == Some(payload_len)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn host_read_bounded_size_hint(&self, key: ObjectKey, max_len: u64) -> Option<u64> {
+        if self.source.raw_gate.transition_requires_reopen() { return None; }
+        let (payload, receipt) = self.metadata_locations(key)?;
+        ((1..=max_len).contains(&payload.payload_len) && (1..=4096).contains(&receipt.payload_len))
+            .then_some(payload.payload_len)
+    }
+
     /// Submit only the exact, indexed data/receipt pair from this pin.
     #[cfg(target_os = "linux")]
     #[doc(hidden)]

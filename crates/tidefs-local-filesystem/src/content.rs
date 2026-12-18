@@ -1969,6 +1969,54 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
 #[cfg(target_os = "linux")]
 use tidefs_local_object_store::{pool::{DetachedMemberRead, PostedDetachedObject}, store::HostReadClient};
 
+/// Cold-open admission for a plain frame on an LZ4 filesystem. This is
+/// intentionally one complete chunk, not a general compressed read path.
+#[cfg(target_os = "linux")]
+pub(super) struct SinglePlainOpen {
+    manifest: tidefs_local_object_store::pool::DetachedMetadataStamp,
+    chunk: ContentChunkRef,
+}
+
+#[cfg(target_os = "linux")]
+impl SinglePlainOpen {
+    pub(super) fn observe(reader: &DetachedMemberRead, keyspace: FilesystemObjectKeyspace,
+        file: FileContentIdentity,
+    ) -> Result<Option<Self>> {
+        // Header and one row must fit wholly in this small frame. Check the
+        // indexed size before observing either copy at open, not on READ.
+        const MAX_MANIFEST_BYTES: u64 = 512;
+        if file.size != u64::from(PostedOpenRead::MAX_BYTES) {
+            return Ok(None);
+        }
+        let manifest_key = keyspace.content(file.inode, file.data_version);
+        let Some(len) = reader.host_read_bounded_size_hint(manifest_key, MAX_MANIFEST_BYTES) else {
+            return Ok(None);
+        };
+        let Some((bytes, Some(manifest))) = reader.observe_metadata(manifest_key, len as usize)? else {
+            return Ok(None);
+        };
+        let Some(layout) = decode_detached_manifest_window(file, &bytes, 0, file.size as usize)? else {
+            return Ok(None);
+        };
+        let [chunk] = layout.chunks.as_slice() else { return Ok(None); };
+        let key = keyspace.content_chunk(file.inode, chunk.data_version, chunk.chunk_index);
+        if u64::from(layout.chunk_size) != file.size || chunk.is_hole() || chunk.chunk_index != 0
+            || chunk.placement_receipt_generation == 0 || !reader.host_read_size_hint(key, plain_content_frame_len(chunk))
+        {
+            return Ok(None);
+        }
+        Ok(Some(Self { manifest, chunk: chunk.clone() }))
+    }
+
+    fn accepts(&self, reader: &DetachedMemberRead, keyspace: FilesystemObjectKeyspace,
+        file: FileContentIdentity,
+    ) -> bool {
+        reader.metadata_matches(keyspace.content(file.inode, file.data_version), &self.manifest)
+            && reader.host_read_size_hint(keyspace.content_chunk(file.inode, self.chunk.data_version, self.chunk.chunk_index),
+                plain_content_frame_len(&self.chunk))
+    }
+}
+
 /// A pinned direct read spanning at most two authenticated chunks. The
 /// manifest and each chunk use the same raw generation and reply deadline.
 #[cfg(target_os = "linux")]
@@ -2021,7 +2069,9 @@ impl PostedOpenRead {
     pub(crate) fn post(client: &HostReadClient, reader: DetachedMemberRead,
         view: std::sync::Arc<super::OpenFileRead>, keyspace: FilesystemObjectKeyspace, offset: u64, len: u32,
     ) -> Result<Option<Self>> {
-        if !Self::accepts_range(view.file.size, offset, len) {
+        if !Self::accepts_range(view.file.size, offset, len)
+            || view.single_plain_open.as_ref().is_some_and(|plan| !plan.accepts(&reader, keyspace, view.file))
+        {
             return Ok(None);
         }
         let key = keyspace.scope(content_object_key_for_version(view.file.inode, view.file.data_version));
