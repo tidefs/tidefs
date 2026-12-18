@@ -2324,19 +2324,24 @@ impl PoolRuntime {
     pub fn start_hosted_filesystem_checkpoint(
         &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
+        ordered: Option<(&tidefs_local_object_store::pool::OverwritePrefixQuote, &[(ObjectKey, &[u8]); 4])>,
     ) -> Result<HostedFilesystemCheckpointStart> {
         use tidefs_local_object_store::pool::SharedCheckpointStart;
         let Some((mut next, entries, len, _, preview)) = self.plan_combined_filesystem_checkpoint(
-            update, reclaim, transaction, None,
+            update, reclaim, transaction, ordered.map(|(_, pair)| pair),
         )? else { return Ok(HostedFilesystemCheckpointStart::Unchanged); };
         self.ensure_external_mutation_authority("start hosted filesystem checkpoint")?;
         let mut started = false;
-        match self.pool.start_hosted_shared_checkpoint(&entries, len, preview, &mut started,
-            &mut || {}, |frontiers| {
-                next.member_next_records = frontiers;
-                encode_pool_root(&next)
-            })
-        {
+        let encode = |frontiers| {
+            next.member_next_records = frontiers;
+            encode_pool_root(&next)
+        };
+        let result = if let Some((quote, _)) = ordered {
+            self.pool.start_ordered_overwrite_checkpoint(quote, &entries, len, preview, &mut started, true, encode)
+        } else {
+            self.pool.start_hosted_shared_checkpoint(&entries, len, preview, &mut started, &mut || {}, encode)
+        };
+        match result {
             Ok(SharedCheckpointStart::Unchanged) => Ok(HostedFilesystemCheckpointStart::Unchanged),
             Ok(SharedCheckpointStart::Posted(pending)) => Ok(HostedFilesystemCheckpointStart::Posted(
                 PostedFilesystemCheckpoint {

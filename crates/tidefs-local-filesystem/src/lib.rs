@@ -2601,8 +2601,18 @@ enum MountedCommitCompletion {
 struct PostedMountedCommit {
     publication: persistence::PostedMountedPublication,
     accounting: SpaceAccounting,
+    ordered: Option<OrderedOverwriteInstall>,
     had_intent_log_entries: bool,
     protect_snapshot_append: bool,
+}
+
+#[cfg(target_os = "linux")]
+struct OrderedOverwriteInstall {
+    files: [HostedMaterialization; 2],
+    allocator: ExtentAllocator,
+    extents: BTreeMap<InodeId, tidefs_extent_map::ExtentMap>,
+    allocations: [BTreeMap<ObjectKey, u64>; 2],
+    replaced_bytes: u64,
 }
 
 #[cfg(target_os = "linux")]
@@ -3905,6 +3915,16 @@ impl SharedPoolDatasetOwner {
         let prepare = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").map(|_| Instant::now());
         let mut owner = self.lock_selected();
         owner.ensure_mutation_allowed("start mounted content append")?;
+        if std::env::var_os("TIDEFS_QA_NATIVE_ORDERED_PAIR").is_some() {
+            if let Some(checkpoint) = owner.start_ordered_inode_sync(inode)? {
+                let ids = checkpoint.commit.ordered.as_ref().expect("ordered projection")
+                    .files.each_ref().map(|file| file.record.inode_id);
+                self.withdraw_content_reads(&ids);
+                owner.content_turn_parked = true;
+                return Ok(Some(ParkedContentTurn { shared: self.clone(), timing: None,
+                    inode: Some(inode), work: None, pending: None, checkpoint: Some(checkpoint) }));
+            }
+        }
         let Some((work, start)) = owner.start_hosted_materialization(inode, true)? else { return Ok(None); };
         let pending = match start {
             HostedDependencyStart::Posted(pending) => pending,
@@ -3913,15 +3933,23 @@ impl SharedPoolDatasetOwner {
                 return Ok(None);
             }
         };
-        for view in self.open_file_reads.lock().unwrap().iter_mut() {
-            if view.as_ref().is_some_and(|entry| entry.dataset == self.dataset && (entry.read.file.inode == inode
-                || work.peer.as_ref().is_some_and(|(file, _)| entry.read.file.inode == file.record.inode_id))) {
-                *view = None;
-            }
+        if let Some((file, _)) = &work.peer {
+            self.withdraw_content_reads(&[inode, file.record.inode_id]);
+        } else {
+            self.withdraw_content_reads(&[inode]);
         }
         owner.content_turn_parked = true;
         Ok(Some(ParkedContentTurn { shared: self.clone(), timing: prepare.map(|start| (start, Instant::now())),
             inode: Some(inode), work: Some(work), pending: Some(pending), checkpoint: None }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn withdraw_content_reads(&self, inodes: &[InodeId]) {
+        for view in self.open_file_reads.lock().unwrap().iter_mut() {
+            if view.as_ref().is_some_and(|entry| entry.dataset == self.dataset && inodes.contains(&entry.read.file.inode)) {
+                *view = None;
+            }
+        }
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
@@ -14932,12 +14960,7 @@ impl PoolDatasetOwner {
             #[cfg(feature = "policy-observation")]
             new_blocks, } = work;
         let inode = record.inode_id;
-        if self.filesystem.mounted_dataset_id != dataset || self.filesystem.commit_group.current_commit_group() != group
-            || self.filesystem.buffered_write_base_records.get(&inode) != Some(&base)
-            || self.filesystem.state.inodes.get(&inode) != Some(&record)
-            || !self.filesystem.buffered_space.contains_key(&inode)
-            || !self.filesystem.write_buffers.get(&inode).is_some_and(|buffer| buffer.still_pins(&pin))
-        {
+        if !self.matches_hosted_write(dataset, group, &base, &record, &pin) {
             return Err(FileSystemError::CorruptState { reason: "accepted buffered write changed before hosted content verification" });
         }
         let mut content = {
@@ -14956,6 +14979,17 @@ impl PoolDatasetOwner {
         let buffer = self.filesystem.write_buffers.remove(&inode).expect("exact verified write buffer");
         self.finalize_write_buffer(inode, &buffer);
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn matches_hosted_write(&self, dataset: [u8; 16], group: TxnGroupId,
+        base: &InodeRecord, record: &InodeRecord, pin: &write_buffer::PinnedWriteExtents,
+    ) -> bool {
+        let fs = &self.filesystem;
+        let id = record.inode_id;
+        fs.mounted_dataset_id == dataset && fs.commit_group.current_commit_group() == group
+            && fs.buffered_write_base_records.get(&id) == Some(base) && fs.state.inodes.get(&id) == Some(record)
+            && fs.buffered_space.contains_key(&id) && fs.write_buffers.get(&id).is_some_and(|buffer| buffer.still_pins(pin))
     }
 
     // Inline hold control until a native FUSE turn can defer followers and
@@ -21012,10 +21046,155 @@ impl PoolDatasetOwner {
         }
     }
 
+    // No pairing window. Only attempt the draft when the owner already holds
+    // both exact overwrite tickets and all of the dirty state is theirs.
+    #[cfg(target_os = "linux")]
+    fn start_ordered_inode_sync(&mut self, inode: InodeId) -> Result<Option<PostedInodeSync>> {
+        let fs = &self.filesystem;
+        let grain = u64::from(content_chunk_size());
+        let declined = |reason| {
+            if std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some() {
+                eprintln!("qa-native-ordered-decline {reason}");
+            }
+            Ok(None)
+        };
+        let envelope = [("pair-width", grain != 128 * 1024 || fs.write_buffers.len() != 2 || fs.buffered_space.len() != 2),
+            ("owner-mode", fs.mounted_dataset_id != ROOT_DATASET_ID || fs.in_transaction || fs.auto_commit),
+            ("intent", !fs.intent_log.is_empty() || self.store.pool().raw_primary_store().filesystem_intent_authority(ROOT_DATASET_ID).is_some()),
+            ("policy", fs.allocator_policy.content_capacity_bytes != u64::MAX || cfg!(feature = "policy-observation")
+                || fs.content_compression_policy.algorithm == ContentCompressionAlgorithm::None || !self.allows_detached_file_encoding()),
+            ("pool", !checkpoint_retirement_enabled(self.store.pool()) || self.store.pool().properties().low_watermark_bytes != 0),
+            ("group", fs.commit_group.phase != CommitGroupPhase::Open || fs.commit_group.inflight_writes != 0),
+            ("staged", fs.staged_checkpoint.is_some() || !fs.deferred_rewrite_trims.is_empty()),
+            ("snapshot-or-orphan", !fs.pending_snapshot_root_rewrites.is_empty() || fs.orphan_index.lock().unwrap().has_pending()
+                || !fs.pending_orphan_deletions.lock().unwrap().is_empty()),
+            ("namespace-or-page", !fs.state.dirty_dirs.is_empty() || !fs.dirty_set.dirty_dirs.is_empty()
+                || fs.dirty_set.catalog_dirty || fs.dirty_page_tracker.borrow().dirty_page_count() != 0),
+        ];
+        if let Some((reason, _)) = envelope.into_iter().find(|(_, value)| *value) {
+            return declined(reason);
+        }
+        let Some(&peer) = fs.write_buffers.keys().find(|&&id| id != inode) else { return Ok(None); };
+        let ids = [inode, peer];
+        let exact = |set: &BTreeSet<InodeId>| set.len() == 2 && ids.iter().all(|id| set.contains(id));
+        if !exact(&fs.state.dirty_content) || !exact(&fs.state.dirty_inodes) || !exact(&fs.state.dirty_extent_maps)
+            || !exact(&fs.dirty_set.dirty_inodes) || fs.pending_permits.keys().any(|id| !ids.contains(id))
+        { return declined("dirty-cut"); }
+        let keyspace = self.object_keyspace();
+        let [[a, b], [c, d]] = ids.map(|id| {
+            let record = &fs.state.inodes[&id];
+            let offset = fs.write_buffers[&id].segments().next().expect("dirty buffer").0;
+            [keyspace.content_chunk(id, record.data_version, offset / grain), keyspace.content(id, record.data_version)]
+        });
+        let Some(quote) = self.store.pool().quote_overwrite_prefix([a,b,c,d]) else { return declined("quote"); };
+        let Some((first, first_body)) = self.prepare_hosted_materialization(inode)? else { return declined("first-body"); };
+        let Some((second, second_body)) = self.prepare_hosted_materialization(peer)? else { return declined("peer-body"); };
+        let (Some(a), Some(b)) = (first_body.compressed_body()?, second_body.compressed_body()?) else { return declined("not-compressed"); };
+        let files = [first, second];
+        let [left, right] = quote.generations();
+        let [off_a, off_b] = files.each_ref().map(|file| file.pin.segments().next().expect("admitted one chunk").0);
+        for (file, offset) in files.iter().zip([off_a, off_b]) {
+            let ContentLayout::Chunked(old) = file.predecessor.layout() else { return Ok(None); };
+            if old.chunk_size as u64 != grain || file.record.nlink == 0
+                || self.filesystem.state.corrupted_inodes.contains(&file.record.inode_id)
+                || file.record.data_version == file.base.data_version
+                || find_chunk_in_manifest(old, offset / grain).is_none_or(|row| row.is_hole() || row.len as u64 != grain)
+            { return Ok(None); }
+        }
+        let drafts = [persistence::OrderedContentDraft::new(&files[0].record, off_a, files[0].predecessor.layout(), a, left[0])?,
+            persistence::OrderedContentDraft::new(&files[1].record, off_b, files[1].predecessor.layout(), b, right[0])?];
+        let fs = &self.filesystem;
+        let mut allocator = fs.extent_allocator.prepare_inode_edits(ids.map(InodeId::get));
+        let mut extents = BTreeMap::new();
+        let mut allocations = [BTreeMap::new(), BTreeMap::new()];
+        let mut obsolete = Vec::new();
+        let mut replaced_bytes: u64 = 0;
+        let invalid = || FileSystemError::CorruptState { reason: "ordered overwrite changed an admitted extent" };
+        let birth = fs.commit_group.current_commit_group().0;
+        for (i, file) in files.iter().enumerate() {
+            let id = file.record.inode_id;
+            let new = drafts[i].layout();
+            obsolete.extend(obsolete_extent_keys_after_receipted_full_replace(id, file.predecessor.layout(), &new)
+                .into_iter().map(|key| keyspace.scope(key)));
+            allocations[i] = content_allocation_entries_for_layout(id, &new)?.into_iter()
+                .map(|(key, grains)| (keyspace.scope(key), grains)).collect();
+            replaced_bytes = replaced_bytes.checked_add(file.replaced_bytes).ok_or_else(invalid)?;
+            let (offset, bytes) = file.pin.segments().next().expect("admitted one complete chunk");
+            if allocator.finalize_data_extent(id.get(), offset, grain, *blake3::hash(bytes).as_bytes(), birth)
+                .map_err(|_| invalid())? != 1 { return Err(invalid()); }
+            extents.insert(id, tidefs_extent_map::ExtentMap::from_committed_entries(
+                &allocator.lookup_extents(id.get(), 0, u64::MAX)).map_err(|_| invalid())?);
+        }
+        let mut accounting = self.prepare_checkpoint_accounting(SpaceDelta::ZERO)?;
+        accounting.track_physical_free(replaced_bytes);
+        let floor = fs.state.snapshots.values().filter(|row| snapshot::snapshot_record_retains_data(row))
+            .try_fold(fs.state.generation, |floor, row| row.root.transaction_id.checked_add(1)
+                .map(|after| floor.max(after)).ok_or_else(invalid))?;
+        let tx = next_mounted_commit_transaction_id(floor, &self.selected_committed_root_summary()?)?;
+        let projection = persistence::OrderedTransactionDraft { files: &drafts, extents: &extents,
+            accounting: &accounting, obsolete_data: &obsolete };
+        let attempt = self.begin_mounted_commit();
+        let prior = Some(self.store.local_file_sync_start());
+        let started = Instant::now();
+        check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
+        let outcome = persistence::start_ordered_filesystem_checkpoint(&mut self.store, &self.filesystem.state,
+            persistence::TransactionIdentity::VacantRingSuccessor(tx), self.filesystem.root_authentication_key,
+            &self.filesystem.reclaim_queue, &projection, &quote, true);
+        match outcome {
+            Ok(None) => declined("checkpoint-planner"),
+            Ok(Some(persistence::MountedPublication::Selected(_))) => unreachable!("posted ordered overwrite"),
+            Err(error) => {
+                if self.mutation_requires_reopen() { self.arm_mutation_reopen_fence(); }
+                Err(error)
+            }
+            Ok(Some(persistence::MountedPublication::Posted(publication))) => {
+                self.filesystem.write_admission.advance_tick();
+                self.filesystem.commit_group.begin_sync();
+                if std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some() {
+                    eprintln!("qa-native-checkpoint-choice posted-ordered-pair");
+                }
+                Ok(Some(PostedInodeSync { attempt, prior, started, timing: InodeSyncTiming::default(),
+                    commit: PostedMountedCommit {
+                        publication, accounting, had_intent_log_entries: false, protect_snapshot_append: false,
+                        ordered: Some(OrderedOverwriteInstall { files, allocator, extents, allocations, replaced_bytes }),
+                    } }))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_ordered_overwrite(&mut self, publication: persistence::FilesystemStatePublication,
+        ordered: OrderedOverwriteInstall, accounting: SpaceAccounting,
+    ) -> Result<()> {
+        let ids = ordered.files.each_ref().map(|file| file.record.inode_id);
+        Arc::make_mut(&mut self.filesystem.extent_allocator).install_inode_edits(ordered.allocator, ids.map(InodeId::get));
+        self.filesystem.state.extent_maps.lock().unwrap().extend(ordered.extents);
+        self.filesystem.state.space_accounting = accounting;
+        self.filesystem.dataset_capacity.record_free(ordered.replaced_bytes);
+        self.install_selected_filesystem_root(publication, &ids)?;
+        self.filesystem.dedup_index.borrow_mut().record_chunks_written(2);
+        for (file, entries) in ordered.files.into_iter().zip(ordered.allocations) {
+            let id = file.record.inode_id;
+            let (offset, bytes) = file.pin.segments().next().expect("accepted one chunk");
+            self.filesystem.authenticated_content_allocation_cache.record_live_entries(&file.record, &entries);
+            self.filesystem.buffered_write_base_records.remove(&id);
+            self.filesystem.write_buffers.remove(&id);
+            self.filesystem.writeback_range_tracker.lock().unwrap().clear_range(id, offset, bytes.len() as u64);
+            self.filesystem.buffered_space.remove(&id);
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     fn try_finish_posted_inode_sync(&mut self, inode: InodeId, slot: &mut Option<PostedInodeSync>) -> Result<bool> {
         let parked = slot.as_mut().expect("posted inode sync");
         self.ensure_mutation_allowed("resume posted inode checkpoint")?;
+        if parked.commit.ordered.as_ref().is_some_and(|draft| {
+            self.filesystem.write_buffers.len() != 2 || self.filesystem.buffered_space.len() != 2
+                || draft.files.iter().any(|file| !self.matches_hosted_write(file.dataset, file.group, &file.base, &file.record, &file.pin))
+        }) {
+            return Err(FileSystemError::CorruptState { reason: "posted ordered overwrite changed its buffered tickets" });
+        }
         let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
         let result = parked.commit.publication.try_finish(&mut self.store);
         drop(staged);
@@ -21024,9 +21203,14 @@ impl PoolDatasetOwner {
         }
         let PostedInodeSync { commit, mut attempt, prior, started, mut timing } = slot.take().expect("posted inode sync");
         let outcome = result.and_then(|_| {
-            let previous = std::mem::replace(&mut self.filesystem.state.space_accounting, commit.accounting);
             let publication = commit.publication.install(&self.filesystem.reclaim_queue);
-            self.complete_mounted_selection(&mut attempt, previous, Ok(publication))?;
+            if let Some(ordered) = commit.ordered {
+                attempt.published = true;
+                self.install_ordered_overwrite(publication, ordered, commit.accounting)?;
+            } else {
+                let previous = std::mem::replace(&mut self.filesystem.state.space_accounting, commit.accounting);
+                self.complete_mounted_selection(&mut attempt, previous, Ok(publication))?;
+            }
             timing.mark(InodeSyncPhase::Install);
             self.finish_mounted_commit(commit.had_intent_log_entries, commit.protect_snapshot_append)?;
             timing.mark(InodeSyncPhase::Tail);
@@ -21592,7 +21776,7 @@ impl PoolDatasetOwner {
                 Ok(persistence::MountedPublication::Posted(publication)) => {
                     let accounting = std::mem::replace(&mut self.filesystem.state.space_accounting, previous_accounting);
                     return Ok(MountedCommitCompletion::Posted(PostedMountedCommit {
-                        publication, accounting, had_intent_log_entries, protect_snapshot_append,
+                        publication, accounting, ordered: None, had_intent_log_entries, protect_snapshot_append,
                     }));
                 }
                 Err(error) => Err(error),

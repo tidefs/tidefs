@@ -4440,6 +4440,13 @@ impl HostedOverwriteDraft {
             .map(|row| (row.chunk_index, row.clone())).collect() })
     }
 
+    pub(crate) fn compressed_body(&self) -> Result<Option<&[u8]>> {
+        let Some(chunk) = &self.chunk else { return Ok(None); };
+        let frame = decode_content_chunk_frame(&chunk.encoded)?;
+        Ok((frame.algorithm != ContentCompressionAlgorithm::None
+            && chunk.encoded.len() <= self.grain as usize).then_some(chunk.encoded.as_slice()))
+    }
+
     pub(crate) fn start(
         store: &mut PoolStoreMut<'_>, keyspace: FilesystemObjectKeyspace,
         first: (&InodeRecord, &mut Self), peer: Option<(&InodeRecord, &mut Self)>,

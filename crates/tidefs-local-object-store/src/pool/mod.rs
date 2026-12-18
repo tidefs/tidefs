@@ -13487,6 +13487,22 @@ impl Pool {
         protected_data: u64, write_started: &mut bool,
         encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
+        self.start_ordered_overwrite_checkpoint(quote, entries, len, protected_data, write_started, false, encode).map(|start| match start {
+                SharedCheckpointStart::Unchanged => false,
+                SharedCheckpointStart::Selected => true,
+                #[cfg(target_os = "linux")]
+                SharedCheckpointStart::Posted(_) => unreachable!("synchronous ordered checkpoint"),
+            })
+    }
+
+    /// Common quoted dependency path. Hosted admission may post but may not fall back after staging.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_ordered_overwrite_checkpoint(
+        &mut self, quote: &OverwritePrefixQuote, entries: &[(ObjectKey, &[u8])], len: usize,
+        protected_data: u64, write_started: &mut bool, postable: bool,
+        encode: impl FnMut(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<SharedCheckpointStart> {
         self.ensure_writable("prepare ordered overwrite checkpoint")?;
         if *write_started || self.mutation_requires_reopen() {
             return Err(StoreError::InvalidOptions { reason: "ordered overwrite requires an untouched attempt and writable authority" });
@@ -13497,15 +13513,19 @@ impl Pool {
             || !self.ordered_prefix_vacancy_hint(entries.iter().map(|(key, _)| *key))
             || !self.can_append_combined_raw_checkpoint(entries, len, protected_data)?
         {
-            return Ok(false);
+            return Ok(SharedCheckpointStart::Unchanged);
+        }
+        if postable {
+            #[cfg(target_os = "linux")]
+            let enabled = self.devices.len() == 1 && self.devices[0].store().host_write_batch_enabled();
+            #[cfg(not(target_os = "linux"))]
+            let enabled = false;
+            if !enabled {
+                return Ok(SharedCheckpointStart::Unchanged);
+            }
         }
         self.try_publish_shared_checkpoint(entries, len, protected_data, false, write_started,
-            &mut || {}, Some(quote), false, encode).map(|start| match start {
-                SharedCheckpointStart::Unchanged => false,
-                SharedCheckpointStart::Selected => true,
-                #[cfg(target_os = "linux")]
-                SharedCheckpointStart::Posted(_) => unreachable!("synchronous ordered checkpoint"),
-            })
+            &mut || {}, Some(quote), postable, encode)
     }
 
     /// Reuse the ordinary planner. If the bounded witness path can post,

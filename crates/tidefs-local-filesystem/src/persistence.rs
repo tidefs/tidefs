@@ -619,15 +619,19 @@ impl CombinedFilesystemCheckpoint {
             None => None,
         };
         #[cfg(target_os = "linux")]
-        if _postable && ordered.is_none() && !self.protected_rollback {
+        if _postable && !self.protected_rollback {
             use tidefs_pool_runtime::HostedFilesystemCheckpointStart;
             if let HostedFilesystemCheckpointStart::Posted(pending) =
-                runtime.start_hosted_filesystem_checkpoint(&update, reclaim, &self.entries)?
+                runtime.start_hosted_filesystem_checkpoint(&update, reclaim, &self.entries, ordered)?
             {
                 return Ok(Some(MountedPublication::Posted(PostedMountedPublication {
                     pending: Some(pending), publication: self.publication, candidate: self.candidate,
                 })));
             }
+        }
+        if _postable && ordered.is_some() {
+            // A declined ordered draft cannot use a different publisher.
+            return Ok(None);
         }
         let route = if let Some((quote, pair)) = ordered {
             if !runtime.try_publish_ordered_filesystem_overwrite_checkpoint(&update, reclaim, &self.entries, quote, pair)? {
@@ -835,6 +839,21 @@ pub(crate) fn try_select_ordered_filesystem_checkpoint(
     auth: RootAuthenticationKey, queue: &Mutex<BPlusTreeReclaimQueue>,
     projection: &OrderedTransactionDraft<'_>, quote: &tidefs_local_object_store::pool::OverwritePrefixQuote,
 ) -> Result<Option<FilesystemStatePublication>> {
+    start_ordered_filesystem_checkpoint(runtime, state, identity, auth, queue, projection, quote, false)
+        .map(|value| value.map(|outcome| match outcome {
+            MountedPublication::Selected(publication) => publication,
+            MountedPublication::Posted(_) => unreachable!("synchronous ordered publication"),
+        }))
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_ordered_filesystem_checkpoint(
+    runtime: &mut PoolRuntime, state: &FileSystemState, identity: TransactionIdentity,
+    auth: RootAuthenticationKey, queue: &Mutex<BPlusTreeReclaimQueue>,
+    projection: &OrderedTransactionDraft<'_>, quote: &tidefs_local_object_store::pool::OverwritePrefixQuote,
+    postable: bool,
+) -> Result<Option<MountedPublication>> {
     match stage_filesystem_checkpoint(runtime, state, identity, auth, &BTreeMap::new(), Some(queue),
         None, true, CheckpointPurpose::Ordinary, &mut CheckpointTiming::default(), Some(projection),
         #[cfg(test)] false,
@@ -844,11 +863,7 @@ pub(crate) fn try_select_ordered_filesystem_checkpoint(
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
             let pending = crate::reclaim_persistence::pending_checkpoint(runtime, checkpoint.keyspace, &checkpoint.candidate)?;
             let [[a, b], [c, d]] = projection.files.each_ref().map(|file| file.entries(checkpoint.keyspace));
-            checkpoint.select_impl(runtime, &mut queue, pending, Some((quote, &[a,b,c,d])), false)
-                .map(|value| value.map(|outcome| match outcome {
-                    MountedPublication::Selected(publication) => publication,
-                    MountedPublication::Posted(_) => unreachable!("synchronous ordered publication"),
-                }))
+            checkpoint.select_impl(runtime, &mut queue, pending, Some((quote, &[a,b,c,d])), postable)
         }
     }
 }
@@ -1868,7 +1883,7 @@ pub(crate) struct OrderedContentDraft<'a> {
 }
 
 impl<'a> OrderedContentDraft<'a> {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn new(record: &InodeRecord, offset: u64, old: &ContentLayout, body: &'a [u8], generation: u64) -> Result<Self> {
         let invalid = || FileSystemError::CorruptState { reason: "ordered overwrite does not match the retained layout" };
         let ContentLayout::Chunked(mut manifest) = old.clone() else { return Err(invalid()); };
@@ -1897,8 +1912,8 @@ impl<'a> OrderedContentDraft<'a> {
         Ok(Self { manifest, manifest_bytes, body, index })
     }
 
-    #[cfg(all(test, target_os = "linux"))]
-    fn layout(&self) -> ContentLayout { ContentLayout::Chunked(self.manifest.clone()) }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn layout(&self) -> ContentLayout { ContentLayout::Chunked(self.manifest.clone()) }
 
     fn entries(&self, keyspace: FilesystemObjectKeyspace) -> [(ObjectKey, &[u8]); 2] {
         let m = &self.manifest;
