@@ -10252,6 +10252,60 @@ intent handoff, split repair, and span rollover remain open.
 | Mounted Linux framing write error with fence | `39e44d865750ecdf0212c1008ee38bae5025a34ef6aa768c61842b6775d59233` |
 | Nine rotated Linux overwrite runs | `08fa1513ce6b3e7d05053a45fdd7bf8df6fca1f2ef2769b302df70427c8ff87e` |
 
+#### Keep adjacent mounted framing batches in separate pages
+
+The aligned framing trial starts each batch at a fresh 4 KiB boundary.
+A page has room for 18 framing rows, with a row count and zero padding.
+The receipt choice names the exclusive page end as well as the data end
+and last sequence. The chain covers page counts and padding. Prepare
+reads back the new pages; cold import reads to the selected page end.
+The original object bytes and offsets do not change.
+
+The first short-write test exposed an unaligned retry. The ordinary
+`write_all_at` loop completed the rest of the batch from a nonaligned
+offset and `fsync` returned success. The revised writer submits each
+aligned framing batch once. The existing fence now handles a short
+transfer as an uncertain batch. In the repeated test, the lower layer
+wrote 1,057 bytes of the successor batch, and `fsync` and retry both
+returned `EIO`. The test compared all predecessor framing pages and all
+three receipt copies byte for byte. They were unchanged. Read-only
+import recovered the previous overwrite and guard. Writable import
+refused without changing the image. The settled, staged choice, and
+corruption tests also passed.
+
+[AlignedFramingShortWrite.v](../../proofs/local-root/AlignedFramingShortWrite.v)
+models a transfer within the submitted range. It proves that a short
+transfer keeps the predecessor selected and leaves bytes below the
+boundary unchanged. It also checks that selecting the successor
+requires a full transfer, prepare, and the first normal copy. The model
+and regular-file test do not establish atomic sectors or simulate loss
+of a flush after a power cut.
+
+The trial was slower than legacy TideFS in all three pairs of a rotated
+24-overwrite run. Every arm reopened the correct bytes after export.
+Median workload times were 1,323 ms for legacy, 1,472 ms for aligned
+framing, and 380 ms for the OpenZFS file-vdev reference. The aligned arm
+ran at 1.02–1.34 times the legacy elapsed time, with 30.9%–34.9% guest
+CPU steal across arms. Its selected stream occupied 432 KiB at export
+for 1,151–1,157 rows. That is about 1.71 times the space of the same rows
+without headers or padding. These counts include bootstrap and export;
+they are not device I/O counts or a first-inventory measurement.
+
+Keep this runtime private. Separate the cost of duplicate framing and
+padding from append and barrier costs before choosing a production
+layout. The first inventory needs to consume the bounded stream without
+falling back to the original record scan. Rollover, native intent handoff,
+split repair, and hardware failure behavior remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private mounted aligned framing trial | `449b5b4f47faa19887353e4dfa616125a0e0b824` |
+| Short write retried before the fix | `50ee26abc9bb4318778bfaf1bea81ad7f44fdc834c524f243b21a9ba85bf5779` |
+| Mounted Linux short transfer with fence | `31e7e03fddbe0e8f7245e6886f7fb9332aab3aa85827b1c62fa8ebc1acbc423a` |
+| Mounted cold recovery and staged choice tests | `9ad8aaef38a0535e798319e82c67a041b34f8b028ea4bf123773ab1046786551` |
+| Nine rotated Linux overwrite runs | `af59216d6642fe4dcca665876cbffc04688b39ee92a1e78cba77a7bbe36b61c5` |
+| Rocq 9.3 compile and kernel check | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

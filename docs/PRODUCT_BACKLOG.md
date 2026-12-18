@@ -28581,9 +28581,11 @@ of verifier reads for 3 MiB acknowledged. Keep it as a private recovery
 control. A [separate mounted framing trial](design/foreground-storage-redesign.md#replay-the-separate-framing-stream-on-a-mounted-pool)
 replayed the exact selected rows, verified new rows without rereading
 old payloads on publication, and fenced an injected framing write error.
-Keep the packed implementation private: adjacent publications can share
-a sector. Aligned layout, first inventory, native handoff, span transitions,
-and split repair remain unqualified.
+The [aligned mounted trial](design/foreground-storage-redesign.md#keep-adjacent-mounted-framing-batches-in-separate-pages)
+kept predecessor pages byte-for-byte unchanged on a short write. It
+was slower than legacy in each matched pair and remains private. The
+first inventory, native handoff, span transitions, and split repair
+remain unqualified.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
