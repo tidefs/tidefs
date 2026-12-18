@@ -34323,10 +34323,12 @@ matched 384 exact owner hits. Some 76–82% of summed traced read time fell
 outside the daemon receive-to-reply interval. The trace does not
 separate kernel work from host scheduling or qualify a speedup.
 
-**Taken — attribute mounted warm-hit copies to their FUSE reply caller (session `1550dd71`).**
-Use the unchanged profiled release and verify hit bytes, copy length,
-receive-buffer reuse versus allocation, and caller attribution. Retain
-idle and small-read controls before changing buffer lifetime.
+**Attribute the warm cache-hit copy to the mounted FUSE reply.**
+The [reply-copy trace](../validation/owner-cache-scan/README.md#attribute-warm-hit-copies-to-the-fuse-reply)
+matched one copy into existing receive space for each of 13,275 warm
+hits. All 971 samples at the libc copy instruction fell inside
+`Request::copy_for_reply`. None of the observed replies used the
+allocating fallback. The runtime is unchanged.
 
 **Locate the largest sampled CPU cost on mounted warm reads.**
 In the [release owner profile](../validation/owner-cache-scan/README.md#locate-owner-cpu-work-on-warm-cache-hits),

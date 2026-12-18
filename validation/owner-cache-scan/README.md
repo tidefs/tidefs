@@ -346,6 +346,39 @@ not the wall-time gain from removing a copy. The runtime is unchanged.
 | Diagnostic runner | `8b56d54b7520ce2995bf57f1857eb57fbfbaa227143b4bf490a1100cb663e201` |
 | Mounted read checks | `c277b25f6e5ec6f6ce7829da42df23397c412ec8f84360a6b43a562549830286` |
 
+### Attribute warm-hit copies to the FUSE reply
+
+On the same Linux guest and release binary, entry and return probes on
+`Request::copy_for_reply` recorded the slice length and whether the
+result borrowed the receive buffer or owned an allocation. A 499 Hz
+owner CPU probe counted the identified libc copy instruction and
+checked whether the sampled thread was inside that reply routine.
+The probes used the disassembled ABI of this exact binary.
+
+The run alternated idle, 4 KiB, 128 KiB, 128 KiB, 4 KiB, and idle,
+with 12 seconds per window. It dropped clean Linux pages before each
+read, checked every byte, and matched one reply copy of the exact size
+to each owner hit. No active window missed, filled, evicted, or
+invalidated an entry. Reimport verified all 32 files and the member
+digest was unchanged.
+
+| Read size | Hits | Copies into receive space | Copies into a new allocation | Samples at the copy instruction |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 0 | 0 | 0 | 0 |
+| 4 KiB | 8,336 | 8,336 | 0 | 82 |
+| 128 KiB | 4,939 | 4,939 | 0 | 889 |
+
+All 971 samples at that instruction fell inside `Request::copy_for_reply`.
+The trace identifies a copy from cache storage into existing FUSE reply
+space. It does not measure the cost of sending the buffer to the kernel
+or predict the performance of a replacement. The probes add work to
+every traced reply and guest CPU steal ranged from 34.2% to 38.0%.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Diagnostic runner | `c15db031cd5f0ebee56b380d6c9a919e2d09b638e979f88637f1db63ae8a741e` |
+| Mounted read checks | `572f74d680c3d981e5c3fd8d934c51bf1ba3a87dcc43d3e28358e8a3d1243def` |
+
 ### Measure task CPU on warm cache hits
 
 Use `--task-cpu` to compare 4 KiB and 128 KiB hits on the same set of
