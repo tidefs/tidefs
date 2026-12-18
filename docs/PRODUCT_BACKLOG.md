@@ -57857,6 +57857,14 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
+**Taken — session three, mounted volume snapshot turnover on a complete raw mirror.**
+Repeat create/destroy of a named volume snapshot on both mounted profiles
+with two 64 MiB Linux loop members, synced ublk data, a FUSE guard, and a
+second retained snapshot. Compare the control and the live paired history
+checkpoint already used by resize; verify the exact snapshot list and
+cold data. This does not claim near-full mixed file refill, a guest cut,
+physical power loss, or performance.
+
 **Verified — mounted volume snapshots reuse bounded named history.**
 The shared FUSE owner validates volume snapshot creation before the same
 quiescent, authenticated retirement turn used by volume resize. It plans
