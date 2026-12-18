@@ -60082,6 +60082,15 @@ Writeback `bb4eaee443d46654e57c2d253be5bea05a797550825007012258478199f147f6`.
 The checked resize and retirement models cover the entrance and selection
 rules, not the Rust or member I/O.
 
+**Taken — session three, near-full mounted discard on a complete raw mirror.**
+On VM104 the prior CLI filled 243,269,632 bytes on a two-member Strict
+mirror, then refused a discard FLUSH after only 1,310,720 bytes of synced
+discard. Cold recovery preserved that exact prefix, a retained snapshot
+and a converted FUSE reservation. Find the first clean refusal in the
+shared Pool path. Validate complete discard and refill across owner loss
+in Strict and Writeback without spending held file grants or weakening
+mirror selection. This is separate from singleton mixed file refill.
+
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named
 retirements can use a larger relocation after the ordinary plan fails.
