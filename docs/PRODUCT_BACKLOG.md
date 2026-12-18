@@ -16862,7 +16862,21 @@ alone also accepts out-of-range overwrite geometry. Keep the producer
 disabled. Before either reader discards an EOF suffix on the witnessed
 path, verify the old selected prefix and its homogeneous row width as well
 as the existing same-receipt, span and selector conditions. A missing
-witness is a separate recovery case. No mounted or runtime change here.
+witness is a separate recovery case.
+
+The retained trial now bounds the scan provisionally, then requires the
+verified homogeneous width before returning its result. Both raw readers
+use the same geometry gate. Native and FUSE still must authenticate the
+filesystem root and selected bytes before exposing them. This trial can
+accept a full 4 KiB witnessed EOF row on read-only replay; it authorizes
+no writable EOF repair and does not change witness-less recovery. Rocq
+checked those limits, three isolated Rust checks passed, and the FUSE
+library compiled locked and offline. No mounted tests ran. The private
+patch is retained on the QA disk (SHA-256
+`255d08505ca3e245cf944915567ab6c788f6ca0d8fbd41133397b7f13aa42475`).
+The next check is the same media through both mounted readers: a full
+staged EOF row torn after the verified head, a witness inconsistent with
+that row width, and a one-normal cut with damaged selected data.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

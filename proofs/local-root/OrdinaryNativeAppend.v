@@ -311,3 +311,52 @@ Proof. reflexivity. Qed.
 Print Assumptions append_witness_fits_overwrite_geometry.
 Print Assumptions witness_delta_does_not_identify_entry_width.
 Print Assumptions max_append_witness_does_not_fit_overwrite_geometry.
+(* A candidate end can bound provisional I/O before the selected row width
+   is known. Returning the index (and any later repair) still requires proof
+   of the selected prefix, position its exact end, under the same span and receipt.
+   None represents refusal, never publication of the provisional index. *)
+Inductive SelectedRowWidth := OverwriteRow | AppendRow.
+Definition selected_width w :=
+  match w with OverwriteRow => 101 | AppendRow => 117 end.
+Definition selected_delta_fits w delta :=
+  (witness_delta (selected_width w) 1 <=? delta) &&
+  (delta <=? witness_delta (selected_width w) 4096).
+Definition witnessed_cutoff writable staged verified_width position delta :=
+  match staged, verified_width with
+  | Some stop, Some w =>
+      if (stop =? position) && selected_delta_fits w delta &&
+          (negb writable || match w with OverwriteRow => true | AppendRow => false end)
+      then Some stop else None
+  | _, _ => None
+  end.
+
+Theorem provisional_stop_requires_exact_verified_width writable staged verified_width position delta stop :
+  witnessed_cutoff writable staged verified_width position delta = Some stop ->
+  staged = Some stop /\ position = stop /\ exists w, verified_width = Some w /\
+    selected_delta_fits w delta = true.
+Proof.
+  destruct staged as [end_at|], verified_width as [width|]; cbn; try discriminate.
+  destruct ((end_at =? position) && selected_delta_fits width delta && _) eqn:Gate; try discriminate.
+  intro H. inversion H; subst. apply andb_true_iff in Gate as [Pair _].
+  apply andb_true_iff in Pair as [End Geometry]. apply Nat.eqb_eq in End.
+  subst. repeat split. exists width. auto.
+Qed.
+
+Theorem missing_or_unverified_cannot_clip writable position delta :
+  (forall w, witnessed_cutoff writable None w position delta = None) /\
+  (forall staged, witnessed_cutoff writable staged None position delta = None).
+Proof. split; intro x; now destruct x. Qed.
+
+Theorem trial_never_clips_append_for_writing staged position delta :
+  witnessed_cutoff true staged (Some AppendRow) position delta = None.
+Proof. destruct staged; cbn; [now rewrite andb_false_r|reflexivity]. Qed.
+
+Example verified_append_accepts_its_full_grain_only_in_read_only_trial :
+  witnessed_cutoff false (Some 5) (Some AppendRow) 5 (witness_delta 117 4096) = Some 5 /\
+  witnessed_cutoff false (Some 5) (Some OverwriteRow) 5 (witness_delta 117 4096) = None.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions provisional_stop_requires_exact_verified_width.
+Print Assumptions missing_or_unverified_cannot_clip.
+Print Assumptions trial_never_clips_append_for_writing.
+Print Assumptions verified_append_accepts_its_full_grain_only_in_read_only_trial.
