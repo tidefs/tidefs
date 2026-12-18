@@ -57421,6 +57421,18 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, remove a retained volume snapshot after exported history exhaustion.**
+The explicit-device `snapshot destroy` command returns `ENOSPC` on the same
+exhausted raw singleton where `snapshot scrub` verified all 640 retained
+payloads. The snapshot is still selected after refusal. Under the exclusive
+claim, check the exact admitted snapshot and its bounded reclaim plan before
+using the existing named-history retirement. Replan deletion and check the
+recovered snapshot again before publication. Test the exported CLI against
+the failing member, exact live and retained data, and process loss around
+deletion selection. Mounted and mirrored destruction, volume creation, and
+admission and recovery reserves are outside this slice. Control log SHA-256
+`7bcd13a48b2924c9bfc137af5b10c207792ce9b0a144ee1b90b19f2d77241918`.
+
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
 next attempt wrote 56 member sectors and reported uncertain publication.
