@@ -58127,6 +58127,12 @@ Control Strict and Writeback logs:
 `0efded6162e5c77cbd48439e732f7bb02f57a48af1e40489bb25bb59c6d2b054` /
 `d27844d9e49c1d23d10e1a01c7cfccd2f1bce26beac514fb1053346c95082b04`.
 
+**Taken — session b851, installed Writeback snapshot turnover on `6d39d4b8f`.**
+[Strict passed](../validation/offline-transfer/README.md#installed-strict-snapshot-turnover-on-6d39d4b8f)
+4,096 mounted snapshot create/destroy cycles on the complete mirror.
+Writeback still needs the same cold FUSE and ublk readback. This does
+not cover rollback, raw body turnover, or power cuts.
+
 **Landed — bounded release keeps mounted volume snapshots turning over on a complete raw mirror.**
 After the operator selects a deletion, the Runtime uses the existing
 protected release batch even without a file grant. The batch accounts for

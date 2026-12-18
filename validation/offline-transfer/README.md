@@ -3826,6 +3826,21 @@ Check list SHA-256:
 These are local process and queue failures, not independent-node fencing
 or physical power loss.
 
+### Installed Strict snapshot turnover on `6d39d4b8f`
+
+The disconnected stock CLI passed 4,096 mounted snapshot create/destroy
+cycles on two 64 MiB Linux loop members with the Strict profile and no
+filesystem grant. After export, a fresh read-only FUSE owner read the
+synced guard, scrubbed the only retained volume snapshot, and attached
+named ublk to verify all 256 MiB of the volume. Both whole-member digests
+matched before and after the read-only import. The host FUSE and ublk
+kernel was `7.0.0-44-generic`, not the packaged native kernel.
+
+The finished Strict row from the two-profile run is preserved in
+`6d39-mirror-strict-pass.FO1TwH`. Check list SHA-256:
+`1699184edfbb86388c841b1ad9b5efa91d665af0376c803bd20d5ae0c07d256e`.
+This result does not cover Writeback, rollback or any power cut.
+
 ### Disconnected QA install on `1ca86f8a9`
 
 The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,
