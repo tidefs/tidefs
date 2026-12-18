@@ -35,6 +35,9 @@ dirty_width = int(os.environ.get('QA_DIRTY_WIDTH', '0'))
 assert dirty_width in (0, 1, 2) and (not dirty_width or arm == 'sync-breakdown')
 content_pair = os.environ.get('QA_CONTENT_PAIR') == '1'
 assert not content_pair or dirty_width in (1, 2)
+content_pair_cut = os.environ.get('QA_CONTENT_PAIR_CUT', '')
+assert content_pair_cut in ('', 'kill', 'release')
+assert not content_pair_cut or (content_pair and count == dirty_width == 2)
 readers_per_pool = 2 if arm in pair_arms else 1
 traced_route = arm in ('route', 'ordinary-route', 'pair-route')
 
@@ -302,6 +305,67 @@ def background_status_cut(pools, workers, worker_log, token):
     print('WRITE_COLD_EXACT 2', flush=True)
 
 
+def native_pair_cut(pools, workers, root):
+    a, b = pools
+    fence = root / 'pair-hold'
+    before = selector_images(a)
+    files = [os.open(a.mountpoint / name, os.O_WRONLY) for name in ('data', 'guard')]
+    was_killed = False
+    peer_edit = b.edits[0]
+    new_a = a.edits[0]
+    new_guard = payload(0, 'paired-cut')
+    try:
+        for fd, value in zip(files, (new_a, new_guard)):
+            assert os.pwrite(fd, value, 0) == len(value)
+        fence.touch(exist_ok=False)
+        with ThreadPoolExecutor(max_workers=2) as jobs:
+            head, tail = (jobs.submit(os.fsync, fd) for fd in files)
+            wait(lambda: (root / 'pair-hold.entered').exists(), workers[0])
+            assert a.log.read_text().splitlines().count('qa-native-content-pair') == 1
+            assert not head.done() and not tail.done()
+            assert selector_images(a) == before
+            with (b.mountpoint / 'data').open('r+b', buffering=0) as writer:
+                assert writer.write(peer_edit) == len(peer_edit)
+                os.fsync(writer.fileno())
+            assert not head.done() and not tail.done() and selector_images(a) == before
+            b.verify(peer_edit)
+            b.close_mount()
+            if content_pair_cut == 'kill':
+                workers[0].kill()
+                workers[0].wait(timeout=10)
+                was_killed = True
+                for task in (head, tail):
+                    require_eio(lambda: task.result(timeout=10))
+                require_eio(lambda: os.pwrite(files[1], a.guard, 0))
+                assert selector_images(a) == before
+            else:
+                (root / 'pair-hold.release').touch(exist_ok=False)
+                for task in (head, tail):
+                    task.result(timeout=10)
+                assert selector_images(a) != before
+    finally:
+        for fd in files:
+            try:
+                os.close(fd)
+            except OSError as error:
+                assert was_killed and error.errno == errno.EIO, error
+    if was_killed:
+        command('umount', '--lazy', '--no-canonicalize', a.mountpoint)
+        stop(a.owner)
+        a.owner = None
+    else:
+        a.guard = new_guard
+        a.verify(new_a)
+        result = json.loads(command(cli, 'pool', 'scrub', a.name, '--json'))
+        assert result['pass'] and result['blocks_clean'] > 0, result
+        a.close_mount()
+    for pool, expected in ((a, a.start_bytes if was_killed else new_a), (b, peer_edit)):
+        pool.start(readonly=True)
+        pool.verify(expected)
+        pool.close_mount()
+    print('PAIR_CUT_EXACT', content_pair_cut, 'peer-progress', flush=True)
+
+
 def native_dirty_baseline(pools):
     with ThreadPoolExecutor(max_workers=2 * len(pools)) as jobs:
         for epoch in range(repeats):
@@ -374,6 +438,9 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                                QA_HELD_MEMBER=str(pools[0].member))
                     if count == 2:
                         env['QA_PEER_MEMBER'] = str(pools[1].member)
+                if content_pair_cut and binary == 'service':
+                    env.update(LD_PRELOAD=str(base / 'hold.so'), QA_HELD_MEMBER=str(pools[0].member),
+                               QA_ARM=str(root / 'pair-hold'), QA_PROVIDER_TRACE=str(root / 'pair-worker'))
                 if status_trace and binary == 'service':
                     env['TIDEFS_QA_WRITE_STATUS'] = '1'
                     if suppress_status:
@@ -386,6 +453,9 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                 wait((service / socket).is_socket, workers[-1])
         for pool in pools:
             pool.start(service=service)
+        if content_pair_cut:
+            native_pair_cut(pools, workers, root)
+            sys.exit(0)
         if dirty_width:
             native_dirty_baseline(pools)
             sys.exit(0)
