@@ -226,3 +226,33 @@ End BoundedOnlineRelease.
 Print Assumptions ungranted_mirror_adds_no_reopen_authority.
 Print Assumptions unfunded_cursor_keeps_its_nomination.
 Print Assumptions funded_online_mirror_preserves_reader_and_root.
+
+(* The serving owner permits the same exact release plan to drive a history
+   turn only on a complete mirror, while quiescent and without held credit. *)
+Definition mounted_volume_destroy_turn mirror quiet due admitted observed bounded :=
+  mirror && quiet && exported_destroy_turn true due admitted observed bounded.
+
+Theorem mounted_volume_destroy_turn_requires_exact_release
+    mirror quiet due admitted observed bounded :
+  mounted_volume_destroy_turn mirror quiet due admitted observed bounded = true ->
+  mirror = true /\ quiet = true /\ due = true /\ observed = Some admitted /\ bounded = true.
+Proof.
+  unfold mounted_volume_destroy_turn, exported_destroy_turn, exact_exported_destroy.
+  destruct observed as [identity|]; try now repeat rewrite andb_false_r.
+  repeat rewrite andb_true_iff. rewrite Nat.eqb_eq. intros. intuition congruence.
+Qed.
+
+Theorem mounted_volume_destroy_rejects_replaced_victim
+    admitted before after bounded_before bounded_after settled selected :
+  after <> Some admitted ->
+  exported_destroy_selected true true admitted before after bounded_before bounded_after settled selected = false.
+Proof.
+  unfold exported_destroy_selected, exact_exported_destroy.
+  destruct after as [identity|]; try now repeat rewrite andb_false_r.
+  destruct (admitted =? identity) eqn:Match.
+  - apply Nat.eqb_eq in Match. subst. congruence.
+  - now repeat rewrite andb_false_r.
+Qed.
+
+Print Assumptions mounted_volume_destroy_turn_requires_exact_release.
+Print Assumptions mounted_volume_destroy_rejects_replaced_victim.

@@ -6691,7 +6691,17 @@ impl PoolDatasetOwner {
         path: &str,
     ) -> Result<tidefs_pool_runtime::VolumeDestroyResult> {
         self.ensure_mutation_allowed("destroy Pool volume")?;
-        let result = self.store.destroy_volume(path);
+        let mut admission = None;
+        if self.store.pool().has_complete_raw_protection_mirror() {
+            self.retire_named_history_before_admin(|store| {
+                admission = Some(store.check_volume_destroy(path)?);
+                Ok(())
+            })?;
+        }
+        let result = match admission {
+            Some(checked) => self.store.destroy_checked_volume(path, checked),
+            None => self.store.destroy_volume(path),
+        };
         if matches!(
             &result,
             Err(tidefs_pool_runtime::PoolRuntimeError::PublicationOutcomeUncertain(_))

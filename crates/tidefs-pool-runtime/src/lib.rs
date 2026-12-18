@@ -3821,6 +3821,15 @@ impl PoolRuntime {
         self.destroy_volume_inner(path, Some(admitted))
     }
 
+    /// Replan a mounted deletion against the exact admitted typed root.
+    pub fn destroy_checked_volume(
+        &mut self,
+        path: &str,
+        admitted: DatasetRootRef,
+    ) -> Result<VolumeDestroyResult> {
+        self.destroy_volume_inner(path, Some(admitted))
+    }
+
     fn destroy_volume_inner(
         &mut self,
         path: &str,
