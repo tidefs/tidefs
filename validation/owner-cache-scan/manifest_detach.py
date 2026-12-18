@@ -83,7 +83,8 @@ def run(cli, scratch):
             charge(pool, 'root joined', None, 0)
             final = status(pool)['mounted_read_cache']
             assert final['datasets'] == [] and final['retained_bytes'] == 0, final
-            assert final['sampling']['sampled_mounts'] == final['sampling']['unavailable_mounts'] == 0, final
+            coverage = final['sampling']
+            assert coverage['sampled_mounts'] == coverage['unavailable_mounts'] == coverage['busy_mounts'] == 0, final
             pool.export()
             pool.mount('reimport', '--read-only')
             charge(pool, 'fresh Pool owner', None, 0)

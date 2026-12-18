@@ -180,6 +180,52 @@ Qed.
 Print Assumptions coverage_accounts_for_each_mount.
 Print Assumptions pool_total_requires_complete_cache_sampling.
 
+(* Refine failed live samples using the result of the same try-lock.
+   Keep both failure reasons absent in the existing aggregate model. *)
+Inductive CacheLockSample :=
+| CacheSampled (activity : nat)
+| CacheBusy
+| CachePoisoned.
+
+Definition sample_value sample :=
+  match sample with
+  | CacheSampled activity => Some activity
+  | _ => None
+  end.
+
+Fixpoint busy_mounts (mounts : list CacheLockSample) : nat :=
+  match mounts with
+  | [] => 0
+  | CacheBusy :: rest => S (busy_mounts rest)
+  | _ :: rest => busy_mounts rest
+  end.
+
+Fixpoint poisoned_mounts (mounts : list CacheLockSample) : nat :=
+  match mounts with
+  | [] => 0
+  | CachePoisoned :: rest => S (poisoned_mounts rest)
+  | _ :: rest => poisoned_mounts rest
+  end.
+
+Theorem missed_cache_samples_partition_by_lock_result mounts :
+  unavailable_mounts (map sample_value mounts) =
+    busy_mounts mounts + poisoned_mounts mounts.
+Proof. induction mounts as [|[activity| |] rest IH]; simpl; lia. Qed.
+
+Theorem either_lock_failure_withholds_cache_total mounts retired :
+  pool_cache_activity (map sample_value mounts) retired <> None <->
+    busy_mounts mounts = 0 /\ poisoned_mounts mounts = 0 /\ retired <> None.
+Proof.
+  rewrite pool_total_requires_complete_cache_sampling.
+  rewrite missed_cache_samples_partition_by_lock_result.
+  split.
+  - intros [NoMisses Retired]. repeat split; try lia; exact Retired.
+  - intros [NoBusy [NoPoison Retired]]. split; [lia | exact Retired].
+Qed.
+
+Print Assumptions missed_cache_samples_partition_by_lock_result.
+Print Assumptions either_lock_failure_withholds_cache_total.
+
 (* Payload and GETATTR use the same coverage rule on separate samples. *)
 Definition cache_totals reads attrs retired_reads retired_attrs :=
   (pool_cache_activity reads retired_reads, pool_cache_activity attrs retired_attrs).

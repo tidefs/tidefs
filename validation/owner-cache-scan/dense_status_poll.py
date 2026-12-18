@@ -34,7 +34,7 @@ def snapshot(pool, occupancy):
     report = status(pool)
     cache = report['mounted_read_cache']
     assert report['mounted_cache_host_admission'] == 'reserved', report
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0,
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0,
                                      retired_activity_complete=True), cache
     charges = cache['retained_bytes']
     residency = cache['residency']

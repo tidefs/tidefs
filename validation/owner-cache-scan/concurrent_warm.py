@@ -54,7 +54,7 @@ def tide_stats(pool):
     result = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-only', '--json'))
     assert result['cache_only'] and result['mounted_cache_host_admission'] == 'reserved', result
     cache = result['mounted_read_cache']
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), cache
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), cache
     keys = ('hits', 'hit_bytes', 'misses', 'fills', 'refused_fills', 'evictions', 'hit_probe_ns')
     return {k:cache['activity'][k] for k in keys} | {'retained_bytes':cache['retained_bytes']}
 

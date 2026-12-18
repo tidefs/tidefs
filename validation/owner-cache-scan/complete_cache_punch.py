@@ -42,7 +42,7 @@ def sample(pool):
     row = status(pool)
     cache = row['mounted_read_cache']
     assert row['mounted_cache_host_admission'] == 'reserved', row
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0,
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0,
                                      retired_activity_complete=True), cache
     assert cache['import_id'], cache
     return (row['pool_uuid'], cache['import_id']), cache['retained_bytes'], cache['activity']

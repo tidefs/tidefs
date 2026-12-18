@@ -13,7 +13,7 @@ from cache_lifecycle import scan, status, unmount
 def sample(pool):
     report = status(pool)
     cache = report['mounted_read_cache']
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0,
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0,
                                      retired_activity_complete=True), cache
     return report['pool_uuid'], cache['activity']
 

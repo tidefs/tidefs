@@ -81,7 +81,7 @@ def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_te
         assert discovery['pool_uuid'] == current[0]
         assert {'cache_import_id', 'import_id'}.isdisjoint(discovery)
     assert data['buffered_manifest_bytes'] == 0, data
-    assert data['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0,
+    assert data['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0, busy_mounts=0,
                                     retired_activity_complete=True), data
     assert (data['limit_bytes'], data['dataset_limit_bytes']) == (32 << 20, 16 << 20), data
     assert counts(data['activity']) == activity(hits, fills), data

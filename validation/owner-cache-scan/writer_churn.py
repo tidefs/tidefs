@@ -53,7 +53,7 @@ def close_batch(trace, descriptors):
 
 def sample(pool):
     cache = pool.status()['mounted_read_cache']
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), cache
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), cache
     charge = cache['retained_bytes']
     resident = cache['residency']
     assert charge <= cache['dataset_limit_bytes'] <= cache['limit_bytes'], cache

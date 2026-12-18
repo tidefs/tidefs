@@ -19,6 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::coherency_profile::CoherencyProfile;
+use crate::fuse_vfs_adapter::CacheSampleError;
 use crate::getattr_cache::{GetattrActivity, GetattrSample};
 use crate::read_cache::{ReadCacheReport, ReadCacheSample, ReadCacheStats};
 
@@ -933,9 +934,13 @@ impl SecondaryFilesystemMount {
     ) -> Result<(), String> {
         let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
         // Fold once, after the last callback and before releasing the registry.
-        retired.reads = retired.reads.zip(self.dataset_replacement.read_cache_activity())
+        retired.reads = retired
+            .reads
+            .zip(self.dataset_replacement.read_cache_activity().ok())
             .map(|(previous, last)| previous.plus(last));
-        retired.attrs = retired.attrs.zip(self.dataset_replacement.getattr_cache_activity())
+        retired.attrs = retired
+            .attrs
+            .zip(self.dataset_replacement.getattr_cache_activity().ok())
             .map(|(previous, last)| previous.plus(last));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
@@ -976,19 +981,41 @@ struct RetiredCacheActivity {
 struct CacheSampling {
     sampled_mounts: usize,
     unavailable_mounts: usize,
+    busy_mounts: usize,
     retired_activity_complete: bool,
 }
 
 impl CacheSampling {
     fn complete_empty() -> Self {
-        Self { sampled_mounts: 0, unavailable_mounts: 0, retired_activity_complete: true }
+        Self {
+            sampled_mounts: 0,
+            unavailable_mounts: 0,
+            busy_mounts: 0,
+            retired_activity_complete: true,
+        }
+    }
+
+    fn record<T>(&mut self, sample: &Result<T, CacheSampleError>) {
+        match sample {
+            Ok(_) => self.sampled_mounts += 1,
+            Err(error) => {
+                self.unavailable_mounts += 1;
+                self.busy_mounts += usize::from(*error == CacheSampleError::Busy);
+            }
+        }
     }
 }
 
 impl std::fmt::Display for CacheSampling {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "sampled_mounts={} unavailable_mounts={} retired_activity_complete={}",
-            self.sampled_mounts, self.unavailable_mounts, self.retired_activity_complete)
+        write!(
+            f,
+            "sampled_mounts={} unavailable_mounts={} busy_mounts={} retired_activity_complete={}",
+            self.sampled_mounts,
+            self.unavailable_mounts,
+            self.busy_mounts,
+            self.retired_activity_complete
+        )
     }
 }
 
@@ -1013,13 +1040,13 @@ impl<T> ActivitySample<T> {
         Self { activity: retired, sampling }
     }
 
-    fn include(&mut self, mount: Option<T>, plus: impl FnOnce(T, T) -> T) {
-        if mount.is_some() {
-            self.sampling.sampled_mounts += 1;
-        } else {
-            self.sampling.unavailable_mounts += 1;
-        }
-        self.activity = self.activity.take().zip(mount).map(|(total, live)| plus(total, live));
+    fn include(&mut self, mount: Result<T, CacheSampleError>, plus: impl FnOnce(T, T) -> T) {
+        self.sampling.record(&mount);
+        self.activity = self
+            .activity
+            .take()
+            .zip(mount.ok())
+            .map(|(total, live)| plus(total, live));
     }
 }
 
@@ -1075,14 +1102,13 @@ impl MountedCacheReport {
         Some(self.reads.as_ref()?.pool.activity.plus(self.retired_reads?))
     }
 
-    fn include_read(&mut self, mount: Option<ReadCacheSample>) {
-        if let Some(sample) = mount {
-            self.read_sampling.sampled_mounts += 1;
+    fn include_read(&mut self, mount: Result<ReadCacheSample, CacheSampleError>) {
+        self.read_sampling.record(&mount);
+        if let Ok(sample) = mount {
             if let Some(report) = &mut self.reads {
                 report.include(sample);
             }
         } else {
-            self.read_sampling.unavailable_mounts += 1;
             self.reads = None;
         }
     }
@@ -1090,12 +1116,10 @@ impl MountedCacheReport {
     fn sample_read(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
         if self.reads.is_some() {
             self.include_read(mount.read_cache_stats());
-        } else if mount.read_cache_sample_available() {
+        } else {
             // The aggregate is already unavailable. Count the lock result
             // without walking the residency and history we would discard.
-            self.read_sampling.sampled_mounts += 1;
-        } else {
-            self.read_sampling.unavailable_mounts += 1;
+            self.read_sampling.record(&mount.probe_read_cache_sample());
         }
     }
 
@@ -1111,14 +1135,12 @@ impl MountedCacheReport {
         Some(sample)
     }
 
-    fn include_attr(&mut self, mount: Option<GetattrSample>) {
-        if let Some(sample) = mount {
-            self.attr_sampling.sampled_mounts += 1;
-            self.attrs = self.attrs.map(|total| total.plus(sample));
-        } else {
-            self.attr_sampling.unavailable_mounts += 1;
-            self.attrs = None;
-        }
+    fn include_attr(&mut self, mount: Result<GetattrSample, CacheSampleError>) {
+        self.attr_sampling.record(&mount);
+        self.attrs = self
+            .attrs
+            .zip(mount.ok())
+            .map(|(total, live)| total.plus(live));
     }
 
     fn include(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
@@ -5954,9 +5976,12 @@ mod tests {
 
         let attrs = &counters["mounted_getattr_cache"];
         assert_eq!(attrs["activity"]["hits"], 0);
-        assert_eq!(attrs["sampling"], json!({
-            "sampled_mounts": 0, "unavailable_mounts": 0, "retired_activity_complete": true,
-        }));
+        assert_eq!(
+            attrs["sampling"],
+            json!({
+                "sampled_mounts": 0, "unavailable_mounts": 0, "busy_mounts": 0, "retired_activity_complete": true,
+            })
+        );
 
         let _cache = adapter.page_cache.lock().unwrap();
         let partial = pool_read_cache_status(&manifest, &admin, false, None);
@@ -5968,6 +5993,7 @@ mod tests {
         let cache = &value["mounted_read_cache"];
         assert_eq!(cache["import_id"], json!(manifest.cache_import_id));
         assert_eq!(cache["sampling"]["unavailable_mounts"], 1);
+        assert_eq!(cache["sampling"]["busy_mounts"], 1);
         assert_eq!(cache["activity"], serde_json::Value::Null);
         assert_eq!(cache["retained_bytes"], 220);
         assert_eq!(cache["buffered_manifest_bytes"], 220);
@@ -5979,10 +6005,17 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["mounted_read_cache"]["activity"], serde_json::Value::Null);
         assert_eq!(value["mounted_read_cache"]["sampling"]["unavailable_mounts"], 1);
-        assert_eq!(value["mounted_getattr_cache"]["activity"], attrs["activity"]);
-        assert_eq!(value["mounted_getattr_cache"]["sampling"], json!({
-            "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": true,
-        }));
+        assert_eq!(value["mounted_read_cache"]["sampling"]["busy_mounts"], 1);
+        assert_eq!(
+            value["mounted_getattr_cache"]["activity"],
+            attrs["activity"]
+        );
+        assert_eq!(
+            value["mounted_getattr_cache"]["sampling"],
+            json!({
+                "sampled_mounts": 1, "unavailable_mounts": 0, "busy_mounts": 0, "retired_activity_complete": true,
+            })
+        );
 
         let mount = adapter.dataset_replacement_handle();
         let mut report = MountedCacheReport::empty();
@@ -5991,9 +6024,12 @@ mod tests {
         drop(_cache);
         report.sample_read(&mount);
         assert!(report.reads.is_none());
-        assert_eq!(json!(report.read_sampling), json!({
-            "sampled_mounts": 1, "unavailable_mounts": 2, "retired_activity_complete": true,
-        }));
+        assert_eq!(
+            json!(report.read_sampling),
+            json!({
+                "sampled_mounts": 1, "unavailable_mounts": 2, "busy_mounts": 2, "retired_activity_complete": true,
+            })
+        );
         let mut next = MountedCacheReport::empty();
         next.sample_read(&mount);
         assert!(next.reads.is_some());
@@ -6007,14 +6043,17 @@ mod tests {
         let attrs = GetattrActivity::default();
         for retirement in [None, Some(attrs)] {
             let mut report = MountedCacheActivity::new(Some(reads), retirement);
-            report.attrs.include(Some(attrs), GetattrActivity::plus);
+            report.attrs.include(Ok(attrs), GetattrActivity::plus);
             assert_eq!(report.attrs.activity, retirement);
-            report.reads.include(Some(reads), ReadCacheStats::plus);
-            report.attrs.include(None, GetattrActivity::plus);
-            report.attrs.include(Some(attrs), GetattrActivity::plus);
+            report.reads.include(Ok(reads), ReadCacheStats::plus);
+            report
+                .attrs
+                .include(Err(CacheSampleError::Busy), GetattrActivity::plus);
+            report.attrs.include(Ok(attrs), GetattrActivity::plus);
             assert_eq!(report.attrs.activity, None);
             assert_eq!(report.attrs.sampling.sampled_mounts, 2);
             assert_eq!(report.attrs.sampling.unavailable_mounts, 1);
+            assert_eq!(report.attrs.sampling.busy_mounts, 1);
             assert_eq!(report.attrs.sampling.retired_activity_complete, retirement.is_some());
             assert_eq!(report.reads.activity, Some(reads));
             assert_eq!(report.reads.sampling.sampled_mounts, 1);
@@ -6025,15 +6064,18 @@ mod tests {
     fn read_cache_sampling_counts_survivors_without_reporting_partial_totals() {
         let mut report = MountedCacheReport::empty();
         report.include_retired_reads(Some(ReadCacheStats::default()));
-        report.include_read(Some(ReadCacheSample::default()));
+        report.include_read(Ok(ReadCacheSample::default()));
         assert!(report.reads.is_some());
-        report.include_read(None);
-        report.include_read(Some(ReadCacheSample::default()));
+        report.include_read(Err(CacheSampleError::Poisoned));
+        report.include_read(Ok(ReadCacheSample::default()));
         assert!(report.reads.is_none());
         assert!(report.attrs.is_some());
-        assert_eq!(json!(report.read_sampling), json!({
-            "sampled_mounts": 2, "unavailable_mounts": 1, "retired_activity_complete": true,
-        }));
+        assert_eq!(
+            json!(report.read_sampling),
+            json!({
+                "sampled_mounts": 2, "unavailable_mounts": 1, "busy_mounts": 0, "retired_activity_complete": true,
+            })
+        );
         let report_json = read_cache_status_json(None, Some(&report), 1024, 4096, 2048, &[], None);
         assert!(report_json["import_id"].is_null());
         assert_eq!(report_json["retained_bytes"], 1024);
@@ -6066,11 +6108,14 @@ mod tests {
         assert!(empty["activity"].is_null());
         assert_eq!(empty["residency"]["whole_files"], 0);
 
-        report.include_read(Some(mount.sample()));
+        report.include_read(Ok(mount.sample()));
         let live = view(&report);
-        assert_eq!(live["sampling"], json!({
-            "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": false,
-        }));
+        assert_eq!(
+            live["sampling"],
+            json!({
+                "sampled_mounts": 1, "unavailable_mounts": 0, "busy_mounts": 0, "retired_activity_complete": false,
+            })
+        );
         assert!(live["activity"].is_null());
         assert_eq!(live["residency"]["whole_files"], 1);
         assert_eq!(live["residency"]["whole_file_bytes"], 4);
@@ -6080,7 +6125,7 @@ mod tests {
         assert_eq!(live["datasets"][0]["mount_residency"], live["residency"]);
         assert_eq!(live["datasets"][0]["mount_history"], live["history"]);
 
-        report.include_read(None);
+        report.include_read(Err(CacheSampleError::Poisoned));
         let incomplete = view(&report);
         for field in ["activity", "residency", "history", "uncharged_activity", "uncharged_history"] {
             assert!(incomplete[field].is_null(), "{field}");
@@ -6094,15 +6139,18 @@ mod tests {
     fn getattr_sampling_counts_all_mounts_and_does_not_hide_payload_totals() {
         let mut report = MountedCacheReport::empty();
         report.include_retired_attrs(Some(GetattrActivity::default()));
-        report.include_attr(Some(GetattrSample::default()));
+        report.include_attr(Ok(GetattrSample::default()));
         assert!(report.attrs.is_some());
-        report.include_attr(None);
-        report.include_attr(Some(GetattrSample::default()));
+        report.include_attr(Err(CacheSampleError::Poisoned));
+        report.include_attr(Ok(GetattrSample::default()));
         assert!(report.attrs.is_none());
         assert!(report.reads.is_some());
-        assert_eq!(json!(report.attr_sampling), json!({
-            "sampled_mounts": 2, "unavailable_mounts": 1, "retired_activity_complete": true,
-        }));
+        assert_eq!(
+            json!(report.attr_sampling),
+            json!({
+                "sampled_mounts": 2, "unavailable_mounts": 1, "busy_mounts": 0, "retired_activity_complete": true,
+            })
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -6117,7 +6165,7 @@ mod tests {
         let observation = cache.sample();
         let mut report = MountedCacheReport::empty();
         report.include_retired_attrs(Some(observation.activity));
-        report.include_attr(Some(observation));
+        report.include_attr(Ok(observation));
         let before = json!(report.pool_getattr_sample());
         assert_eq!(before["activity"]["hits"], 2);
         assert_eq!(before["activity"]["fills"], 2);
@@ -6127,13 +6175,22 @@ mod tests {
         report.include_retired_attrs(None);
         assert!(report.pool_getattr_sample().is_none());
         let residency = report.attrs.unwrap().residency();
-        assert_eq!(json!(residency), json!({"entries": before["entries"], "table_bytes": before["table_bytes"]}));
-        assert_eq!(residency.to_string(), format!("entries=1 table_bytes={}", before["table_bytes"]));
-        assert_eq!(json!(report.attr_sampling), json!({
-            "sampled_mounts": 1, "unavailable_mounts": 0, "retired_activity_complete": false,
-        }));
+        assert_eq!(
+            json!(residency),
+            json!({"entries": before["entries"], "table_bytes": before["table_bytes"]})
+        );
+        assert_eq!(
+            residency.to_string(),
+            format!("entries=1 table_bytes={}", before["table_bytes"])
+        );
+        assert_eq!(
+            json!(report.attr_sampling),
+            json!({
+                "sampled_mounts": 1, "unavailable_mounts": 0, "busy_mounts": 0, "retired_activity_complete": false,
+            })
+        );
 
-        report.include_attr(None);
+        report.include_attr(Err(CacheSampleError::Poisoned));
         assert!(report.attrs.is_none());
         assert!(report.pool_getattr_sample().is_none());
         assert!(report.reads.is_some());

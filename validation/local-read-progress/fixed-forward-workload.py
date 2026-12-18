@@ -47,7 +47,7 @@ def on_mount(pool, layout, pressure, order, files, fillers, build, reread, ascen
 
     def snapshot():
         data = pool.status()['mounted_read_cache']
-        assert data['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), data
+        assert data['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), data
         assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
         assert data['history']['fixed_reads_pending'] == data['history']['pending_fills'] == 0, data
         [row] = data['datasets']

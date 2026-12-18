@@ -29,8 +29,9 @@ def check_status(status):
     cache = status['mounted_read_cache']
     assert (cache['limit_bytes'], cache['dataset_limit_bytes']) == (32 << 20, 16 << 20), cache
     coverage = cache['sampling']
+    assert coverage['busy_mounts'] == coverage['unavailable_mounts'], coverage
     assert coverage['sampled_mounts'] + coverage['unavailable_mounts'] == 1, coverage
-    if coverage != dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True):
+    if coverage != dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True):
         assert all(cache[key] is None for key in ('activity', 'residency', 'history')), cache
         return None
     if cache['datasets']:

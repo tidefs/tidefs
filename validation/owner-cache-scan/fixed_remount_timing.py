@@ -63,7 +63,7 @@ def verify(mount, bodies):
 
 def sample(pool):
     cache = status(pool)['mounted_read_cache']
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0,
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0,
                                      retired_activity_complete=True), cache
     act = cache['activity']
     return {k: act[k] for k in ('hits', 'misses', 'fills', 'hit_bytes')}
