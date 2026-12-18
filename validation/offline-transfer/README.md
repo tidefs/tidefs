@@ -3551,6 +3551,28 @@ Check list SHA-256:
 This was one boot with six supervised cases, not a foreground progress,
 near-full replacement, physical or clustered lifecycle result.
 
+#### Installed local guest handback on `4252b6835`
+
+A fresh disconnected install used the stock CLI, virtiofs worker and
+Linux 7.3.8 kernel. Both named virtiofs rows booted the packaged x86
+kernel under KVM. Host FUSE recovered the synced bytes after guest loss.
+The held-reset row handed back the filesystem to the host and then to a
+successor guest, which reused the scrubbed guest memory and synced its
+new file without stale completions. A second owner was refused.
+
+All four named vhost-user-blk rows verified the entire 8 MiB volume
+through cold host ublk: ordinary reset, held in-flight reset, a failed
+member barrier, and a failed selector write. Both injected publication
+failures returned EIO and recovered the expected state. The same test-only
+block fixture path adjustment as on `5c68cd976` kept scratch on the private
+ext4 mount; it did not change any TideFS path or assertion.
+
+Logs and consoles remain in `4252-guest-handback.ykqnYs`.
+Check list SHA-256:
+`2168c2cf424e5e4ef03fa24b941b63cdae7c25745f707bf2bc87e3e8124b25ed`.
+This run did not include ARM64, independent cluster failover or physical
+power loss.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging

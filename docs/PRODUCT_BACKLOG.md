@@ -39127,11 +39127,11 @@ verified unchanged overlap refusals, resumption with the original
 replacement identity and exact cold readback. Foreground rebuild
 progress and near-full replacement are separate checks.
 
-**Taken — session b851, installed local guest handback on `4252b6835`.**
-Use the packaged x86 kernel and CLI for named virtiofs and vhost-user-blk
-sync, reset, host handback and held-request cases. Check failed member
-barriers and selector writes through the named block guest. This does not
-include independent clustered guests or a second architecture.
+**Installed local guest handback passed on `4252b6835`.** The
+[six x86 rows](../validation/offline-transfer/README.md#installed-local-guest-handback-on-4252b6835)
+covered named virtiofs and vhost-user-blk reset, exact host readback,
+held requests, and explicit block EIO at both publication boundaries.
+Independent clustered guests and the second architecture were not tested.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
