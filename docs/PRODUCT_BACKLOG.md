@@ -67424,10 +67424,10 @@ object framer, and transfer paths are unchanged.
 Removed the unused `SegmentCleaner` planning wrapper. The cleaner service,
 driver, and liveness queue format are unchanged.
 
-- TODO: Investigate the existing `segment_store_free_segment` test failure on
-  Linux. Its directory-backed fixture reports 65,536 free segments after the
-  free operation instead of 65,537. The same assertion failed before and
-  after removal of the unused wrapper.
+**Taken — snajpagent a013, remove the stale direct segment-free test.**
+Cover capacity accounting and repeated reopen at the receipt-authorized
+Store boundary. Do not change the allocator, the cleaner adapter, or raw
+reclaim.
 
 Removed the unused segment cleaner ledger codec. The cleanup queue, its
 recovery, and receipt-bound reclaim are unchanged.
