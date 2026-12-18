@@ -58397,11 +58397,27 @@ Writeback `524f124c3d290bc2f17c229aa37c16cabf2cfc289f0fbde2d09c27ae4194931f`.
 The checked `SnapshotReclaimPublication` model covers plan bounds and
 protected links, not Rust refinement or physical power loss.
 
-**Taken — session three, repeat ordinary volume creation and removal on a mounted raw mirror.**
-Use an existing FUSE mount and named block export to check live create and
-remove turnover with a retained sibling snapshot. Keep protection for a
-busy target and an admitted writer; do not change detached claim or clone
-behavior. Start by reproducing an operator failure on stock.
+**Landed — mounted volume removal reuses bounded history on complete raw mirrors.**
+Before a due, quiescent history turn, the mounted owner checks the typed
+volume root and its bounded release plan. Runtime checks that same root
+again before publishing deletion. The turn holds the selected volume
+until deletion and leaves existing writer credit, creation and exported
+removal policy unchanged.
+
+On VM104 with two 16 MiB loop members, Strict and Writeback both refused
+deletion on cycle 926 with `ENOSPC`. The fixed CLI completed 8,192 ordinary
+volume create/delete cycles in each profile. The fixture synced a write
+to the first temporary volume and refused removal while it was exported.
+Read-only reopen verified the exact catalog, sibling ublk volume, original
+snapshot identity and scrub, and synced FUSE file without writing either
+member. The controls also recovered exactly, with the refused victim
+still present. This does not test physical power loss or throughput.
+[Repeat the check](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-creation-and-removal-on-a-mirror).
+
+Candidate CLI SHA-256 `fdc0aeab3b2ff8e623cfa471f9c6125b190617edd1d2e0001a25aebf4a00b47f`.
+Strict and Writeback candidate logs, SHA-256:
+`6f1ecc124ea3e3b2946140a2dce760ba0c5a42e3a9f715a2dd697cb56ea9a4b0` /
+`031e799767333a6142b75854ec68e45678bd04ef137d1e78f950b2f21f1974bc`.
 
 **Landed — mounted volume rename reuses bounded history on complete raw mirrors.**
 The mounted owner validates the complete rename before a due, quiescent
