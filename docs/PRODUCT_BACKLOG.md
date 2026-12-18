@@ -34273,6 +34273,12 @@ Retention lowered batch time and p95 in all eight reclaimed pairs.
 Resident Linux pages produced no owner-cache probes. Keep the existing
 admission policy; this test does not measure host-wide memory pressure.
 
+**Taken — show why a mounted Pool bypassed cache admission (session `1550dd71`).**
+Distinguish a zero host limit, occupied slots, and a policy error in
+full and cache-only Pool status. Report the import-time decision without
+changing the reservation or lookup path. Scope: the Linux whole-Pool
+FUSE cache governor and mounted status fixtures.
+
 **Measure owner retention in a shared memory domain.**
 At a shared 22 MiB reclaim threshold, the [mounted comparison](../validation/mounted-ram-admission/README.md#compare-retention-under-a-shared-memory-threshold)
 found slower repeat batches and higher p95 with retention in all eight
