@@ -39073,6 +39073,12 @@ an empty receiver. Unsigned and wrong-revision bundles were refused
 before import. Do not carry the `b347e143b` recovery and handoff results
 over to this package.
 
+**Taken — session b851, installed recovery boundary on `4252b6835`.**
+Check the unchanged ordinary two-cut NVMe fixture, then exercise the
+selected ingest-reclaim refusal and its restored control through the
+stock native VFS module. This is package integration only, not a
+reclaim writer, prepared-ingest handoff or physical power-cut claim.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
