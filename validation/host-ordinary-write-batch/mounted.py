@@ -1,0 +1,263 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import errno
+import fcntl
+from concurrent.futures import ThreadPoolExecutor
+import os
+import secrets
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+
+scratch = Path(sys.argv[1]).resolve(strict=True)
+assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+assert sp.check_output(['stat', '-f', '-c', '%T', '/run']).strip() == b'tmpfs'
+assert Path('/run').stat().st_dev == Path('/run/tidefs').stat().st_dev
+assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost')
+mode = sys.argv[3]
+cli = scratch / 'trial'
+case = Path(tempfile.mkdtemp(prefix='host-batch-', dir=scratch))
+provider_dir, arm, trace = (case / name for name in ('provider', 'arm', 'trace'))
+provider_dir.mkdir(mode=0o700)
+env = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='37' * 32)
+workers = 2 if mode in ('two', 'same') else 1
+seed = bytes(range(251)) * 522 + b'a' * 50
+replacement = seed.translate(bytes(range(255, -1, -1)))
+assert len(seed) == 131072
+assert len(replacement) == len(seed)
+peers = []
+provider = None
+
+
+def wait_for(test, label, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = test()
+        if found:
+            return found
+        time.sleep(0.02)
+    raise AssertionError(label)
+
+
+def kill(proc):
+    if proc is not None and proc.poll() is None:
+        proc.send_signal(signal.SIGKILL)
+        proc.wait(timeout=10)
+
+
+def trace_lines():
+    return trace.read_text().splitlines() if trace.is_file() else []
+
+
+def slots(image):
+    with image.open('rb', buffering=0) as f:
+        return tuple(os.pread(f.fileno(), 216, offset) for offset in (282624, 286720, 290816))
+
+
+class Pool:
+    def __init__(self, index):
+        self.name = 'qahwb' + secrets.token_hex(5)
+        self.root = case / str(index)
+        self.root.mkdir()
+        self.image = self.root / 'member'
+        self.mount = self.root / 'mount'
+        self.mount.mkdir()
+        self.owner = None
+        self.expected = seed
+        self.other_expected = seed
+        self.guard = (self.name + ' guard').encode()
+        with self.image.open('xb') as f:
+            f.truncate(64 << 20)
+        sp.run([cli, 'pool', 'create', self.name, '--file-devices', '--no-mount', '--zero', '--devices', self.image],
+               env=env, check=True, timeout=30, stdout=sp.DEVNULL)
+
+    def start(self, label, hosted=False, readonly=False):
+        assert self.owner is None
+        flags = ['--read-only'] if readonly else []
+        self.log = self.root / (label + '.log')
+        mode_env = {'TIDEFS_QA_HOST_WRITE_BATCH': str(provider_dir), 'TIDEFS_QA_HOST_WRITE_TRACE':'1'} if hosted else {}
+        with self.log.open('xb') as out:
+            self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
+                                   '--mountpoint', self.mount, '--coherency', 'strict', *flags, '--devices', self.image],
+                                  env=env | mode_env, stdout=out, stderr=sp.STDOUT, stdin=sp.DEVNULL)
+        def ready():
+            assert self.owner.poll() is None, (label, self.log.read_text())
+            return os.path.ismount(self.mount)
+        wait_for(ready, 'mount ' + label)
+
+    def stop(self):
+        kill(self.owner)
+        self.owner = None
+        if sp.run(['findmnt', '-rn', '-M', self.mount], stdout=sp.DEVNULL, timeout=5).returncode == 0:
+            sp.run(['umount', '-l', self.mount], check=True, timeout=10)
+
+    def init(self):
+        self.start('seed')
+        for name, data in [('data', seed), ('other', seed), ('guard', self.guard)]:
+            with (self.mount / name).open('wb', buffering=0) as out:
+                assert out.write(data) == len(data)
+                os.fsync(out.fileno())
+        # Unmount and let the exact owner export its labels normally.
+        sp.run(['umount', self.mount], check=True, timeout=15)
+        assert self.owner.wait(timeout=25) == 0, self.log.read_text()
+        self.owner = None
+        self.start('live', hosted=True)
+        assert (self.mount / 'data').read_bytes() == seed
+
+    def overwrite(self, payload, name='data'):
+        assert name in ('data', 'other')
+        try:
+            with (self.mount / name).open('r+b', buffering=0) as io:
+                assert os.pwrite(io.fileno(), payload, 0) == len(payload)
+                os.fsync(io.fileno())
+            if name == 'data':
+                self.expected = payload
+            else:
+                self.other_expected = payload
+            return 0
+        except OSError as error:
+            return error.errno
+
+    def submissions(self):
+        return self.log.read_bytes().count(b'qa-host-write-submitted ')
+
+    def verify_cold(self):
+        self.stop()
+        self.start('cold', readonly=True)
+        assert (self.mount / 'data').read_bytes() == self.expected
+        assert (self.mount / 'other').read_bytes() == self.other_expected
+        assert (self.mount / 'guard').read_bytes() == self.guard
+
+
+def setup_provider(a):
+    assert provider is None
+    kwargs = {'LD_PRELOAD': str(scratch / 'hold.so'), 'QA_HELD_MEMBER': str(a.image),
+              'QA_ARM': str(arm), 'QA_PROVIDER_TRACE': str(trace)}
+    if mode == 'short':
+        kwargs['QA_SHORT'] = '1'
+    with (case / 'provider.log').open('xb') as out:
+        process = sp.Popen([scratch / 'service', provider_dir, str(workers)], env=env | kwargs,
+                           stdout=out, stderr=sp.STDOUT, stdin=sp.DEVNULL)
+    return process
+
+
+try:
+    a = Pool(0)
+    peers.append(a)
+    provider = setup_provider(a)
+    wait_for(lambda: (provider_dir / 'write').is_socket(), 'provider socket')
+    a.init()
+    if mode in ('one', 'two', 'queued'):
+        b = Pool(1)
+        peers.append(b)
+        b.init()
+        assert a.owner.pid != b.owner.pid
+    old = slots(a.image)
+    a_submitted = a.submissions()
+    old_count = len(trace_lines())
+    if mode != 'smoke':
+        arm.touch(exist_ok=False)
+    with ThreadPoolExecutor(max_workers=2) as jobs:
+        first = jobs.submit(a.overwrite, replacement)
+        try:
+            if mode != 'smoke':
+                wait_for(lambda: arm.with_suffix('.entered').exists(), 'first real member transfer')
+            if mode in ('one', 'two', 'queued'):
+                assert not first.done()
+                b_submitted = b.submissions()
+                second = jobs.submit(b.overwrite, replacement)
+                wait_for(lambda: b.submissions() > b_submitted, 'second Pool submitted real write')
+                if mode == 'queued':
+                    assert not second.done()
+                    previous_b = slots(b.image)
+                    uuid, = [line.split()[-1] for line in b.log.read_text().splitlines() if 'pool uuid:' in line]
+                    with (Path('/run/tidefs/import') / uuid).open('rb') as claim:
+                        def available():
+                            try:
+                                fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                return False
+                            fcntl.flock(claim, fcntl.LOCK_UN)
+                            return True
+                        assert not available()
+                        begin = time.monotonic()
+                        kill(b.owner)
+                        assert b.owner.returncode == -signal.SIGKILL
+                        held_after_death = not available()
+                        trace_after_death = trace_lines()[old_count:]
+                        print('queued custody after SIGKILL:', held_after_death,
+                              'seconds:', time.monotonic() - begin, 'worker entries:', trace_after_death, flush=True)
+                        assert not first.done() and not arm.with_suffix('.release').exists()
+                        assert not any(line.endswith(str(b.image)) for line in trace_after_death)
+                        assert slots(b.image) == previous_b
+                        time.sleep(0.15)
+                        assert not first.done() and held_after_death and not available()
+                        # A FUSE unmount or a waiting request may take longer than
+                        # the controlled hold. Drain the provider before either.
+                        arm.with_suffix('.release').touch()
+                        assert first.result(timeout=15) == 0
+                        wait_for(available, 'queued member released import exclusion')
+                        assert any(line.endswith(str(b.image)) for line in trace_lines()[old_count:])
+                    b.stop()
+                    assert second.result(timeout=12) in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
+                    assert slots(b.image) == previous_b
+                    print(mode, 'owner killed; exact claim held while queued, released after transfer without selection', flush=True)
+                elif mode == 'one':
+                    time.sleep(0.15)
+                    assert not second.done() and not any(line.endswith(str(b.image)) for line in trace_lines()[old_count:])
+                else:
+                    assert second.result(timeout=12) == 0 and not first.done()
+                if mode != 'queued':
+                    arm.with_suffix('.release').touch()
+                    assert first.result(timeout=15) == 0 and second.result(timeout=15) == 0
+                    rows = trace_lines()[old_count:]
+                    first_a = next(line for line in rows if line.endswith(str(a.image)))
+                    first_b = next(line for line in rows if line.endswith(str(b.image)))
+                    assert (first_a.split()[1] == first_b.split()[1]) == (mode == 'one'), rows
+                    print(mode, 'worker identity:', first_a, first_b, flush=True)
+            elif mode == 'same':
+                assert not first.done()
+                started = case / 'second-started'
+                def peer():
+                    started.touch(exist_ok=False)
+                    return a.overwrite(replacement, 'other')
+                second = jobs.submit(peer)
+                wait_for(started.exists, 'same-mount disjoint client started')
+                time.sleep(0.35)
+                assert not first.done() and not second.done()
+                assert a.submissions() == a_submitted + 1 and len(trace_lines()) == old_count + 1
+                arm.with_suffix('.release').touch()
+                assert first.result(timeout=15) == 0 and second.result(timeout=15) == 0
+                assert a.submissions() >= a_submitted + 2
+                print(mode, 'no second provider transfer during the first hold despite a spare worker', flush=True)
+            elif mode in ('short', 'lost'):
+                if mode == 'lost':
+                    assert not first.done()
+                    kill(provider)
+                assert first.result(timeout=15) == errno.EIO
+                # The exact staged prefix did not acquire selection authority.
+                assert slots(a.image)[:2] == old[:2]
+                assert a.overwrite(replacement) == errno.EIO
+                assert slots(a.image)[:2] == old[:2]
+                assert a.submissions() == a_submitted + 1
+                print(mode, 'original and retry refused, normal selectors unchanged', flush=True)
+            else:
+                assert first.result(timeout=15) == 0
+                assert a.submissions() > a_submitted
+        finally:
+            arm.with_suffix('.release').touch(exist_ok=True)
+    for pool in peers:
+        pool.verify_cold()
+    print(mode, 'exact cold data, peer and guard', flush=True)
+except Exception:
+    for log in sorted(case.rglob('*.log')):
+        print(log.relative_to(case), log.read_text(), file=sys.stderr)
+    print('trace:', *trace_lines(), sep='\n', file=sys.stderr)
+    raise
+finally:
+    for pool in peers:
+        pool.stop()
+    kill(provider)
