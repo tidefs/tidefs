@@ -57339,6 +57339,15 @@ Control / Strict / Writeback log SHA-256:
 `a2ef80bb1a281f2f37946621331d35cf2429cee8f0d9d32999537c6fe099224a` /
 `af030e73c498fa1537141698c3570477a5058e5f49a382bddfe4359ed2e83194`.
 
+**Taken — session three, restore exported volume snapshot creation after named-history exhaustion.**
+The operator CLI with explicit devices refuses the first temporary
+snapshot on the exported 64 MiB singleton exhausted by the mounted
+control above. Listing and scrub still find the exact retained snapshot.
+Reuse the bounded retirement under exclusive roster custody, without
+allowing a changed source, touching file grants or changing the format.
+Verify on the same exhausted media and with repeated exported creates
+and destroys. This does not claim mirror or filesystem snapshot work.
+
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
 next attempt wrote 56 member sectors and reported uncertain publication.
