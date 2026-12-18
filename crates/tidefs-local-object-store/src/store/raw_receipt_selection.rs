@@ -7,24 +7,61 @@ use std::{fs::File, os::unix::fs::FileExt, path::Path};
 pub(super) const CHECKPOINT_RECEIPT_SELECTION_CHANGED: &str =
     "raw checkpoint canonical receipt selectors changed";
 
-/// Observe only a fully settled, nonempty choice. No repairable recovery
-/// selection is constructed and an unread slot is not an invalid slot.
-pub(super) fn observe_settled_receipt_choice(
-    file: &File, path: &Path, id: BlockStoreIdentity,
-) -> Result<Choice> {
-    let mut choice = None;
-    for offset in OFFSETS {
-        let mut bytes = [0; LEN];
-        RawPositionedIo::SingleAttempt.read_at(file, &mut bytes, offset)
-            .map_err(|source| io_error("read settled raw receipt selector", path, source))?;
-        let observed = Choice::decode(bytes, id).filter(|c| c.receipt.is_some())
-            .ok_or_else(|| invalid("reclaim requires a settled nonempty receipt choice"))?;
-        if choice.is_some_and(|c| c != observed) {
-            return Err(invalid("reclaim requires a settled nonempty receipt choice"));
-        }
-        choice = Some(observed);
+type ReceiptCopies = [[u8; LEN]; 3];
+
+fn read_receipt_copies(file: &File, path: &Path) -> Result<ReceiptCopies> {
+    let mut copies = [[0; LEN]; 3];
+    for (bytes, at) in copies.iter_mut().zip(OFFSETS) {
+        RawPositionedIo::SingleAttempt.read_at(file, bytes, at)
+            .map_err(|source| io_error("read ingest reclaim receipt selector", path, source))?;
     }
-    choice.ok_or_else(|| invalid("reclaim requires a settled nonempty receipt choice"))
+    Ok(copies)
+}
+
+/// Diagnostic bytes, not a recovery selection or a repair plan.
+pub(super) struct ObservedReclaimReceipt {
+    copies: ReceiptCopies,
+    pub choice: Choice,
+    pub invalid_copies: [bool; 3],
+}
+
+impl ObservedReclaimReceipt {
+    pub(super) fn recheck(&self, file: &File, path: &Path) -> Result<()> {
+        if read_receipt_copies(file, path)? != self.copies {
+            return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
+        }
+        Ok(())
+    }
+}
+
+/// An independent exact choice enables split observation. Do not apply
+/// ordinary generation or witness rules: all valid copies must equal R1.
+pub(super) fn observe_reclaim_receipt(
+    file: &File,
+    path: &Path,
+    id: BlockStoreIdentity,
+    expected: Option<super::IngestReclaimReceipt>,
+) -> Result<ObservedReclaimReceipt> {
+    let copies = read_receipt_copies(file, path)?;
+    let decoded = copies.map(|bytes| Choice::decode(bytes, id));
+    let choice = match expected {
+        Some(expected) => Choice {
+            generation: expected.generation,
+            receipt: Some(ReceiptBirth { sequence: expected.birth, digest: expected.digest }),
+            intent: None,
+        },
+        None => decoded[0].filter(|c| c.receipt.is_some() && c.intent.is_none())
+            .ok_or_else(|| invalid("reclaim requires a settled nonempty receipt choice"))?,
+    };
+    let invalid_copies = decoded.map(|copy| copy.is_none());
+    if expected.is_some() {
+        if !decoded.contains(&Some(choice)) || decoded.into_iter().flatten().any(|copy| copy != choice) {
+            return Err(invalid("reclaim receipt selectors differ from the independently expected choice"));
+        }
+    } else if decoded != [Some(choice); 3] {
+        return Err(invalid("reclaim requires a settled nonempty receipt choice"));
+    }
+    Ok(ObservedReclaimReceipt { copies, choice, invalid_copies })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -406,6 +443,38 @@ fn invalid(reason: &'static str) -> StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclaim_receipt_refuses_short_reads_and_changed_invalid_bytes() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        let file = disk.as_file();
+        let path = disk.path();
+        let id = BlockStoreIdentity { pool_guid: [1; 16], device_guid: [2; 16] };
+        let expected = super::super::IngestReclaimReceipt { generation: 4, birth: 24, digest: [3; 32] };
+        let choice = Choice {
+            generation: expected.generation,
+            receipt: Some(ReceiptBirth { sequence: expected.birth, digest: expected.digest }),
+            intent: None,
+        };
+        Selection::overwrite_slot(file, 0, &choice.encode(id));
+        file.write_all_at(&[0], OFFSETS[WITNESS]).unwrap();
+        let inspect = || observe_reclaim_receipt(file, path, id, Some(expected));
+        assert!(matches!(inspect(), Err(StoreError::Io {
+            operation: "read ingest reclaim receipt selector", ..
+        })));
+        file.set_len(OFFSETS[WITNESS] + LEN as u64).unwrap();
+        let observed = inspect().unwrap();
+        assert_eq!(observed.invalid_copies, [false, true, true]);
+        file.write_all_at(&[0xff], OFFSETS[WITNESS]).unwrap();
+        assert_eq!(inspect().unwrap().invalid_copies, observed.invalid_copies);
+        assert!(matches!(observed.recheck(file, path), Err(StoreError::InvalidOptions {
+            reason: CHECKPOINT_RECEIPT_SELECTION_CHANGED,
+        })));
+        Selection::overwrite_slot(file, 1, &Choice::EMPTY.encode(id));
+        assert!(matches!(inspect(), Err(StoreError::InvalidOptions {
+            reason: "reclaim receipt selectors differ from the independently expected choice",
+        })));
+    }
 
     #[test]
     fn filesystem_intent_repairs_require_exact_authority_and_unchanged_copies() {

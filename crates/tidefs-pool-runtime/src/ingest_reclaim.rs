@@ -3,7 +3,7 @@
 
 use std::{ops::Range, path::Path};
 
-pub use tidefs_local_object_store::pool::IngestReclaimSpan;
+pub use tidefs_local_object_store::pool::{IngestReclaimReceipt, IngestReclaimSpan};
 use tidefs_local_object_store::pool::ObservedIngestReclaim;
 use tidefs_pool_import::ImportError;
 
@@ -87,6 +87,8 @@ impl IngestRetirement {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VerifiedIngestReclaim {
     pub span: IngestReclaimSpan,
+    /// A fully read but invalid copy, in order: first normal, second normal, witness.
+    pub invalid_receipt_copies: [bool; 3],
     pub root: DatasetRootRef,
     pub receipt_digest: [u8; 32],
 }
@@ -95,23 +97,24 @@ pub struct VerifiedIngestReclaim {
 /// The expectation, full root digest, and zero-digest receipt plan must come
 /// from the verified predecessor, assignment and signed coverage, not from
 /// the candidate being inspected. The caller must exclude non-importing raw
-/// writers. The receipts must be settled. The span may have a read-invalid
-/// copy or an exact predecessor mate. No Store is opened and the returned
-/// window is not read or armed.
+/// writers. Without `expected_receipt`, all three receipt copies must
+/// agree. A split requires an independently known choice and at least one
+/// matching copy. No Store is opened; the returned window stays unread.
 pub fn inspect_exported_ingest_reclaim(
     path: &Path,
     lock_dir: &Path,
     expected: &IngestRetirement,
     expected_root: [u8; 32],
     receipt_plan: &[u8],
+    expected_receipt: Option<IngestReclaimReceipt>,
 ) -> std::result::Result<VerifiedIngestReclaim, ImportError> {
-    tidefs_pool_import::with_exported_ingest_reclaim(path, lock_dir, expected.pool, |observed| {
-        verify(&observed, expected, expected_root, receipt_plan).map_err(|error| {
-            ImportError::Assembly {
-                msg: error.to_string(),
-            }
-        })
-    })
+    tidefs_pool_import::with_exported_ingest_reclaim(
+        path, lock_dir, expected.pool, expected_receipt, |observed| {
+            verify(&observed, expected, expected_root, receipt_plan).map_err(|error| {
+                ImportError::Assembly { msg: error.to_string() }
+            })
+        },
+    )
 }
 
 fn verify(
@@ -227,6 +230,7 @@ fn verify(
     }
     Ok(VerifiedIngestReclaim {
         span: observed.span,
+        invalid_receipt_copies: observed.invalid_receipt_copies,
         root: selected,
         receipt_digest: observed.receipt_digest,
     })
@@ -414,7 +418,7 @@ mod tests {
                 (root_len, &plan)
             };
             let store = pool.raw_primary_store();
-            let predecessor = store
+            let staged = store
                 .install_settled_ingest_reclaim_for_test(
                     pool_guid,
                     member,
@@ -488,6 +492,7 @@ mod tests {
                 &disk,
                 &locks,
                 pool_guid,
+                None,
                 |observed| {
                     Ok((
                         observed.root,
@@ -501,13 +506,14 @@ mod tests {
             assert_eq!(observed.2, *plan);
             let good_digest = *blake3::hash(good.as_ref().unwrap()).as_bytes();
             let inspect = |binding, digest| {
-                inspect_exported_ingest_reclaim(&disk, &locks, binding, digest, plan)
+                inspect_exported_ingest_reclaim(&disk, &locks, binding, digest, plan, None)
             };
             match arm {
                 0 => assert_eq!(
                     inspect(expected.as_ref().unwrap(), good_digest).unwrap(),
                     VerifiedIngestReclaim {
                         span: IngestReclaimSpan::Settled,
+                        invalid_receipt_copies: [false; 3],
                         root: selected,
                         receipt_digest: observed.1
                     }
@@ -550,6 +556,7 @@ mod tests {
                     image.sync_all().unwrap();
                 }
                 let fixture = fs::OpenOptions::new().read(true).write(true).open(&disk).unwrap();
+                let predecessor = staged.span_predecessor;
                 let mut settled = predecessor;
                 for (offset, bytes) in &mut settled {
                     fixture.read_exact_at(bytes, *offset).unwrap();
@@ -566,7 +573,8 @@ mod tests {
                         let split_image = image();
                         let verified = inspect(expected.as_ref().unwrap(), good_digest).unwrap();
                         assert_eq!(verified, VerifiedIngestReclaim {
-                            span: state, root: selected, receipt_digest: observed.1,
+                            span: state, invalid_receipt_copies: [false; 3],
+                            root: selected, receipt_digest: observed.1,
                         });
                         assert!(inspect(expected.as_ref().unwrap(), [0; 32]).unwrap_err()
                             .to_string().contains("does not bind the exact closing root and receipt"));
@@ -586,6 +594,57 @@ mod tests {
                     fixture.write_all_at(&bytes, at).unwrap();
                 }
                 fixture.sync_all().unwrap();
+                let inspect_choice = |choice| {
+                    inspect_exported_ingest_reclaim(
+                        &disk, &locks, expected.as_ref().unwrap(), good_digest, plan, Some(choice),
+                    )
+                };
+                let mut receipts = staged.receipt_predecessor;
+                for (offset, bytes) in &mut receipts {
+                    fixture.read_exact_at(bytes, *offset).unwrap();
+                }
+                assert_eq!(inspect_choice(staged.receipt).unwrap().invalid_receipt_copies, [false; 3]);
+                for choice in [
+                    IngestReclaimReceipt { generation: staged.receipt.generation + 1, ..staged.receipt },
+                    IngestReclaimReceipt { birth: staged.receipt.birth + 1, ..staged.receipt },
+                    IngestReclaimReceipt { digest: [0; 32], ..staged.receipt },
+                ] {
+                    assert!(inspect_choice(choice).unwrap_err().to_string()
+                        .contains("differ from the independently expected choice"));
+                }
+                // Every subset of absent slots, including witness-only and
+                // both normals without witness. No copy is reconstructed.
+                for missing in 1_u8..8 {
+                    let invalid = std::array::from_fn(|i| missing & (1 << i) != 0);
+                    for ((at, bytes), invalid) in receipts.into_iter().zip(invalid) {
+                        fixture.write_all_at(&if invalid { bytes.map(|_| 0) } else { bytes }, at).unwrap();
+                    }
+                    fixture.sync_all().unwrap();
+                    let split_image = image();
+                    assert!(inspect(expected.as_ref().unwrap(), good_digest).unwrap_err()
+                        .to_string().contains("requires a settled nonempty receipt choice"));
+                    if missing == 7 {
+                        assert!(inspect_choice(staged.receipt).unwrap_err().to_string()
+                            .contains("differ from the independently expected choice"));
+                    } else {
+                        assert_eq!(inspect_choice(staged.receipt).unwrap(), VerifiedIngestReclaim {
+                            span: IngestReclaimSpan::Settled, invalid_receipt_copies: invalid,
+                            root: selected, receipt_digest: observed.1,
+                        });
+                    }
+                    assert_eq!(image(), split_image);
+                }
+                for (at, bytes) in receipts { fixture.write_all_at(&bytes, at).unwrap(); }
+                for ((at, r0), (_, r1)) in staged.receipt_predecessor.into_iter().zip(receipts) {
+                    fixture.write_all_at(&r0, at).unwrap();
+                    fixture.sync_all().unwrap();
+                    let contradictory = image();
+                    assert!(inspect_choice(staged.receipt).unwrap_err().to_string()
+                        .contains("differ from the independently expected choice"));
+                    assert_eq!(image(), contradictory);
+                    fixture.write_all_at(&r1, at).unwrap();
+                }
+                fixture.sync_all().unwrap();
                 // The exact receipt planner envelope is part of the proof,
                 // not any otherwise valid receipt for the same payload.
                 let mut other_plan = plan.clone();
@@ -595,7 +654,8 @@ mod tests {
                     &locks,
                     expected.as_ref().unwrap(),
                     good_digest,
-                    &other_plan
+                    &other_plan,
+                    None,
                 )
                 .unwrap_err()
                 .to_string()

@@ -932,10 +932,28 @@ pub enum IngestReclaimSpan {
     PredecessorMate { descriptor_offset: u64 },
 }
 
+/// An exact intent-free R1 choice from the verified predecessor and
+/// prepared completion, independent of the member being inspected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IngestReclaimReceipt {
+    pub generation: u64,
+    pub birth: u64,
+    pub digest: [u8; 32],
+}
+
+#[cfg(feature = "ingest-test-fixture")]
+#[doc(hidden)]
+pub struct TestIngestReclaim {
+    pub span_predecessor: [(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2],
+    pub receipt_predecessor: [(u64, [u8; raw_receipt_wire::LEN]); 3],
+    pub receipt: IngestReclaimReceipt,
+}
+
 /// Bytes and positions observed under the caller's existing member custody.
 /// No field is a Pool admission or repair grant.
 pub(crate) struct ObservedRawReclaimPair {
     pub(crate) span: IngestReclaimSpan,
+    pub(crate) invalid_receipt_copies: [bool; 3],
     pub(crate) landing: Option<std::ops::Range<u64>>,
     pub(crate) projection: [u8; 32],
     pub(crate) metadata: std::ops::Range<u64>,
@@ -14022,15 +14040,13 @@ impl LocalObjectStore {
     /// authority. The raw pair and digest confer no repair or replay access.
     pub(crate) fn observe_reclaim_pair(
         file: &File, path: &Path, id: BlockStoreIdentity, limit: u64,
+        expected_receipt: Option<IngestReclaimReceipt>,
     ) -> Result<ObservedRawReclaimPair> {
         let invalid = || StoreError::InvalidOptions {
             reason: "settled reclaim requires the exact selected raw pair",
         };
-        let choice = raw_receipt_selection::observe_settled_receipt_choice(file, path, id)?;
-        if choice.intent.is_some() {
-            return Err(invalid());
-        }
-        let receipt = choice.receipt.ok_or_else(invalid)?;
+        let copies = raw_receipt_selection::observe_reclaim_receipt(file, path, id, expected_receipt)?;
+        let receipt = copies.choice.receipt.ok_or_else(invalid)?;
         let root_birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
         let (span, checkpoint) = raw_span::observe_reclaim_span(file, path, id, limit)?;
         let ((index, history, _, frontier, _), projection) = raw_inventory::ingest_reclaim_projection(
@@ -14066,14 +14082,11 @@ impl LocalObjectStore {
         if root.header.compression_algorithm != 0 {
             return Err(invalid());
         }
-        if raw_receipt_selection::observe_settled_receipt_choice(file, path, id)? != choice {
-            return Err(StoreError::InvalidOptions {
-                reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
-            });
-        }
+        copies.recheck(file, path)?;
         span.recheck(file, path)?;
         Ok(ObservedRawReclaimPair {
             span: span.state,
+            invalid_receipt_copies: copies.invalid_copies,
             projection,
             landing: (is_assigned_pair && root.header.raw_window_epoch == 0
                 && root.header.raw_receipt_parent.is_none() && selected.header.raw_window_epoch == 0)
@@ -14377,7 +14390,7 @@ impl LocalObjectStore {
     pub fn install_settled_ingest_reclaim_for_test(
         &self, pool_guid: [u8; 16], device_guid: [u8; 16], root_len: usize, receipt_len: usize,
         build: impl FnOnce([u64; 7], [u8; 32], (u64, [u8; 32])) -> (Vec<u8>, Vec<u8>),
-    ) -> Result<[(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2]> {
+    ) -> Result<TestIngestReclaim> {
         let invalid = || StoreError::InvalidOptions { reason: "invalid settled reclaim fixture" };
         let id = BlockStoreIdentity { pool_guid, device_guid };
         let path = &self.root;
@@ -14461,12 +14474,18 @@ impl LocalObjectStore {
         let mut choice = [0; raw_receipt_wire::LEN];
         file.read_exact_at(&mut choice, raw_receipt_wire::OFFSETS[0])
             .map_err(|source| io_error("read fixture receipt predecessor", path, source))?;
-        let choice = raw_receipt_wire::Choice::decode(choice, id).ok_or_else(invalid)?;
-        let choice = choice.successor(Some(new_birth)).ok_or_else(invalid)?.encode(id);
-        for offset in raw_receipt_wire::OFFSETS { write(&choice, offset)?; }
+        let next = raw_receipt_wire::Choice::decode(choice, id).ok_or_else(invalid)?
+            .successor(Some(new_birth)).ok_or_else(invalid)?;
+        for offset in raw_receipt_wire::OFFSETS { write(&next.encode(id), offset)?; }
         for offset in [raw_span::SELECTOR, raw_span::SELECTOR + align] { write(&span.encode(id), offset)?; }
         file.sync_data().map_err(|source| io_error("sync settled fixture", path, source))?;
-        Ok([raw_span::SELECTOR, raw_span::SELECTOR + align].map(|offset| (offset, parent_span.encode(id))))
+        Ok(TestIngestReclaim {
+            span_predecessor: [raw_span::SELECTOR, raw_span::SELECTOR + align]
+                .map(|offset| (offset, parent_span.encode(id))),
+            receipt_predecessor: raw_receipt_wire::OFFSETS.map(|offset| (offset, choice)),
+            receipt: IngestReclaimReceipt { generation: next.generation, birth: new_birth.sequence,
+                digest: new_birth.digest },
+        })
     }
 
     /// Fixture setup for the closed Runtime consumer, not a hold installer.
@@ -20731,9 +20750,10 @@ mod block_device_open_tests {
                     ).unwrap();
                     assert_eq!(projection, planned_projection);
                     let observe_pair = || LocalObjectStore::observe_reclaim_pair(
-                        &observer, &member, id, limit,
+                        &observer, &member, id, limit, None,
                     );
                     let pair = observe_pair().unwrap();
+                    assert_eq!(pair.invalid_receipt_copies, [false; 3]);
                     assert_eq!(pair.span, expected_state);
                     assert_eq!(pair.projection, planned_projection);
                     assert_eq!(pair.metadata, scratch);
@@ -20745,9 +20765,9 @@ mod block_device_open_tests {
                     assert_eq!(pair.root.as_slice(), guard.as_bytes());
                     assert_eq!(pair.receipt.as_slice(), receipt_bytes);
 
-                    let r1 = raw_receipt_selection::observe_settled_receipt_choice(
-                        &observer, &member, id,
-                    ).unwrap();
+                    let r1 = raw_receipt_selection::observe_reclaim_receipt(
+                        &observer, &member, id, None,
+                    ).unwrap().choice;
                     assert_eq!(pair.receipt_digest, r1.receipt.unwrap().digest);
                     let mut different = r1;
                     different.receipt.as_mut().unwrap().digest[0] ^= 1;

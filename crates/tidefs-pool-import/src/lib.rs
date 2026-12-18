@@ -1539,6 +1539,7 @@ pub fn with_exported_ingest_reclaim<T>(
     path: &Path,
     lock_dir: &Path,
     expected_pool: [u8; 16],
+    expected_receipt: Option<tidefs_local_object_store::pool::IngestReclaimReceipt>,
     inspect: impl FnOnce(tidefs_local_object_store::pool::ObservedIngestReclaim) -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
     complete_diagnostic_import(lock_dir, expected_pool, || {
@@ -1552,7 +1553,7 @@ pub fn with_exported_ingest_reclaim<T>(
         })?;
         let mut admitted = AdmittedPoolMember { file: member.file, selected_label };
         let observed = tidefs_local_object_store::pool::observe_admitted_ingest_reclaim(
-            &member.device_path, &mut admitted,
+            &member.device_path, &mut admitted, expected_receipt,
         ).map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
         if observed.pool != expected_pool {
             return Err(ImportError::Assembly { msg: "admitted reclaim member changed Pool identity".into() });

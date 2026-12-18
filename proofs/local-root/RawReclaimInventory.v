@@ -422,6 +422,36 @@ Theorem observed_pair_agrees_with_both_normals_and_witness a b w frame root rece
   a = frame /\ b = frame /\ w = frame /\ S root = receipt.
 Proof. unfold observes_pair. rewrite !andb_true_iff, !Nat.eqb_eq. tauto. Qed.
 
+(* An expected choice includes generation, birth and digest, not a
+   choice inferred from the candidate. Decoding and exact byte rechecks
+   are separate: an unread slot is not invalid, and two invalid readings
+   need not have the same bytes. *)
+Inductive receipt_copy := ExactReceipt | InvalidReceipt | ConflictingReceipt | UnreadReceipt.
+
+Definition compatible_receipt (slot : receipt_copy) :=
+  match slot with ExactReceipt | InvalidReceipt => true | _ => false end.
+
+Definition exact_receipt (slot : receipt_copy) :=
+  match slot with ExactReceipt => true | _ => false end.
+
+Definition observe_receipt_split known marked exact_frame unchanged (slots : list receipt_copy) :=
+  known && marked && exact_frame && unchanged && (length slots =? 3) &&
+  forallb compatible_receipt slots && existsb exact_receipt slots.
+
+Theorem receipt_split_needs_independent_exact_survivor
+    known marked exact_frame unchanged slots :
+  observe_receipt_split known marked exact_frame unchanged slots = true ->
+  known = true /\ marked = true /\ exact_frame = true /\ unchanged = true /\
+  length slots = 3 /\ In ExactReceipt slots /\
+  ~ In ConflictingReceipt slots /\ ~ In UnreadReceipt slots.
+Proof.
+  unfold observe_receipt_split. rewrite !andb_true_iff, Nat.eqb_eq.
+  rewrite forallb_forall, existsb_exists.
+  intros ((((((Hknown & Hmarked) & Hframe) & Hunchanged) & Hlen) & Hall) & Hex).
+  destruct Hex as (slot & Hin & Hex); destruct slot; try discriminate.
+  repeat split; auto; intro H; apply Hall in H; discriminate.
+Qed.
+
 Theorem reclaim_cannot_fall_back_to_ordinary_open : ordinary_open Reclaim = false.
 Proof. reflexivity. Qed.
 
@@ -451,6 +481,7 @@ Proof. destruct owns, projection, completion, receipts, spans; simpl; intuition 
 Print Assumptions reclaim_cannot_fall_back_to_ordinary_open.
 Print Assumptions reclaim_span_observation_requires_retained_exact_authority.
 Print Assumptions observed_pair_agrees_with_both_normals_and_witness.
+Print Assumptions receipt_split_needs_independent_exact_survivor.
 Print Assumptions open_trial_requires_exact_settled_authority.
 Print Assumptions span_repair_requires_settled_receipt.
 Print Assumptions receipt_repair_requires_a_verified_reclaim_survivor.
