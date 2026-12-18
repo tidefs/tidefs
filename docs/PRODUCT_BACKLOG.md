@@ -41994,9 +41994,40 @@ cluster election, or the hosted overwrite arena.
 The [installed `67ddb6080` native-only diagnostic](../validation/ublk-to-native/README.md#installed-ordinary-native-diagnostic-on-67ddb6080)
 recovered all 2,048 blocks through both native block and ublk after
 12,288 synced overwrites. It still issued 24,609 backing flushes.
-The Ubuntu comparison module failed to build before boot. The matched
-repeat needs OpenZFS and TideFS on the same supported 7.3.8 kernel;
-do not compare the unmatched sample or remove a publication barrier.
+The Ubuntu comparison module failed to build before boot; do not compare
+that unmatched sample or remove a publication barrier.
+
+**Current-source matched run, 2026-12-18: not qualified.** CLI and native
+block source `b347e143b4122a8e9b80be43e12501e6dfcd8ee2`; both arms used
+its pinned Linux 7.3.8 recipe with `CRYPTO` and `CRYPTO_DEFLATE` enabled
+for OpenZFS 2.4.5. The current [ordinary overwrite runner](../validation/ublk-to-native/README.md#ordinary-native-writes-across-checkpoints)
+used a QA-only adapter to stage the pinned OpenZFS ELF runtime. Three
+pairs ran native then zvol, with identical two-vCPU KVM guests and fresh
+128 MiB scratch members or partitions (`cache=none`, non-COW,
+uncompressed backing files). Each arm issued 12,288 direct 4 KiB writes
+with one `fdatasync` per operation to the 8 MiB volume.
+
+| Arm | MiB/s by trial | p95 ms by trial | Median MiB/s | Median p95 ms | Spread (throughput / p95) |
+| --- | --- | --- | ---: | ---: | ---: |
+| Native block | 1.922 / 1.983 / 1.960 | 2.090 / 2.100 / 2.037 | 1.960 | 2.090 | 3.08% / 3.00% |
+| OpenZFS zvol | 3.781 / 3.922 / 3.947 | 1.155 / 1.119 / 1.149 | 3.922 | 1.149 | 4.24% / 3.15% |
+
+Every arm verified all 2,048 blocks after the VM cut; all three TideFS
+members reopened through native block and named ublk. Native delivered
+50.0% of reference throughput at 181.9% of reference p95, outside the
+measured noise on both metrics. The backing filesystem differs from
+December 15, so this is not a measured regression between revisions.
+The comparison does not qualify the stock package or physical power
+loss. Run and boot records SHA-256:
+`fcaebb5008b9b7ff021c39d7fe6857ef2a2d137105e80709b1259baec93e162f`.
+
+The same revision separately installed all four stock outputs into an
+empty disconnected store (42 verified paths). Both native modules match
+the installed Linux 7.3.8 release; the installed CLI matches the comparison
+CLI. Unsigned and wrong-revision inputs were refused before import. This
+used a local QA key and is not an independent rebuild or approved release
+signature. Install record SHA-256:
+`66da3bc0c69e484261fc5587306e1c6bf146733a3380bd14b42ff2a3198d6daa`.
 
 **Installed ordinary native block publication faults.** The signed
 `67ddb6080` QA bundle fenced its writer after all four injected lower
