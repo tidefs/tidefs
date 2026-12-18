@@ -27167,11 +27167,22 @@ and rejected an older receipt in each slot without changing the member.
 The Rocq model checks that an exact surviving copy is necessary. No
 selector repair, trial admission, or ordinary import behavior changed.
 
-**Taken — snajpagent a013, check the retained receipt generation ceiling in typed reclaim.**
-Authenticate the exact current ceiling frame inside the selected reclaim
-inventory. Refuse an absent, damaged or foreign marker, or a closing
-placement receipt generation above that ceiling. Do not select or repair
-anything or change the ordinary open path.
+**Integrated — verify the retained receipt generation ceiling in typed reclaim.**
+`145ce52b4c` checks the current ceiling record from the sealed inventory
+before reporting reclaim. It requires a plain, authenticated, same-Pool
+frame whose birth precedes the closing pair. A closing placement
+receipt generation greater than the retained ceiling refuses. There is
+no older-marker fallback or replay of the returned window. This adds one
+bounded read to the read-only inspector and no writes to the member.
+
+Linux file and 64 MiB loop tests refused a damaged marker and an otherwise
+exact unreserved receipt without changing the image. All 96 raw Store
+open checks and 148 Import tests passed (one Import test ignored). On the
+rebased input `721ac4243a`, 195 Runtime tests passed (two ignored).
+Clippy completed for Store, Import and Runtime; Rocq checked
+`reclaim_receipt_requires_retained_ceiling`. The tests do not establish
+production preparation, retained write custody, repair or returned-window
+admission. The current native and ordinary open paths were not changed.
 
 **Model checked — switch from guarded ingest reclaim without changing the receipt.**
 The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handoff-without-another-root-choice)
