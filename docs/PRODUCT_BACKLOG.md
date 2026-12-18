@@ -44107,6 +44107,13 @@ Changing the fixture to device 1:5 failed the use check. All 38 focused
 `mknod` tests and all 2,607 enabled daemon tests passed. No runtime changed;
 guest, clustered, block-device, FIFO, and socket behavior remain unqualified.
 
+**Taken — snajpagent a013, open mounted devices on a read-only filesystem.**
+Use the device-node portion of `generic/306`: create `/dev/null` and
+`/dev/zero` on a writable local Linux FUSE mount, cleanly reopen the
+filesystem read-only with `dev`, and use both nodes through read-write file
+descriptors while ordinary file creation is refused. Leave the row's
+external symlink and bind-mount cases, guest, and clustered mounts unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
