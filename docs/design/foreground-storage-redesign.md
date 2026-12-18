@@ -11751,3 +11751,36 @@ and matched performance.
 | Private mounted reader and fixture tip | `6ede9e4a076a26558378ca918b1e4b2ae440fdd8` |
 | Mounted range and snapshot | `5d7abf26af4fe69359f97f220330aad627843dfec3f5a12b0eb99a34c1526830` |
 | Mounted frame fault and writable refusal | `6bd221e9f919db37ba56b06f33bf5d2f2439936feba3b6d298f9c7f81f967f4f`, `9b82f9bc424e1f4a7ce6f923b877c46b66086ce1df56c480415e93c7472d2e07` |
+
+### Share one READ service across mixed-layout mounts
+
+A follow-up private build sent aligned 4 KiB buffered reads from two
+read-only Pool owners to the same READ service. The owner pinned the
+verified pointer at open. One worker job fetched the map and its
+receipt. The owner checked the full map digest and projected the
+requested page. A second job fetched the named frame and its receipt.
+The owner checked their births, the receipt generation and digest, and
+the frame identity before replying. Both jobs shared one request
+deadline. Import still checked the full selected dependency set.
+
+| Mounted check | Result |
+| --- | --- |
+| Replacement and retained pages | Exact bytes; four member reads per request, transferring 5,954 and 132,930 bytes respectively, including raw framing |
+| One READ worker | While one Pool's retained frame was held, the peer did not reach its member; it returned the exact page after release |
+| Two READ workers | A different worker served the peer's exact page before release |
+| Damaged retained frame | The owner returned `EIO`; after byte restoration, the retry and both member image digests matched |
+
+Routing does not fix read amplification. In this run FUSE split a full
+128 KiB buffered read into page requests; the worker path fetched the
+same 128 KiB frame for each of the 31 retained pages. Do not extend the
+per-page path to wider normal traffic without authenticating smaller
+units or coalescing requests for the same verified frame. The adapter
+still permits only one parked READ per mount. These checks do not
+qualify same-mount parallelism, mounted publication, or performance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private shared reader tip | `06a71a0a8d348938f854b0a2c9503414dcf93fe1` |
+| Mounted range and worker counts | `f6d51764b75eac7f63ade492cbc4911a3c7bbafa7065691627aac29e10a83d52` |
+| One-worker hold, fault and retry | `9412544af5e511ff8423e3374f71bd6eacaee64098ba2dc8d30e0dfbb7fe422d` |
+| Two-worker hold, fault and retry | `7a92e7bc2b228b5edb65a36076a738407392d826904d2045cbbb2ef4b88cd62d` |

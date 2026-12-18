@@ -22855,8 +22855,11 @@ kept the predecessor when the existing publisher only sealed the successor.
 After selection it reopened the exact edit and retained snapshot. The
 offline selection remains fixture-only. A [private mounted read](design/foreground-storage-redesign.md#read-one-selected-mixed-frame-on-an-ordinary-mount)
 served a replacement page without reading its damaged predecessor frame.
-A read of the damaged page and a writable import both failed. Mounted
-publication, space reuse, and matched performance remain open.
+A read of the damaged page and a writable import both failed. The
+[shared READ trial](design/foreground-storage-redesign.md#share-one-read-service-across-mixed-layout-mounts)
+showed cross-Pool capacity but reread one predecessor frame per page.
+Same-mount parallelism for this layout, mounted publication, space reuse,
+and matched performance remain open.
 
 **Measured — verify mixed-span reads against raw Pool births.**
 The [offline singleton test](design/bounded-metadata-publication.md#read-mixed-slices-from-exact-singleton-frames)
