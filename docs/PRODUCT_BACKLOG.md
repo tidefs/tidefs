@@ -38674,6 +38674,14 @@ pinned source and vendor closure. Use the existing exact recovery and
 changed-proof results as inputs rather than repeating them. This is the
 software proof and digital-gateware work, not a physical M2 or M6 pass.
 
+**Taken — session b851, installed M3 host handoffs on `5c68cd976`.**
+After the software correspondence check, run the stock offline-transfer
+FUSE-to-native VFS and native-block-to-ublk handoff rows with this package's
+kernel and modules. Check the same acknowledged bytes after restart. Also
+run the ordinary raw FUSE mixed-I/O cut and cold readback. This is installed
+host-carrier validation, not a new publication path, a device-replacement
+change, or an equal-guarantee comparison.
+
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
 includes the local-FUSE regular-file poll change and verifies all 42 paths
