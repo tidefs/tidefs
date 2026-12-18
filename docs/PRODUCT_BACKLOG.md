@@ -37485,8 +37485,15 @@ unchanged. The Rocq audit, 37 local-member tests on Linux arm64/ext4, and
 focused Clippy passed. The full CLI build on arm64/musl hit a pre-existing
 ioctl type mismatch; a diagnostic build past that point lacked FUSE
 development libraries. The matched ublk quota-refusal/refill test and
-performance comparison did not run. The slice is unclaimed; no runtime
-change landed on `master`.
+performance comparison did not run. No runtime change landed on `master`.
+
+**Taken — snajpagent a013, compare strict auxiliary reservation on live ublk.**
+Rebase `experiment/strict-pack-reserve` (`7ccc8df71`) for a matched Linux
+ext4 quota refusal and refill trial against current `master`. Check where
+EDQUOT occurs, that the failed inode releases its charge, that both live
+attachments retain exact bytes, and that both members reopen. Compare
+cost with and without reservation under the same workload before deciding
+whether to keep it. No change to authoritative packs or quota policy.
 
 **Strict local pack admission:** `--pack-quota-max-kib PROJECT_KIB:GROUP_KIB`
 also requires enforced, nonzero hard block limits at or below both
