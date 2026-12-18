@@ -3455,3 +3455,26 @@ retired after the timeout.
 
 These are installed local checks, not physical persistence, secure erasure,
 performance, or the full local and clustered carrier matrix on this pin.
+
+#### Installed two-cut NVMe rehearsal on `64150fa37`
+
+The unchanged external-boot fixture ran nine QEMU NVMe boots with the
+signed QA package's installed `tidefsctl` and Linux 7.3.8 on December 18,
+2026. A FUSE replacement and ublk flush acknowledged before the first
+QEMU cut. The second cut interrupted recovery at byte offset 7,344,128
+(file generation 10 and volume generation 6). Reopen verified the exact
+acknowledged name and bytes. Separate file and volume frame corruptions
+returned `EIO` and refused writable admission. Wrong device and filesystem
+identities, and missing, invalid or mismatched namespace WWIDs, were
+refused without changing the selected media.
+
+| Record | SHA-256 |
+| --- | --- |
+| Rehearsal check list | `31862852e87cd0f099b95abc9a81ab95c779baf0edcc495fee7c470760842fa0` |
+| Boot initramfs | `02a9ef39515945a5eca8b0aa3d955bc277c3c841df0748ba5980651202b419f4` |
+| Raw media check list | `5df1e2ad5b1f54b1634fee019557709494b14fb2fd95d070eeb256610e043f09` |
+| QA-disk archive (logs and checks) | `0cdde1e7fcd4139a9caf0658de5f8ffba96131902efc4963b8d168bff21faeb7` |
+
+The boot image and compressed media remain in QA guest scratch, separate
+from the earlier baseline. These are QEMU process cuts, not the physical
+NVMe power-loss gate. The fixture does not exercise prepared ingest.
