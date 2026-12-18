@@ -3742,6 +3742,22 @@ objects and logs are in `6d39-proof-delta.zQlbhl`, checks SHA-256
 This does not establish Rust refinement, installed run-time recovery,
 physical power-loss safety, or an independently reproduced release.
 
+### Installed two-cut NVMe rehearsal on `6d39d4b8f`
+
+The disconnected stock package and its installed Linux 7.3.8 passed the
+existing emulated NVMe rehearsal. The first VM cut followed an acknowledged
+FUSE replacement and ublk flush. The second interrupted recovery after
+tearing the file and volume records at offset 7,344,128 (generations 10 and
+6). The cold boot recovered the exact name and bytes. Deliberately damaged
+file and volume reads returned `EIO`, and the corrupted volume refused
+writable admission. The five wrong or missing scratch-identity controls
+stopped before touching any TideFS member.
+
+The nine consoles and stopped media are in `6d39-m2-nvme.rmkB1g`.
+Check list SHA-256:
+`e32d27bf5a854b0146e3eb0c31fabcb49b1f95d27ca72b41528fa56d5796ad80`.
+This test does not remove physical power.
+
 ### Disconnected QA install on `1ca86f8a9`
 
 The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,

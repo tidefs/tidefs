@@ -39337,10 +39337,12 @@ release source. The offline build and empty-store install passed, and
 Rocq checked the two changed recovery models. Runtime evidence for the
 new package and release signing remain separate.
 
-**Taken — session b851, installed M2 NVMe rehearsal on `6d39d4b8f`.**
-Use the unchanged two-cut VM fixture to check acknowledged FUSE replacement,
-ublk flush, torn recovery, checked corruption and wrong scratch identities.
-This does not qualify physical power loss or the signed ingest fixture.
+**Installed two-cut NVMe rehearsal passed on `6d39d4b8f`.** The
+[VM recovery record](../validation/offline-transfer/README.md#installed-two-cut-nvme-rehearsal-on-6d39d4b8f)
+checks the acknowledged FUSE replacement and ublk flush after a second
+loss during recovery. Damaged file and volume reads returned `EIO` and
+wrong scratch identities were refused. This does not qualify physical
+power loss or the signed ingest fixture.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
