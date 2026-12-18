@@ -22949,6 +22949,122 @@ mod block_device_open_tests {
         ));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the private Linux QA WRITE provider and real member-I/O gate"]
+    fn owned_ordinary_append_separates_worker_status_from_seal() {
+        use std::{process::{Child, Command}, time::Duration};
+        use rustix::fs::{flock, FlockOperation};
+
+        struct Provider(Child);
+        impl Drop for Provider {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        fn wait_for_file(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !path.exists() {
+                assert!(Instant::now() < deadline, "timed out waiting for {path:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let worker = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_SERVICE").unwrap();
+        let hold = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_HOLD").unwrap();
+        for mode in ["success", "damage", "abandon"] {
+            let dir = tempdir().unwrap();
+            let image = create_block_image(&dir);
+            let directory = dir.path().join("service");
+            std::fs::create_dir(&directory).unwrap();
+            std::fs::set_permissions(&directory, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            let arm = dir.path().join("arm");
+            File::create(&arm).unwrap();
+            let provider = Provider(Command::new(&worker).args([directory.as_os_str(), "1".as_ref()])
+                .env("LD_PRELOAD", &hold).env("QA_HELD_MEMBER", &image).env("QA_ARM", &arm)
+                .env("QA_PROVIDER_TRACE", dir.path().join("trace")).spawn().unwrap());
+            wait_for_file(&directory.join("write"));
+            let id = block_test_identity();
+            let mut options = block_options(512 * 1024);
+            options.sync_on_write = true;
+            let mut store = LocalObjectStore::open_block_device_writable_existing(&image, options.clone(), id).unwrap();
+            let gate = Arc::new(RawMutationGate::new(true));
+            store.install_pool_raw_mutation_guard(Arc::clone(&gate));
+            let guard = ObjectKey::from_name(b"ordinary append exact predecessor guard");
+            store.put(guard, b"unchanged").unwrap();
+            store.sync_strict_pool_authority().unwrap();
+            let predecessor = store.raw_receipt_selection;
+            let fence = dir.path().join("fence");
+            File::create(&fence).unwrap();
+            let import = File::open(&fence).unwrap();
+            flock(&import, FlockOperation::LockShared).unwrap();
+            store.configure_host_write_batch(&directory, import).unwrap();
+
+            let start = store.current_offset;
+            let key = ObjectKey::from_name(b"ordinary append detached dependency");
+            let body = vec![0x5d; 128 * 1024];
+            store.begin_prepublication_append_batch();
+            store.put_prepublication_pool_internal(key, &body).unwrap();
+            let mut pending = store.post_prepublication_append(start).unwrap();
+            wait_for_file(&arm.with_extension("entered"));
+            let staged_birth = store.next_sequence;
+            let staged_tail = store.current_offset;
+            assert!(gate.append_posted() && gate.receipt_is_available());
+            assert!(!gate.transition_requires_reopen());
+            assert!(!store.try_finish_prepublication_append(&mut pending).unwrap());
+            assert!(store.put(ObjectKey::from_name(b"must not advance"), b"new").is_err());
+            assert!(store.sync_prepublication_batch().is_err());
+            assert_eq!(store.next_sequence, staged_birth);
+            assert_eq!(store.current_offset, staged_tail);
+            assert!(store.prepublication_readback_range.is_none());
+            let mut stop = [1; RECORD_HEADER_LEN];
+            store.current_file.read_exact_at(&mut stop, start).unwrap();
+            assert_eq!(stop, [0; RECORD_HEADER_LEN]);
+
+            if mode == "abandon" {
+                drop(pending.take());
+                assert!(!gate.append_posted() && gate.transition_requires_reopen());
+                assert!(store.sync_prepublication_batch().is_err());
+                // The in-flight descriptor, not the abandoned Rust token, retains custody.
+                store.release_host_write_batch();
+                assert_eq!(flock(&File::open(&fence).unwrap(), FlockOperation::NonBlockingLockExclusive),
+                    Err(rustix::io::Errno::WOULDBLOCK));
+                drop(provider);
+                flock(&File::open(&fence).unwrap(), FlockOperation::NonBlockingLockExclusive).unwrap();
+            } else {
+                File::create(arm.with_extension("release")).unwrap();
+                pending.as_ref().unwrap().transfer.wait_ready().unwrap();
+                assert!(store.try_finish_prepublication_append(&mut pending).unwrap());
+                assert!(pending.is_none() && gate.allows_mutation());
+                assert_eq!(store.prepublication_readback_range, Some((start, (staged_tail - start) as usize + RECORD_HEADER_LEN)));
+                assert!(store.prepublication_tail_verification_deferred);
+                assert!(!store.verify_prepublication_batch_payload(key, &body).unwrap());
+                store.verify_block_device_tail_terminator(staged_tail).unwrap();
+                store.prepublication_tail_verification_deferred = false;
+                store.sync_prepublication_batch().unwrap();
+                if mode == "damage" {
+                    store.current_file.write_all_at(&[0x01], start).unwrap();
+                    store.current_file.sync_data().unwrap();
+                    assert!(store.load_prepublication_batch_readback().is_err());
+                } else {
+                    store.load_prepublication_batch_readback().unwrap();
+                    assert!(store.verify_prepublication_batch_payload(key, &body).unwrap());
+                }
+                drop(provider);
+            }
+            predecessor.unwrap().verify_checkpoint_predecessor(&store.current_file, &image).unwrap();
+            drop(store);
+            if mode != "damage" {
+                let reopened = LocalObjectStore::open_block_device_read_only_existing(&image, options,
+                    id.pool_guid, id.device_guid).unwrap();
+                assert_eq!(reopened.get(guard).unwrap().as_deref(), Some(b"unchanged".as_slice()));
+                let expected = (mode == "success").then_some(body);
+                assert_eq!(reopened.get(key).unwrap(), expected);
+            }
+            println!("{mode}: exact ordinary append ownership, no worker selection");
+        }
+    }
+
     #[test]
     fn block_device_prepublication_batch_verifies_only_its_final_tail() {
         let dir = tempdir().expect("tempdir");
