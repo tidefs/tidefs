@@ -328,9 +328,6 @@ def native_pair_cut(pools, workers, root):
                 os.fsync(writer.fileno())
             assert not head.done() and not tail.done() and selector_images(a) == before
             if content_pair_cut == 'kill':
-                b.verify(peer_edit)
-                b.close_mount()
-                assert not head.done() and not tail.done() and selector_images(a) == before
                 workers[0].kill()
                 workers[0].wait(timeout=10)
                 for task in (head, tail):
@@ -350,9 +347,12 @@ def native_pair_cut(pools, workers, root):
                 if content_pair_cut != 'kill' or error.errno != errno.EIO:
                     raise
     if content_pair_cut == 'kill':
-        command('umount', '--lazy', '--no-canonicalize', a.mountpoint)
-        stop(a.owner)
-        a.owner = None
+        # Provider failure is host-wide. Cold-import both acknowledged
+        # frontiers without requiring a new write from peer shutdown.
+        for pool in (a, b):
+            command('umount', '--lazy', '--no-canonicalize', pool.mountpoint)
+            stop(pool.owner)
+            pool.owner = None
     else:
         b.verify(peer_edit)
         b.close_mount()
