@@ -60348,6 +60348,15 @@ Writeback `bb4eaee443d46654e57c2d253be5bea05a797550825007012258478199f147f6`.
 The checked resize and retirement models cover the entrance and selection
 rules, not the Rust or member I/O.
 
+**Taken — session three, exported resize after raw mirror history exhaustion.**
+Use an exhausted, cleanly exported two-member raw mirror created by the
+pre-fix mounted resize owner. Check recovery and the next explicit-device
+resize with both members claimed and both read-only preflight refusals
+(same requested size, missing member) byte-identical. Reuse bounded named
+history verification and paired selection, not a new layout, reduced reserve,
+or a degraded mutation. This does not claim mirror rebuild, mounted write
+admission, physical power loss, or performance.
+
 **Shipped — retire named history before live resize on a complete raw mirror.**
 On VM104 the control refused after 6,447 resizes in both profiles. Validated,
 quiescent mounted administration now offers the existing paired checkpoint
