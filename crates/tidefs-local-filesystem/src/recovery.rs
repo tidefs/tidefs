@@ -21,7 +21,7 @@ use tidefs_types_vfs_core::{Generation, InodeId, NodeKind, ROOT_INODE_ID};
 
 use crate::allocation_bytes;
 use crate::constants::*;
-use crate::content::MountedContentReadAuthority;
+use crate::content::{MountedContentReadAuthority, RecoveredChunkRead};
 use crate::content_allocation_entries_for_state_pool;
 use crate::crash_hooks::check_crash_hook;
 use crate::encoding::*;
@@ -455,14 +455,23 @@ pub(crate) fn load_canonical_committed_state_for_dataset(
     dataset_id: DatasetId,
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<(FileSystemState, RootCommitRecord)> {
+    load_selected_filesystem(runtime, dataset_id, root_authentication_key, PoolTransactionRead::Recovery)
+}
+
+fn load_selected_filesystem(
+    runtime: &PoolRuntime,
+    dataset_id: DatasetId,
+    root_authentication_key: RootAuthenticationKey,
+    read: PoolTransactionRead,
+) -> Result<(FileSystemState, RootCommitRecord)> {
     let bytes = runtime.load_dataset_root(dataset_id, DatasetRootKind::Filesystem)?;
     let root = decode_root_commit(&bytes)?;
-    let mut state = load_state_from_transaction_pool_admitting_pending_device_lifecycle(
-        runtime.pool(),
-        dataset_id,
-        &root,
-        root_authentication_key,
-    )?;
+    let mut state = match read {
+        PoolTransactionRead::Recovery => load_state_from_transaction_pool_admitting_pending_device_lifecycle(
+            runtime.pool(), dataset_id, &root, root_authentication_key,
+        )?,
+        _ => load_pool_transaction_for_dataset(runtime.pool(), dataset_id, &root, root_authentication_key, read)?,
+    };
     state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
     if let Some((base, coverage)) = runtime.pool().raw_primary_store()
         .filesystem_intent_authority(*dataset_id.as_bytes())
@@ -499,6 +508,14 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
     root_authentication_key: RootAuthenticationKey,
     policy: RecoveryPolicy,
 ) -> Result<(FileSystemState, RootCommitRecord)> {
+    let pool = runtime.pool();
+    if matches!(policy, RecoveryPolicy::ReadOnly) && pool.supports_read_only_file_body_recovery()
+        && pool.raw_primary_store().filesystem_intent_authority(*dataset_id.as_bytes()).is_none()
+        && pool.raw_primary_store().pending_filesystem_intent_repair_dataset().is_none()
+        && IntentLog::load_for_mounted_dataset(pool, dataset_id)?.is_empty()
+    {
+        return load_selected_filesystem(runtime, dataset_id, root_authentication_key, PoolTransactionRead::ReadOnlyErasure);
+    }
     let (mut state, mut root) =
         load_canonical_committed_state_for_dataset(runtime, dataset_id, root_authentication_key)?;
     if !policy.allows_replay() {
@@ -2945,7 +2962,7 @@ pub(crate) fn load_state_from_transaction_pool_for_dataset(
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<FileSystemState> {
     load_pool_transaction_for_dataset(
-        pool, dataset_id, root, root_authentication_key, TransactionMetadataRead::Recovery,
+        pool, dataset_id, root, root_authentication_key, PoolTransactionRead::Recovery,
     )
 }
 
@@ -2956,21 +2973,39 @@ pub(crate) fn scrub_pool_transaction_for_dataset(
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<()> {
     let metadata = match pool.redundancy_policy() {
-        PoolRedundancyPolicy::Erasure { .. } => TransactionMetadataRead::Scrub(Pool::read_current_erasure_stripe),
-        PoolRedundancyPolicy::Replicated { copies: 2 } => TransactionMetadataRead::Scrub(Pool::read_current_mirror_copies),
-        PoolRedundancyPolicy::Replicated { copies: 3.. } => TransactionMetadataRead::Scrub(Pool::read_current_multi_replica_copies),
-        _ => TransactionMetadataRead::Recovery,
+        PoolRedundancyPolicy::Erasure { .. } => PoolTransactionRead::Scrub(Pool::read_current_erasure_stripe),
+        PoolRedundancyPolicy::Replicated { copies: 2 } => PoolTransactionRead::Scrub(Pool::read_current_mirror_copies),
+        PoolRedundancyPolicy::Replicated { copies: 3.. } => PoolTransactionRead::Scrub(Pool::read_current_multi_replica_copies),
+        _ => PoolTransactionRead::Recovery,
     };
     load_pool_transaction_for_dataset(pool, dataset_id, root, root_authentication_key, metadata).map(drop)
 }
 
-type ScrubMetadataRead = fn(&Pool, DeviceIoClass, ObjectKey)
+type StrictMetadataRead = fn(&Pool, DeviceIoClass, ObjectKey)
     -> tidefs_local_object_store::Result<Option<(Vec<u8>, PlacementReceipt)>>;
 
 #[derive(Clone, Copy)]
-enum TransactionMetadataRead {
+enum PoolTransactionRead {
     Recovery,
-    Scrub(ScrubMetadataRead),
+    ReadOnlyErasure,
+    Scrub(StrictMetadataRead),
+}
+
+impl PoolTransactionRead {
+    fn strict_metadata(self) -> Option<StrictMetadataRead> {
+        match self {
+            Self::Recovery => None,
+            Self::ReadOnlyErasure => Some(Pool::read_current_erasure_stripe),
+            Self::Scrub(read) => Some(read),
+        }
+    }
+
+    fn chunks(self) -> RecoveredChunkRead {
+        match self {
+            Self::ReadOnlyErasure => RecoveredChunkRead::ReadOnlyFileBody,
+            Self::Recovery | Self::Scrub(_) => RecoveredChunkRead::Strict,
+        }
+    }
 }
 
 fn load_pool_transaction_for_dataset(
@@ -2978,11 +3013,11 @@ fn load_pool_transaction_for_dataset(
     dataset_id: DatasetId,
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
-    metadata: TransactionMetadataRead,
+    read: PoolTransactionRead,
 ) -> Result<FileSystemState> {
     let keyspace = FilesystemObjectKeyspace::new(dataset_id);
     let candidate = read_pool_transaction_candidate_objects_with_metadata(
-        pool, root, root_authentication_key, keyspace, metadata,
+        pool, root, root_authentication_key, keyspace, read.strict_metadata(),
     )?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
@@ -3000,6 +3035,7 @@ fn load_pool_transaction_for_dataset(
         &candidate.superblock_bytes,
         &candidate.objects,
         keyspace,
+        read.chunks(),
     )?;
     let mut state = materialized.state;
     state.set_inode_authority_dataset_id(*dataset_id.as_bytes());
@@ -4589,7 +4625,7 @@ fn read_pool_transaction_candidate_objects(
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<TransactionCandidateObjects> {
     read_pool_transaction_candidate_objects_with_metadata(
-        pool, root, root_authentication_key, keyspace, TransactionMetadataRead::Recovery,
+        pool, root, root_authentication_key, keyspace, None,
     )
 }
 
@@ -4598,17 +4634,17 @@ fn read_pool_transaction_candidate_objects_with_metadata(
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
     keyspace: FilesystemObjectKeyspace,
-    metadata: TransactionMetadataRead,
+    metadata: Option<StrictMetadataRead>,
 ) -> Result<TransactionCandidateObjects> {
-    let strict_read = |read: ScrubMetadataRead, key| -> Result<_> {
+    let strict_read = |read: StrictMetadataRead, key| -> Result<_> {
         let read = read(pool, DeviceIoClass::Metadata, key)?;
         Ok(read.map(|(bytes, _)| bytes))
     };
     let (superblock_bytes, manifest, manifest_page_keys) = match metadata {
-        TransactionMetadataRead::Recovery => {
+        None => {
             read_pool_authenticated_transaction_manifest(pool, root, root_authentication_key, keyspace)?
         }
-        TransactionMetadataRead::Scrub(read) => read_authenticated_transaction_envelope(
+        Some(read) => read_authenticated_transaction_envelope(
             root, root_authentication_key, keyspace, |_, key| strict_read(read, key),
         )?,
     };
@@ -4616,8 +4652,8 @@ fn read_pool_transaction_candidate_objects_with_metadata(
     let mut objects = BTreeMap::new();
     objects.insert(superblock_key, superblock_bytes.clone());
     let read = |entry: &TransactionManifestEntry| match metadata {
-        TransactionMetadataRead::Recovery => validate_pool_transaction_metadata_entry(pool, entry, root, keyspace),
-        TransactionMetadataRead::Scrub(read) => validate_pool_transaction_metadata_entry_with(
+        None => validate_pool_transaction_metadata_entry(pool, entry, root, keyspace),
+        Some(read) => validate_pool_transaction_metadata_entry_with(
             entry, root, keyspace, |key, reason| strict_read(read, key)?.ok_or(FileSystemError::CorruptState { reason }),
         ),
     };
@@ -4626,9 +4662,9 @@ fn read_pool_transaction_candidate_objects_with_metadata(
         objects.insert(key, bytes);
     };
     let parallel = match metadata {
-        TransactionMetadataRead::Recovery => transaction_metadata_read_workers(pool, manifest.entries.len())
+        None => transaction_metadata_read_workers(pool, manifest.entries.len())
             .and_then(|workers| Some((workers, pool.singleton_metadata_read_probe()?))),
-        TransactionMetadataRead::Scrub(_) => None,
+        Some(_) => None,
     };
     if let Some(((workers, _permit), probe)) = parallel {
         let checked = |entry: &TransactionManifestEntry| {
@@ -5050,6 +5086,7 @@ fn load_state_from_transaction_pool_candidate(
         &candidate.superblock_bytes,
         &candidate.objects,
         FilesystemObjectKeyspace::new(tidefs_pool_runtime::ROOT_DATASET_ID),
+        RecoveredChunkRead::Strict,
     )?;
     Ok(materialized.state)
 }
@@ -5271,6 +5308,7 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
     superblock_bytes: &[u8],
     candidate_objects: &BTreeMap<ObjectKey, Vec<u8>>,
     keyspace: FilesystemObjectKeyspace,
+    chunks: RecoveredChunkRead,
 ) -> Result<()> {
     let workers = crate::content::ContentVerificationWorkers::new(pool.worker_budget().clone());
     validate_transaction_manifest_matches_loaded_state_with_content(
@@ -5281,7 +5319,7 @@ fn validate_transaction_manifest_matches_loaded_state_pool(
         superblock_bytes,
         |inode| {
             transaction_manifest_entries_for_pool_content_in_keyspace(
-                pool, inode, keyspace, &workers,
+                pool, inode, keyspace, &workers, chunks,
             )
         },
         keyspace,

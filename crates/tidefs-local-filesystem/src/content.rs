@@ -1180,6 +1180,12 @@ pub(crate) struct MountedContentReadAuthority<'a> {
     keyspace: FilesystemObjectKeyspace,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RecoveredChunkRead {
+    Strict,
+    ReadOnlyFileBody,
+}
+
 impl<'a> MountedContentReadAuthority<'a> {
     #[cfg(any(test, feature = "replication-io"))]
     pub(crate) fn new(pool: &'a Pool) -> Self {
@@ -1830,14 +1836,16 @@ impl<'a> MountedContentReadAuthority<'a> {
         &self,
         manifest: &ContentManifestObject,
         workers: &ContentVerificationWorkers,
+        read: RecoveredChunkRead,
     ) -> Result<()> {
+        let allow_body_recovery = matches!(read, RecoveredChunkRead::ReadOnlyFileBody);
         let check = |chunk: &ContentChunkRef| {
             if !chunk.is_hole() {
-                self.read_chunk(manifest.inode_id, chunk)?;
+                self.read_chunk_with_redirect(manifest.inode_id, chunk, allow_body_recovery)?;
             }
             Ok(())
         };
-        if manifest.file_size < 8 * 1024 * 1024 {
+        if allow_body_recovery || manifest.file_size < 8 * 1024 * 1024 {
             return manifest.chunks.iter().try_for_each(check);
         }
         let Some((workers, _permit)) = workers.admit() else {

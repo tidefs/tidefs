@@ -14294,33 +14294,38 @@ impl Pool {
             .map(|((bytes, checksum), receipt)| (bytes, receipt, checksum)))
     }
 
-    /// Serve one chunk named by a mounted file manifest. Outside a quiet,
-    /// complete read-only raw 2+1 Pool, use ordinary strict verification.
-    /// Only a body checksum failure can be reconstructed here; this is not
-    /// evidence for scrub, repair, startup, or publication.
+    /// Whether a mounted reader can borrow parity for an exact file body
+    /// without entering any lifecycle, mutation, or receipt recovery lane.
+    pub fn supports_read_only_file_body_recovery(&self) -> bool {
+        cfg!(feature = "distributed-repair")
+            && self.read_only && !self.mutation_requires_reopen()
+            && self.expected_device_count == 3 && self.devices.len() == 3
+            && self.class_map.get(IoClass::Data) == [0, 1, 2]
+            && self.device_label_indices.as_slice() == [0, 1, 2]
+            && self.device_guids == self.durable_device_guids
+            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1)
+            && self.receipt_generation_authority_state == ReceiptGenerationAuthorityState::Converged
+            && self.allocation_fenced_device_guid.is_none()
+            && !self.missing_member_rebuild_active && !self.missing_member_rebuild_only
+            && self.replacement.is_none() && self.replacement_evidence.is_none()
+            && self.device_removal_marker.is_none()
+            && self.devices.iter().all(|member| {
+                member.is_online_direct_member() && member.has_single_raw_receipt_slot()
+            })
+    }
+
+    /// Read one chunk named by a selected mounted file manifest. Outside a
+    /// quiet, complete read-only raw 2+1 Pool, use ordinary strict verification.
+    /// A reconstructed body does not attest protection for scrub, repair, or
+    /// publication.
     pub fn read_mounted_file_chunk(
         &self, key: ObjectKey, generation: u64, max_frame_len: u64,
     ) -> Result<Option<(Vec<u8>, PlacementReceipt, Option<IntegrityDigest64>)>> {
-        let indices = self.class_map.get(IoClass::Data);
-        if !cfg!(feature = "distributed-repair") || key == Self::canonical_root_key()
-            || !self.read_only || self.mutation_requires_reopen()
-            || self.expected_device_count != 3 || self.devices.len() != 3
-            || indices != [0, 1, 2] || self.device_label_indices.as_slice() != [0, 1, 2]
-            || self.device_guids != self.durable_device_guids
-            || self.properties.redundancy_policy != PoolRedundancyPolicy::erasure(2, 1)
-            || self.receipt_generation_authority_state != ReceiptGenerationAuthorityState::Converged
-            || self.allocation_fenced_device_guid.is_some()
-            || self.missing_member_rebuild_active || self.missing_member_rebuild_only
-            || self.replacement.is_some() || self.replacement_evidence.is_some()
-            || self.device_removal_marker.is_some()
-            || !self.devices.iter().all(|member| {
-                member.is_online_direct_member() && member.has_single_raw_receipt_slot()
-            })
-        {
+        if key == Self::canonical_root_key() || !self.supports_read_only_file_body_recovery() {
             return self.get_with_current_receipt_and_stored_checksum(IoClass::Data, key);
         }
         Ok(self.read_current_checked_payload_from_indices(
-            IoClass::Data, key, indices, Some((generation, max_frame_len)),
+            IoClass::Data, key, self.class_map.get(IoClass::Data), Some((generation, max_frame_len)),
         )?.map(|((bytes, checksum), receipt)| (bytes, receipt, checksum)))
     }
 

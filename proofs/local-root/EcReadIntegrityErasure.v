@@ -51,7 +51,7 @@ Definition complete_receipts receipt (copies : list (option nat)) :=
 Definition mounted_body_read eligible receipt before after stripe digest_matches frame_matches :=
   eligible && complete_receipts receipt before && complete_receipts receipt after
   && (length stripe =? 3)
-  && forallb (fun obs => match obs with Unavailable => false | _ => true end) stripe
+  && forallb (fun obs => match obs with Verified | BodyChecksumError => true | _ => false end) stripe
   && permits_read true 2 stripe digest_matches && frame_matches.
 
 Theorem complete_receipts_exact receipt copies :
@@ -220,3 +220,59 @@ Proof.
 Qed.
 
 Print Assumptions mounted_verified_body_keeps_current_authority.
+
+
+Theorem mounted_refuses_a_member_read_error receipt :
+  let copies := repeat (Some receipt) 3 in
+  mounted_body_read true receipt copies copies [MemberReadError; Verified; Verified] true true = false.
+Proof. cbn. unfold mounted_body_read, complete_receipts. now rewrite Nat.eqb_refl. Qed.
+
+(* The cold-mount exception starts at the selected canonical filesystem,
+   after strict metadata and manifest authentication. The input list is
+   the set of regular file chunks authenticated by that selected root;
+   a per-chunk true result means the mounted verifier accepted that exact
+   frame. Other content is checked by the strict path. None of these
+   observations grants protection verification or mutation rights. *)
+Definition cold_body_mount readonly settled selected_metadata_exact other_content_exact
+    (selected_file_checks : list bool) :=
+  readonly && settled && selected_metadata_exact && other_content_exact
+  && forallb (fun verified => verified) selected_file_checks.
+
+Theorem cold_body_mount_requires_exact_selected_state
+    readonly settled metadata other chunks :
+  cold_body_mount readonly settled metadata other chunks = true ->
+  readonly = true /\ settled = true /\ metadata = true /\ other = true
+  /\ Forall (fun verified => verified = true) chunks.
+Proof.
+  unfold cold_body_mount. rewrite !andb_true_iff.
+  intros [[[[Readonly Settled] Metadata] Other] Every].
+  repeat split; try assumption.
+  apply Forall_forall. intros x InChunk.
+  exact (proj1 (forallb_forall (fun b : bool => b) chunks) Every x InChunk).
+Qed.
+
+Theorem cold_body_mount_refuses_bad_selected_file before after :
+  cold_body_mount true true true true (before ++ false :: after) = false.
+Proof.
+  unfold cold_body_mount. simpl. rewrite forallb_app. simpl.
+  now destruct (forallb (fun verified => verified) before).
+Qed.
+
+Theorem cold_body_mount_refuses_missing_metadata_or_writable other chunks :
+  cold_body_mount true true false other chunks = false
+  /\ cold_body_mount false true true other chunks = false.
+Proof. now split. Qed.
+
+Theorem cold_body_mount_accepts_exact_body_not_full_protection receipt :
+  let copies := repeat (Some receipt) 3 in
+  let stripe := [BodyChecksumError; Verified; Verified] in
+  cold_body_mount true true true true
+    [mounted_verified_body_read true receipt copies copies stripe true true true] = true
+  /\ permits_read false 2 stripe true = false.
+Proof.
+  cbn. unfold mounted_verified_body_read, mounted_body_read, complete_receipts.
+  now rewrite Nat.eqb_refl.
+Qed.
+
+Print Assumptions cold_body_mount_requires_exact_selected_state.
+Print Assumptions cold_body_mount_accepts_exact_body_not_full_protection.

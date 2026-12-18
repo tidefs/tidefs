@@ -13,7 +13,7 @@ use tidefs_types_vfs_core::InodeId;
 
 use crate::constants::*;
 use crate::content::{
-    ContentVerificationWorkers, MountedContentReadAuthority, PublicationChunkEvidence,
+    ContentVerificationWorkers, MountedContentReadAuthority, PublicationChunkEvidence, RecoveredChunkRead,
 };
 use crate::decode_content_layout;
 #[cfg(test)]
@@ -1514,15 +1514,15 @@ pub(crate) fn transaction_manifest_entries_for_content(
     Ok(entries)
 }
 
-/// Build mounted committed-root entries from strict, current Pool reads.
-/// Receiptless raw-primary bytes cannot satisfy this boundary.
+/// Check the exact selected content layout through current Pool authority.
 pub(crate) fn transaction_manifest_entries_for_pool_content_in_keyspace(
     pool: &Pool,
     inode: &InodeRecord,
     keyspace: FilesystemObjectKeyspace,
     workers: &ContentVerificationWorkers,
+    read: RecoveredChunkRead,
 ) -> Result<Vec<TransactionManifestEntry>> {
-    checked_pool_content_manifest_entries(pool, inode, keyspace, None, None, Some(workers))
+    checked_pool_content_manifest_entries(pool, inode, keyspace, None, None, Some((workers, read)))
 }
 
 fn checked_pool_content_manifest_entries(
@@ -1531,7 +1531,7 @@ fn checked_pool_content_manifest_entries(
     keyspace: FilesystemObjectKeyspace,
     prior_manifest: Option<&IndexedTransactionManifest>,
     mut chunk_evidence: Option<&mut PublicationChunkEvidence>,
-    recovery_workers: Option<&ContentVerificationWorkers>,
+    recovery: Option<(&ContentVerificationWorkers, RecoveredChunkRead)>,
 ) -> Result<Vec<TransactionManifestEntry>> {
     if inode.size == 0 {
         return Ok(Vec::new());
@@ -1555,8 +1555,9 @@ fn checked_pool_content_manifest_entries(
         checksum: checksum64(&content_bytes),
     }];
     if let ContentLayout::Chunked(manifest) = layout {
-        if let Some(workers) = recovery_workers {
-            authority.verify_recovered_chunks(&manifest, workers)?;
+        if let Some((workers, read)) = recovery {
+            let read = if inode.kind() == tidefs_types_vfs_core::NodeKind::File { read } else { RecoveredChunkRead::Strict };
+            authority.verify_recovered_chunks(&manifest, workers, read)?;
         }
         for chunk_ref in &manifest.chunks {
             if chunk_ref.is_hole() {
@@ -1575,7 +1576,7 @@ fn checked_pool_content_manifest_entries(
                 let retained = prior_manifest
                     .and_then(|prior| prior.entry(entry.object_key)) == Some(&entry);
                 evidence.verify(&authority, manifest.inode_id, chunk_ref, retained)?;
-            } else if recovery_workers.is_none() {
+            } else if recovery.is_none() {
                 authority.read_chunk(manifest.inode_id, chunk_ref)?;
             }
             entries.push(entry);
