@@ -59490,6 +59490,11 @@ and `range_get_at_location_reports_short_payload_eof` expects a different I/O
 error label. Keep these full-suite failures open; the targeted receipt,
 raw checkpoint, mirror prepare and compact inventory tests passed.
 
+**Taken — snajpagent a013, remove the obsolete receiptless delete fixture.**
+Remove the test that expects Pool to delete direct member writes without a
+placement receipt. Keep the existing refusal and cold-reopen check, and
+verify the receipt-authorized deletion path. No production change.
+
 **Integrated — validate indexed segment identity before reading the body.**
 `430f00fc20` checks a directory-backed record against its indexed location
 before allocating or reading the payload. This leaves the segment bound,
