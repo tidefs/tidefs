@@ -39492,6 +39492,12 @@ cut during recovery. The corrupt reads returned `EIO`.
 locked software/circuit history. The frame code is unchanged, but the
 file-backed RTL replay depends on changed Rust code. This is not a board run.
 
+**Taken — session b851, installed mounted mirror clone and rename on `c328be6ff`.**
+Run the existing 8,192-cycle Strict and Writeback regressions from the
+combined offline package, including active-export refusals and exact
+cold FUSE, ublk and retained snapshot checks. This is not ordinary
+volume creation/deletion, near-full reclaim or new runtime work.
+
 **Installed native block recovered a lost reply on `727428d27`.** The
 [three-voter VM case](../validation/offline-transfer/README.md#installed-native-block-reply-loss-on-727428d27)
 reconciled the committed write after the leader cut without resubmitting
