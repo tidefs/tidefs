@@ -914,6 +914,19 @@ prepared witness as selected, or retiring evidence needed after a second
 cut. Then charge graph, caller completion and repeated folds in the same
 paired trial before deciding whether to adopt the candidate below.
 
+Switching the QA backing to file-backed `scsi-hd` is not evidence of
+cheaper scoped durability. In upstream QEMU 8.2.2, the
+[emulated SCSI class](https://github.com/qemu/qemu/blob/v8.2.2/hw/scsi/scsi-disk.c#L2907-L2925)
+submits plain data writes, then [handles write FUA by issuing a backing
+flush](https://github.com/qemu/qemu/blob/v8.2.2/hw/scsi/scsi-disk.c#L273-L327)
+before reporting success. This is a source review, not a local SCSI
+trace, a physical persistence result or a performance bound. A device
+reporting FUA is not sufficient. To screen the two-stage alternative,
+use an approved disposable raw namespace with end-to-end scoped
+persistence and observed device completions. Test power removal after
+acknowledgement and during recovery. The file-backed ext4 power-cut
+fixture cannot establish that the raw namespace primitive is cheaper.
+
 Keep the current raw-member custody, two-phase receipt choice, and
 independently selected mandatory boundary. Change what is prepared. An
 eligible aligned 4 KiB overwrite of allocated bytes on a raw singleton
@@ -942,18 +955,17 @@ is needed. Count memory for the installed index and outstanding work, not
 just the 128 KiB maximum logical prefix data.
 
 Use the existing raw intent selection rules, but do not reinterpret a
-filesystem entry or assume that old consumers refuse a new volume entry.
-Before new writes are enabled, check all ordinary admissions (mounted,
-native, offline, and administrative) against a mandatory typed format
-capability that an unsupported reader cannot disregard. Keep original
-media readable by new software; do not activate the new format by merely
-writing a previously unused value into an otherwise accepted selector. The
-first experiment can format fresh disposable media with a distinct
-mandatory [raw Store header version](../../crates/tidefs-local-object-store/src/store/raw_member_wire.rs);
-legacy normal reads must reject that header before selecting any root.
-Do not add an in-place conversion or change automatic initialization.
-The version change is an interoperability dependency, not permission to
-ship a native-only recovery decoder.
+filesystem entry or assume every consumer refuses a new volume entry.
+Before new writes are enabled, require typed admission across mounted,
+native, offline and administrative entrypoints. An unsupported reader
+must refuse before selecting any root; a previously unused value in an
+otherwise accepted selector is not a guard. Before changing the layout,
+show that this refusal is enforceable without incrementing any format
+version or keeping two TideFS development decoders. Otherwise stop this
+candidate. Use fresh disposable media and follow the
+[unreleased authority policy](../UNRELEASED_AUTHORITY_POLICY.md): change
+all active producers, consumers and fixtures together. No conversion or
+native-only recovery decoder is authorized.
 An exact-root request must not confuse a covered base with the effective
 view. Resize, snapshot, clone, destroy, and custody transfer need an
 exact fold first or a pre-mutation refusal. A read-only reopen is not a
@@ -972,10 +984,12 @@ Reject the candidate unless a full installed singleton run can:
   predecessor. Check held I/O failure and no mutation by read-only or
   unsupported readers. Do not copy the failed shared-owner inline shortcut.
 - Meet the same matched OpenZFS gate on fresh equal-sized media with
-  the same durability calls: spread at most 5%, throughput at least
-  95%, p95 at most 105%. Report total work through verified fold and
-  drain too; a faster first window or a special cache setting is not a
-  result. Test wider working sets and pressure before extending scope.
+  the same durability calls: target at least reference throughput and
+  no worse p95, allowing only measured run-to-run noise capped at 5%
+  under the [performance policy](../TEST_SIGNAL_POLICY.md#performance-acceptance).
+  Report total work through verified fold and drain too; a faster first
+  window or special cache setting is not a result. Test wider working
+  sets and pressure before extending scope.
 
 [`OrdinaryVolumePrefix.v`](../../proofs/local-root/OrdinaryVolumePrefix.v)
 models the visibility and credit properties after exact media admission.
