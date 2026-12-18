@@ -16870,13 +16870,22 @@ use the same geometry gate. Native and FUSE still must authenticate the
 filesystem root and selected bytes before exposing them. This trial can
 accept a full 4 KiB witnessed EOF row on read-only replay; it authorizes
 no writable EOF repair and does not change witness-less recovery. Rocq
-checked those limits, three isolated Rust checks passed, and the FUSE
-library compiled locked and offline. No mounted tests ran. The private
+checked those limits and three isolated Rust checks passed. The private
 patch is retained on the QA disk (SHA-256
 `255d08505ca3e245cf944915567ab6c788f6ca0d8fbd41133397b7f13aa42475`).
-The next check is the same media through both mounted readers: a full
-staged EOF row torn after the verified head, a witness inconsistent with
-that row width, and a one-normal cut with damaged selected data.
+
+The userspace trial then linked locked and offline and exercised actual
+Pool admission and the filesystem recovery path used by FUSE on eight
+raw-file copies. With both old normals and the successor witness, it read
+the exact first 4 KiB without a `pread64` crossing into the second row in
+four cases: clean, damaged data header, damaged footer and damaged entry
+header. With one new normal it read both rows (8 KiB) and refused damaged
+selected data (header or payload). It also refused a valid witness with a
+delta inconsistent with the verified old width. Every copy was unchanged
+by the read-only attempt. Fixture check list SHA-256
+`4928da5beb0afc2c14764f21c27ffbac40a023705673ebac1e56c329b1318d6b`.
+Next run the same cases through real Linux FUSE and the exact native
+module; the library probe does not exercise either mount or a power cut.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
