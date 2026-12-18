@@ -46791,6 +46791,12 @@ damage. Writable import and the extra damage cases in the
 refused without changing members. Missing-member import, power loss, and
 performance parity remain unqualified.
 
+**Taken — session b851, offline guest reset and handback on `a060acde5`.**
+Use the same installed profile as the combined host recovery gate.
+Run the existing local virtiofs and vhost-user-blk reset, in-flight
+failure, and checked handback histories. This is not a clustered or
+physical run, and does not qualify performance.
+
 **Combined offline host recovery passed on `a060acde5`.**
 The [empty-store repeat](../validation/offline-transfer/README.md#combined-offline-host-recovery-on-a060acde5)
 recovered the acknowledged FUSE rename and ublk flush after two guest
