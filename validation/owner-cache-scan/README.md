@@ -2165,6 +2165,42 @@ separate. Asynchronous release can still consume owner capacity. This
 isolates remaining operations after payload reads move into Linux;
 it does not quantify a speedup or qualify performance against a reference.
 
+#### Split owner receive, handler, and reply time
+
+Run the same fixture with `--delivery` on a disposable Linux x86-64
+guest. Use an unstripped release binary, `nm`, `readelf`, and tracefs
+with user-space probes enabled. The fixture joins each `OPEN` and
+`RELEASE` by connection and request ID, matches its receive and reply
+on the same dispatcher thread, and probes the matching Rust handler.
+The receive interval ends at return from the owner's FUSE `read`.
+The fixture removes its probe definitions before leaving.
+
+On Linux `7.0.0-44-generic` at `tidefs/tidefs@768fa7c883`, each run
+checked 768 reads and 32 files after read-only reimport. Each joined 192
+opens and 192 releases. The traced held-descriptor reads issued no FUSE
+requests, and the reopens had no `READ`, `FLUSH`, or owner payload
+counter changes. The first run counted 192 release replies after
+`close(2)` returned; the repeat counted 186.
+
+These shares divide summed intervals by summed request time, from kernel
+send to kernel completion. They do not measure CPU time.
+
+| Request | Before daemon receive, first / repeat | Inside handler, first / repeat |
+| --- | ---: | ---: |
+| `OPEN` | 97.3% / 82.6% | 1.2% / 9.9% |
+| `RELEASE` | 97.5% / 73.4% | 1.0% / 6.2% |
+
+The receive interval includes kernel delivery and scheduling before the
+owner can run. Guest CPU steal ranged from 28% to 46% across traced
+reopen rounds. The trace shows where elapsed time accumulated on this
+guest; it does not separate dispatch scheduling from kernel delivery or
+predict throughput on a dedicated host. Runtime behavior did not change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `1cd8aa27e65154210de267f2691e7563a22a285bf99f141e14db9755ce7053ba` |
+| Repeat | `dfb2fe134f1202268931ffd908b08904c8545659314b99fea6d6cf0f1ecf0308` |
+
 ### Compare the open and release handle-table changes
 
 Run `python3 -B validation/owner-cache-scan/open_close_paired.py CONTROL CANDIDATE SCRATCH`

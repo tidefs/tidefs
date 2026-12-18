@@ -35223,12 +35223,13 @@ second decode. The [mounted comparison](../validation/owner-cache-scan/README.md
 preserved named-user permissions and xattr bytes but did not show a
 repeatable latency gain. Leave the engine interface unchanged.
 
-**Taken — split FUSE OPEN receive, handler, and reply time (session `1550dd71`).**
-On a warm Linux read-only root, join kernel FUSE request IDs to the
-owner dispatcher and exported open-handler symbol. Keep byte and cache
-counter checks and a held-descriptor control. Use the result to decide
-whether to shorten owner work or revisit the round trip. No authority
-or runtime change in this measurement.
+**Measure delivery of warm FUSE opens and releases.**
+The [owner trace](../validation/owner-cache-scan/README.md#split-owner-receive-handler-and-reply-time)
+placed 83–97% of elapsed `OPEN` request time before the daemon returned
+from its receive syscall across two runs of a contended guest. The
+measured handlers did not dominate. Keep the per-open checks; separate
+dispatcher scheduling from kernel delivery on a quieter host before
+choosing a runtime change.
 
 **Attribute warm fixed reopen stages.**
 The [mounted trace](../validation/owner-cache-scan/README.md#attribute-warm-fixed-reopen-stages)
