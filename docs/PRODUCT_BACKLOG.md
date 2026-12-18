@@ -42051,6 +42051,10 @@ does not supply a cheaper equivalent primitive on this emulated stack.
 Keep both publication boundaries and the exact recovery checks. This
 was not another matched parity run. Diagnostic SHA-256:
 `638ccd401b2867e5b0c9f8f84a571e20c11889633a4a8a56d9f4c4ebd53dd546`.
+The [separate ordered-wait diagnostic](design/transaction-writeback.md#fold-selected-native-block-overwrites-as-one-volume-graph-update)
+rejected compacting the graph alone at unchanged wait costs. Keep this
+claim on the complete native write and the matched gate; do not extend
+it to the hosted or mirrored durability experiments.
 
 **Installed ordinary native block publication faults.** The signed
 `67ddb6080` QA bundle fenced its writer after all four injected lower

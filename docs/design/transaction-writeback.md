@@ -887,9 +887,32 @@ QEMU's backing cache and reversing run order did not remove the gap.
 Across the diagnostic windows, 12,288 acknowledged overwrites caused
 605,088 lower sectors written and 24,609 flushes. Native already
 persists before completing `pwrite`; it cannot recover the needed
-seconds by making `fdatasync` a cheaper no-op. The controlling question
-is whether a smaller mandatory transaction saves enough work even after
-charging every fold, verification, release and recovery.
+seconds by making `fdatasync` a cheaper no-op.
+
+**Screen the two durable member waits before changing the graph.** On
+`b347e143b` the matched zvol run left 0.996 ms mean per operation and
+1.149 ms p95 for the entire write and sync. A private native module timed
+both `Member::sync` calls and binned their sum for each of the 12,288
+successful overwrites. It used the stock 7.3.8 kernel and 64 MiB
+forced-reuse fixture, not the 128 MiB comparison fixture. The two waits
+averaged 1.379 and 1.358 ms; their nearest-rank p95 fell in the
+[1.450, 1.500) ms bin in both runs. Two stock controls bracketed the
+instrumented runs. All four passed the cut and complete cold native and
+ublk readback. This is a fixed-wait design screen, not a component bound
+on different I/O or another parity run. Diagnostic SHA-256:
+`f7b17c7fe26df2931d6c9f6ef5441b401434601dcb8ee2b0d8d875f72e49514b`.
+
+A smaller mandatory transaction cannot pass if it retains those wait
+costs, even at zero graph, readback and fold cost. Do not start a
+compact-graph-only runtime change. First show a cheaper **durable**
+prepare and selection pair on the intended backing, including exact
+readback, or a protocol whose different physical publication proves the
+same independently selected recovery obligation. The existing scoped
+I/O probe does not qualify the emulated backing. Do not shorten a wait
+by assuming a ready second operation at depth one, acknowledging a
+prepared witness as selected, or retiring evidence needed after a second
+cut. Then charge graph, caller completion and repeated folds in the same
+paired trial before deciding whether to adopt the candidate below.
 
 Keep the current raw-member custody, two-phase receipt choice, and
 independently selected mandatory boundary. Change what is prepared. An
