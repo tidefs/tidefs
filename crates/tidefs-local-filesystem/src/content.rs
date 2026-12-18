@@ -2084,6 +2084,10 @@ impl PostedOpenRead {
         (self.pending.completion().0, self.deadline)
     }
 
+    pub(crate) fn try_discard(&mut self) -> std::io::Result<bool> {
+        self.pending.try_discard()
+    }
+
     fn post_chunk(&self, client: &HostReadClient, chunk: &ContentChunkRef) -> Result<PostedDetachedObject> {
         let key = self.keyspace.scope(content_chunk_object_key_for_version(
             self.view.file.inode, chunk.data_version, chunk.chunk_index,

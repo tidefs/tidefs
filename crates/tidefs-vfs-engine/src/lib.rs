@@ -2057,6 +2057,9 @@ pub trait ParkedFileSync: Send {
 pub trait ParkedFileRead: Send {
     fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant);
     fn try_finish(&mut self) -> Result<Option<alloc::vec::Vec<u8>>, Errno>;
+    /// Drain the outstanding stage without producing data or posting a successor.
+    /// Dropping unfinished work must fence member reuse.
+    fn try_discard(&mut self) -> Result<bool, Errno>;
 }
 
 /// Pure, resident inputs for preparing one full write body off the owner.

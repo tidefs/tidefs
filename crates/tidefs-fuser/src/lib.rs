@@ -504,6 +504,13 @@ pub trait Filesystem {
         _write_flags: u32, _flags: i32, _reply: &dyn Fn() -> ReplyWrite,
     ) -> bool { false }
 
+    /// Interrupt a parked native READ by its live request identifier.
+    /// A true result settles the reply, not the underlying provider work.
+    #[cfg(target_os = "linux")]
+    fn interrupt_native_read(&mut self, _unique: u64) -> bool {
+        false
+    }
+
     /// Register interrupts for native file sync requests on this filesystem.
     #[cfg(target_os = "linux")]
     fn interrupts_native_file_sync(&self) -> bool {

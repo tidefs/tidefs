@@ -2710,6 +2710,11 @@ impl PostedDetachedObject {
         self.pending.completion()
     }
 
+    /// Drain the exact request socket without opening the READ output.
+    #[doc(hidden)]
+    pub fn try_discard(&mut self) -> std::io::Result<bool> {
+        self.pending.poll_terminal().map(|status| status.is_some())
+    }
 }
 
 // Status/EOF (not a caller timeout) retires a lent read. Fence reuse

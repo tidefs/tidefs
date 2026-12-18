@@ -9514,6 +9514,10 @@ impl tidefs_vfs_engine::ParkedFileRead for NativeHostRead {
     fn try_finish(&mut self) -> Result<Option<Vec<u8>>, Errno> {
         self.read.collect(&self.client).map_err(|error| map_errno(&error))
     }
+
+    fn try_discard(&mut self) -> Result<bool, Errno> {
+        self.read.try_discard().map_err(|_| Errno::EIO)
+    }
 }
 
 impl VfsEngineStatFs for VfsLocalFileSystem {

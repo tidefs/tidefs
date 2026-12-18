@@ -105,7 +105,7 @@ impl PendingRead {
     // A worker sends status after its final media operation and releases
     // the socket only after dropping its request. Neither a client-side
     // deadline nor an interrupted FUSE reply is a provider completion.
-    fn poll_terminal(&mut self) -> io::Result<Option<i32>> {
+    pub(crate) fn poll_terminal(&mut self) -> io::Result<Option<i32>> {
         let mut status = [0; 4];
         let n = loop {
             match recv(&self.socket, &mut status, RecvFlags::TRUNC) {

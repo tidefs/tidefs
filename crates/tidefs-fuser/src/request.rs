@@ -642,6 +642,10 @@ impl<'a> Request<'a> {
                 // can requeue the interrupt if the original request hasn't
                 // been dispatched yet.
                 let target: u64 = x.unique().into();
+                #[cfg(target_os = "linux")]
+                if matches!(&self.ch, RequestSender::Host(_)) && se.filesystem.interrupt_native_read(target) {
+                    return Ok(None);
+                }
                 let _signalled = se.signal_abort(target);
                 #[cfg(target_os = "linux")]
                 if _signalled && se.filesystem.interrupt_native_file_sync(target) {

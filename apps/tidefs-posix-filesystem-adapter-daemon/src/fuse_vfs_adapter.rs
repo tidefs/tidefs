@@ -3337,9 +3337,11 @@ struct NativeSuccessorRequest {
 
 #[cfg(target_os = "linux")]
 struct NativeCleanRead {
+    unique: u64,
     ino: u64,
     work: Box<dyn tidefs_vfs_engine::ParkedFileRead>,
-    reply: ReplyData,
+    // Interrupt consumes reply authority, not the provider loan.
+    reply: Option<ReplyData>,
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -10486,7 +10488,7 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn try_read_during_native_turn(
-        &mut self, _req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
+        &mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
         flags: i32, lock_owner: Option<u64>, reply: &dyn Fn() -> ReplyData,
     ) -> bool {
         let trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some();
@@ -10523,7 +10525,9 @@ impl Filesystem for FuseVfsAdapter {
         if trace {
             eprintln!("qa-native-read-decision posted");
         }
-        self.native_clean_reads[slot_index] = Some(NativeCleanRead { ino, work, reply: reply() });
+        self.native_clean_reads[slot_index] = Some(NativeCleanRead {
+            unique: req.unique(), ino, work, reply: Some(reply()),
+        });
         true
     }
 
@@ -10555,6 +10559,19 @@ impl Filesystem for FuseVfsAdapter {
         self.native_successor = Some(NativeSuccessor { dependency: Some(dependency), result: None,
             request: Some(NativeSuccessorRequest { unique: req.unique(), ctx: Self::ctx_from_req(req),
                 ino, fh, offset, request_flags, write_flags, bytes: data.into(), quote, reply: reply() }) });
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_native_read(&mut self, unique: u64) -> bool {
+        let Some(read) = self.native_clean_reads.iter_mut().flatten().find(|read| read.unique == unique) else {
+            return false;
+        };
+        let Some(reply) = read.reply.take() else { return false; };
+        if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
+            eprintln!("qa-native-read-interrupted {unique}");
+        }
+        reply.reply_errno(Errno::EINTR);
         true
     }
 
@@ -10597,6 +10614,18 @@ impl Filesystem for FuseVfsAdapter {
     fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
         for (slot, is_ready) in self.native_clean_reads.iter_mut().zip(ready.reads) {
             let Some(read) = slot.as_mut() else { continue; };
+            if read.reply.is_none() {
+                // On an unsettled timeout or protocol error, Drop still fences
+                // raw reuse before releasing the pin. An interrupt alone never does.
+                let drained = is_ready.then(|| read.work.try_discard());
+                if !matches!(drained, Some(Ok(false)) | None) || std::time::Instant::now() >= read.work.completion().1 {
+                    if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
+                        eprintln!("qa-native-read-drained {} {drained:?}", read.unique);
+                    }
+                    *slot = None;
+                }
+                continue;
+            }
             let result = if std::time::Instant::now() >= read.work.completion().1 {
                 Some(Err(Errno::EIO))
             } else if is_ready {
@@ -10609,6 +10638,7 @@ impl Filesystem for FuseVfsAdapter {
                 // On an unconfirmed retirement, dropping the operation fences
                 // reuse before the read pin releases. Do it before resuming WRITE.
                 drop(work);
+                let reply = reply.expect("live posted clean read");
                 match result {
                     Ok(bytes) => reply.data(&bytes),
                     Err(errno) => reply.reply_errno(errno),
@@ -10773,7 +10803,7 @@ impl Filesystem for FuseVfsAdapter {
             }
             for NativeCleanRead { work, reply, .. } in self.native_clean_reads.iter_mut().filter_map(Option::take) {
                 drop(work);
-                reply.reply_errno(Errno::EINTR);
+                if let Some(reply) = reply { reply.reply_errno(Errno::EINTR); }
             }
             if self.native_sync.is_some() {
                 self.settle_native_sync(Err(Errno::EINTR));
@@ -11205,7 +11235,9 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if self.park_native_read && !self.guest_transport && flags & libc::O_DIRECT != 0 {
             if let Ok(work) = self.prepare_native_shared_read(ino, fh, offset, size, lock_owner) {
-                self.native_clean_reads[0] = Some(NativeCleanRead { ino, work, reply });
+                self.native_clean_reads[0] = Some(NativeCleanRead {
+                    unique: req.unique(), ino, work, reply: Some(reply),
+                });
                 return;
             }
         }
