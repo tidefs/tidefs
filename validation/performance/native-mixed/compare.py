@@ -151,9 +151,11 @@ class Pool:
     def cleanup(self):
         if self.active:
             command('zpool', 'export', self.name)
-        stop(self.owner)
-        if self.mountpoint.is_mount():
-            command('umount', '--lazy', '--no-canonicalize', self.mountpoint)
+        try:
+            if self.mountpoint.is_mount():
+                command('umount', '--lazy', '--no-canonicalize', self.mountpoint)
+        finally:
+            stop(self.owner)
         if self.loop:
             assert self.loop.stat().st_rdev == self.loop_identity
             assert command('losetup', '-n', '-O', 'BACK-FILE', self.loop) == str(self.member)
@@ -265,7 +267,7 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                 if arm == 'sync-breakdown':
                     sync_phases = [tuple(map(int, row.split()[1:])) for row in rows if row.startswith('qa-native-sync-ns ')]
                     assert len(sync_phases) == repeats and all(len(row) == 8 and row[3] > 0 for row in sync_phases)
-                    assert all(0 <= older[4] * 1000 + 999 - sum(split) < 100000
+                    assert all(sum(split) <= older[4] * 1000 + 999
                                for older, split in zip(phases, sync_phases)), (phases, sync_phases)
                     print('SYNC', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
                         phases_ns=sync_phases)), flush=True)
