@@ -3447,6 +3447,31 @@ The QA bundle and logs remain in `exact-4252-stock-staged.8dwptO` on the
 QA guest. This verifies installation, not an independent rebuild, release
 signing, or recovery and carrier behavior on this pin.
 
+#### Installed recovery boundary on `4252b6835`
+
+On December 18, 2026 two fresh disconnected receivers verified the
+same stock QA package. The unchanged nine-boot NVMe rehearsal recovered
+the acknowledged FUSE replacement and ublk flush after a second QEMU
+cut during recovery. Both corruption reads returned `EIO` and refused
+writers; all five media identity controls were refused without writing.
+
+The nine-boot native VFS test used the installed kernel, CLI and
+profile module. After ordinary rollover, native read-only and
+range-write imports refused both mixed selector orders, a single
+surviving reclaim selector and a settled reclaim pair. Each refusal
+left the whole member unchanged. The unmarked control and the cold
+reopen after restoring ordinary selectors verified the exact file data.
+
+| Record | SHA-256 |
+| --- | --- |
+| NVMe rehearsal check list | `500f69c604f8fc59132dc3350e4fb58cc0949eb8bb33fd12b76917ebc8961a48` |
+| Native reclaim refusal check list | `bc0a4fe1683c51b5cdf6fa6494e0ce26d8b2856cbc41d74dd5665e545a69021e` |
+
+The logs and retained media remain in `4252-m2-nvme.ddovbh` and
+`4252-reclaim-fence.VDPT6o` on the QA guest. The latter uses constructed,
+persisted selector states; neither test qualifies electrical power loss,
+guarded startup admission, a reclaim writer, or the prepared-ingest handoff.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
