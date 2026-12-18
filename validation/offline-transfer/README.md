@@ -3028,3 +3028,39 @@ This binds selected software and generated digital RTL for `a28e9a6d7`.
 It is not runtime evidence for revisions after that commit, and it does not
 exercise synthesis, timing, PCIe, DRAM, media, or recovery on a physical
 FPGA card.
+
+### Offline-verified `a48bf7a5c`
+
+The producer selected revision `a48bf7a5c0c8caca3812568bdf3c88303e5a79af`,
+tree `22db68f101bcbe3a8813f98f7ecbd8a8eb6696fa`, and the unmodified Git
+archive with SHA-256
+`71a89db2ca19b8246303c1d051a18ef1fc7d5e07dc7846297dd6be16a40f968d`.
+The workspace output was absent before compilation and was built from the
+locked vendor closure with substitutes disabled during the network-isolated
+build. The source selected the same kernel and native-module derivations and
+output paths as `a28e9a6d7`; their verified export matched byte for byte and
+was reused.
+
+The first isolated setup omitted the native closure before checking its
+output paths and stopped before compiling. After that closure was imported,
+the workspace compiled successfully. The combined build wrapper then stopped
+at a conservative post-build memory preflight before packaging. A separate
+build-disabled retry used the verified outputs. The repository producer made
+the canonical bundle, and an empty disconnected store verified 42 paths
+(411,190,432 NAR bytes), ran `tidefsctl`, and matched both modules to Linux
+7.3.8. Unsigned input and a valid QA signature for the wrong selected
+revision both refused before import.
+
+| Record | SHA-256 |
+| --- | --- |
+| Manifest | `daf42a287b5d28ed69528a52cdd3abc5a8fb4e70152992aac6651719de02ee8d` |
+| Compressed transfer | `87b92763ca88619d4ba9270167b1a0bd48ed79d0342565eb418abfee4894827d` |
+| Installed `tidefsctl` | `fe3bcc515be9b0e0b28e4e22415e586dd062f69313c90bcb3b7382f5e1129b84` |
+| Bundle check list | `ba798a6f2e320c92eea8a441e46ec3fdac10a60f4a694464b42603b4719af28b` |
+| Receiver evidence check list | `187c95859f0a155de264f04de4341b56b21146e981c6b4af73276f54f148808b` |
+| QA-disk metadata manifest | `360d9b53e204e901d1a34646cd634edefc749b10c6445233251d93a35af8a7fd` |
+
+The QA key is disposable and is not an approved release signature. This
+section proves package production and installation for this revision only.
+It does not carry forward earlier carrier, recovery, correspondence, or
+performance results.

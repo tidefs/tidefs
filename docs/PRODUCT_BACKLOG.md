@@ -38637,11 +38637,16 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, refresh the exact `a48bf7a5c0` QA package.**
-Compile the changed workspace from the selected clean tree and run the
-signed bundle through an empty disconnected store. Reuse native outputs
-only after exact derivation and output-path comparison. Keep all earlier
-runtime, recovery, proof, and performance evidence tied to its revision.
+**Disconnected QA installation passed on `a48bf7a5c`.** The [fresh
+workspace and exact native reuse](../validation/offline-transfer/README.md#offline-verified-a48bf7a5c)
+produced a signed QA bundle whose 42 paths verified in an empty store.
+Unsigned and wrong-revision inputs were refused before import. Earlier
+runtime, recovery, proof, and performance evidence remains revision-bound.
+
+**Taken — session b851, packaged NVMe recovery rehearsal on `a48bf7a5c`.**
+Run the existing external-boot recovery cases from this disconnected
+installation. Check durable FUSE rename and ublk flush, torn-write refusal,
+and bad scratch identities. Physical power-cut acceptance remains separate.
 
 **Core correspondence passed on installed `a28e9a6d7`.** The [exact
 source and locked inputs](../validation/offline-transfer/README.md#core-correspondence-on-a28e9a6d7)
