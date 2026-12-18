@@ -58265,6 +58265,18 @@ all 8 MiB exactly and issued the same two lower-member flushes through
 export. This does not change write durability or qualify the overwrite
 performance gate.
 
+**Taken — session three, retire resize history in an exported raw singleton.**
+After 10,430 valid mounted resizes and clean export on a 64 MiB raw
+singleton, the ordinary offline `volume resize --devices` command admitted
+57 more changes and then returned `ENOSPC`. A fresh read-only FUSE owner and
+ublk export recovered the exact last acknowledged size and whole 40 MiB
+payload. Reuse the authenticated bounded named-retirement seam during the
+exclusive writable offline edit, after read-only validation and before resize
+publication. Preserve invalid-request no-write behavior, selected roots,
+snapshots and existing reopen fencing. This covers exported complete-roster
+resize, not other offline catalog changes, live mounted resize, mirrors or
+performance.
+
 **Open — sustained 4 KiB overwrite and FLUSH cost on ordinary named ublk.**
 Continue under [shared preparation](#shared-storage-implementation). Compare
 throughput and p95 on the same host and media. Check exact data after reopen. Keep the
