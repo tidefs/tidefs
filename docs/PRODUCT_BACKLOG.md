@@ -42029,6 +42029,24 @@ used a local QA key and is not an independent rebuild or approved release
 signature. Install record SHA-256:
 `66da3bc0c69e484261fc5587306e1c6bf146733a3380bd14b42ff2a3198d6daa`.
 
+**Stock write-cost diagnostic.** Two runs from that disconnected install
+kept the same 128 MiB backing and 12,288-operation sequence, with syscall
+timing and backing counters every 256 writes. Native block and ublk each
+verified all 2,048 blocks after both cuts. The runs spent 23.729 and
+24.338 s in `pwrite`, versus 0.750 and 0.751 s in `fdatasync`. Each issued
+24,609 backing flushes, wrote 605,088 sectors and read 69,120 sectors.
+The backing's flush accounting alone was 12.502 and 13.015 s; it is not
+a causal wall-time decomposition or a tail estimate. For scale, the
+comparison's median zvol run took 12.239 s for the entire loop on the
+same QA backing type but the comparison kernel. Even a free upper
+`fdatasync` cannot close this gap. A smaller preparation is worth testing
+only if the complete durable member path, including exact readback and
+rollover, also fits the reference budget. The [scoped-write diagnostic](../validation/raw-mirror-durability/README.md#december-17-2026-the-emulated-stack-does-not-qualify)
+does not supply a cheaper equivalent primitive on this emulated stack.
+Keep both publication boundaries and the exact recovery checks. This
+was not another matched parity run. Diagnostic SHA-256:
+`638ccd401b2867e5b0c9f8f84a571e20c11889633a4a8a56d9f4c4ebd53dd546`.
+
 **Installed ordinary native block publication faults.** The signed
 `67ddb6080` QA bundle fenced its writer after all four injected lower
 write errors. Named ublk recovered the predecessor after reservation
