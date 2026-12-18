@@ -3675,6 +3675,22 @@ The three consoles and logs remain in `d3db-native-rename.hKUaBS`.
 Check list SHA-256:
 `cf33bca6a955fc2791ba2b0582b2b02aeff835deb5faa7a645373c107eb790cb`.
 
+### Installed two-cut NVMe rehearsal on `d3db7e519`
+
+A fresh disconnected install used the stock CLI and Linux 7.3.8 on the
+same emulated NVMe path as the `4252b6835` rehearsal. The first QEMU cut
+followed acknowledged FUSE rename and ublk flush. The second stopped
+recovery after tearing the file and volume records at offset 7,344,128
+(file generation 10, volume generation 6). Another cold boot recovered
+the exact acknowledged name and bytes. Corrupt file and volume reads
+returned EIO and writable volume admission was denied. Five wrong-device
+and identity controls refused before member I/O.
+
+The nine consoles, boot image and compressed media remain in
+`d3db-m2-nvme.3ZyEqX`. Check list SHA-256:
+`d2d86b15ec4ac5ad7f805504b79fcf7465316d94a13a738cc44d8a70aefd81de`.
+The fixture killed QEMU; it did not remove power from a real host or drive.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging

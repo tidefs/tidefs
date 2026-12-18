@@ -39170,10 +39170,11 @@ overwrite, not the near-full discard interim-pair cut or power loss.
 checked held descriptors through replacement and recovered the exact
 namespace, inode identities and bytes at both descriptor cut points.
 
-**Taken — session b851, installed two-cut NVMe rehearsal on `d3db7e519`.**
-Exercise the acknowledged ordinary FUSE and ublk histories and interrupt
-recovery on the exact installed package after raw relocation changed.
-Check corruption and wrong-device refusal; no electrical cut is claimed.
+**Installed two-cut NVMe rehearsal passed on `d3db7e519`.** The
+[emulated device run](../validation/offline-transfer/README.md#installed-two-cut-nvme-rehearsal-on-d3db7e519)
+recovered the acknowledged FUSE name and ublk bytes after the second cut.
+Corruption returned EIO and wrong-device cases refused access. This was
+not an electrical cut.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
