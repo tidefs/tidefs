@@ -46798,6 +46798,11 @@ package used for combined host recovery. Held requests did not reach
 successor guests, and cold FUSE and ublk checked the acknowledged data.
 This does not qualify clustered guests, physical recovery, or performance.
 
+**Taken — session b851, locked frame and receipt correspondence on `a060acde5`.**
+Repeat the shared software and simulated circuit gate at the source pin
+that passed installed host and guest recovery. Keep the existing vectors,
+proof inputs and negative controls. This does not qualify an FPGA board.
+
 **Combined offline host recovery passed on `a060acde5`.**
 The [empty-store repeat](../validation/offline-transfer/README.md#combined-offline-host-recovery-on-a060acde5)
 recovered the acknowledged FUSE rename and ublk flush after two guest
