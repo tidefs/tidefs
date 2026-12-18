@@ -157,8 +157,33 @@ snapshot. Hashes of both members were unchanged by both read-only boots.
 | Writeback | `82c52010693a8056d1be78ea03b5e7fa55ce60269a8ac7698301a206d5a90a09` |
 
 These cuts lose all guest kernel state after acknowledged I/O. They do
-not cut power to the host or drives, exercise guest loss partway through
-member selection, or qualify performance.
+not cut power to the host or drives or qualify performance.
+
+### Cut the guest between member selections
+
+Repeat the same workload with an additional cut during the first writable
+reopen. The fault injector pauses before the peer's first interim selector
+write, after the first member has synced and read back both selectors. The
+host kills QEMU, then reads both selector copies on each stopped member:
+the first member names the interim inventory; the peer still has both
+predecessor selectors, despite having staged its successor descriptor.
+No shutdown or export occurs at the cut. The injector is absent from both
+read-only boots and the writable recovery boot.
+
+In both Strict and Writeback, the first cold boot verified the guard,
+all discarded ranges, the unwritten file reservation and the retained
+snapshot without changing either member. Writable recovery completed three
+243,531,776-byte refills. After the final cut, a new read-only guest read
+back the converted file and full volume exactly, verified the retained
+snapshot, and left both members unchanged.
+
+| VM104 split-selection log | Selected generations at cut, first / peer | SHA-256 |
+| --- | --- | --- |
+| Strict | 43 / 42 | `2908400855d286c410fddd0f50d8d4b39ac3c5c8aa6734f652e80443eac12a3e` |
+| Writeback | 40 / 39 | `4c1d0a647134d54def0843ace9e762d31b28687ccc7d5a9a473e4af216bc1da6` |
+
+This verifies one inter-member boundary, not all selector-write or
+drive-failure combinations.
 
 ## Repeat live resize with retained data
 

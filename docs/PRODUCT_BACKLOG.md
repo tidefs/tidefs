@@ -60329,15 +60329,10 @@ both interim members, and after the first final member. In a separate
 [whole-guest check](../validation/named-ublk-geometry/README.md#cut-the-guest-after-acknowledged-discard-and-refill),
 both profiles also recovered exactly after abrupt guest loss immediately
 after the first synced discard round and again after the third synced
-refill and file conversion. This does not qualify physical power cuts,
-OpenZFS parity, or singleton mixed file refill.
-
-**Taken — session three, guest loss between near-full mirror selections.**
-On VM104, stop the writable reopen after only one raw member has selected
-its interim inventory. Verify that placement on the stopped media, then
-check exact read-only recovery and repeated mounted discard/refill from a
-fresh guest. This extends the two acknowledged-I/O guest cuts above; it
-does not change the selector rule or qualify physical power loss.
+refill and file conversion. Both profiles also recovered after a
+[guest cut between member selections](../validation/named-ublk-geometry/README.md#cut-the-guest-between-member-selections),
+with the split verified on the stopped media. This does not qualify
+physical power cuts, OpenZFS parity, or singleton mixed file refill.
 
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named
