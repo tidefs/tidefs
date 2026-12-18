@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Coq Require Import Bool Arith.
+From Coq Require Import Bool Arith Lia.
 
 (* Model one observation after exact-Pool discovery. The native connection
    supplies the event; only a validated report carries an import identity. *)
@@ -38,7 +38,27 @@ Proof.
   destruct (Nat.eqb_spec first id); congruence.
 Qed.
 
+(* The CLI clock starts once, not once per reply. Each successful poll
+   brackets the owner's observation without claiming an owner clock. *)
+Definition timing (origin start received : nat) : nat * nat :=
+  (received - origin, received - start).
+
+Theorem watch_poll_within_elapsed origin start received :
+  origin <= start <= received ->
+  snd (timing origin start received) <= fst (timing origin start received).
+Proof. unfold timing; simpl; lia. Qed.
+
+Theorem watch_elapsed_spans_busy_gap origin first_start first_reply busy_start busy_reply next_start next_reply :
+  origin <= first_start -> first_start <= first_reply ->
+  first_reply <= busy_start -> busy_start <= busy_reply ->
+  busy_reply <= next_start -> next_start <= next_reply ->
+  fst (timing origin next_start next_reply) - fst (timing origin first_start first_reply)
+    = next_reply - first_reply.
+Proof. unfold timing; simpl; lia. Qed.
+
 Print Assumptions queue_full_preserves_pin.
 Print Assumptions closed_pipe_stops_during_gap.
 Print Assumptions connection_loss_is_terminal.
 Print Assumptions after_gap_only_pinned_import_can_emit.
+Print Assumptions watch_poll_within_elapsed.
+Print Assumptions watch_elapsed_spans_busy_gap.

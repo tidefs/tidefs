@@ -946,6 +946,7 @@ pub(crate) fn watch_cache_activity(
     let interval = Duration::from_millis(interval_ms);
     let mut import = None;
     let mut out = io::stdout().lock();
+    let origin = Instant::now();
     loop {
         let started = Instant::now();
         // Reuse discovery, not the stream. Each readout keeps the ordinary
@@ -963,6 +964,10 @@ pub(crate) fn watch_cache_activity(
             Err(err) => return Err(format!("connect {}: {err}", socket.display())),
         };
         if let Some(mut sample) = sample {
+            let received = Instant::now();
+            let elapsed_ns = u64::try_from(received.duration_since(origin).as_nanos()).unwrap_or(u64::MAX);
+            let poll_ns = u64::try_from(received.duration_since(started).as_nanos()).unwrap_or(u64::MAX);
+            sample["cache_watch"] = serde_json::json!({"elapsed_ns": elapsed_ns, "poll_ns": poll_ns});
             annotate_live_owner_status_json(&route, &mut sample);
             match writeln!(out, "{sample}").and_then(|()| out.flush()) {
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
