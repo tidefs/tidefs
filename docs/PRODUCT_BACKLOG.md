@@ -25432,9 +25432,12 @@ released the mutex while excluding ordinary Pool borrows. The private
 parked the original FUSE reply and tested ordered completion, interrupt,
 and worker loss. A [follow-up trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-clean-peer-file-during-the-content-append)
 completed a same-mount clean direct read through the shared READ service
-while the content append was held. Conflicting reads waited. Broader
-read admission, independent write preparation, and matched performance
-remain unproven for this path.
+while the content append was held. Conflicting reads waited. A separate
+[write preparation trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#prepare-a-peer-write-during-the-content-append)
+prepared a disjoint 128 KiB overwrite on the shared WRITE service during
+the hold with two workers, but not with one. Both writes still obeyed
+publication order. Broader admission, cross-Pool contention on this
+carrier, and matched performance remain unproven.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

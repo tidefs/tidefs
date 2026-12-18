@@ -408,13 +408,40 @@ result is for an admitted clean view, not an unconditional guarantee.
 | READ worker loss | `e4a419212fb9c37cc4efe6d1af73403ce5d4a4c2456ceb556261fac046d18a0c` |
 | READ deadline with worker still alive | `ac9a493cce9699f7fd4af3a72e3cd6dd323dcd6e7cf8b22f7a6835151cea60ef` |
 
+## Prepare a peer write during the content append
+
+With two threads in one host WRITE service, a positioned FUSE write to
+another file on the same mount prepared a 128 KiB Zstd chunk while the
+first thread was held in the member append. With one thread, the same
+preparation waited for release. The preparation worker used sealed
+staging memory and received no member descriptor. The peer write and a
+conflicting write to the original file both waited for the original
+`fsync()`; selector slots did not change during the hold.
+
+The original owner checked the live request and inode before installing
+the prepared bytes. Both worker-count arms scrubbed six clean blocks
+and reopened with exact, distinct file contents. Killing the WRITE
+provider after preparation but before releasing the append returned
+`EIO` to both requests. All selector slots stayed unchanged, and cold
+reopen returned both predecessor files and the guard.
+
+This test covers one resident, disjoint, aligned overwrite in an empty
+deferred queue when compression is enabled. It does not show general
+admission, cross-Pool capacity for this preparation path, or a speedup.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and fixture/model | `7bacf46a578d670af7a43ecf6135a6d95f660c8c`, `1d932720e397f0c7f9dd39f8603a390c1b61a763` |
+| Two WRITE workers, prepare during hold | `ee3809f1b0b31b91604ce6b6ff14727c2569a0b06eb35c6f56b403ba0588c46c` |
+| One WRITE worker, prepare after release | `075ad018163f62169228c26cf367d6beb307ef58ea6e03c609d9a477f8d7acaa` |
+| Provider loss after preparation | `e38a60082133f582f0d22b974e5853771eda1baee5f3b8b01b27aaa121f34b0b` |
+
 ## Next gate
 
-Qualify independent write preparation while the content append is held.
-The successor may prepare bytes but cannot install them or select a
-root before the original sync. Measure clean-view refusals and broaden
-read admission without exposing the tentative index. Then measure the
-combined carrier against stock TideFS and matched OpenZFS.
+Measure eligibility and the cost of staging and verification. Test
+contention across mounted Pool processes and broaden read admission
+without exposing the tentative index. Compare the combined carrier
+against stock TideFS and matched OpenZFS before merging runtime code.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
