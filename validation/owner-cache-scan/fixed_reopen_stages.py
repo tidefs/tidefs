@@ -32,6 +32,7 @@ def attribute(raw, calls, held, channels=None, scheduler=False):
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
     sends, ends, lengths = {}, {}, {}
     reads, writes, probes, completions = (defaultdict(list) for _ in range(4))
+    read_entries = {}
     schedules = []
     for tid, sec, frac, name, extra in events:
         tid = int(tid)
@@ -40,9 +41,14 @@ def attribute(raw, calls, held, channels=None, scheduler=False):
             schedules.append((tid, stamp, name, extra))
             continue
         if channels is not None:
+            if name == 'sys_enter_read' or (name == 'sys_read' and stage.FD.search(extra)):
+                assert int(stage.FD.search(extra)[1], 0) in channels, extra
+                assert tid not in read_entries, (tid, extra)
+                read_entries[tid] = stamp
+                continue
             if name in ('sys_exit_read', 'sys_read'):
                 result = int(stage.RESULT.search(extra)[1], 16)
-                reads[tid].append((stamp, result))
+                reads[tid].append((stamp, result, read_entries.pop(tid, None)))
                 continue
             if name in ('sys_enter_writev', 'sys_writev'):
                 assert int(stage.FD.search(extra)[1], 0) in channels, extra
@@ -125,6 +131,7 @@ def attribute(raw, calls, held, channels=None, scheduler=False):
 
 def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions, timelines):
     intervals = defaultdict(lambda: defaultdict(list))
+    unmatched = Counter()
     for tid, done in completions.items():
         for stamp, key in done:
             if key[0] not in connections or key not in sends:
@@ -138,11 +145,11 @@ def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, com
             reply = writes[tid][i - 1]
             prior = writes[tid][i - 2] if i > 1 else 0
             assert [k for t, k in done if reply <= t <= stamp] == [key], (opcode, key)
-            received, = [(t, n) for t, n in reads[tid] if max(prior + 1, sent) <= t <= reply]
-            assert received[1] == lengths[key], (opcode, key, received)
-            start, = stage.in_window(probes[tid, PROBES[opcode]], received[0], reply)
+            (received, size, entered), = [r for r in reads[tid] if max(prior + 1, sent) <= r[0] <= reply]
+            assert size == lengths[key], (opcode, key, received, size)
+            start, = stage.in_window(probes[tid, PROBES[opcode]], received, reply)
             stop, = stage.in_window(probes[tid, PROBES[opcode] + '_return'], start, reply)
-            marks = [sent, received[0], start, stop, reply, stamp]
+            marks = [sent, received, start, stop, reply, stamp]
             labels = ('queue_and_receive', 'before_handler', 'handler', 'after_handler', 'reply_to_end')
             for label, lo, hi in zip(labels, marks[:-1], marks[1:], strict=True):
                 assert lo <= hi, (opcode, key, marks)
@@ -150,14 +157,34 @@ def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, com
             if timelines is not None:
                 # Attribute to the dispatcher that received and replied to
                 # this request, not the submitter or every daemon thread.
-                for state, elapsed in timelines[tid].split(sent, received[0]).items():
-                    intervals[opcode][f'dispatcher_{state}'].append(elapsed)
+                for label, elapsed in receive_states(timelines[tid], sent, received, entered).items():
+                    intervals[opcode][label].append(elapsed)
+                unmatched[opcode] += entered is None
             intervals[opcode]['request'].append(stamp - sent)
     for opcode in PROBES:
         expected = sum(key[0] in connections and op == opcode for key, (_, op, _) in sends.items())
         assert len(intervals[opcode]['request']) == expected, (opcode, expected, intervals[opcode])
-    return {op: {key: summary(values) for key, values in phases.items() if values}
-            for op, phases in intervals.items()}
+    result = {op: {key: summary(values) for key, values in phases.items() if values}
+              for op, phases in intervals.items()}
+    for op, count in unmatched.items():
+        result[op]['unmatched_receive_count'] = count
+    return result
+
+
+def receive_states(timeline, sent, received, entered):
+    # A receive can already be in progress when Linux sends the request or
+    # when tracing starts. Never assign an unmatched receive to either side.
+    states = timeline.split(sent, received)
+    assert entered is None or entered <= received, (entered, received)
+    boundary = max(sent, entered) if entered is not None else sent
+    before = timeline.split(sent, boundary)
+    result = {}
+    for state, elapsed in states.items():
+        result[f'dispatcher_{state}'] = elapsed
+        result[f'before_receive_{state}'] = before[state]
+        result[f'in_receive_{state}'] = elapsed - before[state] if entered is not None else 0
+        result[f'unmatched_receive_{state}'] = elapsed if entered is None else 0
+    return result
 
 
 def file_offsets(cli):
@@ -199,6 +226,13 @@ def hook_owner(trace, pool, offsets, scheduler):
         trace_tasks(trace, tasks)
         (trace / 'buffer_size_kb').write_text('512\n')
     condition = ' || '.join(f'common_pid == {tid}' for tid in tasks)
+    if scheduler:
+        # Match an entry for /dev/fuse only to the same thread's next read
+        # return, including errors; another read cannot interleave on it.
+        fuse_fd = ' || '.join(f'fd == {fd}' for fd in sorted(channels))
+        enter = events / 'syscalls/sys_enter_read'
+        (enter / 'filter').write_text(f'({condition}) && ({fuse_fd})\n')
+        (enter / 'enable').write_text('1\n')
     with ExitStack() as cleanup:
         for method, offset in offsets.items():
             for kind, probe in [('p', method), ('r', method + '_return')]:
