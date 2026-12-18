@@ -35242,6 +35242,12 @@ second decode. The [mounted comparison](../validation/owner-cache-scan/README.md
 preserved named-user permissions and xattr bytes but did not show a
 repeatable latency gain. Leave the engine interface unchanged.
 
+**Taken — refresh the four-carrier owner-cache overlap reference (session `1550dd71`).**
+Use the pinned owner build and the same rotated hot-read and scan fixture
+for TideFS, OpenZFS and both CephFS clients. Measure a quiet window,
+report retained bytes and warm latency separately, and check every file
+after reimport or remount. No runtime policy change.
+
 **Keep immediate closes in the warm reopen reference.**
 The [close-drain comparison](../validation/owner-cache-scan/README.md#defer-closes-to-test-release-overlap)
 removed the measured same-thread `RELEASE` overlap with `OPEN`. Median
