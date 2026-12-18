@@ -379,6 +379,34 @@ every traced reply and guest CPU steal ranged from 34.2% to 38.0%.
 | Diagnostic runner | `c15db031cd5f0ebee56b380d6c9a919e2d09b638e979f88637f1db63ae8a741e` |
 | Mounted read checks | `572f74d680c3d981e5c3fd8d934c51bf1ba3a87dcc43d3e28358e8a3d1243def` |
 
+### Verify the direct whole-file reply on a mount
+
+A private candidate loans the original cache allocation to the
+synchronous FUSE reply on a 128 KiB whole-file hit at offset zero.
+It uses the existing local read-only, no-atime eligibility rule. The
+cache lock is not held during the send. The payload remains charged
+until the send returns, even if the cache removes its index first.
+
+A PID-scoped probe counted calls to `Request::copy_for_reply` in the
+release and candidate. The same read-only Pool served 64 exact owner
+hits at each size on each build. It reported no misses, fills, or
+evictions during the measured reads. The final import checked all 32
+files and the member digest was unchanged.
+
+| Read size | Release copies | Candidate copies |
+| --- | ---: | ---: |
+| 4 KiB | 64 | 64 |
+| 128 KiB | 64 | 0 |
+
+The probe confirms that the selected path avoids the userspace reply
+copy. It does not show a speedup or measure copies in the kernel. The
+trial did not change the shipped runtime.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Candidate CLI | `0ed6c7a0f05132df5a266693ef493a31be4bd90000b9fe7dc08b7cba8218c597` |
+| Trace and mounted read checks | `8463e0918b4b49108e5491e98d005542c9464b252e45931727dd61abb82cfd0f` |
+
 ### Measure task CPU on warm cache hits
 
 Use `--task-cpu` to compare 4 KiB and 128 KiB hits on the same set of

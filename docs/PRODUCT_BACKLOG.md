@@ -34354,7 +34354,8 @@ Try one synchronous cached reply per local read-only mount. Keep the
 payload charged until the reply returns, and keep the cache lock out of
 reply I/O. Fence invalidation, reject overlapping cache fills without
 rejecting the read, and compare the uninstrumented mounted candidate
-with the copy path before adoption.
+with the copy path before adoption. The [mounted trace](../validation/owner-cache-scan/README.md#verify-the-direct-whole-file-reply-on-a-mount)
+confirmed that the candidate skips the copy on the selected hits.
 
 **Attribute the warm cache-hit copy to the mounted FUSE reply.**
 The [reply-copy trace](../validation/owner-cache-scan/README.md#attribute-warm-hit-copies-to-the-fuse-reply)
