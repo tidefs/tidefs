@@ -42769,6 +42769,161 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires the private Linux QA WRITE provider and real member-I/O gate"]
+    fn posted_native_root_append_leaves_selection_to_the_owner() {
+        use std::{process::{Child, Command}, time::{Duration, Instant}};
+        struct Provider(Child);
+        impl Drop for Provider {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        fn wait_for(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !path.exists() {
+                assert!(Instant::now() < deadline, "waiting for {path:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn selectors(image: &fs::File) -> [[u8; 216]; 3] {
+            [282_624, 286_720, 290_816].map(|offset| {
+                let mut bytes = [0; 216];
+                image.read_exact_at(&mut bytes, offset).unwrap();
+                bytes
+            })
+        }
+        let worker = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_SERVICE").unwrap();
+        let hold = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_HOLD").unwrap();
+        let root = Pool::canonical_root_key();
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let next = b"successor";
+        for mode in ["release", "kill", "abandon", "witness"] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = regular_file_pool_config(dir.path(), "prepared-root", 64 << 20);
+            let image_path = &config.devices[0].path;
+            let image = fs::OpenOptions::new().read(true).write(true).open(image_path).unwrap();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"predecessor").unwrap();
+            pool.sync_all().unwrap();
+            let old = selectors(&image);
+            let peer_dir = tempfile::tempdir().unwrap();
+            let peer_config = regular_file_pool_config(peer_dir.path(), "prepared-peer", 64 << 20);
+            let mut peer = Pool::create(peer_config.clone(), properties.clone(), &options).unwrap();
+            peer.put(IoClass::Data, root, b"peer predecessor").unwrap();
+            peer.sync_all().unwrap();
+
+            let socket_dir = dir.path().join("service");
+            fs::create_dir(&socket_dir).unwrap();
+            fs::set_permissions(&socket_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            let arm = dir.path().join("arm");
+            fs::File::create(&arm).unwrap();
+            let trace = dir.path().join("trace");
+            let mut provider = Provider(Command::new(&worker).args([socket_dir.as_os_str(), "2".as_ref()])
+                .env("LD_PRELOAD", &hold).env("QA_HELD_MEMBER", image_path).env("QA_ARM", &arm)
+                .env("QA_PROVIDER_TRACE", &trace).spawn().unwrap());
+            wait_for(&socket_dir.join("write"));
+            let claim = dir.path().join("claim");
+            fs::File::create(&claim).unwrap();
+            pool.configure_host_write_batch(&socket_dir, fs::File::open(&claim).unwrap()).unwrap();
+            let peer_claim = peer_dir.path().join("claim");
+            fs::File::create(&peer_claim).unwrap();
+            peer.configure_host_write_batch(&socket_dir, fs::File::open(&peer_claim).unwrap()).unwrap();
+
+            // Use the ordinary root planner and exact receipt, but isolate
+            // the Store continuation from a filesystem signer or receiver.
+            let mut plan = RootAppendPlan { key: root, len: next.len(), predecessor: None,
+                placement: None, protected_data: None };
+            let (_, free) = pool.devices[0].store().pool_member_append_capacity().unwrap();
+            let available = free - pool.placement_receipt_record_bytes().unwrap();
+            pool.reserve_root_append(&mut plan, &[0], &mut BTreeMap::from([(0, available)])).unwrap();
+            assert_eq!(plan.predecessor, Some(prior.clone()));
+            let mut receipt = plan.placement.unwrap();
+            assert!(pool.replacement_generations_fit(1));
+            receipt.generation = pool.allocate_placement_receipt_generation().unwrap();
+            receipt.payload_digest = digest32(next);
+            let wire = pool.prepare_single_raw_checkpoint(&mut receipt, Some(&prior)).unwrap();
+            pool.devices[0].begin_prepublication_append_batch();
+            let (object, birth) = pool.append_raw_checkpoint(0, next, &receipt, &wire).unwrap();
+            let mut pending = pool.devices[0].store_mut().try_post_raw_checkpoint_prepare(birth, &wire).unwrap();
+            assert!(pending.is_some());
+            wait_for(&arm.with_extension("entered"));
+            assert!(pool.raw_store_mutation_allowed.append_posted());
+            assert!(!pool.devices[0].store_mut().try_finish_posted_checkpoint_prepare(&mut pending).unwrap());
+            assert!(peer.devices[0].store_mut().try_finish_posted_checkpoint_prepare(&mut pending).is_err());
+            assert!(pending.is_some());
+            let staged = selectors(&image);
+            assert_eq!(&staged[..2], &old[..2]);
+            assert_ne!(staged[2], old[2]);
+            let mut started = false;
+            let dep = ObjectKey::from_name(b"peer dependency");
+            assert!(peer.try_put_canonical_root_with_shared_dependencies(&[(dep, b"peer bytes")], 9, 0, false,
+                &mut started, &mut || {}, |_| b"peer next".to_vec()).unwrap());
+            assert!(started);
+            let jobs = fs::read_to_string(&trace).unwrap();
+            let worker_for = |path: &Path| jobs.lines().find(|line| line.ends_with(path.to_str().unwrap()))
+                .unwrap().split_whitespace().nth(1).unwrap();
+            assert_ne!(worker_for(image_path), worker_for(&peer_config.devices[0].path));
+            assert_eq!(selectors(&image), staged);
+
+            match mode {
+                "abandon" => {
+                    drop(pending.take());
+                    assert!(pool.mutation_requires_reopen());
+                    fs::File::create(arm.with_extension("release")).unwrap();
+                }
+                "kill" => {
+                    provider.0.kill().unwrap();
+                    provider.0.wait().unwrap();
+                }
+                "witness" => {
+                    image.write_all_at(&old[2], 290_816).unwrap();
+                    fs::File::create(arm.with_extension("release")).unwrap();
+                }
+                "release" => { fs::File::create(arm.with_extension("release")).unwrap(); }
+                _ => unreachable!(),
+            }
+            if let Some(posted) = &pending {
+                use rustix::event::{poll, PollFd, PollFlags};
+                let (fd, deadline) = posted.completion();
+                let duration = deadline.saturating_duration_since(Instant::now());
+                let timeout = rustix::event::Timespec::try_from(duration).unwrap();
+                assert_eq!(poll(&mut [PollFd::from_borrowed_fd(fd, PollFlags::IN)], Some(&timeout)).unwrap(), 1);
+                let result = pool.devices[0].store_mut().try_finish_posted_checkpoint_prepare(&mut pending);
+                if mode == "release" {
+                    assert!(result.unwrap());
+                    assert_eq!(selectors(&image), staged);
+                    let store = pool.devices[0].store_mut();
+                    store.verify_raw_checkpoint_prefix(object.sequence, birth + 1).unwrap();
+                    pool.select_single_raw_checkpoint(next, &receipt, &wire, birth).unwrap();
+                    pool.finish_single_raw_checkpoint_attempt(next.len(), true);
+                    assert!(pool.devices[0].store().selector_covers_final_barrier(birth));
+                    assert!(selectors(&image).iter().zip(old).all(|(new, old)| *new != old));
+                } else {
+                    assert!(result.is_err());
+                    assert!(pool.mutation_requires_reopen());
+                }
+            }
+            if mode != "release" {
+                assert!(pool.put(IoClass::Data, root, b"no retry").is_err());
+                assert_eq!(&selectors(&image)[..2], &old[..2]);
+            }
+            drop(provider);
+            drop(pool);
+            drop(peer);
+            let pool = Pool::open(config, properties.clone(), &options).unwrap();
+            let expected = if mode == "release" { (next.to_vec(), receipt) } else { (b"predecessor".to_vec(), prior) };
+            assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(expected));
+            let peer = Pool::open(peer_config, properties.clone(), &options).unwrap();
+            assert_eq!(peer.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"peer next"[..]));
+            assert_eq!(peer.get(IoClass::Data, dep).unwrap().as_deref(), Some(&b"peer bytes"[..]));
+            eprintln!("posted-root {mode}: exact selectors and cold roots; peer WRITE served before release");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the private Linux QA WRITE provider and real member-I/O gate"]
     fn owned_ordinary_dependencies_wait_for_exact_parent_receipts() {
         use std::{process::{Child, Command}, time::{Duration, Instant}};
         struct Provider(Child);
