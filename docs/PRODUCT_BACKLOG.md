@@ -22722,8 +22722,11 @@ until broader recovery and matched OpenZFS tests qualify it.
 The [reopen-through-first-read comparison](design/foreground-storage-redesign.md#measure-reopen-through-the-first-full-read)
 found no substantial additional gain from avoiding one plain-body copy.
 Both TideFS builds lost every clean-export comparison through the first
-full read against OpenZFS. Measure the foreground read separately from
-recovery before further mount tuning.
+full read against OpenZFS. The [ordinary first-read census](design/foreground-storage-redesign.md#attribute-the-ordinary-first-read-to-integrity-verification)
+attributed roughly two-thirds of the request-thread CPU time to raw
+frame verification and the independent placement payload digest, with
+no host workers configured. Compare verification costs and real shared
+READ routing before further mount tuning.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)

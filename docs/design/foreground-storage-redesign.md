@@ -11276,3 +11276,63 @@ pinned stock code before spending more work on mount micro-optimizations.
 | OpenZFS and stock TideFS | `41252c1b74eaf3e4e7e100bc3ef6d142d0befc94861bd22e629d01bfda584bc1` |
 | Stock revision | `b89806570470b9fea4523ebba721961563d08202` |
 | OpenZFS user tools / kernel module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
+
+### Attribute the ordinary first read to integrity verification
+
+On the stock single-reader path, raw frame verification and the
+independent placement payload digest accounted for 64–68% of the
+measured request-thread CPU time. The census covered a 96 MiB file on
+an ordinary native Linux FUSE read-only mount after clean export. No
+host-wide foreground workers were configured in this test.
+
+Each traced full read issued 768 aligned 128 KiB FUSE requests. The
+owner requested 101,658,350 bytes across 2,308 positioned operations,
+including 768 vectored payload reads. The buffered route reused the
+retained content manifest after its first fill. It still performed a
+fresh placement receipt read before and after each chunk payload. The
+positioned-operation counters measure requests at the Store wrapper;
+they do not measure physical device traffic or kernel syscall retries.
+
+| Scoped phase across the 96 MiB read | Wall range in first trace (ms) | Request-thread CPU range in repeat (ms) |
+| --- | ---: | ---: |
+| Adapter, including the engine | 690–781 | 831–1,369 |
+| Raw frame verification | 437–479 | 505–823 |
+| Placement payload digest | 141–173 | 139–177 |
+| Positioned reads inside the Store | 31–33 | 36–41 |
+| First and second receipt observations, combined | 34–39 | 77–114 |
+| Chunk decode | 11–12 | 15–30 |
+| Pool owner lock and dataset selection | 0.8–0.9 | 1.4–1.6 |
+
+Each column covers three traced reads in its own run. These spans nest:
+receipt observations include raw receipt verification and positioned
+reads, and the adapter includes the engine, which includes the Store.
+In the CPU repeat, the raw frame verifier spent 143–216 ms on the
+compact payload checksum, 148–222 ms on the trailer payload digest, and
+175–338 ms on the trailer record digest. These are separate digest
+inputs. The trailer and placement digests do not match just because
+both are BLAKE3.
+
+All 12 read-only mounts, including the untraced controls, checked exact
+live and guard bytes, block counts, and the pre-overwrite snapshot.
+Selectors and witness stayed unchanged. Guest-wide CPU steal ranged
+from 17% to 33%; use these runs to attribute work, not to rank build
+throughput. The small lock cost applies to an uncontended reader; it
+says nothing about waiting behind a writer or sharing workers.
+
+Use these results for two comparisons. First, measure wire-identical
+verification changes, including reuse of hash setup and bounded
+primitive batching, while preserving all digest comparisons and fresh
+receipt observations. Second, repeat the workload with the real shared
+READ pool configured across Pool owners, recording admission, process
+handoffs, and useful parallel progress. Keep a wire-format change
+separate: any proposal to cover the payload in fewer digest passes
+must bind the same record, placement, and selected-version identities
+and qualify recovery, scrub, and mixed-format imports before use.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock read path | `27b690ac76d78030d08ae2ed5b39d43173fac31a` |
+| Private wall census | `d923c46e41c5fa75e90eedcd2ee913c4ed93e172` |
+| First trace | `18e468dccce9f5504d8f7ef06f1e923d0ae64d7e0fcaf2467bbf8f8528337e3a` |
+| Private CPU census | `95c95a7f9f0d894c751a59cc15a6b39c26d4ab0a` |
+| CPU repeat | `d12a80b540b7003e1abdcff3449928c94293be5496152a35fda21abd034cc226` |
