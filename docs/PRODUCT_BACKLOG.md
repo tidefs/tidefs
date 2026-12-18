@@ -39133,6 +39133,13 @@ covered named virtiofs and vhost-user-blk reset, exact host readback,
 held requests, and explicit block EIO at both publication boundaries.
 Independent clustered guests and the second architecture were not tested.
 
+**Taken — session b851, disconnected installed package on `d3db7e519`.**
+Pin the exact master source after mounted raw mirror retirement and resize
+admission changed. Build the stock workspace and native modules without
+seeding those outputs, then install into an empty disconnected receiver.
+This provides the install for subsequent recovery checks; it does not
+repeat the active exported resize slice or establish release provenance.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
