@@ -131,7 +131,8 @@ impl PoolRuntime {
         let roots = self.volume_clone_roots(clone, source)?;
         check.retained.require_exact(self, roots.admission.snapshot_reference)?;
         check.admission.require_exact(roots.admission)?;
-        self.publish_volume_clone(clone, source, roots)
+        let prepared = self.prepare_volume_clone(clone, source, roots)?;
+        self.publish_volume_clone(prepared)
     }
 
     /// Check every current placement target of a captured immutable root.

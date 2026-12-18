@@ -297,3 +297,39 @@ End Graph.
 Print Assumptions present_iff.
 Print Assumptions update_iff.
 End Supports.
+
+Module ExportedCloneCreate.
+(* Authenticated identities stand for full source-root references and
+   parent incarnations. The ordinary selector publishes one typed root
+   and its lineage together, admitting the protected credit separately. *)
+Definition exact_admission (snapshot parent current_snapshot current_parent : nat) complete :=
+  (snapshot =? current_snapshot) && (parent =? current_parent) && complete.
+
+Definition select_clone generation snapshot parent current_snapshot current_parent
+    (complete funded selected : bool) (old : option (nat * nat)) :=
+  if exact_admission snapshot parent current_snapshot current_parent complete && funded && selected
+  then Some (S generation, current_snapshot) else old.
+
+Theorem untrusted_source_cannot_authorize_retirement snapshot parent s p complete :
+  snapshot <> s \/ parent <> p \/ complete = false ->
+  exact_admission snapshot parent s p complete = false.
+Proof.
+  unfold exact_admission. intros [S | [P | ->]].
+  - now rewrite (proj2 (Nat.eqb_neq _ _) S).
+  - now rewrite (proj2 (Nat.eqb_neq _ _) P), andb_false_r.
+  - now rewrite andb_false_r.
+Qed.
+
+Theorem before_selection_keeps_prior_clone_catalog generation snapshot parent s p complete funded old :
+  select_clone generation snapshot parent s p complete funded false old = old.
+Proof. unfold select_clone. now rewrite andb_false_r. Qed.
+
+Theorem after_selection_exposes_exact_source_at_current_birth generation snapshot parent old :
+  select_clone generation snapshot parent snapshot parent true true true old =
+  Some (S generation, snapshot).
+Proof. unfold select_clone, exact_admission. now rewrite !Nat.eqb_refl. Qed.
+
+Print Assumptions untrusted_source_cannot_authorize_retirement.
+Print Assumptions before_selection_keeps_prior_clone_catalog.
+Print Assumptions after_selection_exposes_exact_source_at_current_birth.
+End ExportedCloneCreate.

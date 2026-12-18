@@ -3333,7 +3333,8 @@ impl PoolRuntime {
         self.ensure_volume_clone_publishable()?;
         let roots = self.volume_clone_roots(clone_path, snapshot_path)?;
         self.verify_volume_clone_roots(&roots)?;
-        self.publish_volume_clone(clone_path, snapshot_path, roots)
+        let prepared = self.prepare_volume_clone(clone_path, snapshot_path, roots)?;
+        self.publish_volume_clone(prepared)
     }
 
     /// Check the entire clone admission without writing, returning the selected
@@ -3354,10 +3355,22 @@ impl PoolRuntime {
         &mut self, clone_path: &str, snapshot_path: &str, admitted: VolumeCloneAdmission,
     ) -> Result<VolumeCloneSummary> {
         self.ensure_volume_clone_publishable()?;
-        let roots = self.volume_clone_roots(clone_path, snapshot_path)?;
-        admitted.require_exact(roots.admission)?;
-        self.verify_volume_clone_roots(&roots)?;
-        self.publish_volume_clone(clone_path, snapshot_path, roots)
+        let prepare = |runtime: &Self| {
+            let roots = runtime.volume_clone_roots(clone_path, snapshot_path)?;
+            admitted.require_exact(roots.admission)?;
+            runtime.verify_volume_clone_roots(&roots)?;
+            runtime.prepare_volume_clone(clone_path, snapshot_path, roots)
+        };
+        let mut prepared = prepare(self)?;
+        if self.exported_named_history_overflow() {
+            self.validate_root_candidate(&prepared.next)?;
+            drop(prepared);
+            self.checkpoint_exported_named_history()?;
+            // The new inventory must still authenticate the same snapshot.
+            // Allocate the clone identity from the generation that publishes it.
+            prepared = prepare(self)?;
+        }
+        self.publish_volume_clone(prepared)
     }
 
     fn volume_clone_roots(&self, clone_path: &str, snapshot_path: &str) -> Result<VolumeCloneRoots> {
@@ -3464,10 +3477,9 @@ impl PoolRuntime {
     }
 
     fn publish_volume_clone(
-        &mut self, clone_path: &str, snapshot_path: &str, roots: VolumeCloneRoots,
+        &mut self, prepared: PreparedVolumeClone,
     ) -> Result<VolumeCloneSummary> {
-        let PreparedVolumeClone { next, clone_reference, clone_bytes, summary } =
-            self.prepare_volume_clone(clone_path, snapshot_path, roots)?;
+        let PreparedVolumeClone { next, clone_reference, clone_bytes, summary } = prepared;
         if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
             self.validate_root_publication(&next)?;
             self.publish_root_with_required_dependencies(
