@@ -961,6 +961,19 @@ pub(crate) fn watch_cache_activity(
                 Err(err) => return Err(format!("write cache activity to stdout: {err}")),
                 Ok(()) => (),
             }
+        } else {
+            // A skipped poll has no write to detect a reader closing the pipe.
+            use rustix::event::{poll, PollFd, PollFlags, Timespec};
+            let mut fd = [PollFd::new(&out, PollFlags::empty())];
+            let now = Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            if poll(&mut fd, Some(&now)).is_ok()
+                && fd[0].revents().intersects(PollFlags::ERR | PollFlags::HUP)
+            {
+                return Ok(());
+            }
         }
         // Do not catch up with back-to-back samples after a slow reply.
         std::thread::sleep(

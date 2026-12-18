@@ -120,7 +120,7 @@ tidefs-storage-intent-policy = { workspace = true, optional = true }
 tidefs-encryption = { workspace = true }
 
 tidefs-local-member = { path = "../../crates/tidefs-local-member" }
-rustix = { version = "1", features = ["fs", "process", "mount"] }
+rustix = { version = "1", features = ["event", "fs", "process", "mount"] }
 
 [dev-dependencies]
 tidefs-dataset-catalog = { workspace = true }
