@@ -38662,11 +38662,11 @@ changed Rocq models. Keep this revision pinned for the installed-carrier
 checks. Full correspondence on this pin, the physical cut, and release
 provenance remain open.
 
-**Taken — session b851, installed local FUSE read bytes on `5c68cd976`.**
-Check the pinned package's ordinary strict FUSE mount on a private loop
-member: whole, partial, sparse, and EOF reads across clean export and
-read-only reimport. This is a raw-member byte check, not cache-sampling,
-read-cost attribution, an optimization, or a performance comparison.
+**Installed local FUSE read checks passed on `5c68cd976`.** The
+[raw-member check](../validation/offline-transfer/README.md#local-fuse-raw-member-reads-on-5c68cd976)
+matched all 40 reads and traced the vectored transfer on the owned loop
+member in both writable and read-only mounts. No timing or physical-device
+claim follows from this test.
 
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)

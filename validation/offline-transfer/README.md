@@ -3172,3 +3172,28 @@ The compressed media, boot image, and compiled proofs remain in the QA
 guest's temporary storage. These are QA signatures and emulated cuts, not
 release provenance or physical M2 acceptance. No new read-path performance
 or full carrier result is claimed here.
+
+#### Local FUSE raw-member reads on `5c68cd976`
+
+The exact QA bundle installed again in an empty, disconnected store. The
+installed CLI mounted an ordinary strict FUSE pool backed by an owned
+256 MiB loop block device on private tmpfs; it did not use `--file-devices`.
+This used the QA guest's Linux `7.0.0-44-generic`, not the packaged kernel.
+The [whole-chunk fixture](../owner-cache-scan/inline_whole_chunk.py) supplied
+the byte shapes and checks, adapted to the loop-backed pool. Across clean
+export and writable and read-only reimports, all 40 reads matched the
+expected bytes, including subranges, sparse holes, chunk boundaries, and EOF.
+
+A trace restricted to positioned vectored reads on each FUSE daemon
+observed 14 successful `preadv` calls to that block device in each mount.
+Their returns were 131,340 or 129,803 bytes, including framing. This confirms
+that the mounted checks exercised the vectored raw-read path; it does not
+measure its cost, assert one syscall per application read, or exercise
+physical-device behavior. The first run passed the byte checks but failed
+while detaching its loop. The loop's bytes matched the captured checksum
+before it was detached, and a fresh run passed both the checks and cleanup.
+
+Run check list SHA-256:
+`07585124eca1d55120a1aba35e1de97aa6f483dce4dc54798f12a3a7457a5c72`.
+QA-disk evidence manifest, including the oracle and traces, SHA-256:
+`22d7cf28ecc19b56beb421b63b7e7a4f7fb9753f0d86b7cc6dadb1676e1eb6ae`.
