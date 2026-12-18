@@ -58348,12 +58348,26 @@ Writeback `524f124c3d290bc2f17c229aa37c16cabf2cfc289f0fbde2d09c27ae4194931f`.
 The checked `SnapshotReclaimPublication` model covers plan bounds and
 protected links, not Rust refinement or physical power loss.
 
-**Taken — session three, mounted volume rename at raw history exhaustion.**
-Repeat catalog-only volume renames with a retained snapshot and synced
-FUSE data on the stock raw singleton and complete mirror. Keep source and
-destination-parent identities, existing writer credit, and stale or busy
-refusals. This is not POSIX rename, installed packaging, or recovery of an
-exported Pool.
+**Landed — mounted volume rename reuses bounded history on complete raw mirrors.**
+The mounted owner validates the complete rename before a due, quiescent
+history turn. Runtime then plans again, requiring the same source and
+destination parent before publishing. The fix does not change held writer
+credit, singleton or exported rename, or the on-disk format.
+
+On VM104 with two 16 MiB loop members, Strict and Writeback both refused
+rename 5,639 before the fix and both completed 8,192 after it. The fixture
+alternates top-level and nested names with one retained snapshot. It
+refuses an active target export and a missing destination parent. Cold
+read-only reopen verified the selected name, all volume bytes, the synced
+FUSE file, and the original snapshot identity and scrub, with no member
+writes. The raw singleton control already passed all 8,192 turns in both
+profiles. This is clean cold reopen, not physical power-cut or performance
+qualification. [Repeat the check](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-rename-on-a-mirror).
+
+Candidate CLI SHA-256 `521dc1fb5dfd620c85b52e332c39392fa1b1204b1e68b7ad79f37c30eb9ddf7c`.
+Strict and Writeback candidate logs, SHA-256:
+`0ce7bf993e9a0b601ee46974aec99ca5c35057c5df40f37f9e5e1b7ce3659374` /
+`ec93b58ba1671e83d33c4f2f78a673a6e3b8c6db7efb26966a8b6ea909fd1dcf`.
 
 **Verified — rename a volume on an exhausted exported singleton.**
 The prior CLI returned `ENOSPC` on the same legacy member without changing
@@ -58361,8 +58375,8 @@ it. Read-only preflight uses the ordinary catalog rename planner. Under
 the fixed-roster claim, the Pool checks the exact source and destination
 parent before one bounded history turn, then discards the old plan and
 checks both identities again before using the existing catalog publisher.
-Mounted rename does not run the history turn. The format and recovery
-reserve are unchanged.
+Mounted singleton rename does not run this exported history turn. The
+format and recovery reserve are unchanged.
 
 The [actual ublk regression](../validation/named-ublk-geometry/README.md#rename-a-volume-on-an-exhausted-exported-singleton)
 passed after the mounted control exhausted history on cycle 1,536 in
