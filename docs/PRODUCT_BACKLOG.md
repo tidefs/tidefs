@@ -39305,10 +39305,12 @@ minority operations returned `EIO`; an unresolved write kept its grant
 and a successor was refused. The [test record](../validation/offline-transfer/README.md#installed-same-host-native-block-on-1ca86f8a9)
 does not cover independent failure domains or the FPGA.
 
-**Taken — session b851, installed native block reply loss on `1ca86f8a9`.**
-Use the existing same-host voter cut to check recovery of a committed
-native write receipt without a second data submission. This is not the
-FPGA handback or the independent-domain M5 cut.
+**Installed native block recovered a lost reply on `1ca86f8a9`.**
+After the leader VM was cut with a complete reply withheld, the native
+holder recovered the receipt from a surviving voter without resubmitting
+the write. A fresh holder verified the exact bytes after the old voter
+rejoined. The [same-host control](../validation/offline-transfer/README.md#installed-native-block-reply-loss-on-1ca86f8a9)
+does not substitute for the independent-domain M5 cut.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

@@ -3844,6 +3844,23 @@ The three cases exited zero. Logs and exact inputs are in
 This does not test a commit-before-reply cut on independently powered
 nodes or physically fence an old owner.
 
+### Installed native block reply loss on `1ca86f8a9`
+
+The installed CLI, Linux 7.3.8 and native block module ran the
+`validation/guest-block/native-nodes.py --lost-reply` case with three
+voter VMs on one host. The fixture delivered the first write reply and
+held all 245 bytes of the second reply until after the leader VM was cut.
+The relay recorded a receipt exchange with a surviving voter and only
+one data submission per write. The original holder finished and
+returned its grant. After the old voter rejoined, a fresh native holder
+read the exact data and returned its own grant.
+
+The relay, voter and consumer logs are in `1ca-native-reply-loss.jXJwrc`.
+Check list SHA-256:
+`3f2b464bea75ec466b66645dc47f1213db4e36d9f89f944d64e4b1aec43e336d`.
+The reply cut is a same-host control, not a physical power cut or a test
+of independent failure domains.
+
 ### Installed missing-member recovery on `1ca86f8a9`
 
 A fresh disconnected install used the stock CLI and Linux 7.3.8 under
