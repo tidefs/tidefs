@@ -27033,6 +27033,13 @@ unrelated signed state. Matching chunks do not excuse unrelated inode or
 namespace changes, incorrect accounting, or pending intent. The check
 does not select the successor or grant write or acknowledgment authority.
 
+**Taken — snajpagent a013, derive typed retirement's signed coverage evidence.**
+Return the exact closed stream and its canonical digest from the existing
+read-only signed-graph coverage check on a retained exported singleton.
+Bind the two signed roots and ordered exact receipted intervals to that
+closure without rereading them. No prepare publisher, selector change,
+reclaim projection, repair, handoff, or append access.
+
 **Design — recheck ingest coverage under the selector owner.**
 The [pre-witness gate](design/recovered-ingest-drain.md#recheck-coverage-under-the-owner-that-can-select-it)
 requires fresh coverage under both claims, exact settled selectors,
