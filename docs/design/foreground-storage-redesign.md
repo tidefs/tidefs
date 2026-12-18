@@ -11527,3 +11527,37 @@ host with enough dedicated CPU to qualify a matched comparison.
 | 96 MiB rotated pair | `9202fc56739bb5820935e367cf4cca78686a981662adcc6da10f7928821931a7` |
 | Warm manifest, corrupt chunk | `bef876ccb4340dd18b5b6883dc693bd8ba5c8b67fb292bfbea8b1219ac2a6021` |
 | Warm manifest, worker exit | `295e6e1003ab0f815f20bed85e03d22e4e890786cb68694acf0c8c8f1f2f173d` |
+
+### Read small inline files and short tails through the shared service
+
+The follow-up read the 20-byte inline file that failed in the earlier
+control. Linux sent a 4 KiB aligned FUSE request. The READ worker fetched
+its content and receipt, and the Pool owner verified both before
+returning exactly 20 bytes. A separate 2 MiB file truncated by 37 bytes
+returned a verified 131,035-byte final reply. An application read past
+EOF returned zero bytes. That result alone does not show that Linux
+sent an EOF request to the adapter.
+
+When the worker returned a corrupt inline frame, the owner rejected
+it and Linux retried the page. A new verified shared reply provided
+the exact bytes. When the worker exited, the application received
+`EIO`. The warmed chunk tests repeated both outcomes, including the
+32 verified page retries after chunk corruption. No faulted request
+succeeded through the owner-local read path. Reopening confirmed exact
+live and snapshot data with unchanged root selectors and witness.
+
+The mounted one- and two-lane controls repeated the same-mount and
+cross-Pool progress results. This trial still covers only its aligned
+requests on fixed read-only singleton imports. Sparse range handling,
+writable buffered reads, and matched performance remain open. Keep the
+runtime private.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `828de50ebf25d70e9221e486415b22593d15edaf` |
+| Mounted inline reads | `701f88125defefd6c1d57b0f91e04a9d88f955cbea37203c86b71522d6a9186e` |
+| Mounted short final chunk | `42266ce665ae190f6c87d83e631c3e6086fd32231cc064cb73946dcc422ffc3e` |
+| Inline frame corruption and worker exit | `cacd17ba423579df7e8067bd74a55d557c51fbf8b76f1e72e8f2e79d6dd675f5`, `0deab1d25245427596a58ba5b5982e7dcd5d84e074e7b7975e187214b290aabd` |
+| Warm chunk corruption and worker exit | `ae5f7c259736662873bc208866a89ab2bf7bf3f2e6215f49eed87c21d854b67c`, `a60d2bf3abde5b91acd95230039bb6db624b1a1cbc433e70e464c6d0942ba3a9` |
+| One- and two-lane progress repeated | `52a9ebd22de35ef3e3226189decfd85b8289cbc3eeb042376e2b047d23ad7cea`, `01e06e6a99c22c37354fb4e4084f8991733b5e34f5ab012384e16dbdd82ac196` |
+| EOF and short-reply bounds model | `f53a36032ab6a61993363543f66c1454f0fbea8602e0d98f48654d65a82a153f` |

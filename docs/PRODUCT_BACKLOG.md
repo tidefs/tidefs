@@ -22734,9 +22734,10 @@ worker hold. It kept the 4 KiB retry on the shared service, including
 a service-loss test that returned application `EIO`. [Reusing the checked
 manifest](design/foreground-storage-redesign.md#reuse-of-the-checked-manifest-removes-a-post-but-does-not-qualify-performance)
 removed 767 of 768 manifest posts per arm, without a repeatable gain on
-that guest. The current gate also rejects an aligned request for a
-small inline file. Keep the runtime private pending layout coverage
-and matched performance.
+that guest. A [layout follow-up](design/foreground-storage-redesign.md#read-small-inline-files-and-short-tails-through-the-shared-service)
+returned exact small inline files and short final chunks through the
+service without hiding worker failure. Keep the runtime private pending
+sparse and writable buffered coverage and matched performance.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
