@@ -6379,21 +6379,7 @@ impl PoolDatasetOwner {
         capacity_bytes: u64,
     ) -> Result<tidefs_pool_runtime::VolumeResizeResult> {
         self.ensure_mutation_allowed("resize Pool volume")?;
-        if self.idle_reclaim
-            && !has_raw_filesystem_root_slots(self.store.pool())
-            && self.store.mounted_singleton_named_history_due()
-            && self.mounted_mutation_quiescence_failure().is_none()
-        {
-            // Refuse invalid requests without maintenance writes. The mounted
-            // owner guard has withdrawn cached reads; detached pins still
-            // protect their roots. Resize will authenticate the target again.
-            self.store.check_volume_resize(path, capacity_bytes)?;
-            let checkpoint = self.store.checkpoint_mounted_raw_retirement(None, &[], |_, _| false, true);
-            if self.store.publication_requires_reopen() {
-                self.arm_mutation_reopen_fence();
-            }
-            checkpoint?;
-        }
+        self.retire_named_history_before_admin(|store| store.check_volume_resize(path, capacity_bytes))?;
         let result = self.store.resize_volume(path, capacity_bytes);
         if matches!(
             &result,
@@ -6402,6 +6388,29 @@ impl PoolDatasetOwner {
             self.arm_mutation_reopen_fence();
         }
         result.map_err(FileSystemError::from)
+    }
+
+    /// Reclaim authenticated named history without consuming credits held by
+    /// either mounted writer. The operation must validate before any writes
+    /// and plan again against the selected inventory after this turn.
+    fn retire_named_history_before_admin<T>(
+        &mut self,
+        validate: impl FnOnce(&PoolRuntime) -> tidefs_pool_runtime::Result<T>,
+    ) -> Result<()> {
+        if !self.idle_reclaim
+            || has_raw_filesystem_root_slots(self.store.pool())
+            || !self.store.mounted_singleton_named_history_due()
+            || self.mounted_mutation_quiescence_failure().is_some()
+        {
+            return Ok(());
+        }
+        validate(&self.store)?;
+        let result = self.store.checkpoint_mounted_raw_retirement(None, &[], |_, _| false, true);
+        if self.store.publication_requires_reopen() {
+            self.arm_mutation_reopen_fence();
+        }
+        result?;
+        Ok(())
     }
 
     /// Atomically rename one canonical Pool dataset and its direct snapshots.
@@ -6429,6 +6438,7 @@ impl PoolDatasetOwner {
         path: &str,
     ) -> Result<tidefs_pool_runtime::VolumeSnapshotSummary> {
         self.ensure_mutation_allowed("create Pool volume snapshot")?;
+        self.retire_named_history_before_admin(|store| store.check_volume_snapshot_create(path))?;
         let result = self.store.create_volume_snapshot(path);
         if matches!(
             &result,

@@ -440,35 +440,48 @@ Print Assumptions failed_resize_refusal_preserves_reason.
    between validating the request and trying its normal publication. The
    checkpoint preserves the selected logical root, even if it changes its
    physical inventory; that is the obligation of PoolCheckpointRetention.
-   Revalidate under the same owner. A failed turn returns no resize result. *)
-Definition resize_retirement_due valid eligible quiescent :=
+   Resize and volume snapshot creation plan against the selected root again
+   under the same owner. A failed turn cannot append their root. *)
+Definition mounted_named_admission_retirement_due valid eligible quiescent :=
   valid && eligible && quiescent.
 
-Definition resize_after_retirement valid eligible quiescent settled :=
-  valid && (negb (resize_retirement_due valid eligible quiescent) || settled).
+Definition mounted_named_after_retirement valid eligible quiescent settled :=
+  valid && (negb (mounted_named_admission_retirement_due valid eligible quiescent) || settled).
 
 Theorem invalid_resize_never_attempts_retirement eligible quiescent :
-  resize_retirement_due false eligible quiescent = false.
+  mounted_named_admission_retirement_due false eligible quiescent = false.
 Proof. reflexivity. Qed.
 
-Theorem resize_retirement_needs_eligible_quiescent_owner valid eligible quiescent :
-  resize_retirement_due valid eligible quiescent = true ->
+Theorem mounted_retirement_needs_eligible_quiescent_owner valid eligible quiescent :
+  mounted_named_admission_retirement_due valid eligible quiescent = true ->
   valid = true /\ eligible = true /\ quiescent = true.
-Proof. unfold resize_retirement_due. repeat rewrite andb_true_iff. intuition. Qed.
+Proof. unfold mounted_named_admission_retirement_due. repeat rewrite andb_true_iff. intuition. Qed.
 
-Theorem failed_resize_retirement_does_not_append_resize
+Theorem failed_mounted_retirement_does_not_append_named_root
     valid eligible quiescent credit protected maps semantic root revalidated selected :
-  resize_retirement_due valid eligible quiescent = true ->
+  mounted_named_admission_retirement_due valid eligible quiescent = true ->
   appended (step credit protected maps semantic root
-    (resize_after_retirement valid eligible quiescent false && revalidated) selected) = false.
+    (mounted_named_after_retirement valid eligible quiescent false && revalidated) selected) = false.
 Proof.
-  intro H. unfold step, resize_after_retirement. rewrite H.
+  intro H. unfold step, mounted_named_after_retirement. rewrite H.
   destruct valid, revalidated; cbn; now rewrite ?andb_false_r.
 Qed.
 
 Print Assumptions invalid_resize_never_attempts_retirement.
-Print Assumptions resize_retirement_needs_eligible_quiescent_owner.
-Print Assumptions failed_resize_retirement_does_not_append_resize.
+Print Assumptions mounted_retirement_needs_eligible_quiescent_owner.
+Print Assumptions failed_mounted_retirement_does_not_append_named_root.
+
+(* Skipping maintenance with a held claim leaves ordinary admission in
+   charge. The maintenance test never overrides the protected-byte test. *)
+Theorem named_retirement_never_spends_protected_credit
+    valid eligible quiescent settled credit protected maps semantic root revalidated selected :
+  credit < protected + maps + semantic + root ->
+  appended (step credit protected maps semantic root
+    (mounted_named_after_retirement valid eligible quiescent settled && revalidated) selected) = false.
+Proof. apply unfunded_resize_does_not_append.
+Qed.
+
+Print Assumptions named_retirement_never_spends_protected_credit.
 
 (* The exported complete-roster owner can reuse the same bounded standalone
    retirement turn after the recovered target is revalidated and labels are
