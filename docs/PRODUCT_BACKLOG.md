@@ -35242,6 +35242,12 @@ second decode. The [mounted comparison](../validation/owner-cache-scan/README.md
 preserved named-user permissions and xattr bytes but did not show a
 repeatable latency gain. Leave the engine interface unchanged.
 
+**Taken — distinguish the current receive from earlier dispatcher work (session `1550dd71`).**
+Match FUSE receive entries and returns on the previously verified
+warm `OPEN` and `RELEASE` paths. Separate time in the current receive
+from time before it started, preserving unknown samples and existing
+mounted controls. No runtime policy change.
+
 **Measure dispatcher state before warm FUSE receive.**
 In both [low-steal runs](../validation/owner-cache-scan/README.md#attribute-pre-receive-time-to-dispatcher-state),
 the dispatcher spent 72–80% of pre-receive `OPEN` time in Linux's
