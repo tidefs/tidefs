@@ -351,3 +351,31 @@ writable recovery must agree with read-only recovery, and retry must
 respect the established result. The pinned run also creates a clone
 from the renamed snapshot and reads the whole clone through ublk.
 These are process cuts, not tests of power loss or throughput.
+
+## Destroy a volume on an exhausted exported singleton
+
+On the QA guest, as root, use the [named filesystem setup](#create-a-named-filesystem-on-an-exhausted-exported-singleton)
+with `--prepare-exported-volume-destroy` instead of
+`--prepare-exported-history`. This also seeds an independent 8 MiB leaf
+volume with one synced, nonzero 4 KiB block. Keep each exported source
+detached. With a symbol-bearing candidate and a CLI from before the fix,
+run the verifier for each source and profile in a fresh scratch directory:
+
+```sh
+unshare --mount --propagation private python3 -I -B -u \
+  validation/named-ublk-geometry/exported-volume-destroy.py \
+  "$CANDIDATE" "$OFFLINE_CONTROL" "$SCRATCH/cut-at-symbol" \
+  "$MEMBER" "$VERIFY_SCRATCH" --profile "$profile" --cuts
+```
+
+Require `EXPORTED-VOLUME-DESTROY-PASS`. The control must return `ENOSPC`
+without writing. The candidate must refuse a missing volume and a volume
+with a snapshot, even with `--force`, without writing. After a successful
+destroy, the deletion removes only the leaf and the reclaim handoff
+finishes. A cut after retirement but before selection keeps the entire
+leaf readable through ublk. A cut after selection but before handoff
+leaves one reclaim plan with four objects on read-only import. Writable
+import drains that plan. Both cuts check the unrelated 256 MiB volume
+through ublk, the retained snapshot's 640 payloads, and the FUSE guard
+file. Read-only import and export must not write the member. These are
+process cuts on a loop member, not power-loss or throughput tests.

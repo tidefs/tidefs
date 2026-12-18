@@ -57533,14 +57533,20 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
-**Taken — session three, exported volume destroy at append exhaustion.**
-On VM104 the predecessor refuses `volume destroy` with `ENOSPC` for
-an independent populated volume with no snapshots. Plan the exact typed
-release before one bounded exported history turn, then plan again and
-use the existing atomic deletion and reclaim handoff. Verify that cuts
-preserve the correct catalog and data, that the selected reclaim can
-resume, and that snapshots and other datasets stay protected. Mounted
-destroy and filesystem destroy are not part of this slice.
+**Verified — destroy a volume on an exhausted exported singleton.**
+On VM104 the predecessor returned `ENOSPC` without writing on both 64 MiB
+loop members after 1,568 successful snapshot cycles. With Strict and
+Writeback, the candidate removed the independent populated volume and
+handed off its four unreachable objects. Process cuts before deletion
+selection kept the complete 8 MiB target readable; cuts before the
+handoff kept it absent with one plan left for writable recovery. The
+other 256 MiB volume, its retained snapshot's 640 payloads, and the FUSE
+guard stayed exact. Read-only recovery and invalid requests wrote no
+bytes. See [the fixture](../validation/named-ublk-geometry/README.md#destroy-a-volume-on-an-exhausted-exported-singleton).
+Logs SHA-256: Strict `e7401bbea9d45dc72b6ca65b7fa3aa7551ad52b8918285bf3297630468228615`,
+Writeback `524f124c3d290bc2f17c229aa37c16cabf2cfc289f0fbde2d09c27ae4194931f`.
+The checked `SnapshotReclaimPublication` model covers plan bounds and
+protected links, not Rust refinement or physical power loss.
 
 **Verified — rename a volume on an exhausted exported singleton.**
 The prior CLI returned `ENOSPC` on the same legacy member without changing

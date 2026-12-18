@@ -44,7 +44,7 @@ def scrub(cli, pool, *args, good=True):
 
 
 @contextmanager
-def attachment(cli, pool, name, log):
+def attachment(cli, pool, name, log, *, size=fixture.LOW):
     target = f'{pool}/{name}'
     with log.open('xb') as f:
         child = sp.Popen([cli, 'block', 'attach', target], stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT)
@@ -63,7 +63,7 @@ def attachment(cli, pool, name, log):
 
     try:
         disk = fixture.wait_for(child, log, lookup)
-        assert int(fixture.run('blockdev', '--getsize64', disk)) == fixture.LOW
+        assert int(fixture.run('blockdev', '--getsize64', disk)) == size
         yield disk
         fixture.run(cli, 'volume', 'detach', target)
         assert child.wait(timeout=20) == 0 and not disk.exists(), log.read_text()
