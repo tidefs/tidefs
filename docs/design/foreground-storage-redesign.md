@@ -7142,17 +7142,52 @@ cases. Recovery, signing, and retention continued to decode inline.
 
 The synchronous socket is a test control, not the shared codec service.
 It uses a whole-file walk and copies the decoded grain over the socket.
-The test does not qualify mounted progress, late completion after
-withdrawal, scheduling across Pool processes, encode routing, or cost.
-The next trial should take one authenticated row, park the request, and
-check the same refusal cases at the live completion boundary with bounded
-slot custody. Recover credit only after terminal release and retirement.
+The test did not cover withdrawal. The [one-slot follow-up](#discard-a-late-codec-reply-after-view-withdrawal)
+covers that case offline. Neither test qualifies mounted progress,
+scheduling across Pool processes, encode routing, or cost.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Private Linux test-only trial | `c8dfb4be09614b1380345c72a5043f1acf750345` |
 | Linux test executable with `data-policy` | `07126750bdf3d9ddd33cdc32fe3cdf0a03f450dd3554ea2f4638123903f95d4c` |
 | Signed file read and subprocess fault test | `fac0b8a4e76aae049c973bc8ac329c0e8a63f97019bee33c43013c0603ccf467` |
+
+#### Discard a late codec reply after view withdrawal
+
+On disposable Linux media, the reader checked the selected root's signed
+manifest, then read the file's range pointer, directory, one page, and one
+stored grain. It verified that grain's placement receipt and frame identity
+before submission. With an unrelated grain damaged after recovery, this
+lookup still found the selected frame while a whole-file read failed.
+Recovery and retention still check the full graph.
+
+The child finished decoding and held the reply. The harness withdrew the
+loan and closed the read-only filesystem view. Polling while the child held
+the reply returned pending, and neither retirement nor a second submission
+could take the slot. After release, the owner drained the full reply and
+returned no bytes. The slot stayed busy until explicit retirement. A cold
+reopen selected the same root, and a new ticket on the same connection
+returned the exact grain. The old ticket could neither withdraw, collect,
+nor retire that request. The live file, snapshot, and all three selector
+regions matched after the test. Removing the withdrawal check returned the
+stale bytes and failed the discard assertion.
+
+The test allows one outstanding request on the connection and uses one
+fixed reply buffer. It copies over a socket and gives the child no shared
+buffer or member access.
+Here terminal collection means draining a complete ticketed reply from that
+stream, not revoking a provider's writable descriptor. Withdrawal is driven
+by the harness, not a Linux FUSE interrupt. A mounted trial must bind it to
+the real request owner and show independent progress through the shared READ
+pipeline before this seam can justify a runtime change. Measure the selected
+range lookup and handoff against the inline path before choosing a carrier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private Linux test-only trial | `da8af3538462c4ce439256a76cda3d0a9fab275d` |
+| Linux test executable with `data-policy` | `dfaf85189faaf62b3505997baa942677f0f426febb5d7061a0f534ba4f48bf07` |
+| Selected-grain and withdrawal test | `a0df374e94cad6a5307c792ae81a064962fcc1a1e6c7ef01c77a5ecbffa37ba9` |
+| Withdrawal-check mutation | `8faaaed4900b952fa98817a1e016fbe893ef7ac26b1485c8d49d365c3f87ba31` |
 
 #### Limit successor verification under an exclusive Pool owner
 
