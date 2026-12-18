@@ -39506,11 +39506,12 @@ trailer or receipt errors and the two-body error returned `EIO` without
 changing the buffer or member bytes. This covers damage introduced
 after read-only admission, not cold admission with existing damage.
 
-**Taken — session b851, installed mounted mirror clone and rename on `c328be6ff`.**
-Run the existing 8,192-cycle Strict and Writeback regressions from the
-combined offline package, including active-export refusals and exact
-cold FUSE, ublk and retained snapshot checks. This is not ordinary
-volume creation/deletion, near-full reclaim or new runtime work.
+**Installed mounted mirror clone and rename passed on `c328be6ff`.**
+The [four turnover cases](../validation/offline-transfer/README.md#installed-mounted-mirror-clone-and-rename-on-c328be6ff)
+completed 8,192 operations per case in Strict and Writeback. The owner
+refused edits to active exports, and cold FUSE, full-volume ublk, and
+retained-snapshot checks passed without changing either member.
+This covers clone and rename, not ordinary volume creation or deletion.
 
 **Installed native block recovered a lost reply on `727428d27`.** The
 [three-voter VM case](../validation/offline-transfer/README.md#installed-native-block-reply-loss-on-727428d27)

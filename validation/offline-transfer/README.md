@@ -4075,6 +4075,31 @@ Check list SHA-256:
 `b70a71d77c4840896b6d14b73686092f69f0362a8e66174884bf2294d82becbb`.
 These are VM cuts, not host and device power loss.
 
+### Installed mounted mirror clone and rename on `c328be6ff`
+
+The disconnected install ran the revision's
+[volume lifecycle fixture](../named-ublk-geometry/offline-resize-repeat.py)
+on outer Linux `7.0.0-44-generic`. Each of four independent cases used a
+fresh two-member raw mirror and a 16 MiB named volume, with host FUSE and
+ublk. The installed native modules were not used.
+
+- **Clone, Strict and Writeback:** Both completed 8,192 create/delete
+  cycles. Duplicate creation and deletion of an attached clone refused.
+  A write to the first clone left the source exact. Cold open found the
+  source and no leftover clone, verified the whole source volume and FUSE
+  guard, and scrubbed the unchanged retained snapshot.
+- **Rename, Strict and Writeback:** Both completed 8,192 moves between
+  `vol` and `parent/moved`. An attached volume and a nonexistent parent
+  refused. The retained snapshot kept its identity across the moves.
+  Fresh read-only open found exactly the final name and verified the
+  whole volume, the FUSE guard, and the retained snapshot.
+
+All four read-only reopens left both complete member hashes unchanged.
+The 104-entry check list in `c328be6ff-mirror-named-lifecycle.g0KEEX`
+has SHA-256 `6dc24a8460fb459b5eb153b9c9078aa9bb14be65b39907c5ab6d5697171ffd42`.
+This is clean cold recovery after repeated mounted edits, not a cut,
+physical capacity qualification, or a timed comparison.
+
 ### Frame and receipt correspondence on `c328be6ff`
 
 The disconnected run matched the installed package's source archive and
