@@ -9,6 +9,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 fn private_directory(path: &Path) -> io::Result<()> {
@@ -43,16 +44,18 @@ fn seals() -> SealFlags {
 #[doc(hidden)]
 pub struct HostReadClient {
     directory: PathBuf,
-    import: File,
+    import: Weak<File>,
 }
 
 impl HostReadClient {
-    pub fn new(directory: PathBuf, import: File) -> io::Result<Self> {
+    pub fn new(directory: PathBuf, import: &Arc<File>) -> io::Result<Self> {
         private_directory(&directory)?;
-        Ok(Self { directory, import })
+        Ok(Self { directory, import: Arc::downgrade(import) })
     }
 
     pub(crate) fn post(&self, member: &File, ranges: [(u64, usize); 2]) -> io::Result<PendingRead> {
+        let import = self.import.upgrade()
+            .ok_or_else(|| io::Error::other("mounted READ lending has stopped"))?;
         let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
         connect(&socket, &SocketAddrUnix::new(self.directory.join("read"))?)?;
@@ -67,7 +70,7 @@ impl HostReadClient {
         }
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
         let mut control = SendAncillaryBuffer::new(&mut space);
-        let fds = [member.as_fd(), self.import.as_fd(), output.as_fd()];
+        let fds = [member.as_fd(), import.as_fd(), output.as_fd()];
         if !control.push(SendAncillaryMessage::ScmRights(&fds))
             || sendmsg(&socket, &[IoSlice::new(&frame)], &mut control, SendFlags::NOSIGNAL)? != WIRE
         {

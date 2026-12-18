@@ -1703,6 +1703,8 @@ struct StartedMount {
     background_scheduler: Option<Arc<Mutex<Option<BackgroundScheduler>>>>,
     mmap_coherency: Arc<mmap_coherency::MmapCoherency>,
     shared_pool_owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    #[cfg(target_os = "linux")]
+    host_read_claim: Option<Arc<std::fs::File>>,
     #[cfg(feature = "cluster")]
     cluster_vfs_rpc_owner: Option<cluster_vfs_rpc_owner::ClusterVfsRpcOwnerHandle>,
 }
@@ -1713,6 +1715,8 @@ struct PreparedMount {
     #[cfg(feature = "cluster")]
     dataset_id: Option<tidefs_dataset_lifecycle::DatasetId>,
     shared_pool_owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    #[cfg(target_os = "linux")]
+    host_read_claim: Option<Arc<std::fs::File>>,
 }
 
 fn prepare_mount(
@@ -1801,6 +1805,8 @@ fn prepare_mount(
     {
         allocator_policy = tidefs_local_filesystem::LocalStorageAllocatorPolicy::pool_backed();
     }
+    #[cfg(target_os = "linux")]
+    let mut host_read_claim = None;
     let (base_engine, writeback_tracker, dataset_id) = if let Some(ref snapshot_name) =
         config.snapshot_name
     {
@@ -2143,8 +2149,10 @@ fn prepare_mount(
             if let Some(directory) = std::env::var_os("TIDEFS_QA_HOSTED_READ") {
                 let claim = import_owner.as_deref().expect("admitted import claim").retain_member_io()
                     .map_err(|error| format!("retain exact mounted import for shared READ: {error}"))?;
-                let client = tidefs_local_object_store::store::HostReadClient::new(directory.into(), claim)
+                let claim = Arc::new(claim);
+                let client = tidefs_local_object_store::store::HostReadClient::new(directory.into(), &claim)
                     .map_err(|error| format!("configure mounted shared READ: {error}"))?;
+                host_read_claim = Some(claim);
                 engine = engine.with_native_host_read(client);
             }
         }
@@ -2278,6 +2286,8 @@ fn prepare_mount(
         #[cfg(feature = "cluster")]
         dataset_id,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        host_read_claim,
     })
 }
 
@@ -2332,6 +2342,8 @@ fn start_mount(
         #[cfg(feature = "cluster")]
         dataset_id,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        host_read_claim,
     } = prepare_mount(config, import_owner, snapshot_pool, mount, managed_root, false)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;
@@ -2533,6 +2545,8 @@ fn start_mount(
         background_scheduler,
         mmap_coherency,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        host_read_claim,
         #[cfg(feature = "cluster")]
         cluster_vfs_rpc_owner,
     })
@@ -2795,6 +2809,8 @@ fn run_existing_mount(
         background_scheduler,
         mmap_coherency,
         shared_pool_owner,
+        #[cfg(target_os = "linux")]
+        host_read_claim,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
     } = match start_mount(&config, import_owner.as_mut(), snapshot_pool, mount, managed_root, exit_on_unmount) {
@@ -2949,6 +2965,11 @@ fn run_existing_mount(
     let session_result = session.map_or(Ok(()), |session| {
         session.join().map_err(|error| format!("FUSE carrier: {error}"))
     });
+    // The FUSE carrier has joined. Drop only the owner's lending handle;
+    // descriptors of accepted READs keep the exact import record locked
+    // independently until their workers close them.
+    #[cfg(target_os = "linux")]
+    drop(host_read_claim);
     let mounted_close_result = close_mounted_filesystem(&shared_pool_owner);
     let artifact_result = match config.runtime.queue_depth_artifact.as_deref() {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
