@@ -3613,6 +3613,26 @@ The log and check list remain in `d3db-proof-delta.69jI0B`.
 Check list SHA-256:
 `e2e89d931f857ef3a4ecc99282dd1ed00de0ef776de69756aea16e1209c5f95d`.
 
+### Installed raw mirror refill on `d3db7e519`
+
+The disconnected stock CLI ran the exact `discard-refill` fixture on
+Linux `7.0.0-44-generic` in Strict and Writeback. Both profiles filled
+243,269,632 bytes on a disposable pair of 256 MiB loop members. After
+syncing the discards in each of three rounds, the fixture killed the
+owner before idle and reopened the same pair. It refilled to 243,531,776
+bytes every round. The final cold reopen verified the whole ublk volume,
+the converted 4 MiB FUSE reservation and the retained snapshot. Neither
+member changed during read-only recovery.
+
+The runner isolated `/run/tidefs` without hiding the udev state needed by
+`udevadm settle`; the first setup with all of `/run` hidden refused a loop
+lock before the workload could start. No assertion or product code was
+changed. The successful logs remain in `d3db-mounted-mirror-refill-udev.lSG6yO`.
+Check list SHA-256:
+`23e1774d67c3c9e776070f5f8d981c90e474d02d4b44e3171019ac196781ac49`.
+This tested owner death on a running kernel, not a VM cut, physical
+power loss, or performance.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
