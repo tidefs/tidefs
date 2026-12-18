@@ -57285,6 +57285,16 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
+**Taken — session three, repeat mounted named volume snapshot turnover.**
+On a 64 MiB Linux loop singleton with a synced ublk image, FUSE file and
+retained volume snapshot, the ordinary owner admitted 1,535 create/destroy
+cycles of one temporary name and then refused creation with `ENOSPC`.
+Fresh read-only FUSE and ublk verified the accepted volume, retained
+snapshot and synced file. Correct the bounded retirement path so deleted
+snapshots do not end a fixed working set. Retain the protected admission
+plan under held file and volume credit. This does not claim file snapshots,
+mirror/offline snapshot publication, or performance parity.
+
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
 next attempt wrote 56 member sectors and reported uncertain publication.
