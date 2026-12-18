@@ -114,9 +114,27 @@ complete two-member raw mirror. The case uses two disposable 256 MiB
 loop members and checks that read-only reopen leaves both unchanged.
 At baseline `9a66587831`, both profiles filled to 243,269,632 bytes but
 synced only 1,310,720 bytes of discard before FLUSH returned `ENOSPC`.
-The final read-only verification and snapshot scrub still passed. The
-mirror case is expected to fail until the Pool can reclaim and refill
-through all three rounds; it does not relax the singleton acceptance.
+The final read-only verification and snapshot scrub still passed.
+
+On VM104 with Linux 7.0.0-44, the fixed mirror filled to 243,269,632 bytes
+and refilled to 243,531,776 bytes in all three rounds in Strict and
+Writeback. The singleton control refilled to 244,056,064 bytes in every
+round. An additional Strict run at each of three boundaries killed the
+import process after one interim member, after both interim members, or
+after the first member selected the final append window. All three kept
+the snapshot and file grant, completed all rounds and passed exact cold
+verification. These extra runs used process probes on the same CLI, not
+physical power cuts.
+
+| VM104 evidence | SHA-256 |
+| --- | --- |
+| CLI | `b25bb9c7cbcdacc2fd89a8188407dd83ed2c045eb43c4c4a2f9495fb23a9255c` |
+| Mirror Strict | `68fe0dd106fbff0c820079630b28f02be9160be8023ea1b8b8164657d391a5a6` |
+| Mirror Writeback | `296c7159fa7f536f9d9e42974d3e17b15a88796907b6bd2af3f21dbc8752d258` |
+| Singleton Strict | `daee83019312db2c936eb160d17854fe89577d0868165cec2bebd55f7b48bbaa` |
+| First interim member | `c7bff5771ed3e6fe9e066e9758b3b438ac92889201a865f34f098827153a483f` |
+| Both interim members | `c730f3ef9ebfb8c1ed4a646dbb228b63b690099f0c215d1e1d50fb477de5a15f` |
+| First final member | `eeee4f280e511769484b87575ae968b0cee7db0b32f7a74e4e9345bdd508b61f` |
 
 These are process-recovery tests, not physical power-cut or performance
 qualification. They do not cover mapped zeroout.

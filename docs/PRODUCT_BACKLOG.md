@@ -60294,16 +60294,17 @@ Writeback `bb4eaee443d46654e57c2d253be5bea05a797550825007012258478199f147f6`.
 The checked resize and retirement models cover the entrance and selection
 rules, not the Rust or member I/O.
 
-**Taken — session three, near-full mounted discard on a complete raw mirror.**
-On VM104 both mounted coherency profiles filled 243,269,632 bytes on a
-complete two-member raw mirror, then refused a discard FLUSH after only
-1,310,720 bytes of synced discard. Cold recovery preserved that exact
-prefix, a retained snapshot and a converted FUSE reservation. The
-[three-round acceptance case](../validation/named-ublk-geometry/README.md#repeat-near-full-discard-after-recovery)
-now reproduces this failure with `--mirror`. Validate complete discard
-and refill across owner loss in both profiles without spending held file
-grants or weakening mirror selection. This is separate from singleton
-mixed file refill.
+**Shipped — repeated near-full mounted discard on a complete raw mirror.**
+On VM104, Strict and Writeback filled to 243,269,632 bytes and refilled to
+243,531,776 bytes in all three rounds. Each round released every mapped
+range except the guard and reopened with a new mounted ublk incarnation.
+A retained named snapshot and the original FUSE file reservation survived;
+the reservation converted to synced data and read back exactly. Strict
+also passed with the owner killed after the first interim member, after
+both interim members, and after the first final member. This closes the
+[mirror process-recovery case](../validation/named-ublk-geometry/README.md#repeat-near-full-discard-after-recovery),
+not physical power-cut qualification, OpenZFS parity, or singleton mixed
+file refill.
 
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named
