@@ -9760,6 +9760,97 @@ writes. Test that cost separately from the active append suffix.
 | Mounted worker readback fault | `fe8de51f913e882c6b57e007554805466baf3abab28ee0c4ece5fa108e3202da` |
 | Rotated timing | `7fd8cb9728f6cf6169487921e7ae545b8500cef2e06b25ab9577d857e2b6aaed` |
 
+#### Separate authoritative replay framing from payload
+
+The first-inventory scan is a scattered-read problem. In one Strict
+Linux FUSE run on a 64 MiB disposable regular-file member, the first
+inventory followed three serial seals and 212 writes of 128 KiB, each
+with an `fsync`. The scanner requested about 2 MiB of framing in 10,619
+positioned reads. It did not read the 29.8 MiB of intervening PUT
+payload. The same image recovered the exact last acknowledged write
+and guard after the owner was killed.
+
+| First-inventory scan | PUT | DELETE | RETIRE | Requested bytes | Read submissions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Three sealed spans | 5,761 | 0 | 462 | 1,393,616 | 6,688 |
+| Active span | 2,328 | 0 | 801 | 700,784 | 3,931 |
+| Total | 8,089 | 0 | 1,263 | 2,094,400 | 10,619 |
+
+The counts cover the existing scanner, including paired framing reads
+and their fallbacks. They exclude the selector and descriptor reads,
+zero stop, selected receipt body, and relocation reads. They count
+submission bytes, not physical-media traffic. No DELETE occurred in
+this workload. Both DELETE and RETIRE must still carry full tombstone
+verification: RETIRE removes the birth live at that point in replay,
+which may differ from the last birth under that key.
+
+**Prototype a separate framing area on fresh disposable media.** Replace
+interleaved framing in the new format rather than duplicate it. A copy
+alongside legacy frames cannot detect decay of the originals. Keep the
+full record header, footer, and integrity trailer together in sequence
+order. The header's stored length advances a separate payload cursor.
+DELETE and RETIRE consume no payload; validate their entire footer and
+trailer before applying them. PUT reads still bind exact location,
+length, sequence, and the full payload digest. Inventory construction
+does not certify PUT payloads it did not read. Relocation, ordinary
+reads, and scrub must still verify the bodies they consume. Use an
+explicit incompatible layout identifier on new test members so an old
+reader refuses instead of treating missing interleaved records as EOF.
+Keep legacy reads and writes unchanged. Do not convert an existing Pool.
+
+Reserve disjoint framing, payload, and successor staging ranges before
+admitting writes. Charge alignment, receipts, records, and metadata
+before assigning positions. The Pool owner retains the only append and
+selection authority. For each sealed span, bind its framing extent and
+its digest or page root, payload extent, first sequence, record count,
+and terminating payload cursor to the exact selected member and epoch.
+Authenticate each page against that selection and require exact
+ordinal coverage, contiguous sequences, and exact final cursors. Reject
+missing, reordered, overlapping, or stale data before staging. The
+active unsealed suffix needs its own bound and durable stop; its extent
+and valid records may not be inferred from a sealed predecessor. Keep
+canonical receipt verification and both inventory selector barriers.
+A split selector never releases the predecessor's ranges.
+
+For an initial read budget, pack at most 291 complete 224-byte frames
+into each 64 KiB page. This leaves 352 bytes per page for its header
+and remaining padding. With a fresh full-page read per page and pages
+rounded at each span boundary, the measured sealed spans would take
+23 reads and 1,507,328 bytes. Including the active span gives 34 reads
+and 2,228,224 bytes *if* it can use the same format. These are geometry
+estimates, not a measured improvement. Work still scales with replay
+records. A separate cap on pages and records, enforced before append
+admission or by a selected base inventory, is needed to bound work as
+the member grows.
+
+The first write-side gate is whether body and framing writes fit under
+the existing append barrier without adding a read-modify-write of an
+already acknowledged framing page. Charge extra submissions, full-page
+padding, receipt and selector work, and lost append space. Compare a
+64 KiB transfer page with smaller immutable append units if full-page
+writes amplify small syncs. Do not infer the durable append frontier
+from a digest of write requests in RAM. Reject the design if finding
+that frontier needs an additional ordinary `fsync` barrier, or if it
+makes the writer slower while merely moving cost out of checkpoint.
+
+[FirstInventoryFramingPages.v](../../proofs/local-root/FirstInventoryFramingPages.v)
+checks ordered reduction of PUT, DELETE, and RETIRE; exact ordinal
+coverage; refusal without exact evidence; and range retention during
+split selection. It assumes complete on-media page authentication. It
+does not model framing bytes, cryptography, I/O, or the Linux importer.
+The next test must write and reopen real disposable images. Vary read
+faults across framing pages and tombstones, wrong member or epoch,
+short writes, and cuts on either side of the first inventory selector.
+Then measure first-selection work and ordinary mounted `fsync` against
+the exact legacy control and matched OpenZFS. This proposal changes no
+runtime and makes no foreground worker routing claim.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private census source | `a67c2149d97119534ead450ad7202cb055f9fd6b` |
+| Mounted framing counts and exact reopen | `95bd2a97f2010c23657d42a386acc2eca35572e7de9cdb489a48a910930e6341` |
+| Rocq 9.3.0 compile and check | `6c2fee8bf1befdd3f3f8cf1ff9c5a7ba2e86ea7d32943bb65f7638fd4296ca5b` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

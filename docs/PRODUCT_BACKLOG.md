@@ -28502,6 +28502,12 @@ publication authority. It refused a worker readback fault, but enabling
 it made the predecessor check slower in all three pairs. Keep the
 prototype private and reduce the work at first selection.
 
+The [first-inventory framing census](design/foreground-storage-redesign.md#separate-authoritative-replay-framing-from-payload)
+counted 10,619 replay reads for 9,352 records, including 1,263
+retirements. Prototype a separate authoritative framing area on fresh
+media. Preserve exact replay and measure the extra append work before
+choosing a format. The page proof covers ordering and selection only.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the
