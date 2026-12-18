@@ -34486,17 +34486,13 @@ matched 384 exact owner hits. Some 76–82% of summed traced read time fell
 outside the daemon receive-to-reply interval. The trace does not
 separate kernel work from host scheduling or qualify a speedup.
 
-**Taken — repeat the charged whole-file reply comparison with low CPU steal (session `1550dd71`).**
-Use the same frozen copy and loan builds on one fixed read-only Pool.
-Verify exact hits, charge and member bytes. Keep unchanged 4 KiB reads
-as a control for the 128 KiB path. No runtime change in this trial.
-
 **Keep the charged whole-file direct reply private.**
 The [mounted trial](../validation/owner-cache-scan/README.md#verify-the-direct-whole-file-reply-on-a-mount)
 removed the userspace copy and passed the charge-lifetime checks.
-Without probes, the candidate used more owner CPU on 128 KiB hits in
-three of four pairs. Keep the released copy path. This trial does not
-isolate the cause or qualify against OpenZFS or Ceph.
+In the [low-steal repeat](../validation/owner-cache-scan/README.md#repeat-the-whole-file-reply-with-less-host-contention),
+128 KiB p95 rose in all eight pairs and owner CPU rose in seven.
+Keep the released copy path. The comparison does not locate the
+extra CPU work or rank TideFS against OpenZFS or CephFS.
 
 **Attribute the warm cache-hit copy to the mounted FUSE reply.**
 The [reply-copy trace](../validation/owner-cache-scan/README.md#attribute-warm-hit-copies-to-the-fuse-reply)

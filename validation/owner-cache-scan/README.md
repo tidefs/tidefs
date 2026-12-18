@@ -436,6 +436,36 @@ qualify against OpenZFS or Ceph.
 | Uninstrumented comparison | `d6856fa7f5c9861a812f6138070eded3877b928cd61d21474a136455c7041440` |
 | Focused tests | `9013411e02cf442a1132ce6268c76c8df6db0680793f77ce2ef8748a4ce1b991` |
 
+#### Repeat the whole-file reply with less host contention
+
+We ran the same uninstrumented comparison twice with the same copy and
+loan binaries while the test host's idle CPU burner was paused. Each
+run checked 16,384 reads against the expected bytes and owner hit
+counters, verified 32 files after read-only reimport, and confirmed
+that the member digest and retained charge did not change. Guest CPU
+steal across measured batches was 0.56% and 0.78%. Per-batch peaks
+were 5.17% and 2.40%.
+
+The table gives medians across the four batches for each path and width
+in each run. Each batch contains 1,024 reads.
+
+| Width and path | Owner CPU per batch, first / repeat (ms) | Elapsed per batch, first / repeat (ms) | Read p95, first / repeat (µs) |
+| --- | ---: | ---: | ---: |
+| 4 KiB, copy build | 58 / 46 | 178 / 139 | 204 / 154 |
+| 4 KiB, loan build (still copies) | 42 / 36 | 140 / 136 | 156 / 147 |
+| 128 KiB, copy | 394 / 299 | 986 / 735 | 868 / 644 |
+| 128 KiB, loan | 495 / 395 | 1,104 / 886 | 1,011 / 834 |
+
+At 128 KiB the loan raised read p95 in all eight pairs and raised owner
+CPU and batch elapsed time in seven. The unchanged 4 KiB path still
+varied between builds. Keep the copy path. The comparison measures the
+complete loan path, not how much each of its steps costs.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `b8277854f0750fb0f6c88aecda11b1bd910f51742fd70da93f9e1f2c33489a77` |
+| Repeat | `d775c74968804906be772b237a2d8727ef41e156290a59ea78c4d6662441372b` |
+
 ### Measure task CPU on warm cache hits
 
 Use `--task-cpu` to compare 4 KiB and 128 KiB hits on the same set of
