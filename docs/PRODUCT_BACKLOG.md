@@ -42362,10 +42362,12 @@ rejected compacting the graph alone at unchanged wait costs. Keep this
 claim on the complete native write and the matched gate; do not extend
 it to the hosted or mirrored durability experiments.
 
-**Taken — session b851, installed native block publication faults on `1ca86f8a9`.**
-Run the existing raw singleton reservation, witness and rollover error
-cases with the rebuilt module and verified cold ublk readback. This is
-not a test of a different persistence mechanism or a parity rerun.
+**Installed native block publication faults passed on `1ca86f8a9`.**
+The rebuilt module fenced the writer on reservation, witness and both
+rollover selector write failures. Cold ublk recovered the predecessor
+in the first two cases and all 896 acknowledgments plus the retained
+clone and snapshot in both rollover cases. See the [fault record](../validation/offline-transfer/README.md#installed-native-block-publication-faults-on-1ca86f8a9).
+Neither publication barrier changed, and the OpenZFS gate still fails.
 
 **Installed ordinary native block publication faults.** The signed
 `67ddb6080` QA bundle fenced its writer after all four injected lower

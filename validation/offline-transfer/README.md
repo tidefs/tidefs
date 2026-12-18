@@ -3879,6 +3879,27 @@ in `1ca-missing-member.Jn9vXg`. Check list SHA-256:
 This does not test foreground progress during rebuild, near-full
 admission, or loss of physical power.
 
+### Installed native block publication faults on `1ca86f8a9`
+
+The disconnected stock package used its rebuilt native block module,
+CLI and Linux 7.3.8. The existing reservation, witness and retained
+rollover fixtures cut QEMU after the native writer refused the failed
+lower write and fenced the attachment.
+
+| Injected error | Cold named ublk result |
+| --- | --- |
+| Generation reservation refill | Exact predecessor; the failed refill left the whole member unchanged. |
+| Receipt witness sector | Exact predecessor; the staged suffix changed but the three selector copies did not. |
+| First rollover selector write | Exactly 896 acknowledged writes and the exact retained clone and snapshot. |
+| Second rollover selector write | Exactly 896 acknowledged writes and the exact retained clone and snapshot. |
+
+Each named volume check read all 2,048 blocks, including holes. The 11
+boot consoles and four injection configurations are in
+`1ca-native-publication-faults.RTPWjH`. Check list SHA-256:
+`981781594370f2d72f696fa9a430e6cbc082ce2eb9dc6683f5051829186f5324`.
+This verifies the current two-stage path under VM I/O faults, not a
+physical power cut or a performance improvement.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
