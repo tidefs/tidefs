@@ -3793,6 +3793,23 @@ Check list SHA-256:
 `bdc164fcaf13623e1d2654ae6368d298dd1bf199163b69cd2d826111b8b3e2d9`.
 This does not cover clustered handoff or physical power loss.
 
+### Installed local guest handbacks on `6d39d4b8f`
+
+The disconnected stock CLI and virtiofs worker passed all eight local
+cases. Named virtiofs passed x86 read-only and writable handback and
+reset with a request held. The ARM64 controls used the separately
+pinned guest kernel and virtiofs module; a replacement guest reused
+scrubbed RAM and synced a new file without receiving stale completion.
+The x86 vhost-user-blk checks verified normal flush and held reset.
+Injected member-barrier and selector failures returned `EIO` and
+cold named ublk verified the complete 8 MiB volume. The block fixture
+changed only its scratch directory to use the private ext4 filesystem.
+
+The 23 consoles and logs are in `6d39-guest-handback.daESO2`.
+Check list SHA-256:
+`63eb6464f2e09354ea6315ded75d09d345d2c3e7a2f4d552f67917085c2a4761`.
+This does not qualify clustered owners, physical power loss or a board.
+
 ### Disconnected QA install on `1ca86f8a9`
 
 The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,

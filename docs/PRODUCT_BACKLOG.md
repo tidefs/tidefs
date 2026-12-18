@@ -39363,10 +39363,11 @@ verified all 2,048 blocks. Held rename identities and both descriptor
 cuts also passed. See the [five cases](../validation/offline-transfer/README.md#installed-local-native-handoffs-on-6d39d4b8f).
 These are local VM checks, not clustered or physical acceptance.
 
-**Taken — session b851, installed local guest handbacks on `6d39d4b8f`.**
-Check named virtiofs and vhost-user-blk reset, rejected in-flight I/O and
-exact host handback against the integrated package. This does not cover
-clustered carrier ownership or a physical card.
+**Installed local guest handbacks passed on `6d39d4b8f`.** The
+[eight cases](../validation/offline-transfer/README.md#installed-local-guest-handbacks-on-6d39d4b8f)
+checked virtiofs and vhost-user-blk reset, guest replacement and exact
+host readback. This does not cover clustered ownership or a physical
+card.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
