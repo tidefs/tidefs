@@ -3053,7 +3053,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             args.json,
             live_args,
             |runtime| runtime.check_volume_destroy(&name).map_err(|error| error.to_string()),
-            |runtime, ()| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
+            |runtime, admitted| runtime.destroy_admitted_volume(&name, admitted).map_err(|error| error.to_string()),
             describe_destroy,
         ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
         let reclaim = volume_reclaim_line(&result.reclaim);

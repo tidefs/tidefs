@@ -3633,13 +3633,18 @@ impl PoolRuntime {
     }
 
     /// Validate the volume, catalog removal and reclaim candidates without
-    /// beginning a mutation. The writer rechecks them after recovery.
-    pub fn check_volume_destroy(&self, path: &str) -> Result<()> {
-        let (reference, next) = self.plan_volume_destroy(path)?;
-        self.prepare_volume_release(reference, &next).map(drop)
+    /// writing the Pool. Bind the exact typed root for the recovered writer.
+    pub fn check_volume_destroy(&self, path: &str) -> Result<DatasetRootRef> {
+        let (reference, next) = self.plan_volume_destroy(path, None)?;
+        self.prepare_volume_release(reference, &next)?;
+        Ok(reference)
     }
 
-    fn plan_volume_destroy(&self, path: &str) -> Result<(DatasetRootRef, CanonicalPoolRoot)> {
+    fn plan_volume_destroy(
+        &self,
+        path: &str,
+        admitted: Option<DatasetRootRef>,
+    ) -> Result<(DatasetRootRef, CanonicalPoolRoot)> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume destroy",
@@ -3662,6 +3667,11 @@ impl PoolRuntime {
             .dataset_roots
             .get(&dataset_id)
             .ok_or(PoolRuntimeError::MissingRoot(dataset_id))?;
+        if admitted.is_some_and(|reference| reference != released_reference) {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "destroy target changed identity during writable recovery",
+            ));
+        }
         let mut next = self.root.clone();
         Arc::make_mut(&mut next.catalog).destroy(path)?;
         next.dataset_roots.remove(&dataset_id);
@@ -3672,8 +3682,34 @@ impl PoolRuntime {
     /// Atomically remove one volume's catalog entry and typed root, then hand
     /// its unreachable immutable graph to Pool deletion.
     pub fn destroy_volume(&mut self, path: &str) -> Result<VolumeDestroyResult> {
+        self.destroy_volume_inner(path, None)
+    }
+
+    /// Delete only the admitted typed volume under the fixed-roster claim.
+    pub fn destroy_admitted_volume(
+        &mut self,
+        path: &str,
+        admitted: DatasetRootRef,
+    ) -> Result<VolumeDestroyResult> {
+        if self.exported_named_history_overflow() {
+            self.ensure_publishable()?;
+            let (reference, next) = self.plan_volume_destroy(path, Some(admitted))?;
+            self.validate_root_candidate(&next)?;
+            self.prepare_volume_release(reference, &next)?;
+            // A history turn must retain the still-selected victim. Only
+            // the ordinary publisher below can nominate its last links.
+            self.checkpoint_exported_named_history()?;
+        }
+        self.destroy_volume_inner(path, Some(admitted))
+    }
+
+    fn destroy_volume_inner(
+        &mut self,
+        path: &str,
+        admitted: Option<DatasetRootRef>,
+    ) -> Result<VolumeDestroyResult> {
         self.ensure_publishable()?;
-        let (released_reference, next) = self.plan_volume_destroy(path)?;
+        let (released_reference, next) = self.plan_volume_destroy(path, admitted)?;
         let candidate_objects = self.publish_volume_release(released_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeDestroyResult {
@@ -4361,18 +4397,16 @@ impl PoolRuntime {
                 "released-volume reclaim plan exceeds the bounded object limit",
             ));
         }
+        let _ = self.volume_release_chunks(next, &candidates)?;
         Ok(candidates)
     }
 
-    fn publish_nonempty_volume_reclaim_plans(
-        &mut self,
-        reference: DatasetRootRef,
-        mut next: CanonicalPoolRoot,
-        candidates: &[ObjectKey],
-    ) -> Result<Vec<ObjectKey>> {
-        debug_assert!((1..=MAX_VOLUME_RECLAIM_PLAN_KEYS).contains(&candidates.len()));
-        let protected = self.protected_coupled_raw_root_bytes()?;
-        let limit = if protected.is_some() {
+    fn volume_release_chunks<'a>(
+        &self,
+        next: &CanonicalPoolRoot,
+        candidates: &'a [ObjectKey],
+    ) -> Result<std::slice::Chunks<'a, ObjectKey>> {
+        let limit = if self.can_protect_coupled_raw_root() {
             volume_retirement::MOUNTED_RELEASE_SCAN_LIMIT
         } else {
             MAX_VOLUME_RECLAIM_PLAN_KEYS
@@ -4383,6 +4417,18 @@ impl PoolRuntime {
                 "released-volume reclaim plan limit reached",
             ));
         }
+        Ok(chunks)
+    }
+
+    fn publish_nonempty_volume_reclaim_plans(
+        &mut self,
+        reference: DatasetRootRef,
+        mut next: CanonicalPoolRoot,
+        candidates: &[ObjectKey],
+    ) -> Result<Vec<ObjectKey>> {
+        debug_assert!((1..=MAX_VOLUME_RECLAIM_PLAN_KEYS).contains(&candidates.len()));
+        let protected = self.protected_coupled_raw_root_bytes()?;
+        let chunks = self.volume_release_chunks(&next, candidates)?;
         let mut plans = Vec::with_capacity(chunks.len());
         for chunk in chunks {
             let bytes = encode_volume_reclaim_plan(chunk);

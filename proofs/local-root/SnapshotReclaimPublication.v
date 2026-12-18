@@ -65,8 +65,8 @@ End SnapshotReclaimPublication.
 Print Assumptions mirror_prune_requires_every_retained_manifest.
 Print Assumptions mirror_destroy_requires_readable_retained_manifests.
 
-(* The recovered plan must refer to the exact admitted typed snapshot. A
-   full history turn never authorizes selecting the pending deletion itself. *)
+(* The recovered plan must refer to the exact admitted typed volume or
+   snapshot. A full history turn never selects the pending deletion. *)
 Definition exact_exported_destroy admitted (observed : option nat) bounded :=
   match observed with
   | Some reference => (Nat.eqb admitted reference) && bounded
@@ -117,3 +117,42 @@ Qed.
 Print Assumptions exported_destroy_turn_requires_exact_bounded_plan.
 Print Assumptions failed_exported_destroy_turn_does_not_select.
 Print Assumptions exported_destroy_requires_the_same_post_turn_plan.
+
+Section ExportedVolumeDestroy.
+Context {Key : Type}.
+
+(* Charge the whole release, including every bounded plan row. The count
+   comes from the existing reachability walk and each physical selection
+   must still enforce the ordinary append and reserve checks. *)
+Definition funded_release_plans pending needed limit : bool :=
+  (pending <? limit) && (needed <=? limit - pending).
+
+Theorem release_plan_slots_cover_all_chunks pending needed limit :
+  funded_release_plans pending needed limit = true ->
+  pending < limit /\ needed <= limit - pending.
+Proof.
+  unfold funded_release_plans. rewrite andb_true_iff, Nat.ltb_lt, Nat.leb_le.
+  exact (fun H => H).
+Qed.
+
+(* Retirement alone retains the predecessor's links; only selection makes
+   the uniquely owned candidates eligible. Surviving roots remain protected
+   at either cut. The existing publisher and reclaim walk supply this model's
+   selection bit and prove which keys are protected on media. *)
+Definition destroy_protection (selected : bool) (target survivors : list Key) :=
+  if selected then survivors else target ++ survivors.
+
+Theorem before_exported_destroy_selection_preserves_volume target survivors nominated key :
+  In key target -> ~ may_omit nominated (destroy_protection false target survivors) key.
+Proof. apply prepared_queue_preserves_predecessor. Qed.
+
+Theorem exported_destroy_never_reclaims_a_surviving_key selected target survivors nominated key :
+  In key survivors -> ~ may_omit nominated (destroy_protection selected target survivors) key.
+Proof.
+  destruct selected; [unfold may_omit; cbn; intuition|apply successor_preserves_retained].
+Qed.
+End ExportedVolumeDestroy.
+
+Print Assumptions release_plan_slots_cover_all_chunks.
+Print Assumptions before_exported_destroy_selection_preserves_volume.
+Print Assumptions exported_destroy_never_reclaims_a_surviving_key.
