@@ -598,6 +598,21 @@ impl Drop for PostedAppend {
     }
 }
 
+/// A submitted append is not a prepared root. The witness stays with
+/// the Pool owner; an uncollected append keeps the existing drop fence.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) struct PostedCheckpointPrepare {
+    append: Option<PostedAppend>,
+    witness: raw_receipt_selection::WrittenWitness,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl PostedCheckpointPrepare {
+    pub(crate) fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.append.as_ref().expect("pending checkpoint append").completion()
+    }
+}
+
 /// Tracks free-segment count with a low-watermark signal for downstream
 /// services (write throttling, statfs, cleaner scheduling).
 ///
@@ -9609,28 +9624,14 @@ impl LocalObjectStore {
             elapsed
         });
         let result = (|| {
-            self.ensure_writable("prepare raw canonical receipt witness")?;
-            self.ensure_pool_raw_mutation_allowed()?;
-            let tail = self.prepared_witness_tail(birth, payload.len())?;
-            let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
+            let (tail, witness) = self.begin_raw_checkpoint_prepare(birth, payload)?;
             let stage = lap();
             let once = RawPositionedIo::SingleAttempt;
             // The checked prefix already includes the terminator. Do not
             // enter the ordinary seal, which can repair or rotate a span.
             self.flush_prepublication_append_bytes(once)?;
             let append = lap();
-            self.verify_block_device_tail_terminator_with_read(tail, once)?;
-            self.prepublication_tail_verification_deferred = false;
-            let pre = lap();
-            once.sync_data(&self.current_file).map_err(|source| {
-                io_error("sync prepared raw receipt and witness", &self.root, source)
-            })?;
-            let barrier = lap();
-            self.verify_block_device_tail_terminator_with_read(tail, once)?;
-            self.prepublication_checksums_dirty = false;
-            let activation = activation.verify_prepared(&self.current_file, &self.root)?;
-            self.prepared_receipt_activation = Some(activation);
-            let post = lap();
+            let [pre, barrier, post] = self.finish_raw_checkpoint_prepare(tail, witness, &mut lap)?;
             if let Some(calls) = &calls {
                 calls.emit("prepare", [stage, append, pre, barrier, post]);
             }
@@ -9640,6 +9641,85 @@ impl LocalObjectStore {
             self.fence_raw_checkpoint_predecessor();
         }
         result
+    }
+
+    fn begin_raw_checkpoint_prepare(
+        &mut self, birth: u64, payload: &[u8],
+    ) -> Result<(u64, raw_receipt_selection::WrittenWitness)> {
+        self.ensure_writable("prepare raw canonical receipt witness")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let tail = self.prepared_witness_tail(birth, payload.len())?;
+        let witness = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
+        Ok((tail, witness))
+    }
+
+    fn finish_raw_checkpoint_prepare(
+        &mut self, tail: u64, witness: raw_receipt_selection::WrittenWitness,
+        mut lap: impl FnMut() -> u128,
+    ) -> Result<[u128; 3]> {
+        let once = RawPositionedIo::SingleAttempt;
+        self.verify_block_device_tail_terminator_with_read(tail, once)?;
+        self.prepublication_tail_verification_deferred = false;
+        let pre = lap();
+        once.sync_data(&self.current_file).map_err(|source| {
+            io_error("sync prepared raw receipt and witness", &self.root, source)
+        })?;
+        let barrier = lap();
+        self.verify_block_device_tail_terminator_with_read(tail, once)?;
+        self.prepublication_checksums_dirty = false;
+        self.prepared_receipt_activation = Some(witness.verify_prepared(&self.current_file, &self.root)?);
+        Ok([pre, barrier, lap()])
+    }
+
+    /// None is possible only before writing a witness. Once started, failure
+    /// is terminal for this owner, not a reason to append or seal locally.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn try_post_raw_checkpoint_prepare(
+        &mut self, birth: u64, payload: &[u8],
+    ) -> Result<Option<PostedCheckpointPrepare>> {
+        if !self.host_write_batch_enabled() {
+            return Ok(None);
+        }
+        let result = (|| {
+            let (_, witness) = self.begin_raw_checkpoint_prepare(birth, payload)?;
+            let start = self.prepublication_append_start.expect("checked staged prefix");
+            let append = self.post_prepublication_append(start)?.ok_or(StoreError::InvalidOptions {
+                reason: "checkpoint append lost its shared WRITE submission",
+            })?;
+            Ok(Some(PostedCheckpointPrepare { append: Some(append), witness }))
+        })();
+        if result.is_err() {
+            self.fence_raw_checkpoint_predecessor();
+        }
+        result
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn try_finish_posted_checkpoint_prepare(
+        &mut self, slot: &mut Option<PostedCheckpointPrepare>,
+    ) -> Result<bool> {
+        let pending = slot.as_mut().ok_or(StoreError::InvalidOptions {
+            reason: "no posted checkpoint prepare to collect",
+        })?;
+        let tail = pending.append.as_ref().expect("pending checkpoint append").tail;
+        match self.try_finish_prepublication_append(&mut pending.append) {
+            Ok(false) => return Ok(false),
+            Err(error) => {
+                // A wrong owner never consumes the original pending append.
+                if pending.append.is_none() {
+                    drop(slot.take());
+                    self.fence_raw_checkpoint_predecessor();
+                }
+                return Err(error);
+            }
+            Ok(true) => (),
+        }
+        let pending = slot.take().expect("checked checkpoint prepare");
+        let result = self.finish_raw_checkpoint_prepare(tail, pending.witness, || 0);
+        if result.is_err() {
+            self.fence_raw_checkpoint_predecessor();
+        }
+        result.map(|_| true)
     }
 
     /// This mirror publication still needs a reclaim row. Keep the
