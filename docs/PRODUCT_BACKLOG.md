@@ -38637,6 +38637,12 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, refresh the exact `a48bf7a5c0` QA package.**
+Compile the changed workspace from the selected clean tree and run the
+signed bundle through an empty disconnected store. Reuse native outputs
+only after exact derivation and output-path comparison. Keep all earlier
+runtime, recovery, proof, and performance evidence tied to its revision.
+
 **Core correspondence passed on installed `a28e9a6d7`.** The [exact
 source and locked inputs](../validation/offline-transfer/README.md#core-correspondence-on-a28e9a6d7)
 passed the software receipt histories, Kôika replay, generated frame checks,
