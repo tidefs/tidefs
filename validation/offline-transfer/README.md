@@ -3998,6 +3998,27 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Installed local guest reset and handback on `a060acde5`
+
+A fresh disconnected install used the same 42-path package as the host
+recovery repeat. The packaged CLI and virtiofs worker passed eight cases:
+
+- Named virtiofs verified read-only and writable x86 imports, cold FUSE
+  recovery after guest loss, and held-request reset with replacement.
+  The separately pinned ARM64 guest and virtiofs module also passed a
+  held-request reset. The pinned-worker case synced a new file from a
+  replacement guest using the same scrubbed RAM.
+- x86 vhost-user-blk passed normal flush and held-request reset. Injected
+  member-barrier and selector faults returned `EIO`. The host reopened
+  through named ublk and checked the exact 8 MiB volume. The block
+  fixture used the existing scratch-only change to run on private ext4.
+
+The 23 consoles and logs in `a060acde5-guest-handback.szTEgF` have check
+list SHA-256 `810df67ebcd8959ac5143c79c2e72fb79b76531d613d676980b0868b194a856a`.
+The installed worker SHA-256 is
+`00c262349b04733a7587af91489ccc62051c5418779eca33b31cdf9e90958902`.
+This covers local guests, not clustered or physical acceptance.
+
 ### Combined offline host recovery on `a060acde5`
 
 The archived `check.sh` ran twice with disposable QA keys in a disconnected

@@ -46791,11 +46791,12 @@ damage. Writable import and the extra damage cases in the
 refused without changing members. Missing-member import, power loss, and
 performance parity remain unqualified.
 
-**Taken — session b851, offline guest reset and handback on `a060acde5`.**
-Use the same installed profile as the combined host recovery gate.
-Run the existing local virtiofs and vhost-user-blk reset, in-flight
-failure, and checked handback histories. This is not a clustered or
-physical run, and does not qualify performance.
+**Installed local guest reset and handback passed on `a060acde5`.**
+The [eight guest cases](../validation/offline-transfer/README.md#installed-local-guest-reset-and-handback-on-a060acde5)
+covered x86 and ARM64 virtiofs and x86 vhost-user-blk on the exact
+package used for combined host recovery. Held requests did not reach
+successor guests, and cold FUSE and ublk checked the acknowledged data.
+This does not qualify clustered guests, physical recovery, or performance.
 
 **Combined offline host recovery passed on `a060acde5`.**
 The [empty-store repeat](../validation/offline-transfer/README.md#combined-offline-host-recovery-on-a060acde5)
