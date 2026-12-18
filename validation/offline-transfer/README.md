@@ -3573,6 +3573,20 @@ Check list SHA-256:
 This run did not include ARM64, independent cluster failover or physical
 power loss.
 
+### Recovery model delta on `d3db7e519`
+
+Rocq 9.3.0 compiled and kernel-checked the three changed proofs from the
+exact archive relative to `4252b6835`: `PoolCheckpointRetention`,
+`RawRelocationStaging` and `VolumeResizePublication`. The run compiled
+`ReceiptedCheckpoint` and `RawCheckpointWindow` from the same pin and
+also checked `ClusteredVolumeGeometry`, the resize model's consumer.
+The checked models do not establish that production member I/O satisfies
+their assumptions or that live recovery works on hardware.
+
+The log and check list remain in `d3db-proof-delta.69jI0B`.
+Check list SHA-256:
+`e2e89d931f857ef3a4ecc99282dd1ed00de0ef776de69756aea16e1209c5f95d`.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging

@@ -39143,10 +39143,10 @@ seeding those outputs, then install into an empty disconnected receiver.
 This provides the install for subsequent recovery checks; it does not
 repeat the active exported resize slice or establish release provenance.
 
-**Taken — session b851, recovery proof delta on `d3db7e519`.**
-Compile and kernel-check the changed checkpoint retention, raw relocation,
-and volume resize models from the package pin. Include the resize
-model's clustered volume consumer. This does not verify production I/O.
+**Recovery model delta kernel-checked on `d3db7e519`.** Rocq checked
+[checkpoint retention, raw relocation and volume resize](../validation/offline-transfer/README.md#recovery-model-delta-on-d3db7e519),
+including the resize model's clustered consumer. This does not verify
+production I/O.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
