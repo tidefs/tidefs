@@ -38662,8 +38662,7 @@ the prior durable bytes and the failed block write left a hole.
 `5c68cd976`.** The [exact QA bundle and results](../validation/offline-transfer/README.md#offline-verified-5c68cd976)
 cover the vectored raw-read revision, nine QEMU NVMe boots, and four
 changed Rocq models. Keep this revision pinned for the installed-carrier
-checks. Full correspondence on this pin, the physical cut, and release
-provenance remain open.
+checks. The physical cut and release provenance remain open.
 
 **Installed local FUSE read checks passed on `5c68cd976`.** The
 [raw-member check](../validation/offline-transfer/README.md#local-fuse-raw-member-reads-on-5c68cd976)
@@ -38671,19 +38670,13 @@ matched all 40 reads and traced the vectored transfer on the owned loop
 member in both writable and read-only mounts. No timing or physical-device
 claim follows from this test.
 
-**Taken — session b851, locked software correspondence on `5c68cd976`.**
-Run the frame, receipt and publication correspondence checks with the
-pinned source and vendor closure. Use the existing exact recovery and
-changed-proof results as inputs rather than repeating them. This is the
-software proof and digital-gateware work, not a physical M2 or M6 pass.
-
-**Taken — session b851, installed M3 host handoffs on `5c68cd976`.**
-After the software correspondence check, run the stock offline-transfer
-FUSE-to-native VFS and native-block-to-ublk handoff rows with this package's
-kernel and modules. Check the same acknowledged bytes after restart. Also
-run the ordinary raw FUSE mixed-I/O cut and cold readback. This is installed
-host-carrier validation, not a new publication path, a device-replacement
-change, or an equal-guarantee comparison.
+**Software correspondence and installed host handoffs passed on
+`5c68cd976`.** The [locked correspondence run](../validation/offline-transfer/README.md#locked-software-correspondence-on-5c68cd976)
+checked the frame, receipt and publication boundary on the pin. The
+[installed host rows](../validation/offline-transfer/README.md#installed-host-handoffs-on-5c68cd976)
+recovered exact filesystem and block state with the packaged kernel and
+modules; the mixed-I/O FUSE row also recovered exact bytes after its cut.
+The local replacement/rebuild and guest rows still need this pin.
 
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)

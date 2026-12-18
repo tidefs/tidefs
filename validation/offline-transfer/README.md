@@ -3197,3 +3197,44 @@ Run check list SHA-256:
 `07585124eca1d55120a1aba35e1de97aa6f483dce4dc54798f12a3a7457a5c72`.
 QA-disk evidence manifest, including the oracle and traces, SHA-256:
 `22d7cf28ecc19b56beb421b63b7e7a4f7fb9753f0d86b7cc6dadb1676e1eb6ae`.
+
+#### Locked software correspondence on `5c68cd976`
+
+The disconnected run checked the exact source archive against the pinned
+Nix vendor closure and its Cargo lock. It checked the Verus rotation and
+acknowledgment floor, including both rejected negative substitutions; Coq
+8.20.1 checked the package-closure proofs and the nine closed producer
+correspondence theorems against the production write, batch, receipt, and
+software Join blocks. The clocked frame checks exercised 26 comparator
+cases, four hash traces, five verifier traces, and file-backed receipt Join
+histories. Scheduled Kôika replay and bad-completion fencing passed. The
+same-revision changed-model and signed-install recovery records above were
+verified as prerequisites, not rerun.
+
+| Record | SHA-256 |
+| --- | --- |
+| Correspondence check list | `afcbeea839316a408c6a8f780defa6175c4c83e3fa873f3a22aef559954d811a` |
+| Proof log | `7a7f2b92645609c6fa0666fd5ac70bf582bc15645cb2b1760716202a826bec15` |
+| QA-disk correspondence evidence manifest | `23d3bf11a8e58f7b2b2a66688f62922361b74d304b56c7c08e4364d6ad574a5e` |
+
+This was software and digital circuit correspondence. It does not qualify
+physical power-loss behavior or a board, PCIe endpoint, or bitstream.
+
+#### Installed host handoffs on `5c68cd976`
+
+A fresh disconnected install used the signed QA package's Linux 7.3.8 kernel
+and native modules for the stock offline-transfer handoff rows. The
+FUSE/native VFS row cut before the backup descriptor and recovered the
+selected root read-only, with exact bytes and hard-link identity through
+FUSE. The native block row killed QEMU after the first acknowledged flush;
+ublk recovered the pending height change, and both cold checks matched all
+2,048 blocks. The ordinary raw FUSE mixed-I/O fixture cut QEMU after the
+buffered, direct, and mapped writes had acknowledged sync with the mapping
+still held. A cold read-only import returned the exact bytes.
+
+Run check list SHA-256:
+`4e067a08b911e1fb59913f95332663a7abe6b66e1a531de9e02492d40f8d9f97`.
+QA-disk evidence manifest SHA-256:
+`82221cbcb49562681e47fd1a3fb27416e16952402aaee4e1154bb8acec98d5f0`.
+This covers these installed host rows, not full M3 lifecycle, physical cuts,
+or performance at equal guarantees.
