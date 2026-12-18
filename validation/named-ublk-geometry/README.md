@@ -258,3 +258,49 @@ its sibling, checks the FUSE guard, and scrubs the retained snapshot. Before
 and after read-only reopen the member must be byte-identical. This tests
 creation on one exported raw member, not subsequent writes at the limit,
 mirrors, or physical power loss.
+
+## Create a named filesystem on an exhausted exported singleton
+
+On the QA guest, as root, use a fresh scratch directory and run each
+command in a private mount namespace. Use the same mounted control as for
+[volume creation](#create-a-named-volume-on-an-exhausted-exported-singleton),
+and an offline control built before the filesystem change. Keep the
+source loop detached. The verifier makes disposable copies and checks
+that the source stays unchanged.
+
+```sh
+cc -O2 -Wall -Wextra -o "$SCRATCH/cut-at-symbol" \
+  validation/offline-rollback-cut/cut-at-symbol.c
+for profile in strict writeback; do
+  mkdir "$SCRATCH/$profile" "$SCRATCH/$profile-verify"
+  output=$(unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CANDIDATE" "$MOUNTED_CONTROL" "$SCRATCH/$profile" "$profile" \
+    --prepare-exported-history --precondition 2304)
+  printf '%s\n' "$output"
+  MEMBER=$(printf '%s\n' "$output" | sed -n 's/^EXPORTED-HISTORY-READY //p')
+  test -n "$MEMBER" && test -f "$MEMBER" || exit 1
+  unshare --mount --propagation private python3 -I -B -u \
+    validation/named-ublk-geometry/exported-filesystem-create.py \
+    "$CANDIDATE" "$OFFLINE_CONTROL" "$SCRATCH/cut-at-symbol" \
+    "$MEMBER" "$SCRATCH/$profile-verify" --profile "$profile"
+done
+```
+
+Require `EXPORTED-FILESYSTEM-CREATE-PASS`. The offline control refuses
+with `ENOSPC`. The candidate refuses a wrong key, duplicate name, missing
+parent and non-filesystem parent without changing the member. It then
+creates an empty named filesystem. Mount it through FUSE, sync a file
+and its directory, and reopen read-only to check the file. The same
+owner verifies the original FUSE guard, all 256 MiB of the sibling
+ublk volume, and all 640 retained snapshot payloads. Read-only import
+and export leave the member unchanged.
+
+For the process-cut cases, omit `--profile` and pass the pinned member
+with SHA-256 `449172d6ca9d7de41ae5002d1c862c1fcb77e4b60f92388e20656b4bb10fd5be`.
+The x86-64 tracer needs the named symbols in the candidate. A cut after
+retirement but before publication leaves the name absent; use ordinary
+writable import and export to recover active labels before retrying. A
+cut after publication but before export leaves the filesystem mountable
+and a duplicate create does not write the member. These are process cuts,
+not power cuts or performance results.

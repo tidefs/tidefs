@@ -204,7 +204,7 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
             ctl(warm_cli, 'snapshot', 'create', snapshot)
             if mode == 'mounted':
                 failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
-            elif mode in ('exported', 'exported-destroy', 'exported-volume-create'):
+            elif mode in ('exported', 'exported-destroy', 'exported-volume-create', 'prepare-exported-history'):
                 if mode == 'exported-destroy':
                     with attach(warm_cli, 'release') as disk:
                         overwrite_first_block(disk, b'R' * 4096)
@@ -224,6 +224,9 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
                 if (step + 1) % 1000 == 0:
                     print('precondition', step + 1, flush=True)
         print('exported', last, digest().hex(), flush=True)
+
+        if mode == 'prepare-exported-history':
+            return  # Keep the exported member; finally still releases the loop.
 
         if mode == 'exported-volume-create':
             devices = ('--devices', loop)
@@ -344,6 +347,8 @@ def main():
                            action='store_const', const='exported-destroy')
     modes.add_argument('--exported-volume-create', dest='mode',
                            action='store_const', const='exported-volume-create')
+    modes.add_argument('--prepare-exported-history', dest='mode',
+                       action='store_const', const='prepare-exported-history')
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
@@ -359,7 +364,9 @@ def main():
              args.profile, args.precondition, args.rounds, args.mode)
     finally:
         run('umount', '/run/tidefs')
-    if args.mode == 'exported-volume-create':
+    if args.mode == 'prepare-exported-history':
+        print('EXPORTED-HISTORY-READY', work / 'member', flush=True)
+    elif args.mode == 'exported-volume-create':
         print('EXPORTED-VOLUME-CREATE-PASS', flush=True)
     else:
         print(f'{args.mode.upper()}-SNAPSHOT-PASS' if args.mode

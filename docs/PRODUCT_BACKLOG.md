@@ -57478,21 +57478,36 @@ Require exact clone, sibling volume, source snapshot and FUSE data after
 reopen and on each side of a process cut. An invalid or damaged snapshot
 must still refuse without retiring history or changing member bytes.
 
-**Taken — session three, create a named filesystem on an exhausted exported singleton.**
-`filesystem create --devices` returned `ENOSPC` on the same legacy 64 MiB
-member whose retained volume snapshot verified all 640 payloads. Validate
+**Verified — create a named filesystem on an exhausted exported singleton.**
+On VM104 the prior CLI returned `ENOSPC` on the same legacy 64 MiB image
+whose retained volume snapshot verified all 640 payloads. Validate
 catalog admission and root authentication before one bounded history turn.
-Afterward sign fresh filesystem metadata under the final dataset identity
-and use the existing combined Pool publisher. Keep mounted creation, the
-canonical root bootstrap route, mirrored publication, reserve, and format
-out of this change.
+Afterward sign the initial filesystem metadata under its final identity
+and use the existing combined Pool publisher. Mounted creation, canonical
+root bootstrap, mirrored publication, reserve, and format are unchanged.
 
-Require the predecessor refusal and an exact new named FUSE mount after
-export and reopen. Check invalid requests, wrong signing key, and a
-process cut on each side of selection. Preserve the existing root FUSE
-file, full sibling ublk volume, and retained snapshot. A read-only reopen
-must not modify the member. Prove only the abstract selection properties;
-the actual CLI, mount, and process-cut results are separate gates.
+The [actual FUSE regression](../validation/named-ublk-geometry/README.md#create-a-named-filesystem-on-an-exhausted-exported-singleton)
+passed after the mounted control exhausted history on cycle 1,536 in each
+profile. Wrong key, duplicate name, missing parent, and non-filesystem
+parent refused without changing the member. A new named mount started
+empty and returned a synced file after read-only reopen. The original FUSE
+guard, all 256 MiB of the sibling ublk volume, and all 640 retained snapshot
+payloads stayed exact. Read-only import and export did not write the member.
+
+An exact process cut before publication left the name absent and allowed a
+retry after writable import and export recovered the active labels. A cut
+after publication left a mountable filesystem, and a duplicate wrote no
+bytes. Healthy singleton and mirror pools also passed nested creation and
+read-only mount. The checked model covers abstract admission and selection;
+it does not prove the Rust implementation or physical I/O. No speed or
+power-loss claim.
+
+CLI / pinned process-cut log SHA-256:
+`d1024b930eb5a8a3569f774a65e5108c805d89457111d5ec23d72563291279c2` /
+`8602afcd6f6e010a0c9e73ff317190678a358654c2e3688e6617d84b03eb36b5`.
+Fresh Strict / Writeback verification log SHA-256:
+`b2f6525cd5d827d1af19b1f41f06dbc7724f404a42bc7548c37d14961ec924ab` /
+`b505498fcc84c66ccc34a6620aa0b2e4f8f96a91e3be53e0f10efa2ca96ee024`.
 
 **Verified — create a named volume on an exhausted exported singleton.**
 On VM104 the old explicit-device CLI returned `ENOSPC` on the same
