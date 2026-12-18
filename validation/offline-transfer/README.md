@@ -3709,6 +3709,16 @@ in `d3db-missing-member.BwEXgm`. Check list SHA-256:
 This does not test foreground progress during rebuild or loss of physical
 power.
 
+### Recovery model delta on `1ca86f8a9`
+
+Rocq 9.3.0 compiled and kernel-checked `IngestCompletionWorkspace` and
+`VolumeResizePublication`, plus the unchanged `ClusteredVolumeGeometry`
+that imports the latter. The inputs match the selected source archive
+and tree. This checks the models, not Rust-to-model refinement or durable
+media behavior. The log and proof objects remain in `1ca-proof-delta.tls945`.
+Check list SHA-256:
+`d86bc3191c7399a073fdb51b1b1aed07a7014a245b75b24b838a50e69493e24d`.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
