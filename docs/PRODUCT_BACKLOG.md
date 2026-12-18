@@ -38768,6 +38768,13 @@ Writeback both deleted the selected exported snapshot after the mounted
 control exhausted history, then checked the exact volume, guard file and
 surviving snapshot. These rows do not qualify the full newer matrix.
 
+**Taken — session b851, installed M2 recovery rehearsal on `64150fa37`.**
+Run the unchanged QEMU NVMe two-cut fixture from the newer signed QA
+package, using the installed CLI and kernel. Keep the prior baseline and
+physical gate separate. Scope is acknowledged FUSE replacement and ublk
+flush, interrupted recovery, corrupt-frame refusal and media identity;
+this does not cover the separate prepared-ingest handoff.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
