@@ -679,6 +679,51 @@ throughput. Keep the candidate private.
 | Overlap-disabled control log | `7687219a79832771185d3b997093675612669d906e212251e837843a22826932` |
 | Matched and traced comparison log | `4f9508d8884d9f0f76a1b4bb06b9453d2b376c7502aaa6ecda3eb9fbb419408d` |
 
+## Split the exclusive inode sync at checkpoint publication
+
+Checkpoint publication was the longest part of `sync_inode` in all
+288 traced native syncs. Its median was 20.19 ms in the first trace.
+The final file-sync barrier took 0.045 ms. This workload does not
+support removing that barrier or adding more WRITE threads to shorten
+this part of the owner turn.
+
+A second trace split checkpoint publication itself. All 288 syncs
+staged a combined filesystem checkpoint candidate. The owner spent
+most of this interval preparing and checking reclaim queue state and
+publishing through the Pool runtime. Together those two intervals
+accounted for a median 98.3% of checkpoint publication per sync. Pool
+publication was the largest interval in 208 syncs; the reclaim queue
+interval was the largest in the other 80.
+
+| Checkpoint phase, second trace | Median, ms | p95, ms |
+| --- | ---: | ---: |
+| Load and authenticate predecessor manifest | 0.097 | 2.367 |
+| Prepare and seal filesystem metadata | 0.142 | 0.503 |
+| Compose root updates and choose route | 0.012 | 0.024 |
+| Prepare reclaim queue update, including selected index and page checks | 6.789 | 39.008 |
+| Publish through Pool runtime and install queue candidate | 12.857 | 36.159 |
+| Enclosing checkpoint publication | 23.090 | 75.825 |
+
+Both trace series used three rounds at each Pool count. Each Pool ran
+32 positioned 128 KiB overwrites with `fsync()` and two readers with
+512 combined direct reads of unchanged files. All 12 runs reopened
+with exact data. These are elapsed owner intervals with tracing on and
+36–43% guest CPU steal. They neither measure storage latency alone nor
+show which individual reads, writes or barriers account for Pool time.
+The staged route identifies the filesystem candidate, not proof that
+an individual lower Pool publisher or fallback succeeded.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private inode sync instrumentation | `c4543b66b3d2f6d0323079f0e8841e2a4bb1c403` |
+| Outer trace fixture | `260eda9a569acada6c89ab7e275dde2b8884a6cb` |
+| Outer trace candidate | `e2ccb03d23a281743e9a980f9959281618d1d7c8d4469ae2e94b022f482a3f72` |
+| Outer trace log | `bd20867bd61d5acb5d59b9a793d69a44b37ac663639eca58afe26fc4571740cd` |
+| Private checkpoint instrumentation | `dc22ed8fc4e09bf67ced60f9eb30930a01f8d675` |
+| Nested trace fixture | `7704fff11c7e71dc25215ebf53256bb04c034982` |
+| Nested trace candidate | `eb1483ac375f6afa8adc3e88f30d9bdf3c84f090d856e77dade91b6d94f7dc58` |
+| Nested trace log | `72b1739982f8ed4854ee5b7dcea90f67c09bd2a0957a57288e737d8fe65379ba` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -688,12 +733,12 @@ changing view capacity or admitting more file types. A small or
 otherwise ineligible file going through the owner does not prove a
 missed admission for a qualifying file.
 
-On the WRITE side, measure the intervals in `sync_inode`: intent flush,
-commit preparation, root publication and the final sync barrier. Then
-trace the largest serial interval at its actual allocation, metadata or
-selector boundary. Keep the same durability contract and repeat against
-OpenZFS with verified cache and member behavior before promoting the
-runtime.
+On the WRITE side, separate reclaim index and page validation from
+queue encoding. Count verified pages and bytes. For Pool publication,
+identify the actual branch and split dependency admission, member
+append, durability, verified readback, and selector installation. Test
+any change with the same durability contract and repeat against
+OpenZFS with verified cache and member behavior before promoting it.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

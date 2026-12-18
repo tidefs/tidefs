@@ -25453,7 +25453,11 @@ proved that a disjoint same-mount read can finish on the shared service
 without bypassing an older deferred request. OpenZFS finished faster in
 all six matched mixed rounds. Keep the runtime private. Live control
 and reclaim cuts, exact-view admission under mixed load, and cross-Pool
-fairness remain open.
+fairness remain open. The [checkpoint timing](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#split-the-exclusive-inode-sync-at-checkpoint-publication)
+located the remaining owner time in reclaim queue preparation and
+Pool publication. The final barrier took 0.045 ms median in this
+workload. Trace the selected reclaim page checks and the Pool append,
+verification and selector steps before changing publication order.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)
