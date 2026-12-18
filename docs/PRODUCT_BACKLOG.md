@@ -39118,10 +39118,11 @@ reopened exact file bytes, hard-link identity and all 2,048 volume blocks
 across VM cuts. This is local carrier integration, not replacement,
 guest handback or performance.
 
-**Taken — session b851, installed raw-loop lifecycle on `4252b6835`.**
-Bring the six overlap, adjacent mapping and interrupted rebuild cases
-onto the same installed pin as the owner-loss and handoff results. Keep
-foreground progress and near-full replacement outside this check.
+**Installed local loop lifecycle passed on `4252b6835`.** The
+[six raw-loop cases](../validation/offline-transfer/README.md#installed-raw-loop-lifecycle-on-4252b6835)
+verified unchanged overlap refusals, resumption with the original
+replacement identity and exact cold readback. Foreground rebuild
+progress and near-full replacement are separate checks.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

@@ -3534,6 +3534,23 @@ Check list SHA-256:
 `5dde813349f4f4d865778acb85dd3bd4282734a63b19de35deff5f6356da7085`.
 These are local VM cuts, not electrical power-loss or cluster results.
 
+#### Installed raw-loop lifecycle on `4252b6835`
+
+A fresh disconnected install used the stock CLI and Linux 7.3.8.
+All six `loop-lifecycle-overlap` cases passed with `--with-ublk`.
+The overlap refusals preserved the media and selected roster. The
+adjacent mappings admitted replacement and rebuild, and the named ublk
+volume reopened byte for byte after detach and replacement. The rebuild
+resume row killed the owner after recording replacement identity. A
+retry on overlapping media made no changes; restoring the disjoint
+mapping allowed rebuild to finish with the same identity.
+
+The console and check list remain in `4252-loop-lifecycle.MoxwhX`.
+Check list SHA-256:
+`3654c6dc6771d4270b15bd588582ad72c88360084f7f3cbb1f6a1dba102c9a5d`.
+This was one boot with six supervised cases, not a foreground progress,
+near-full replacement, physical or clustered lifecycle result.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
