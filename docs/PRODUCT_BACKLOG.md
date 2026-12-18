@@ -39106,6 +39106,12 @@ matched the generated producer, verified the rotation guard and replayed
 file-backed receipts through the circuit model. This is component
 correspondence, not FPGA hardware or complete Pool recovery refinement.
 
+**Taken — session b851, installed local owner loss on `4252b6835`.**
+Check pending FUSE and ublk requests across owner death, and named ublk
+queue failure while a descriptor remains open. Require explicit errors
+and exact cold recovery of previously acknowledged bytes. This does not
+cover cluster fencing or clean native carrier handoff.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
