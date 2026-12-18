@@ -33,6 +33,8 @@ assert not status_trace or arm == 'sync-breakdown'
 assert not suppress_status or count == 2
 dirty_width = int(os.environ.get('QA_DIRTY_WIDTH', '0'))
 assert dirty_width in (0, 1, 2) and (not dirty_width or arm == 'sync-breakdown')
+content_pair = os.environ.get('QA_CONTENT_PAIR') == '1'
+assert not content_pair or dirty_width in (1, 2)
 readers_per_pool = 2 if arm in pair_arms else 1
 traced_route = arm in ('route', 'ordinary-route', 'pair-route')
 
@@ -136,6 +138,8 @@ class Pool:
                     env['TIDEFS_QA_NATIVE_SYNC_BREAKDOWN'] = '1'
                     env['TIDEFS_QA_NATIVE_QUEUE_PUBLICATION'] = '1'
                     env['TIDEFS_QA_NATIVE_RAW_CALLS'] = '1'
+                    if content_pair:
+                        env['TIDEFS_QA_NATIVE_CONTENT_PAIR'] = '1'
             ro = ['--read-only'] if readonly else []
             with self.log.open('ab') as log:
                 self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
@@ -334,9 +338,11 @@ def native_dirty_baseline(pools):
                     select = sum(line.startswith('qa-native-raw-calls prepared-select ') for line in rows)
                     prepare = sum(line.startswith('qa-native-raw-calls prepare ') for line in rows)
                     clean = sum(line.startswith('qa-native-inode-sync-clean ') for line in rows)
+                    pair = rows.count('qa-native-content-pair')
+                    assert pair == int(content_pair and dirty_width == 2), (pair, rows)
                     assert select == prepare == 1 and clean == dirty_width - 1, (parts, prepare, select, clean, rows)
                     print('DIRTY_SAMPLE', json.dumps(dict(width=dirty_width, pools=len(pools), epoch=epoch,
-                          pool=pool.path.name, member=dict(parts), prepare=prepare, select=select, clean=clean)), flush=True)
+                          pool=pool.path.name, member=dict(parts), prepare=prepare, select=select, clean=clean, pair=pair, enabled=content_pair)), flush=True)
                     if dirty_width == 2:
                         pool.guard = pairs[1][1]
         for pool in pools:
