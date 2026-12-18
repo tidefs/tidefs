@@ -39263,6 +39263,11 @@ fences without changing the member. This is not an electrical cut.
 checked the rotation guard, emitted software blocks and clocked replay
 against the exact locked source. This does not qualify the FPGA board.
 
+**Taken — session b851, installed same-host native block on `1ca86f8a9`.**
+Use the rebuilt native block module for a named volume handoff to ublk
+across a voter VM cut, and check minority refusal. This is separate from
+the FPGA handback and independent-domain M5 gate.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
