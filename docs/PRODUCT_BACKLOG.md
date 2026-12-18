@@ -38645,11 +38645,12 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, refresh the exact `702e2b5a17` QA package.**
-Compile the local-FUSE poll change from the selected clean tree and run the
-signed bundle through an empty disconnected store. Reuse native outputs only
-after exact derivation and path comparison. Keep all earlier evidence tied
-to its revision.
+**Disconnected QA installation passed on `702e2b5a1`.** The [signed
+bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
+includes the local-FUSE regular-file poll change and verifies all 42 paths
+in an empty store. The later vectored raw-read change is not in this bundle.
+Run recovery and carrier checks on a package pinned for those gates; the
+installation result does not carry forward earlier runtime evidence.
 
 **Disconnected QA installation passed on `a48bf7a5c`.** The [fresh
 workspace and exact native reuse](../validation/offline-transfer/README.md#offline-verified-a48bf7a5c)

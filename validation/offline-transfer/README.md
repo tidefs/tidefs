@@ -3089,3 +3089,32 @@ QA-disk metadata manifest SHA-256:
 This was an emulated NVMe device and does not satisfy the physical M2
 procedure. It also predates the subsequent regular-file poll change on
 `master`; no recovery or runtime result here applies to that later code.
+
+### Offline-verified `702e2b5a1`
+
+Revision `702e2b5a17137574508678cf0713721cbda2359e` (tree
+`8326eb78240e8aed7d08cff78dbbaf5c4133d05b`) includes the Linux regular-file
+poll change on local FUSE, but not the subsequent vectored raw reads. The
+workspace output was absent before the locked, network-isolated build. The
+kernel and both native modules matched the prior derivations and output paths
+exactly, and the verified export matched byte for byte.
+
+The build passed. Its combined wrapper stopped before packaging at the
+memory preflight. A separate install-only run used the same checksummed
+outputs and verified all 42 paths (411,192,400 NAR bytes) in an empty,
+disconnected store. It ran `tidefsctl` and matched both native modules to
+Linux 7.3.8. Both unsigned input and signed input for a different selected
+revision refused before import.
+
+| Record | SHA-256 |
+| --- | --- |
+| Source archive | `dd7c33a9c09fd1c4adef82c3ea8bb11e066a591c7a8974248c2f13f15ba8bc3c` |
+| Manifest | `4dc41e22dd265ad99a0e50ea34f92553441e1d66804e4fce3ee76cad532baf46` |
+| Compressed transfer | `fbc58a4d705aa421caab0d7b082e1795af2d32cbd54c2f322091ef02f29758c5` |
+| Installed `tidefsctl` | `d0112416d5a226c503cf71a7251e4b11b892ad271d04736f5483335851307ddb` |
+| Bundle check list | `d0f1572810e1bda3e9fa9a62c66a418e95cb3ee921aa89753114520b7af13653` |
+| Receiver evidence check list | `b400331f4c10ab620deac465bde15021c1fd5465b8ef2fd09c8c5b908166a7a1` |
+| QA-disk metadata manifest | `894f50c159accdc4d1ccc6efd69ec2c0d874b8ce17f5021eb865537c30340e87` |
+
+This is a disposable QA signature and an installation result for this exact
+revision, not release provenance, carrier coverage, or recovery acceptance.
