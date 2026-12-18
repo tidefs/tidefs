@@ -39136,12 +39136,11 @@ covered named virtiofs and vhost-user-blk reset, exact host readback,
 held requests, and explicit block EIO at both publication boundaries.
 Independent clustered guests and the second architecture were not tested.
 
-**Taken — session b851, disconnected installed package on `d3db7e519`.**
-Pin the exact master source after mounted raw mirror retirement and resize
-admission changed. Build the stock workspace and native modules without
-seeding those outputs, then install into an empty disconnected receiver.
-This provides the install for subsequent recovery checks; it does not
-repeat the active exported resize slice or establish release provenance.
+**Disconnected QA install passed on `d3db7e519`.** The
+[offline package](../validation/offline-transfer/README.md#disconnected-qa-install-on-d3db7e519)
+includes the newer raw mirror retirement and resize admission changes.
+The workspace was newly built; both unchanged native module outputs
+matched offline rebuilds. Mirrors still need installed recovery evidence.
 
 **Recovery model delta kernel-checked on `d3db7e519`.** Rocq checked
 [checkpoint retention, raw relocation and volume resize](../validation/offline-transfer/README.md#recovery-model-delta-on-d3db7e519),

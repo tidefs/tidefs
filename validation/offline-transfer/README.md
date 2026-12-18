@@ -3573,6 +3573,32 @@ Check list SHA-256:
 This run did not include ARM64, independent cluster failover or physical
 power loss.
 
+### Disconnected QA install on `d3db7e519`
+
+Source `d3db7e519146d146c77dabc40d733427a8013897`, tree
+`abc93ed5563e4a584f698fa31b638eb97aa2f1ee`, includes the raw mirror
+checkpoint, relocation and resize admission changes. The stock workspace
+was built offline with no valid output at the new store path. Both
+native module derivations were unchanged from `4252b6835`; each offline
+Nix rebuild matched its existing output. The stock Linux 7.3.8 kernel
+was reused after checking its unchanged derivation and image hash.
+
+An empty disconnected receiver with builds disabled rejected the unsigned
+bundle and the signed bundle presented with the wrong selected revision
+before opening the store database or installation receipt. It imported
+all 42 paths for the selected revision. The transfer and check list remain
+in `exact-d3db-stock-checked.ZgQLKq`.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Source archive | `85c83e830077422d462d01be0868d8b8f6813f04743d4230addbd37b4eb521f3` |
+| Installed `tidefsctl` | `710f19b4780fbc4ea8ea6c32263ae2e9f08b2eef9d31e12629d6b3eb17b4c927` |
+| Offline transfer | `4a10566d2129a9f7378295d9ad5a89fe2b4b132f0b16170c329b9d1847f4111e` |
+| Package check list | `935ab927dd472bc37d5885286a7a40f99add6615d2500180cb7df58a3a7e499a` |
+
+This used an ephemeral QA signer. It does not establish independent
+release reproducibility or inherit carrier results from `4252b6835`.
+
 ### Recovery model delta on `d3db7e519`
 
 Rocq 9.3.0 compiled and kernel-checked the three changed proofs from the
