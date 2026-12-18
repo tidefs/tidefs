@@ -39405,10 +39405,10 @@ used the locked inputs, built both changed native modules, and imported
 kernel checking. Neither check substitutes for runtime tests or the
 release-signed independent build.
 
-**Taken — session b851, installed local NVMe cuts on `727428d27`.**
-Run the two-cut VM rehearsal on the disconnected package after the raw
-receipt and import changes. Verify acknowledged data and damaged reads
-through FUSE and ublk. This is not a physical cut or signed-ingest test.
+**Installed local NVMe cuts passed on `727428d27`.** The
+[two-cut VM rehearsal](../validation/offline-transfer/README.md#installed-two-cut-nvme-rehearsal-on-727428d27)
+recovered the acknowledged FUSE name and ublk data, and damaged reads
+returned `EIO`. This is not a physical cut or signed-ingest test.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native

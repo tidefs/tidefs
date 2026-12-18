@@ -3849,6 +3849,21 @@ The receipts and bundle are in `exact-727428-stock.BfsvVF`:
 | Transfer stream | `19979e4d8900a6543e83b09899d5c9eba6e230cbf7cb131830c34e85d5bd412f` |
 | Package check list | `173168f8f99c1c996eef31709995239bf69e3cb2cb2b79d7caddfb49aeba1826` |
 
+### Installed two-cut NVMe rehearsal on `727428d27`
+
+The disconnected stock CLI and packaged kernel ran the unchanged NVMe
+fixture. Five wrong scratch identities were refused before member I/O.
+The first VM cut followed an acknowledged FUSE rename and ublk flush.
+The second cut interrupted recovery with an incomplete successor at
+byte 7,344,128 (filesystem generation 10, volume generation 6). A fresh
+boot recovered the exact acknowledged bytes. Damage controls returned
+`EIO` on both carriers and refused the damaged writable volume.
+
+The nine consoles and receipts are in `727428-m2-nvme.b3JJI5`.
+Check list SHA-256:
+`fa25bd2d20548463408ec4f716734ce86b5c3b1f71049acb4cc9e2701d319b18`.
+Both cuts stopped a VM, not the physical NVMe device or host.
+
 ### Changed recovery models on `727428d27`
 
 In a disconnected guest namespace, Rocq 9.3 compiled and kernel-checked
