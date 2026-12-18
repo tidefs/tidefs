@@ -43,3 +43,42 @@ Print Assumptions mount_changes_keep_the_series.
 Print Assumptions different_import_does_not_join.
 Print Assumptions different_pool_does_not_join.
 Print Assumptions no_identity_or_activity_means_no_delta.
+
+(* Busy means a typed retryable refusal for this exact status operation.
+   A transport failure or any other error is terminal, not a sample. *)
+Inductive watch_reply := Busy | Failure | Report (s : sample).
+Inductive watch_step_result := Skip (pinned : option nat) | Emit (id : nat) | Stop.
+
+Definition watch_step expected pinned reply :=
+  match reply with
+  | Busy => Skip pinned
+  | Failure => Stop
+  | Report s =>
+      match import_id s with
+      | None => Stop
+      | Some id =>
+          if (pool s =? expected) &&
+             (match pinned with Some first => first =? id | None => true end)
+          then Emit id else Stop
+      end
+  end.
+
+Theorem busy_poll_skips_without_changing_import expected pinned :
+  watch_step expected pinned Busy = Skip pinned.
+Proof. reflexivity. Qed.
+
+Theorem report_after_busy_confirms_the_pinned_import expected first s id :
+  watch_step expected (Some first) (Report s) = Emit id ->
+  pool s = expected /\ import_id s = Some first /\ id = first.
+Proof.
+  unfold watch_step. destruct (import_id s) as [candidate|] eqn:Import;
+    [|discriminate].
+  destruct ((pool s =? expected) && (first =? candidate)) eqn:Matches;
+    [|discriminate].
+  apply andb_true_iff in Matches as [Pool Id].
+  apply Nat.eqb_eq in Pool. apply Nat.eqb_eq in Id.
+  intros E. inversion E. subst. auto.
+Qed.
+
+Print Assumptions busy_poll_skips_without_changing_import.
+Print Assumptions report_after_busy_confirms_the_pinned_import.

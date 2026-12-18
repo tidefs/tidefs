@@ -2000,6 +2000,13 @@ The mounted coverage check compares both projections through detach,
 retirement, and reimport. Keep kernel page hits and direct bypasses out of
 the payload hit-rate denominator.
 
+With `--watch-ms`, skip a typed retryable `owner_busy` reply for Pool
+status and wait for the next poll at the configured cadence. The gap
+produces no JSON line and does not change the pinned import ID. A later
+report still has to confirm the same Pool and import before it can
+produce a sample. Other errors, including connection failures, stop
+the watch. One-shot status still returns the refusal.
+
 ### Show buffered manifest charges in cache-only status
 
 Keep one manifest reservation in the Pool governor. Set or clear the
