@@ -39064,6 +39064,12 @@ replacement identity, and cold FUSE and ublk readback. This does not
 cover foreground progress during rebuild, near-full allocation or
 prepared ingest.
 
+**Taken — session b851, disconnected install after the reclaim startup fence.**
+Build the four shipped outputs from the clean `4252b6835` source and
+verify the stock bundle in an empty disconnected receiver. Do not copy
+forward the recovery or carrier results from the `b347e143b` package, or
+claim that this build enables the guarded reclaim writer.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
