@@ -22,6 +22,29 @@ const MAX_BATCH: usize = 2 << 20;
 const WIRE_BYTES: usize = 20;
 const SEALED: SealFlags = SealFlags::WRITE.union(SealFlags::SHRINK).union(SealFlags::GROW).union(SealFlags::SEAL);
 
+// Disposable QA only. Join accepted append jobs by the staging memfd's
+// identity while it is still open on both sides. No wire or authority change.
+#[derive(Clone, Copy, Debug)]
+struct BodyId(u64, u64);
+
+impl BodyId {
+    fn of(body: &File) -> Option<Self> {
+        body.metadata().ok().map(|meta| Self(meta.dev(), meta.ino()))
+    }
+}
+
+impl std::fmt::Display for BodyId {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{}:{}", self.0, self.1)
+    }
+}
+
+fn owner_status(id: Option<BodyId>, event: &str, value: i32) {
+    if let Some(id) = id {
+        eprintln!("qa-write-owner {id} {event} {value}");
+    }
+}
+
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
@@ -81,14 +104,17 @@ impl HostWriteBatch {
         if !control.push(SendAncillaryMessage::ScmRights(&rights)) {
             return Err(invalid("shared WRITE needs three descriptors"));
         }
-        if sendmsg(&socket, &[IoSlice::new(&wire)], &mut control, SendFlags::NOSIGNAL)? != wire.len() {
+        let id = std::env::var_os("TIDEFS_QA_WRITE_STATUS").is_some().then(|| BodyId::of(&body)).flatten();
+        let sent = sendmsg(&socket, &[IoSlice::new(&wire)], &mut control, SendFlags::NOSIGNAL);
+        owner_status(id, "submit", sent.map_or_else(|errno| -errno.raw_os_error(), |n| n as i32));
+        if sent? != wire.len() {
             return Err(invalid("incomplete shared WRITE submission"));
         }
         drop(body);
         if self.trace {
             eprintln!("qa-host-write-submitted {offset} {}", bytes.len());
         }
-        Ok(PostedWrite { socket, deadline: Instant::now() + Duration::from_secs(30), offset, len: bytes.len(), trace: self.trace })
+        Ok(PostedWrite { socket, deadline: Instant::now() + Duration::from_secs(30), offset, len: bytes.len(), trace: self.trace, id })
     }
 }
 
@@ -99,6 +125,7 @@ pub(super) struct PostedWrite {
     offset: u64,
     len: usize,
     trace: bool,
+    id: Option<BodyId>,
 }
 
 impl PostedWrite {
@@ -108,16 +135,25 @@ impl PostedWrite {
 
     pub(super) fn try_status(&self) -> io::Result<Option<()>> {
         if Instant::now() >= self.deadline {
+            owner_status(self.id, "deadline", 0);
             return Err(io::ErrorKind::TimedOut.into());
         }
         let mut bytes = [0; 4];
         match recv(&self.socket, &mut bytes[..], RecvFlags::TRUNC) {
             Ok((_, 4)) => (),
-            Ok(_) => return Err(invalid("missing or malformed shared WRITE status")),
+            Ok((_, length)) => {
+                owner_status(self.id, "length", length as i32);
+                return Err(invalid("missing or malformed shared WRITE status"));
+            }
             Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => return Ok(None),
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                owner_status(self.id, "recv-error", error.raw_os_error());
+                return Err(error.into());
+            }
         }
-        match i32::from_le_bytes(bytes) {
+        let status = i32::from_le_bytes(bytes);
+        owner_status(self.id, "status", status);
+        match status {
             0 => {
                 if self.trace {
                     eprintln!("qa-host-write-collected {} {}", self.offset, self.len);
@@ -151,7 +187,7 @@ impl PostedWrite {
 pub const BODY_BYTES: usize = 128 * 1024;
 
 #[doc(hidden)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct BodyCodec {
     pub algorithm: u16,
     pub level: i16,
@@ -249,7 +285,35 @@ fn prepare(wire: &[u8; WIRE_BYTES], input: File, output: File,
     Ok(())
 }
 
-fn transfer(socket: &OwnedFd, encode: impl FnOnce(BodyCodec, &[u8]) -> io::Result<Vec<u8>>) -> io::Result<()> {
+struct StatusTrial {
+    accept: Option<u64>,
+    id: Option<BodyId>,
+    suppressed: bool,
+}
+
+impl StatusTrial {
+    fn emit(&self, event: &str, value: i32) {
+        if let Some(accept) = self.accept {
+            match self.id {
+                Some(id) => eprintln!("qa-write-worker {accept} {id} {event} {value}"),
+                None => eprintln!("qa-write-worker {accept} - {event} {value}"),
+            }
+        }
+    }
+
+    fn suppress_after_write(&mut self, member: &std::fs::Metadata) {
+        if self.accept.is_none() {
+            return;
+        }
+        let (Some(target), Some(arm)) = (std::env::var_os("TIDEFS_QA_WRITE_STATUS_MEMBER"),
+            std::env::var_os("TIDEFS_QA_WRITE_STATUS_ARM")) else { return; };
+        if std::fs::metadata(target).is_ok_and(|meta| meta.dev() == member.dev() && meta.ino() == member.ino()) {
+            self.suppressed = std::fs::remove_file(arm).is_ok();
+        }
+    }
+}
+
+fn transfer(socket: &OwnedFd, trial: &mut StatusTrial, encode: impl FnOnce(BodyCodec, &[u8]) -> io::Result<Vec<u8>>) -> io::Result<()> {
     root_peer(socket)?;
     rustix::net::sockopt::set_socket_timeout(socket, rustix::net::sockopt::Timeout::Recv,
         Some(Duration::from_secs(2)))?;
@@ -275,6 +339,10 @@ fn transfer(socket: &OwnedFd, encode: impl FnOnce(BodyCodec, &[u8]) -> io::Resul
         return prepare(&wire, first, second, encode);
     }
     let (member, import, body) = (first, second, next()?);
+    if trial.accept.is_some() {
+        trial.id = BodyId::of(&body);
+        trial.emit("frame", 0);
+    }
     if rights.next().is_some() || ancillary.next().is_some() {
         return Err(invalid("extra shared WRITE descriptors"));
     }
@@ -298,17 +366,36 @@ fn transfer(socket: &OwnedFd, encode: impl FnOnce(BodyCodec, &[u8]) -> io::Resul
     // member operation, then drop every descriptor before reporting status.
     let result = RawPositionedIo::SingleAttempt.write_at(&member, &bytes, offset);
     drop((member, import, body));
+    if result.is_ok() {
+        trial.suppress_after_write(&meta);
+    }
     result
 }
 
 fn serve(listener: &OwnedFd, encode: &impl Fn(BodyCodec, &[u8]) -> io::Result<Vec<u8>>) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ACCEPT: AtomicU64 = AtomicU64::new(1);
+    let trace = std::env::var_os("TIDEFS_QA_WRITE_STATUS").is_some();
     loop {
         let socket = match accept_with(listener, SocketFlags::CLOEXEC) {
             Err(rustix::io::Errno::INTR) => continue,
             result => result?,
         };
-        let status = transfer(&socket, encode).map_or_else(|error| error.raw_os_error().unwrap_or(5), |()| 0);
-        let _ = send(&socket, &status.to_le_bytes(), SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+        let mut trial = StatusTrial {
+            accept: trace.then(|| NEXT_ACCEPT.fetch_add(1, Ordering::Relaxed)), id: None, suppressed: false,
+        };
+        if trace {
+            let pid = rustix::net::sockopt::socket_peercred(&socket).map_or(0, |peer| peer.pid.as_raw_nonzero().get());
+            trial.emit("accept-pid", pid);
+        }
+        let status = transfer(&socket, &mut trial, encode).map_or_else(|error| error.raw_os_error().unwrap_or(5), |()| 0);
+        trial.emit("transfer", status);
+        if trial.suppressed {
+            trial.emit("suppressed", 0);
+        } else {
+            let sent = send(&socket, &status.to_le_bytes(), SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+            trial.emit("send", sent.map_or_else(|errno| -errno.raw_os_error(), |n| n as i32));
+        }
     }
 }
 
