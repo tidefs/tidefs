@@ -22731,8 +22731,12 @@ path ran on Pool-local threads. The [private buffered test](design/foreground-st
 shared aligned 128 KiB misses across Pool owners. A [two-slot follow-up](design/foreground-storage-redesign.md#admit-two-independent-buffered-reads-and-keep-retries-on-the-service)
 let a second inode on the same fixed read-only mount finish during a
 worker hold. It kept the 4 KiB retry on the shared service, including
-a service-loss test that returned application `EIO`. Keep the runtime
-private pending broader mounted coverage and matched performance.
+a service-loss test that returned application `EIO`. [Reusing the checked
+manifest](design/foreground-storage-redesign.md#reuse-of-the-checked-manifest-removes-a-post-but-does-not-qualify-performance)
+removed 767 of 768 manifest posts per arm, without a repeatable gain on
+that guest. The current gate also rejects an aligned request for a
+small inline file. Keep the runtime private pending layout coverage
+and matched performance.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)

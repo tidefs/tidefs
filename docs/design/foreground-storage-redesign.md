@@ -11482,3 +11482,48 @@ before increasing the number of slots or promoting the carrier.
 | Worker exit and application error | `b573bf4563067b1ced725fc6827e9018993b01e8b2e46e63669857e31bff197e` |
 | Writable owner-wake and ordered fsync repeat | `e5912d0c1a12bfb62bc335bc95362ed306e4290255dd2fd87ff2d1df1409e767` |
 | Slot custody model and Linux poll tests | `5b34eddaec60f8a26222273ae665155639d937735d96611a17a0bc26d088bf2b`, `273b614eef0de7f8a8ce117777cbe062dc378d417b7e6dcafa8cd8bfe7b1f2bb` |
+
+### Reuse of the checked manifest removes a post but does not qualify performance
+
+A fixed read-only import can start subsequent requests at the chunk
+stage. The private test retains the verified manifest under the
+existing dataset cache budget. Each request still pins the selected
+source and checks both the manifest payload birth and placement-receipt
+birth. It derives the requested chunk row again and sends that chunk
+through the shared READ service. The Pool owner checks the returned
+frames and their placement digest before replying.
+
+Each arm read 768 aligned 128 KiB ranges from the same 96 MiB file through
+ordinary buffered FUSE. Each reuse arm skipped 767 manifest posts. Both
+controls posted the manifest for every request. All four arms returned
+exact live and snapshot bytes with unchanged selectors and witness.
+
+| Arm in run order | Elapsed (s) | Guest CPU steal | Manifest reuses |
+| --- | ---: | ---: | ---: |
+| Reuse off | 3.185 | 34.9% | 0 |
+| Reuse on | 4.190 | 39.5% | 767 |
+| Reuse on | 2.891 | 35.1% | 767 |
+| Reuse off | 3.828 | 36.3% | 0 |
+
+The timings include tracing and cross over. This run establishes the
+saved posts, not a latency or throughput improvement. It does not
+qualify against OpenZFS. With a warm manifest, one corrupt chunk result
+failed verification and 32 newly verified page replies recovered the
+read. With a warm manifest and worker loss, the application received
+`EIO`. Neither test used an inline retry. The tests reopened the live
+file and its snapshot and checked exact bytes.
+
+A small inline file in the control run returned `EIO` when Linux asked
+for an aligned page. The measured run uses an aligned chunked guard
+instead. The private gate must distinguish unsupported layouts from
+worker or frame failures before it can cover ordinary buffered reads
+across a whole mount. Do not promote this runtime. Measure the chunk
+verification and data movement after removing the manifest post, on a
+host with enough dedicated CPU to qualify a matched comparison.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `00c586101be00a94cbc31df77d00d1fdacd31989` |
+| 96 MiB rotated pair | `9202fc56739bb5820935e367cf4cca78686a981662adcc6da10f7928821931a7` |
+| Warm manifest, corrupt chunk | `bef876ccb4340dd18b5b6883dc693bd8ba5c8b67fb292bfbea8b1219ac2a6021` |
+| Warm manifest, worker exit | `295e6e1003ab0f815f20bed85e03d22e4e890786cb68694acf0c8c8f1f2f173d` |
