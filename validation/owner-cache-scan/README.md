@@ -1694,6 +1694,30 @@ No sampling or cache-policy change follows from this test.
 | 20 ms first run | `6c111b578afe2969647b21f03ba54b5d768db310de31dd0f99f8eafcba5400da` |
 | 20 ms repeat | `5a84c4270f81f1e22a5caee400841956429c45984e46f7a3d03129f335c6ee51` |
 
+### Distinguish a busy cache table from missing coverage
+
+Run `status_polling.py TIDEFSCTL SCRATCH --rounds 1 --passes 48` in the
+private runtime. A partial response from a healthy mounted Pool must
+count the contended payload table in both `busy_mounts` and
+`unavailable_mounts` and leave activity, residency, and history null.
+A top-level `owner_busy` is a separate refusal. The focused adapter
+tests hold or poison a cache mutex to check both outcomes without
+depending on the poller catching contention.
+
+On Linux `7.0.0-44-generic`, the release CLI from
+`tidefs/tidefs@e35a08c62a` checked 6,144 reads and reopened all 32 files
+after reimport. On the reading Pool, five full and three cache-only
+polls withheld the aggregates and identified contention. Three other
+full polls returned `owner_busy`. All 46 cache-only polls on the idle
+peer reported complete coverage. Guest CPU steal was 39.8–42.9%, so
+use the run for correctness, not timing. A larger run timed out during
+seeding and produced no polling samples.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `4df605ed913deb211ae711f17779d7a78ff648e184bc849c5066e1994e46d379` |
+| Mounted poll run | `d94a0cdec0dd2b69569f4d6f496134858c3216c9dad7b9701907f6f5e869c9f0` |
+
 ### Watch one live cache import
 
 Run this check on Linux in the [private mount namespace](#run-the-workload):
