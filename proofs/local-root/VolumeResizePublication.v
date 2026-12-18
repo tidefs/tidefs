@@ -603,3 +603,61 @@ Proof. intro H. unfold create_volume_selection, step. now rewrite H. Qed.
 Print Assumptions create_retirement_preserves_admission.
 Print Assumptions failed_create_turn_keeps_catalog_and_typed_root.
 Print Assumptions successful_create_selects_sparse_root_at_current_birth.
+
+(* The provisional filesystem transaction has no external effect. The
+   existing selected roots must verify with the creation key before a
+   maintenance turn; the owner then uses the recovered catalog and signs
+   the empty transaction for its final Pool birth. The model assumes the
+   existing exact credit/selection contract and trusted signature checks. *)
+Definition may_retire_for_filesystem claim due valid vacant before_key recovered_key
+    inspected recovered :=
+  may_retire_for_create claim due valid vacant inspected recovered && before_key && recovered_key.
+
+Theorem unverified_create_key_cannot_retire claim due valid vacant before_key recovered_key
+    inspected recovered :
+  before_key = false \/ recovered_key = false ->
+  may_retire_for_filesystem claim due valid vacant before_key recovered_key inspected recovered = false.
+Proof.
+  intros [-> | ->]; unfold may_retire_for_filesystem;
+    now rewrite !andb_false_r.
+Qed.
+
+Definition select_named_filesystem credit protected metadata semantic root generation
+    (signed_birth : nat) (admitted settled selected : bool) (old : option (nat * nat)) :=
+  match step credit protected metadata semantic root
+          (admitted && settled && (signed_birth =? S generation)) selected with
+  | Selected => Some (S generation, signed_birth)
+  | _ => old
+  end.
+
+Theorem filesystem_create_refuses_provisional_birth
+    credit protected metadata semantic root planned turn old admitted selected :
+  0 < turn ->
+  select_named_filesystem credit protected metadata semantic root (planned + turn)
+    (S planned) admitted true selected old = old.
+Proof.
+  intro H. unfold select_named_filesystem, step.
+  assert (Hbirth : (S planned =? S (planned + turn)) = false)
+    by (apply Nat.eqb_neq; lia).
+  now rewrite Hbirth, !andb_false_r.
+Qed.
+
+Theorem initial_filesystem_selection_joins_name_and_signed_birth
+    credit protected metadata semantic root generation birth old admitted settled selected :
+  select_named_filesystem credit protected metadata semantic root generation birth
+    admitted settled selected old <> old ->
+  admission credit protected metadata semantic root = true /\
+  admitted = true /\ settled = true /\ selected = true /\
+  birth = S generation /\
+  select_named_filesystem credit protected metadata semantic root generation birth
+    admitted settled selected old = Some (S generation, birth).
+Proof.
+  unfold select_named_filesystem, step.
+  destruct (admission credit protected metadata semantic root), admitted, settled,
+    selected, (birth =? S generation) eqn:H; cbn; try congruence.
+  intros _. apply Nat.eqb_eq in H. repeat split; assumption.
+Qed.
+
+Print Assumptions unverified_create_key_cannot_retire.
+Print Assumptions filesystem_create_refuses_provisional_birth.
+Print Assumptions initial_filesystem_selection_joins_name_and_signed_birth.

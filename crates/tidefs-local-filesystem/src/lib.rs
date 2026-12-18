@@ -822,14 +822,23 @@ pub fn default_root_authentication_key() -> Result<RootAuthenticationKey> {
     RootAuthenticationKey::from_environment()
 }
 
+fn authenticate_catalog_filesystem_root(
+    runtime: &PoolRuntime,
+    id: DatasetId,
+    key: RootAuthenticationKey,
+) -> Result<()> {
+    let bytes = runtime.load_dataset_root(id, DatasetRootKind::Filesystem)?;
+    validate_root_authentication_record(&decode_root_commit(&bytes)?, key)?;
+    Ok(())
+}
+
 fn authenticate_catalog_filesystem_roots(
     runtime: &PoolRuntime,
     key: RootAuthenticationKey,
 ) -> Result<()> {
     for (_, id, kind, _, _, _) in runtime.dataset_catalog().list_all() {
         if kind == DatasetType::Filesystem {
-            let bytes = runtime.load_dataset_root(id, DatasetRootKind::Filesystem)?;
-            validate_root_authentication_record(&decode_root_commit(&bytes)?, key)?;
+            authenticate_catalog_filesystem_root(runtime, id, key)?;
         }
     }
     Ok(())
@@ -841,6 +850,72 @@ fn authenticate_catalog_filesystem_roots(
 pub fn check_canonical_root_bootstrap(runtime: &PoolRuntime, key: RootAuthenticationKey) -> Result<()> {
     require_no_raw_filesystem_bootstrap_evidence(runtime.pool())?;
     authenticate_catalog_filesystem_roots(runtime, key)
+}
+
+/// Check the signing key under the fixed-roster claim without changing
+/// the member. With no canonical root, use the existing named roots as
+/// in canonical bootstrap; a Pool without filesystems has no prior key.
+pub fn check_named_filesystem_create_key(
+    runtime: &PoolRuntime,
+    parent: Option<DatasetId>,
+    key: RootAuthenticationKey,
+) -> Result<()> {
+    if runtime.dataset_catalog().contains("root") {
+        authenticate_catalog_filesystem_root(runtime, tidefs_pool_runtime::ROOT_DATASET_ID, key)?;
+        if let Some(parent) = parent {
+            authenticate_catalog_filesystem_root(runtime, parent, key)?;
+        }
+        Ok(())
+    } else {
+        authenticate_catalog_filesystem_roots(runtime, key)
+    }
+}
+
+/// Initialize a named filesystem under the exported Pool claim. Recovery
+/// and history retirement must not change its admitted parent or key.
+#[allow(clippy::too_many_arguments)]
+pub fn create_admitted_named_filesystem(
+    runtime: &mut PoolRuntime,
+    path: &str,
+    admitted_parent: Option<DatasetId>,
+    properties: Vec<u8>,
+    flags: DatasetFlags,
+    sync_guarantee: SyncGuarantee,
+    key: RootAuthenticationKey,
+) -> Result<DatasetId> {
+    let require_admission = |runtime: &PoolRuntime| -> Result<()> {
+        let catalog = runtime.dataset_catalog();
+        if catalog.check_creation_parent(path).map_err(tidefs_pool_runtime::PoolRuntimeError::from)?
+            != admitted_parent
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "create parent identity changed during writable recovery",
+            });
+        }
+        if catalog.contains(path) {
+            return Err(tidefs_pool_runtime::PoolRuntimeError::from(
+                tidefs_dataset_lifecycle::CatalogError::AlreadyExists,
+            ).into());
+        }
+        check_named_filesystem_create_key(runtime, admitted_parent, key)
+    };
+    require_admission(runtime)?;
+    if runtime.exported_named_history_overflow() {
+        // Stage in memory only. Do not retain provisional transaction keys
+        // or a signature across a turn that can change the Pool generation.
+        let id = runtime.next_named_dataset_id()?;
+        let properties = tidefs_pool_runtime::DatasetCreateProperties::check(properties.clone())?;
+        let (signed, _) = stage_initial_filesystem(runtime, &initial_state_for_dataset(id), key)?;
+        runtime.check_named_filesystem_creation(
+            path, id, properties, flags, sync_guarantee, signed.generation,
+            &encode_root_commit(&signed),
+        )?;
+        runtime.checkpoint_exported_named_history()?;
+        require_admission(runtime)?;
+    }
+    let id = runtime.next_named_dataset_id()?;
+    create_filesystem_dataset_in_pool_runtime(runtime, path, id, properties, flags, sync_guarantee, key)?;
+    Ok(id)
 }
 
 /// Initialize and atomically publish one independent filesystem dataset.
@@ -953,12 +1028,7 @@ fn publish_initial_filesystem(
         .dataset_catalog()
         .check_creation_parent(path)
         .map_err(tidefs_pool_runtime::PoolRuntimeError::from)?;
-    let (signed, metadata) = stage_initial_filesystem_transaction(
-        runtime.pool(),
-        state,
-        state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID),
-        root_authentication_key,
-    )?;
+    let (signed, metadata) = stage_initial_filesystem(runtime, state, root_authentication_key)?;
     let root_bytes = encode_root_commit(&signed);
     Ok(runtime.create_dataset_with_initial_metadata(
         path,
@@ -971,6 +1041,16 @@ fn publish_initial_filesystem(
         &root_bytes,
         &metadata,
     )?)
+}
+
+fn stage_initial_filesystem(
+    runtime: &PoolRuntime,
+    state: &FileSystemState,
+    key: RootAuthenticationKey,
+) -> Result<(RootCommitRecord, Vec<(ObjectKey, Vec<u8>)>)> {
+    stage_initial_filesystem_transaction(
+        runtime.pool(), state, state.generation.max(ROOT_COMMIT_MIN_TRANSACTION_ID), key,
+    )
 }
 
 fn mounted_property_context_from_catalog(

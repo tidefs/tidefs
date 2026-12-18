@@ -1771,8 +1771,9 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
                     let key = super::required_root_authentication_key(command)?;
                     if canonical_root {
                         tidefs_local_filesystem::check_canonical_root_bootstrap(&runtime, key)
-                            .map_err(|error| error.to_string())?;
-                    }
+                    } else {
+                        tidefs_local_filesystem::check_named_filesystem_create_key(&runtime, parent_id, key)
+                    }.map_err(|error| error.to_string())?;
                     Some(key)
                 }
                 DatasetTypeArg::Volume => None,
@@ -1807,17 +1808,21 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
         };
         let created = (|| match object_type {
             DatasetTypeArg::Filesystem => {
-                recheck_create_admission(runtime.dataset_catalog(), &full_path, &parent, admitted_parent)?;
-                let dataset_id = if canonical_root {
-                    tidefs_pool_runtime::ROOT_DATASET_ID
+                let key = key.expect("filesystem key was validated");
+                let properties = property_set.to_key_value_blob();
+                let flags = DatasetFlags::default_create();
+                if canonical_root {
+                    recheck_create_admission(runtime.dataset_catalog(), &full_path, &parent, admitted_parent)?;
+                    let id = tidefs_pool_runtime::ROOT_DATASET_ID;
+                    tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
+                        &mut runtime, &full_path, id, properties, flags, sync_guarantee, key,
+                    ).map(|_| id)
                 } else {
-                    runtime.next_named_dataset_id().map_err(|error| error.to_string())?
-                };
-                tidefs_local_filesystem::create_filesystem_dataset_in_pool_runtime(
-                    &mut runtime, &full_path, dataset_id, property_set.to_key_value_blob(),
-                    DatasetFlags::default_create(), sync_guarantee, key.expect("filesystem key was validated"),
-                )
-                .map(|_| (dataset_id, None))
+                    tidefs_local_filesystem::create_admitted_named_filesystem(
+                        &mut runtime, &full_path, admitted_parent, properties, flags, sync_guarantee, key,
+                    )
+                }
+                .map(|id| (id, None))
                 .map_err(|error| format!("failed to create canonical Pool filesystem: {error}"))
             }
             DatasetTypeArg::Volume => runtime.create_admitted_volume(

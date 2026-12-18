@@ -2635,6 +2635,28 @@ impl PoolRuntime {
         Ok(reference)
     }
 
+    /// Validate the provisional initial filesystem before an exported history
+    /// turn. The caller stages and authenticates metadata without writing;
+    /// the provisional root and ID are never published by this check.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_named_filesystem_creation(
+        &self,
+        path: &str,
+        id: DatasetId,
+        properties: DatasetCreateProperties,
+        flags: DatasetFlags,
+        sync_guarantee: SyncGuarantee,
+        semantic_generation: u64,
+        semantic_root: &[u8],
+    ) -> Result<()> {
+        self.ensure_publishable()?;
+        let (next, _) = self.plan_dataset_create(
+            path, id, DatasetType::Filesystem, properties, flags, sync_guarantee,
+            semantic_generation, semantic_root,
+        )?;
+        self.validate_root_candidate(&next)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn plan_dataset_create(
         &self,
@@ -4190,7 +4212,9 @@ impl PoolRuntime {
         Ok(())
     }
 
-    fn exported_named_history_overflow(&self) -> bool {
+    /// Whether a bounded exclusive turn is indicated before preparing a
+    /// named edit. This does not grant allocation or retirement authority.
+    pub fn exported_named_history_overflow(&self) -> bool {
         self.pool.raw_singleton_has_named_history_overflow(
             volume_retirement::MAX_ROOT_BIRTHS,
             volume_retirement::MAX_EXPORTED_NAMED_ROOT_BIRTHS,
