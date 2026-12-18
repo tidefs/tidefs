@@ -35227,6 +35227,12 @@ second decode. The [mounted comparison](../validation/owner-cache-scan/README.md
 preserved named-user permissions and xattr bytes but did not show a
 repeatable latency gain. Leave the engine interface unchanged.
 
+**Taken — attribute dispatcher time before warm FUSE receive (session `1550dd71`).**
+Join Linux scheduler events to the measured dispatcher thread for each
+validated `OPEN` and `RELEASE`. Measure warm read-only reopens with the
+idle burner paused on the test host, record remaining CPU steal, and
+keep the held-descriptor and no-tracing checks. No runtime change.
+
 **Measure delivery of warm FUSE opens and releases.**
 The [owner trace](../validation/owner-cache-scan/README.md#split-owner-receive-handler-and-reply-time)
 placed 83–97% of elapsed `OPEN` request time before the daemon returned
