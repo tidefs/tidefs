@@ -950,11 +950,19 @@ pub(crate) fn watch_cache_activity(
         let started = Instant::now();
         // Reuse discovery, not the stream. Each readout keeps the ordinary
         // deadline and exact Pool UUID check at the owner.
-        let stream = try_connect_owner_socket(&socket)
-            .map_err(|err| format!("connect {}: {err}", socket.display()))?;
-        let reply = exchange_live_owner_readout(stream, &request, "status")
-            .map_err(request_error_message)?;
-        if let Some(mut sample) = cache_watch_sample(reply, &route, &mut import)? {
+        let sample = match try_connect_owner_socket(&socket) {
+            Ok(stream) => {
+                let reply = exchange_live_owner_readout(stream, &request, "status")
+                    .map_err(request_error_message)?;
+                cache_watch_sample(reply, &route, &mut import)?
+            }
+            // A full Linux listener queue refused this poll before it reached
+            // the owner. Keep its discovery and import pin, with no observation.
+            #[cfg(target_os = "linux")]
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => None,
+            Err(err) => return Err(format!("connect {}: {err}", socket.display())),
+        };
+        if let Some(mut sample) = sample {
             annotate_live_owner_status_json(&route, &mut sample);
             match writeln!(out, "{sample}").and_then(|()| out.flush()) {
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
