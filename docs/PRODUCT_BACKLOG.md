@@ -39462,11 +39462,11 @@ verified exact native/ublk handback after voter restart and `EIO` for
 both minority cases. The uncertain write retained its grant. This is not
 independent-node fencing.
 
-**Taken — session b851, installed missing-member recovery on `727428d27`.**
-Cut the same rebuild before its first member write and after its final
-barrier but before reply. Check pending status, immutable wrong-target
-refusal and cold recovery of both live and retained data. This does not
-cover near-full reclaim or physical power.
+**Installed missing-member recovery passed on `727428d27`.** The
+[two VM cut points](../validation/offline-transfer/README.md#installed-missing-member-recovery-on-727428d27)
+left an honest pending state. A wrong target was refused without writes;
+the recorded identity resumed and preserved exact live and retained data.
+This does not cover near-full reclaim or physical power.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native

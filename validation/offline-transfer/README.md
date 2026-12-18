@@ -3970,6 +3970,20 @@ SHA-256: `a1d119d54ca941af9a751efee642e3f313bf0fdd5a0f72c57ad4323d76d6e6c0`.
 The voters used separate kernels and journal media on one authorized
 host, not independent power, storage and fencing domains.
 
+### Installed missing-member recovery on `727428d27`
+
+The installed CLI and kernel passed cuts before the first candidate write
+and after the sixteenth candidate `fsync`, before operator reply. Both
+cold imports reported pending rebuild and exposed the acknowledged data in
+degraded mode. A wrong rebuild target was refused without changing any
+member bytes. Resuming the recorded candidate completed rebuild. Separate
+cold boots checked the live data and retained snapshot on both members.
+
+The eight consoles and logs are in `727428-missing-member.RNHCYC`.
+Check list SHA-256:
+`f7eb2e8fc0667be54cb893f1df26310b1c664db675930ebe36fe1e8f30eb0388`.
+These are VM cuts, not evidence of physical power-loss behavior.
+
 ### Installed local native handoffs on `727428d27`
 
 The installed kernel, CLI and both changed native modules passed the
