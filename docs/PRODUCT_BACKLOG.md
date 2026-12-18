@@ -57539,6 +57539,13 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, exported volume property edits at append exhaustion.**
+On VM104 `volume set ... access.readonly=on` refuses with `ENOSPC` and
+leaves the volume writable. Keep no-op and refused edits non-writing.
+Recheck the typed target and exact edit around bounded exported history
+retirement, then select the property through the ordinary publisher.
+Check that writable pool import enforces the selected volume policy.
+
 **Verified — destroy a volume on an exhausted exported singleton.**
 On VM104 the predecessor returned `ENOSPC` without writing on both 64 MiB
 loop members after 1,568 successful snapshot cycles. With Strict and
