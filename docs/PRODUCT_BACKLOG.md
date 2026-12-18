@@ -34320,6 +34320,11 @@ matched 384 exact owner hits. Some 76–82% of summed traced read time fell
 outside the daemon receive-to-reply interval. The trace does not
 separate kernel work from host scheduling or qualify a speedup.
 
+**Taken — attribute mounted warm-hit owner CPU before changing the read path (session `1550dd71`).**
+Sample the installed release daemon during exact mounted owner hits.
+Separate user and kernel CPU, compare two read sizes and an idle
+control, and keep signal and sampling limits separate from wall time.
+
 **Measure guest task CPU on warm owner-cache hits.**
 [Read-size diagnostics](../validation/owner-cache-scan/README.md#measure-task-cpu-on-warm-cache-hits)
 showed more CPU time reported for both TideFS tasks on 128 KiB hits
