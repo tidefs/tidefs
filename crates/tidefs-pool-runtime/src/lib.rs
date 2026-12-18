@@ -2276,6 +2276,25 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<bool> {
+        self.try_publish_combined_filesystem_checkpoint_impl(update, reclaim, transaction, None)
+    }
+
+    /// A clean decline returns to the filesystem with its dirty claims
+    /// intact. The ordinary fallback cannot publish a draft without its pair.
+    #[doc(hidden)]
+    pub fn try_publish_ordered_filesystem_overwrite_checkpoint(
+        &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)], quote: &tidefs_local_object_store::pool::OverwritePrefixQuote,
+        pair: &[(ObjectKey, &[u8]); 4],
+    ) -> Result<bool> {
+        self.try_publish_combined_filesystem_checkpoint_impl(update, reclaim, transaction, Some((quote, pair)))
+    }
+
+    fn try_publish_combined_filesystem_checkpoint_impl(
+        &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+        ordered: Option<(&tidefs_local_object_store::pool::OverwritePrefixQuote, &[(ObjectKey, &[u8]); 4])>,
+    ) -> Result<bool> {
         if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
             || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
             || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
@@ -2287,6 +2306,9 @@ impl PoolRuntime {
         let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
             std::slice::from_ref(update), reclaim,
         )?;
+        if let Some((_, pair)) = ordered {
+            entries.splice(0..0, pair.iter().copied());
+        }
         entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
         self.validate_root_publication(&next)?;
         next.member_next_records = self.pool.raw_member_next_records();
@@ -2304,6 +2326,23 @@ impl PoolRuntime {
         // through shared preparation; a clean refusal still uses the
         // protected publisher, and an attempted write must never fall back.
         let planned = start.map(|_| Instant::now());
+        if let Some((quote, _)) = ordered {
+            let mut started = false;
+            let result = self.pool.try_publish_ordered_overwrite_checkpoint(quote, &entries, len, preview,
+                &mut started, |frontiers| {
+                    next.member_next_records = frontiers;
+                    encode_pool_root(&next)
+                });
+            return match result {
+                Ok(false) => Ok(false),
+                Ok(true) => self.finish_root_publication(next, len, true).map(|()| true),
+                Err(error) if started => {
+                    self.publication_requires_reopen = true;
+                    Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+                }
+                Err(error) => Err(error.into()),
+            };
+        }
         if self.try_select_shared_checkpoint(
             &mut next,
             len,
