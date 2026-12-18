@@ -136,3 +136,28 @@ the fresh owner also reads the file and scrubs the snapshot. The member
 must be unchanged by the read-only import. Look for `RESIZE-REPEAT-PASS`.
 An early resize failure still runs the cold checks, then exits nonzero.
 This does not test physical power loss or qualify performance.
+
+## Recover exported resize history
+
+Run serially as root on an authorized Linux QA host with FUSE, ublk, a
+64 MiB disposable loop member, an existing `/run/tidefs`, and Python 3.11
+or later. Supply the candidate CLI first and the earlier control CLI second:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CANDIDATE" "$CONTROL" "$SCRATCH" "$profile" --rounds 1025
+done
+```
+
+The control owner syncs a 40 MiB ublk image, a FUSE guard file and a retained
+volume snapshot, then performs 9,000 mounted resizes and cleanly exports the
+Pool. The candidate must refuse a same-size offline resize without changing
+the member. It then performs 1,025 alternating offline resizes through
+`--devices`. A fresh read-only FUSE owner and new ublk device verify the last
+acknowledged size, the whole volume, the FUSE file and a passing snapshot
+scrub. Read-only reopen must not change the member. Look for
+`OFFLINE-RESIZE-PASS`. An early resize failure still runs the cold checks and
+then exits nonzero. This tests offline resize and cold reopen on a complete
+raw singleton, not a physical power cut, mirrors or performance.

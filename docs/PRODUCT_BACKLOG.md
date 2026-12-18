@@ -58350,17 +58350,33 @@ all 8 MiB exactly and issued the same two lower-member flushes through
 export. This does not change write durability or qualify the overwrite
 performance gate.
 
-**Taken — session three, retire resize history in an exported raw singleton.**
-After 10,430 valid mounted resizes and clean export on a 64 MiB raw
-singleton, the ordinary offline `volume resize --devices` command admitted
-57 more changes and then returned `ENOSPC`. A fresh read-only FUSE owner and
-ublk export recovered the exact last acknowledged size and whole 40 MiB
-payload. Reuse the authenticated bounded named-retirement seam during the
-exclusive writable offline edit, after read-only validation and before resize
-publication. Preserve invalid-request no-write behavior, selected roots,
-snapshots and existing reopen fencing. This covers exported complete-roster
-resize, not other offline catalog changes, live mounted resize, mirrors or
-performance.
+**Verified — exported raw singleton resize retires old roots before appending.**
+The operator command validates the recovered target before running the
+same authenticated named-retirement scan used by the standalone writer.
+An exclusive exported singleton can also scan legacy history beyond the
+ordinary limit, up to 16,384 root births within the existing graph budget.
+Neither an incomplete scan nor a failed checkpoint can discard history
+or authorize a resize.
+
+On VM104 (Linux 7.0.0-44), the [loop-backed FUSE and ublk gate](../validation/named-ublk-geometry/README.md#recover-exported-resize-history)
+seeded 9,000 mounted resizes with a 40 MiB synced block image, a synced
+FUSE file and a retained volume snapshot. The old CLI refused offline
+resize 318 with `ENOSPC`. The fixed CLI completed 1,025 exported resizes
+each after Strict and Writeback preconditioning. A same-size resize did
+not change the member. Fresh read-only attachments verified the final
+grown size, all bytes including the last 4 KiB hole, the synced file and
+the snapshot scrub, without changing the member. In a separate heavier
+case, the old CLI refused after 57 offline resizes following 10,430
+mounted resizes; the prototype completed 1,024 further offline resizes
+on that same member and verified exact cold bytes.
+
+Final CLI SHA-256 `b6b2bcf5dc4fe48c6ad5082cffa2575fa8603e4a2cdb667cf1811c261f8214cd`.
+Control / Strict / Writeback log SHA-256:
+`06247c8d7ab425816c1eaa97ac21e8685098dd75fed651042e9f7208416aa928` /
+`2272bc3b6b8723a1c91fe19ef647c2d9cffdc2d0c81a7077c429dd8dce13e352` /
+`b68747b808b25ad588f519895bf4a1afafaaa388cdef7a047eb0aadbe294984c`.
+No format change. This does not qualify mirror or clustered maintenance,
+physical power-loss durability, or performance parity.
 
 **Open — sustained 4 KiB overwrite and FLUSH cost on ordinary named ublk.**
 Continue under [shared preparation](#shared-storage-implementation). Compare
