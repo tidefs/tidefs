@@ -471,6 +471,47 @@ bounded registered data slots and a completion notification over copying
 records into sockets. Compare transport options only after the storage and
 custody contracts pass; transport efficiency cannot rescue the wrong layout.
 
+### Verify decoded bytes independently of the codec worker
+
+A placement receipt and the current content reference authenticate the
+stored frame. They do not authenticate the decoder's output. Do not use
+an extent-map checksum for this purpose. Range lookup can clip an extent
+without changing its checksum. Also, `finalize_data_extent` can put the
+same caller-supplied checksum in several intersecting rows. For example,
+the insert-range path hashes the entire replacement file but passes the
+inserted range to the extent allocator. An exact extent boundary alone
+cannot establish what the checksum covers.
+
+For the proposed selected-grain layout, have the writer compute the
+expected decoded digest from the original full-grain bytes before it
+hands them off. Bind it to the same selected row as the grain identity,
+logical length, immutable stored object, and receipt generation. Include
+it in the ordered publication, and retain it only when the exact grain
+survives unchanged. A partial overwrite must produce new evidence for
+its complete replacement grain. Recovery, snapshot clones and receive
+must preserve the binding or take their existing checked read path.
+Do not add an auxiliary publication stream or read an unrelated extent
+row to manufacture the evidence.
+
+The READ lane lends no member access to the codec. The Pool first
+verifies the frame and receipt under the current read lease. It then
+lends bounded immutable input and result capacity to the shared codec
+lane. Collect only a terminal result for the exact request, Pool owner,
+view, and slot incarnation. Independently check the full decoded length
+and digest before clipping a requested subrange. The worker's own digest
+is not evidence. Never install a result after the view is withdrawn or
+return a partly checked prefix. Retain the slot charge until terminal
+custody ends, including after cancellation.
+
+Keep the current checked decoder for rows without a decoded digest.
+Run it as the timing control rather than decoding twice to validate an
+offload. This proposal does not add a compatibility path or change any
+format. A runtime trial must reject sealed wrong bytes, a prior slot's
+result, and a late result after withdrawal. It must still let a second
+Pool read while the first Pool waits for a codec completion. Compare
+full-grain checking, copies and end-to-end tails to the existing LZ4 path
+before enabling the runtime.
+
 ### Tradeoffs and cost limits
 
 - **Keep the existing contiguous append as the allocator.** This is the
