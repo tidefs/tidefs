@@ -60321,6 +60321,15 @@ Writeback `bb4eaee443d46654e57c2d253be5bea05a797550825007012258478199f147f6`.
 The checked resize and retirement models cover the entrance and selection
 rules, not the Rust or member I/O.
 
+**Taken — session three, live resize history on a complete raw mirror.**
+Repeat the mounted 256 MiB map-boundary resize with two raw members,
+synced data, a FUSE guard, and a retained volume snapshot. If the mounted
+owner outruns bounded named history retirement, make a valid resize offer
+the existing verified checkpoint before exhaustion. Refused resize must
+not write either member, and cold read-only import must preserve both
+members exactly. This does not claim mirror rebuild, raw singleton refill,
+FUSE write admission, physical power loss, or performance.
+
 **Shipped — repeated near-full mounted discard on a complete raw mirror.**
 On VM104, Strict and Writeback filled to 243,269,632 bytes and refilled to
 243,531,776 bytes in all three rounds. Each round released every mapped
