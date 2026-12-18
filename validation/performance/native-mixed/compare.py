@@ -289,6 +289,8 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                                 current = {'reclaim': list(map(int, payload.split()))}
                             elif tag == 'qa-native-raw-calls':
                                 role, *fields = payload.split()
+                                if role == 'other-select':
+                                    continue  # non-witness selection outside the measured path
                                 assert current and role not in current, (line, current)
                                 current[role] = list(map(int, fields))
                             elif tag == 'qa-native-raw-final':
