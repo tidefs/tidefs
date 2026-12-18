@@ -39176,6 +39176,12 @@ recovered the acknowledged FUSE name and ublk bytes after the second cut.
 Corruption returned EIO and wrong-device cases refused access. This was
 not an electrical cut.
 
+**Taken — session b851, installed missing-member rebuild on `d3db7e519`.**
+Cut the rebuild-only guest before and during candidate writes. Verify
+pending versus completed status, immutable wrong-target refusal and
+same-identity recovery with exact live and retained readback. This is
+not a foreground progress or physical durability check.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
