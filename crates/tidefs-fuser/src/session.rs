@@ -408,7 +408,7 @@ impl<FS: Filesystem> Session<FS> {
                 } else {
                     CompletionSources::default()
                 };
-                if !polling && (stop.is_some() || sources.read.is_some() || sources.write.is_some() || sources.body.is_some()
+                if !polling && (stop.is_some() || sources.reads.iter().any(Option::is_some) || sources.write.is_some() || sources.body.is_some()
                     || sources.deadline.is_some())
                 {
                     // A request can disappear between poll and read. Yield back

@@ -3337,6 +3337,7 @@ struct NativeSuccessorRequest {
 
 #[cfg(target_os = "linux")]
 struct NativeCleanRead {
+    ino: u64,
     work: Box<dyn tidefs_vfs_engine::ParkedFileRead>,
     reply: ReplyData,
 }
@@ -3346,13 +3347,15 @@ pub struct FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     native_sync: Option<NativeFileSync>,
     #[cfg(target_os = "linux")]
-    native_clean_read: Option<NativeCleanRead>,
+    native_clean_reads: [Option<NativeCleanRead>; 2],
     #[cfg(target_os = "linux")]
     native_successor: Option<NativeSuccessor>,
     #[cfg(target_os = "linux")]
     park_native_sync: bool,
     #[cfg(target_os = "linux")]
     park_native_read: bool,
+    #[cfg(target_os = "linux")]
+    overlap_native_reads: bool,
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     dir_handles: Mutex<AdapterDirHandleTable>,
@@ -3499,13 +3502,15 @@ impl FuseVfsAdapter {
             #[cfg(target_os = "linux")]
             native_sync: None,
             #[cfg(target_os = "linux")]
-            native_clean_read: None,
+            native_clean_reads: [None, None],
             #[cfg(target_os = "linux")]
             native_successor: None,
             #[cfg(target_os = "linux")]
             park_native_sync: false,
             #[cfg(target_os = "linux")]
             park_native_read: false,
+            #[cfg(target_os = "linux")]
+            overlap_native_reads: false,
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
@@ -8053,6 +8058,8 @@ impl FuseVfsAdapter {
     pub(crate) fn with_parked_native_file_sync(mut self) -> Self {
         self.park_native_sync = true;
         self.park_native_read = std::env::var_os("TIDEFS_QA_NATIVE_ORDINARY_READ").is_some();
+        self.overlap_native_reads = self.park_native_read
+            && std::env::var_os("TIDEFS_QA_NATIVE_ORDINARY_READ_PAIR").is_some();
         self
     }
 
@@ -8060,9 +8067,6 @@ impl FuseVfsAdapter {
     fn prepare_native_shared_read(
         &self, ino: u64, fh: u64, offset: i64, size: u32, lock_owner: Option<u64>,
     ) -> Result<Box<dyn tidefs_vfs_engine::ParkedFileRead>, &'static str> {
-        if self.native_clean_read.is_some() {
-            return Err("read-slot-occupied");
-        }
         if self.native_successor.as_ref().is_some_and(|body| body.request.is_some()) {
             return Err("older-write-body");
         }
@@ -10476,14 +10480,14 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn holds_native_owner_turn(&self) -> bool {
-        self.native_sync.is_some() || self.native_clean_read.is_some()
+        self.native_sync.is_some() || self.native_clean_reads.iter().any(Option::is_some)
             || self.native_successor.as_ref().is_some_and(|body| body.request.is_some())
     }
 
     #[cfg(target_os = "linux")]
     fn try_read_during_native_turn(
         &mut self, _req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
-        _flags: i32, lock_owner: Option<u64>, reply: &dyn Fn() -> ReplyData,
+        flags: i32, lock_owner: Option<u64>, reply: &dyn Fn() -> ReplyData,
     ) -> bool {
         let trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some();
         let refused = |why| {
@@ -10492,10 +10496,26 @@ impl Filesystem for FuseVfsAdapter {
             }
             false
         };
-        let Some(sync) = self.native_sync.as_ref() else { return refused("no-parked-write"); };
-        if sync.dirty.inode.get() == ino {
-            return refused("same-inode");
-        }
+        let slot_index = if let Some(sync) = &self.native_sync {
+            if sync.dirty.inode.get() == ino {
+                return refused("same-inode");
+            }
+            if self.native_clean_reads.iter().any(Option::is_some) {
+                return refused("read-slot-occupied");
+            }
+            0
+        } else {
+            if !self.overlap_native_reads || self.guest_transport || flags & libc::O_DIRECT == 0 {
+                return refused("no-parked-write");
+            }
+            if self.native_clean_reads.iter().flatten().any(|read| read.ino == ino) {
+                return refused("same-inode-as-read");
+            }
+            let Some(index) = self.native_clean_reads.iter().position(Option::is_none) else {
+                return refused("read-slot-occupied");
+            };
+            index
+        };
         let work = match self.prepare_native_shared_read(ino, fh, offset, size, lock_owner) {
             Ok(work) => work,
             Err(why) => return refused(why),
@@ -10503,7 +10523,7 @@ impl Filesystem for FuseVfsAdapter {
         if trace {
             eprintln!("qa-native-read-decision posted");
         }
-        self.native_clean_read = Some(NativeCleanRead { work, reply: reply() });
+        self.native_clean_reads[slot_index] = Some(NativeCleanRead { ino, work, reply: reply() });
         true
     }
 
@@ -10517,7 +10537,7 @@ impl Filesystem for FuseVfsAdapter {
         if std::env::var_os("TIDEFS_QA_NATIVE_SUCCESSOR_BODY").is_none() {
             return false;
         }
-        if sync.dirty.inode.get() == ino || self.native_successor.is_some() || self.native_clean_read.is_some()
+        if sync.dirty.inode.get() == ino || self.native_successor.is_some() || self.native_clean_reads.iter().any(Option::is_some)
             || self.read_only || self.writeback_cache_enabled || !self.local_linux_request_flags
             || self.dataset_id.is_some_and(|id| id != ROOT_DATASET_ID) || offset < 0 || data.len() != BODY_BYTES
             || validate_fuse_write_flags(write_flags).is_err() || write_flags & FUSE_WRITE_CACHE != 0
@@ -10561,30 +10581,31 @@ impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     fn completion_sources(&self) -> fuser::CompletionSources<'_> {
         let write = self.native_sync.as_ref().map(|sync| sync.work.completion());
-        let read = self.native_clean_read.as_ref().map(|read| read.work.completion());
+        let reads = self.native_clean_reads.each_ref().map(|slot| slot.as_ref().map(|read| read.work.completion()));
         let body = self.native_successor.as_ref().and_then(|body| body.dependency.as_ref()
             .map(|work| (work.readiness(), body.request.is_some())));
         fuser::CompletionSources {
-            read: read.map(|(fd, _)| fd),
+            reads: reads.map(|read| read.map(|(fd, _)| fd)),
             write: write.map(|(fd, _)| fd),
             body: body.map(|((fd, _), _)| fd),
-            deadline: read.into_iter().chain(write).map(|(_, deadline)| deadline)
+            deadline: reads.into_iter().flatten().chain(write).map(|(_, deadline)| deadline)
                 .chain(body.filter(|(_, requested)| *requested).map(|((_, deadline), _)| deadline)).min(),
         }
     }
 
     #[cfg(target_os = "linux")]
     fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
-        if let Some(read) = self.native_clean_read.as_mut() {
+        for (slot, is_ready) in self.native_clean_reads.iter_mut().zip(ready.reads) {
+            let Some(read) = slot.as_mut() else { continue; };
             let result = if std::time::Instant::now() >= read.work.completion().1 {
                 Some(Err(Errno::EIO))
-            } else if ready.read {
+            } else if is_ready {
                 read.work.try_finish().transpose()
             } else {
                 None
             };
             if let Some(result) = result {
-                let NativeCleanRead { work, reply } = self.native_clean_read.take().expect("posted clean read");
+                let NativeCleanRead { work, reply, .. } = slot.take().expect("posted clean read");
                 // On an unconfirmed retirement, dropping the operation fences
                 // reuse before the read pin releases. Do it before resuming WRITE.
                 drop(work);
@@ -10750,7 +10771,7 @@ impl Filesystem for FuseVfsAdapter {
             if let Some(request) = self.native_successor.take().and_then(|work| work.request) {
                 request.reply.reply_errno(Errno::EIO);
             }
-            if let Some(NativeCleanRead { work, reply }) = self.native_clean_read.take() {
+            for NativeCleanRead { work, reply, .. } in self.native_clean_reads.iter_mut().filter_map(Option::take) {
                 drop(work);
                 reply.reply_errno(Errno::EINTR);
             }
@@ -11184,7 +11205,7 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if self.park_native_read && !self.guest_transport && flags & libc::O_DIRECT != 0 {
             if let Ok(work) = self.prepare_native_shared_read(ino, fh, offset, size, lock_owner) {
-                self.native_clean_read = Some(NativeCleanRead { work, reply });
+                self.native_clean_reads[0] = Some(NativeCleanRead { ino, work, reply });
                 return;
             }
         }

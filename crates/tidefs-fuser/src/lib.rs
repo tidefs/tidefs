@@ -421,8 +421,8 @@ impl KernelConfig {
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompletionReady {
-    /// A read completion source is ready.
-    pub read: bool,
+    /// Ready read completions, indexed by the receiver's fixed read slots.
+    pub reads: [bool; 2],
     /// A write completion source is ready.
     pub write: bool,
     /// A successor write-body source is ready.
@@ -437,8 +437,8 @@ pub struct CompletionReady {
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default)]
 pub struct CompletionSources<'a> {
-    /// Read work completion source, when read work is pending.
-    pub read: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Read completion sources, indexed by the receiver's fixed read slots.
+    pub reads: [Option<std::os::fd::BorrowedFd<'a>>; 2],
     /// Write work completion source, when write work is pending.
     pub write: Option<std::os::fd::BorrowedFd<'a>>,
     /// Successor preparation on the shared WRITE service.
