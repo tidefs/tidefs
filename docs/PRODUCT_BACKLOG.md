@@ -39344,6 +39344,11 @@ loss during recovery. Damaged file and volume reads returned `EIO` and
 wrong scratch identities were refused. This does not qualify physical
 power loss or the signed ingest fixture.
 
+**Taken — session b851, installed native VFS reclaim fence on `6d39d4b8f`.**
+Use the unchanged reconstructed selector states to check both access
+modes, full-member equality, and exact restoration. Do not run or claim
+the separate signed ingest coverage fixture.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
