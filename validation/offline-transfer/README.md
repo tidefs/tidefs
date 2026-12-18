@@ -3922,6 +3922,23 @@ The eleven consoles and four injection configurations are in
 `368b8559c6f09ed336d0a74ba1add8cacda87e4e3d9955fd7371be5d32407497`.
 This covers local QEMU fault injection, not physical power loss.
 
+### Installed local guest handbacks on `727428d27`
+
+The disconnected stock CLI and virtiofs worker passed all eight local
+cases. Named virtiofs verified x86 read-only and writable imports,
+held-request reset, and cold FUSE handback. The ARM64 controls used a
+separately pinned guest kernel and virtiofs module. The replacement
+guest synced a new file using the same scrubbed RAM. The x86
+vhost-user-blk controls passed normal flush and held-request reset.
+Injected member-barrier and selector faults returned `EIO`; cold named
+ublk verified all 8 MiB. The block fixture changed only its scratch
+location to the private ext4 filesystem.
+
+The 23 consoles and logs are in `727428-guest-handback.mRTH7B`.
+Check list SHA-256:
+`a75ecab4c7e979b4c41c5c10b4f4d2757d36a1d82b1d5fe64f08447e0d391784`.
+These are local guest results, not clustered or physical acceptance.
+
 ### Installed local native handoffs on `727428d27`
 
 The installed kernel, CLI and both changed native modules passed the
