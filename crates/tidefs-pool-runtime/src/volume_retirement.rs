@@ -274,13 +274,17 @@ pub(super) fn checkpoint(
     }
 }
 
-/// Recover a bounded exported singleton whose named history crossed the
-/// ordinary mounted scan limit before that owner learned to retire it.
+/// Recover bounded history that crossed the ordinary mounted scan limit.
 pub(super) fn retire_exported_named_history_overflow(runtime: &mut PoolRuntime) -> Result<()> {
+    let pressure = if runtime.pool.has_complete_raw_protection_mirror() {
+        RawNamedHistoryPressure::ExportedMirrorOverflow { mounted_limit: MAX_ROOT_BIRTHS }
+    } else {
+        RawNamedHistoryPressure::SingletonIdleNamedVolume
+    };
     match select(
         runtime,
         false,
-        RawNamedHistoryPressure::SingletonIdleNamedVolume,
+        pressure,
         MAX_EXPORTED_NAMED_ROOT_BIRTHS,
         None,
         None,

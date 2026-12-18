@@ -1042,7 +1042,7 @@ fn resize_exported_volume(
             .activate_admitted_labels()
             .map_err(|error| format!("activate Pool labels: {error}"))?;
         runtime
-            .checkpoint_exported_named_history()
+            .checkpoint_exported_resize_history()
             .map_err(|error| error.to_string())?;
         let resized = runtime.resize_volume(&target.dataset, size).map_err(|error| error.to_string());
         needs_reopen = runtime.publication_requires_reopen();

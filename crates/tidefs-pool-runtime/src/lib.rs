@@ -4427,21 +4427,39 @@ impl PoolRuntime {
 
     /// Retire bounded named history before validated named administration under
     /// the fixed-roster writable import claim.
-    /// A legacy owner may have crossed the ordinary mounted scan limit; only
-    /// this exclusive complete singleton path uses the larger recovery bound.
+    /// Only this exclusive singleton path uses the larger recovery bound.
     pub fn checkpoint_exported_named_history(&mut self) -> Result<()> {
+        self.checkpoint_exported_named_history_inner(false)
+    }
+
+    /// After validating resize under the complete exported roster claim,
+    /// also allow paired retirement of bounded legacy mirror history.
+    pub fn checkpoint_exported_resize_history(&mut self) -> Result<()> {
+        self.checkpoint_exported_named_history_inner(true)
+    }
+
+    fn checkpoint_exported_named_history_inner(&mut self, allow_mirror_overflow: bool) -> Result<()> {
         if self.standalone_turn.closed()
             || self.external_mutation_deadline.is_some()
             || self.root.replicated_volume.is_some()
             || self.pending_metadata.is_some()
             || self.publication_requires_reopen()
             || self.pending_payload.total() != 0
-            || !self.pool.has_single_raw_checkpoint_inventory()
         {
             return Ok(());
         }
+        let singleton = self.pool.has_single_raw_checkpoint_inventory();
+        let mirror_overflow = allow_mirror_overflow
+            && self.root.file_reservations.total == 0
+            && self.pool.raw_mirror_has_named_history_overflow(
+                volume_retirement::MAX_ROOT_BIRTHS,
+                volume_retirement::MAX_EXPORTED_NAMED_ROOT_BIRTHS,
+            );
+        if !(singleton || mirror_overflow) {
+            return Ok(());
+        }
         self.ensure_publishable()?;
-        let result = if self.exported_named_history_overflow() {
+        let result = if mirror_overflow || self.exported_named_history_overflow() {
             volume_retirement::retire_exported_named_history_overflow(self)
         } else {
             self.checkpoint_raw_retirement(

@@ -563,6 +563,26 @@ Proof.
   apply Nat.leb_gt in H. now rewrite H, andb_false_r.
 Qed.
 
+(* The exclusive mirror reuses the bounded scan only with both members.
+   Recovered identity and request validity remain the CLI's earlier gate. *)
+Definition offline_mirror_recovery_due complete births :=
+  complete && offline_named_recovery_due births.
+
+Theorem offline_mirror_recovery_requires_complete_bounded_history complete births :
+  offline_mirror_recovery_due complete births = true ->
+  complete = true /\ 1024 < births /\ births <= 16384.
+Proof.
+  unfold offline_mirror_recovery_due, offline_named_recovery_due.
+  rewrite !andb_true_iff, Nat.ltb_lt, Nat.leb_le. intuition.
+Qed.
+
+Theorem offline_mirror_recovery_cannot_nominate_from_a_partial_roster births :
+  offline_mirror_recovery_due false births = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions offline_mirror_recovery_requires_complete_bounded_history.
+Print Assumptions offline_mirror_recovery_cannot_nominate_from_a_partial_roster.
+
 Print Assumptions offline_named_recovery_is_bounded.
 Print Assumptions offline_named_recovery_refuses_above_bound.
 

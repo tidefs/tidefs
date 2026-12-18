@@ -5430,6 +5430,7 @@ pub enum RawNamedHistoryPressure {
     Bytes,
     BoundedDiscard,
     MountedMirror,
+    ExportedMirrorOverflow { mounted_limit: usize },
     CompleteRoster,
     SingletonIdleNamedVolume,
     FundedNamedTurn { file_floor: u64, selected_discard: bool },
@@ -20002,6 +20003,12 @@ impl Pool {
             .is_some_and(|attempt| attempt.births > mounted)
     }
 
+    /// Bound a complete exported mirror's recovery scan without relaxing any
+    /// mounted pressure threshold.
+    pub fn raw_mirror_has_named_history_overflow(&self, mounted_limit: usize, limit: usize) -> bool {
+        self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::ExportedMirrorOverflow { mounted_limit }).is_some()
+    }
+
     pub fn raw_funded_named_turn_due(&self, limit: usize, file_floor: u64, selected_discard: bool) -> bool {
         self.raw_birth_checkpoint_attempt(limit, RawNamedHistoryPressure::FundedNamedTurn {
             file_floor, selected_discard,
@@ -20014,6 +20021,7 @@ impl Pool {
             | RawNamedHistoryPressure::FundedNamedTurn { .. }
                 if self.has_single_raw_checkpoint_inventory() => 1,
             RawNamedHistoryPressure::MountedMirror | RawNamedHistoryPressure::CompleteRoster
+            | RawNamedHistoryPressure::ExportedMirrorOverflow { .. }
             | RawNamedHistoryPressure::FundedNamedTurn { .. } | RawNamedHistoryPressure::FundedMirrorReopen { .. }
                 if self.has_complete_raw_protection_mirror() => 2,
             _ => return None,
@@ -20052,6 +20060,12 @@ impl Pool {
                     && self.persisted_label_epoch == Some(self.placement_epoch)
                     && self.raw_data_append_credit().ok().flatten()
                         .is_some_and(|credit| credit <= file_floor.saturating_add(lead))
+            }
+            RawNamedHistoryPressure::ExportedMirrorOverflow { mounted_limit } => {
+                (mounted_limit < births && births <= limit)
+                    && self.raw_birth_checkpoint_attempt.is_none_or(|last| {
+                        last.inventory != attempt.inventory || last.births < births
+                    })
             }
             RawNamedHistoryPressure::FundedMirrorReopen { .. } => (2..=limit).contains(&births)
                 && self.has_fragmented_raw_mirror_inventory() && self.properties.low_watermark_bytes == 0
