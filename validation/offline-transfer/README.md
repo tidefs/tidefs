@@ -3758,6 +3758,20 @@ Check list SHA-256:
 `e32d27bf5a854b0146e3eb0c31fabcb49b1f95d27ca72b41528fa56d5796ad80`.
 This test does not remove physical power.
 
+### Installed native VFS reclaim fence on `6d39d4b8f`
+
+The disconnected stock CLI, Linux 7.3.8 and native VFS module ran the
+unchanged `--ingest-reclaim-refusal-only` fixture. Both access modes
+refused the reconstructed fence in both mixed selector orders, with a
+lone surviving selector, and with the settled fence. The fixture checked
+whole-member equality and exact readback in the unmarked and restored
+controls. It did not use the optional signed ingest completion image.
+
+The nine consoles and restored member are in
+`6d39-reclaim-fence-complete.HAAIAx`. Check list SHA-256:
+`c9fa8f5b829359a89986694807d06a94999504b54830bcae08bf1e8faa2c1164`.
+This verifies native VFS admission, not native block or physical power loss.
+
 ### Disconnected QA install on `1ca86f8a9`
 
 The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,
