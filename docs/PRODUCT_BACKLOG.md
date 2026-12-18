@@ -57494,17 +57494,37 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
-**Taken — session three, create an exported volume clone at history exhaustion.**
-The old CLI returned `ENOSPC` on a disposable copy of the same exhausted
-64 MiB image after the exact retained source verified 640 payloads. Validate
-the admitted source snapshot and destination before one bounded exported
-history turn, then prepare and publish the clone using the recovered source
-reference and current generation. Preserve the existing shared-map closure,
-reserve and selector; leave mounted creation and other clone edits alone.
+**Verified — create a volume clone on an exhausted exported singleton.**
+On VM104 the prior CLI returned `ENOSPC` on the same legacy 64 MiB image
+whose retained snapshot verified all 640 payloads. Validate the admitted
+snapshot and destination before one bounded exported history turn. Discard
+the provisional plan and verify the exact snapshot and parent again before
+preparing the clone for the current Pool generation. Use the existing
+shared-map closure, protected credit, and coupled selector. Mounted creation
+does not run this turn.
 
-Require exact clone, sibling volume, source snapshot and FUSE data after
-reopen and on each side of a process cut. An invalid or damaged snapshot
-must still refuse without retiring history or changing member bytes.
+The [actual ublk regression](../validation/named-ublk-geometry/README.md#create-a-volume-clone-on-an-exhausted-exported-singleton)
+passed after the mounted control exhausted history on cycle 1,536 in both
+Strict and Writeback. Every byte of the 256 MiB clone matched its source
+snapshot; then a synced clone overwrite survived reopen without changing
+the source. The root FUSE guard, all 256 MiB of the original live volume,
+and the retained snapshot stayed exact. Read-only import and export wrote
+no member bytes. A damaged snapshot and invalid requests still refused
+without writing the member.
+
+An exact process cut before publication left the clone absent; normal
+writable import and export recovered the active labels before the retry.
+A cut after publication exposed the exact clone, and a duplicate wrote no
+bytes. The healthy damaged-source regression passed offline, through both
+FUSE profiles, and on a standalone ublk owner after settling udev discovery
+before export. The Rocq model checks abstract identity and selection, not
+Rust refinement or physical I/O. No speed or power-loss claim.
+
+Integrated CLI / pinned process-cut log SHA-256:
+`f7e9b25820227177254af1682e54f9257b0ee950a6287d29ee8277ad9ca3c2c3` /
+`a65f90d5cccbdc52c89dea3641354b2fcf07dba8a208b17865b2762b4c828537`.
+Fresh Strict / Writeback verification logs (same rows) SHA-256:
+`03ad198e3311e68b2a94cfe0d6b5ff0bbacfa9e2cd4e5f83d31058bddd6b86e1`.
 
 **Verified — create a named filesystem on an exhausted exported singleton.**
 On VM104 the prior CLI returned `ENOSPC` on the same legacy 64 MiB image

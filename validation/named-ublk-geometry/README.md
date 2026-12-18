@@ -304,3 +304,27 @@ writable import and export to recover active labels before retrying. A
 cut after publication but before export leaves the filesystem mountable
 and a duplicate create does not write the member. These are process cuts,
 not power cuts or performance results.
+
+## Create a volume clone on an exhausted exported singleton
+
+Follow the [named filesystem setup](#create-a-named-filesystem-on-an-exhausted-exported-singleton)
+to produce an exhausted member for each profile. Run
+`exported-clone-create.py` in place of `exported-filesystem-create.py`,
+with the same arguments and a CLI from before the clone fix for the
+offline control. Require `EXPORTED-CLONE-CREATE-PASS`.
+
+The control refuses with `ENOSPC`. The candidate refuses a missing
+snapshot and a duplicate clone without writing the member. Read all
+256 MiB of the clone and source through real ublk devices. Overwrite and
+sync the first clone page, then check on a fresh read-only import that
+only the clone changed. The original FUSE guard and all 640 retained
+snapshot payloads must still verify. Read-only import and export must
+leave the member unchanged.
+
+With the pinned member and no `--profile`, the verifier also checks
+process cuts on either side of selection, then follows standard writable
+import and export before retrying. It changes one byte on a disposable
+copy to prove that a damaged snapshot still refuses without selecting a
+clone or writing member bytes. The member used as input stays detached
+and unchanged. This test does not qualify whole-device power loss,
+mirrors at exhaustion, or throughput.

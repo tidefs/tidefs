@@ -42,7 +42,7 @@ def stop(child):
         child.wait(timeout=15)
 
 
-def volume_image(disk, *, write=False):
+def volume_image(disk, *, write=False, first_page=None):
     fd = os.open(disk, (os.O_RDWR if write else os.O_RDONLY) | os.O_DIRECT)
     try:
         with mmap.mmap(-1, TRANSFER) as buf:
@@ -51,6 +51,9 @@ def volume_image(disk, *, write=False):
                 content = hashlib.shake_256(str(offset).encode()).digest(TRANSFER)
                 if offset >= DATA:
                     content = bytes(TRANSFER)
+                if offset == 0 and first_page is not None:
+                    assert not write and len(first_page) == 4096
+                    content = first_page + content[4096:]
                 if write:
                     buf[:] = content
                     assert os.pwrite(fd, buf, offset) == TRANSFER
