@@ -58367,6 +58367,12 @@ Writeback `524f124c3d290bc2f17c229aa37c16cabf2cfc289f0fbde2d09c27ae4194931f`.
 The checked `SnapshotReclaimPublication` model covers plan bounds and
 protected links, not Rust refinement or physical power loss.
 
+**Taken — session three, repeat ordinary volume creation and removal on a mounted raw mirror.**
+Use an existing FUSE mount and named block export to check live create and
+remove turnover with a retained sibling snapshot. Keep protection for a
+busy target and an admitted writer; do not change detached claim or clone
+behavior. Start by reproducing an operator failure on stock.
+
 **Landed — mounted volume rename reuses bounded history on complete raw mirrors.**
 The mounted owner validates the complete rename before a due, quiescent
 history turn. Runtime then plans again, requiring the same source and
