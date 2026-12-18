@@ -6,6 +6,9 @@ pub(crate) const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 pub(crate) const POOL_ROOT_VERSION: u16 = 2;
 pub(crate) const POOL_ROOT_VERSION_RECLAIM: u16 = 3;
 pub(crate) const BINDING_BYTES: usize = 16 + 32 * 3;
+// Pool/member/dataset IDs; ten counters; five digests; six extents.
+pub(crate) const INGEST_RETIREMENT_BYTES: usize = 16 * 3 + 8 * 10 + 32 * 5 + 16 * 6;
+pub(crate) const INGEST_RETIREMENT: u8 = 4;
 const ROW_BYTES: usize = 16 + 1 + 8 + 32 + 32 + 8;
 
 pub(crate) struct Root<'a> {
@@ -21,6 +24,7 @@ pub(crate) struct Root<'a> {
     pub(crate) reclaim_indexes: &'a [u8],
     #[allow(dead_code)] // Only userspace currently admits an external pack directory.
     pub(crate) pack_directory: Option<&'a [u8]>,
+    pub(crate) ingest_retirement: Option<&'a [u8]>,
 }
 
 fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
@@ -48,6 +52,19 @@ impl<'a> Root<'a> {
 
     #[allow(dead_code)] // The native consumer does not admit pack-backed pools.
     pub(crate) fn decode_layout(bytes: &'a [u8], packs: bool) -> Result<Self, &'static str> {
+        Self::decode_with_authority(bytes, packs, false)
+    }
+
+    #[allow(dead_code)] // Only userspace has the retained reclaim inspector.
+    pub(crate) fn decode_reclaimed(bytes: &'a [u8]) -> Result<Self, &'static str> {
+        let root = Self::decode_with_authority(bytes, false, true)?;
+        if root.ingest_retirement.is_none() {
+            return Err("reclaimed Pool root lacks its ingest retirement record");
+        }
+        Ok(root)
+    }
+
+    fn decode_with_authority(bytes: &'a [u8], packs: bool, reclaim: bool) -> Result<Self, &'static str> {
         const HEADER: usize = 8 + 2 + 8 + 4 * 5 + 1;
         if bytes.len() < HEADER + 32 || &bytes[..8] != POOL_ROOT_MAGIC {
             return Err("bad Pool-root header");
@@ -68,7 +85,10 @@ impl<'a> Root<'a> {
         let cursors = u32::from_le_bytes(read(&mut rest)?) as usize;
         let members = u32::from_le_bytes(read(&mut rest)?) as usize;
         let [flags] = read::<1>(&mut rest)?;
-        if flags > 2 || (flags == 2 && !packs) {
+        if flags == INGEST_RETIREMENT && !reclaim {
+            return Err("selected Pool root requires verified ingest retirement");
+        }
+        if !matches!(flags, 0 | 1 | 2 | INGEST_RETIREMENT) || (flags == 2 && !packs) {
             return Err("unsupported Pool-root authority");
         }
         let indexes = if version == POOL_ROOT_VERSION_RECLAIM {
@@ -95,6 +115,11 @@ impl<'a> Root<'a> {
                     return Err("invalid Pool pack directory length");
                 }
                 Some(core::mem::take(&mut rest))
+            } else {
+                None
+            },
+            ingest_retirement: if flags == INGEST_RETIREMENT {
+                Some(take(&mut rest, INGEST_RETIREMENT_BYTES)?)
             } else {
                 None
             },
@@ -133,6 +158,8 @@ impl<'a> Root<'a> {
             && self.properties == older.properties
             && self.reclaim_indexes == older.reclaim_indexes
             && self.reclaim_cursors == older.reclaim_cursors
+            && self.ingest_retirement.is_none()
+            && older.ingest_retirement.is_none()
             && self.replica.is_none()
             && older.replica.is_none()
             && self.pack_directory.is_none()
@@ -155,6 +182,7 @@ impl<'a> Root<'a> {
         kind: u8,
     ) -> Option<(usize, usize)> {
         if self.replica.is_some()
+            || self.ingest_retirement.is_some()
             || self.member_frontiers.len() != 24
             || !matches!(kind, 1 | 2)
             || self.dataset(index)?.kind != kind

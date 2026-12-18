@@ -221,7 +221,6 @@ fn decode_checked(
 
 /// Decode the planned or sealed inventory and compute its projection together.
 /// This does not verify its selection, image seal, or self frames.
-#[allow(dead_code)] // Not yet called by guarded startup.
 pub(super) fn ingest_reclaim_projection(
     checkpoint: &raw_span::Checkpoint,
     id: BlockStoreIdentity,

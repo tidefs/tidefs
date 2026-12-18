@@ -597,6 +597,31 @@ Proof.
   rewrite !andb_true_iff, Nat.eqb_eq. intros [[-> I] V]. auto.
 Qed.
 
+(* Cold observation only. The expected binding was authenticated before
+   reclaim, independently of the selected bytes. A verified receipt is
+   necessary but cannot turn a different closing stream into that binding. *)
+Definition observes_reclaimed candidate expected member receipt projected geometry :=
+  may_select candidate expected member (receipt && projected && geometry).
+
+Theorem reclaimed_observation_requires_the_exact_typed_root
+    candidate expected member receipt projected geometry :
+  observes_reclaimed candidate expected member receipt projected geometry = true ->
+  candidate = Typed expected /\ member = true /\ receipt = true /\
+  projected = true /\ geometry = true.
+Proof.
+  unfold observes_reclaimed. intro H.
+  apply only_the_exact_verified_typed_candidate_selects in H.
+  rewrite !andb_true_iff in H. tauto.
+Qed.
+
+Example a_valid_receipt_does_not_authorize_a_different_closure :
+  observes_reclaimed (Typed 4) 5 true true true true = false.
+Proof. reflexivity. Qed.
+
+Example a_valid_receipt_does_not_authorize_a_different_projection :
+  observes_reclaimed (Typed 5) 5 true true false true = false.
+Proof. reflexivity. Qed.
+
 (* This is permission to omit the inline binding from a new root, not to
    delete R1. A retained R1 has its evidence in the same authenticated body. *)
 Definition may_omit_from_successor selected reverified :=
@@ -608,5 +633,6 @@ Theorem omission_requires_verified_handoff selected reverified :
 Proof. destruct selected; simpl; intuition discriminate. Qed.
 
 Print Assumptions only_the_exact_verified_typed_candidate_selects.
+Print Assumptions reclaimed_observation_requires_the_exact_typed_root.
 Print Assumptions omission_requires_verified_handoff.
 End SelectableCompletion.

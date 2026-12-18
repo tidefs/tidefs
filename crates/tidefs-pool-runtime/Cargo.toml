@@ -21,6 +21,7 @@ blake3 = "=1.5.5"
 tidefs-dataset-catalog = { workspace = true }
 tidefs-dataset-properties = { workspace = true }
 tidefs-local-object-store = { workspace = true }
+tidefs-pool-import = { workspace = true }
 tidefs-pool-scan = { workspace = true }
 tidefs-space-accounting = { workspace = true }
 

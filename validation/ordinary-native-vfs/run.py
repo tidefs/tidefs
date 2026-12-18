@@ -2003,6 +2003,17 @@ def native_ingest_reclaim_refusal():
     assert digest(disk) == before
     boot(disk, 'inline', 'reclaimcontrol', 'reclaim-restored-import')
 
+    # The Runtime test may provide the same selected typed completion it
+    # verified read-only. Expose a private copy to the guest.
+    if fixture := os.environ.get('TIDEFS_TEST_TYPED_RECLAIM_IMAGE'):
+        typed = work / 'typed-ingest-reclaim.raw'
+        with open(fixture, 'rb') as src, typed.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+        before = digest(typed)
+        out = boot(typed, 'inline', 'reclaimrefuse', 'reclaim-typed-settled')
+        assert digest(typed) == before, 'kernel changed the typed completion member'
+        assert out.count('ordinary member: selected ingest reclaim requires guarded startup at ') >= 2
+
 
 if reclaim_refusal_only:
     native_ingest_reclaim_refusal()

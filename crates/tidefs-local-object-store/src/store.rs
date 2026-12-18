@@ -925,18 +925,18 @@ pub(crate) struct RawCanonicalReceiptChoice {
 
 /// Bytes and positions observed under the caller's existing member custody.
 /// No field is a Pool admission or repair grant.
-#[allow(dead_code)] // Not yet consumed by typed reclaim startup.
-struct ObservedRawReclaimPair {
-    projection: [u8; 32],
-    metadata: std::ops::Range<u64>,
-    window: std::ops::Range<u64>,
-    frontier: u64,
-    root_location: ObjectLocation,
-    receipt_location: ObjectLocation,
-    receipt_choice: raw_receipt_wire::Choice,
-    receipt_parent: u64,
-    root: Vec<u8>,
-    receipt: Vec<u8>,
+pub(crate) struct ObservedRawReclaimPair {
+    pub(crate) landing: Option<std::ops::Range<u64>>,
+    pub(crate) projection: [u8; 32],
+    pub(crate) metadata: std::ops::Range<u64>,
+    pub(crate) window: std::ops::Range<u64>,
+    pub(crate) frontier: u64,
+    pub(crate) root_location: ObjectLocation,
+    pub(crate) receipt_location: ObjectLocation,
+    pub(crate) receipt_digest: [u8; 32],
+    pub(crate) receipt_parent: u64,
+    pub(crate) root: Vec<u8>,
+    pub(crate) receipt: Vec<u8>,
 }
 
 /// One borrowed raw member interval set. It cannot change index or placement,
@@ -14010,14 +14010,16 @@ impl LocalObjectStore {
     /// Observe the selected raw completion on a member held by the caller.
     /// The caller still has to verify typed receipt, roster, and projection
     /// authority. The raw pair and digest confer no repair or replay access.
-    #[allow(dead_code)] // Not yet called by guarded startup.
-    fn observe_settled_reclaim_pair(
+    pub(crate) fn observe_settled_reclaim_pair(
         file: &File, path: &Path, id: BlockStoreIdentity, limit: u64,
     ) -> Result<ObservedRawReclaimPair> {
         let invalid = || StoreError::InvalidOptions {
             reason: "settled reclaim requires the exact selected raw pair",
         };
         let choice = raw_receipt_selection::observe_settled_receipt_choice(file, path, id)?;
+        if choice.intent.is_some() {
+            return Err(invalid());
+        }
         let receipt = choice.receipt.ok_or_else(invalid)?;
         let root_birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
         let (span, checkpoint) = raw_span::observe_settled_reclaim(file, path, id, limit)?;
@@ -14030,6 +14032,19 @@ impl LocalObjectStore {
         let rows = history.get(&crate::pool::canonical_root_receipt_key()).ok_or_else(invalid)?;
         let receipt_location = rows.binary_search_by_key(&receipt.sequence, |row| row.sequence)
             .ok().map(|pos| rows[pos]).filter(|row| row.payload_len <= 4096).ok_or_else(invalid)?;
+        let landing_start = root_location.record_offset;
+        let landing_end = landing_start.checked_add(2 * raw_span::ALIGN).filter(|end| *end <= limit).ok_or_else(invalid)?;
+        let overlaps_landing = |start, end| start < landing_end && landing_start < end;
+        let is_assigned_pair = !(landing_start % raw_span::ALIGN != 0
+            || landing_start.checked_add(raw_span::ALIGN) != Some(receipt_location.record_offset)
+            || overlaps_landing(checkpoint.metadata.start, checkpoint.metadata.end)
+            || overlaps_landing(checkpoint.window.start, checkpoint.window.end)
+            || [root_location, receipt_location].iter().any(|row| {
+                Self::checked_record_total_len_u64(row.payload_len) > raw_span::ALIGN
+            })
+            || history.values().flatten().any(|row| row.sequence != root_birth && row.sequence != receipt.sequence
+                && overlaps_landing(row.record_offset, row.record_offset + Self::checked_record_total_len_u64(row.payload_len)))
+        );
         let selected = Self::read_indexed_frame_once(file, path, limit, receipt_location)?;
         if !selected.header.raw_receipt_prepared || selected.header.compression_algorithm != 0
             || Self::verified_raw_receipt_birth(selected.header, &selected.payload)? != receipt
@@ -14049,12 +14064,15 @@ impl LocalObjectStore {
         raw_span::recheck_settled_span_choice(file, path, id, span)?;
         Ok(ObservedRawReclaimPair {
             projection,
+            landing: (is_assigned_pair && root.header.raw_window_epoch == 0
+                && root.header.raw_receipt_parent.is_none() && selected.header.raw_window_epoch == 0)
+                .then_some(landing_start..landing_end),
             metadata: checkpoint.metadata,
             window: checkpoint.window,
             frontier,
             root_location,
             receipt_location,
-            receipt_choice: choice,
+            receipt_digest: receipt.digest,
             receipt_parent,
             root: root.payload,
             receipt: selected.payload,
@@ -14339,6 +14357,97 @@ impl LocalObjectStore {
         }).collect::<Result<Vec<_>>>()?;
         self.sync_with_raw_transition(&path, true, "install fixture candidate", Some(transition),
             writes, RawPositionedIo::SingleAttempt, None)
+    }
+
+    /// Write a synthetic settled I2 to disposable media. No product caller
+    /// can select this fixture; the open Store must be dropped afterward.
+    #[cfg(feature = "ingest-test-fixture")]
+    #[doc(hidden)]
+    pub fn install_settled_ingest_reclaim_for_test(
+        &self, pool_guid: [u8; 16], device_guid: [u8; 16], root_len: usize, receipt_len: usize,
+        build: impl FnOnce([u64; 7], [u8; 32], (u64, [u8; 32])) -> (Vec<u8>, Vec<u8>),
+    ) -> Result<()> {
+        let invalid = || StoreError::InvalidOptions { reason: "invalid settled reclaim fixture" };
+        let id = BlockStoreIdentity { pool_guid, device_guid };
+        let path = &self.root;
+        let file = &self.current_file;
+        let limit = self.capacity_bytes();
+        let align = raw_span::ALIGN;
+        let first = self.current_offset.next_multiple_of(align);
+        let landing = first..first + 2 * align;
+        let hold = landing.end..landing.end + align;
+        let prepared = hold.end..hold.end + 2 * align;
+        let window = prepared.end..prepared.end + 4 * align;
+        let scratch = window.end..window.end + 4 * align;
+        let selection = self.raw_receipt_selection.ok_or_else(invalid)?;
+        let parent = selection.receipt().ok_or_else(invalid)?;
+        let frontier = self.next_sequence + 2;
+        let keys = [crate::pool::Pool::canonical_root_key(), crate::pool::canonical_root_receipt_key()];
+        let mut index = self.index.read().unwrap().clone();
+        let mut history = self.history.read().unwrap().clone();
+        let locations = [root_len, receipt_len].map(|len| len as u64);
+        let mut pair = std::array::from_fn::<_, 2, _>(|slot| {
+            let start = landing.start + slot as u64 * align;
+            ObjectLocation { key: keys[slot], segment_id: 0, record_offset: start,
+                payload_offset: start + RECORD_HEADER_LEN_U64, payload_len: locations[slot],
+                sequence: self.next_sequence + slot as u64, payload_checksum: IntegrityDigest64::ZERO }
+        });
+        let mut encode = |pair: [ObjectLocation; 2]| -> Result<Vec<u8>> {
+            for row in pair {
+                let rows = history.entry(row.key).or_default();
+                if rows.last().is_some_and(|last| last.sequence == row.sequence) { rows.pop(); }
+                rows.push(row);
+            }
+            index.insert(pair[0].key, pair[0]);
+            raw_inventory::encode(raw_inventory::Layout::for_member(limit), &index, &history,
+                &self.retired_raw_births.read().unwrap(), frontier, &self.raw_mirror_omissions)?
+                .ok_or(StoreError::NoSpace)
+        };
+        let payload = encode(pair)?;
+        let metadata_end = raw_span_wire::inventory_end(scratch.start, payload.len() as u64).ok_or_else(invalid)?;
+        if scratch.end > limit || metadata_end > scratch.end { return Err(invalid()); }
+        let metadata = scratch.start..metadata_end;
+        let project = |payload| raw_inventory::ingest_reclaim_projection(&raw_span::Checkpoint {
+            device_end: limit, metadata: metadata.clone(), window: window.clone(), hold: None, payload,
+        }, id, self.next_sequence, self.next_sequence + 1).map(|(_, digest)| digest);
+        let projection = project(payload)?;
+        let (root, receipt) = build([landing.start, hold.start, prepared.start, window.start,
+            scratch.start, metadata_end, frontier], projection, (parent.sequence, parent.digest));
+        for (slot, (row, body)) in pair.iter_mut().zip([root, receipt]).enumerate() {
+            if row.payload_len != body.len() as u64 || !Self::fits_ingest_landing_slot(&body) { return Err(invalid()); }
+            row.payload_checksum = checksum64(&body);
+            Self::write_inventory_only_put(file, path, *row, RecordHeader {
+                format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+                raw_receipt_parent: (slot == 1).then_some(parent.sequence), raw_receipt_prepared: slot == 1,
+                kind: RecordKind::Put, sequence: row.sequence, key: row.key, payload_len: row.payload_len,
+                payload_checksum: row.payload_checksum, compression_algorithm: 0,
+            }, &body)?;
+        }
+        let payload = encode(pair)?;
+        assert_eq!(projection, project(payload.clone())?);
+        let mut previous = [0; raw_span_wire::SELECTOR_LEN];
+        file.read_exact_at(&mut previous, raw_span::SELECTOR)
+            .map_err(|source| io_error("read fixture predecessor", path, source))?;
+        let previous = raw_span_wire::Selector::decode(&previous, id).ok_or_else(invalid)?;
+        let (mut span, mut descriptor) = previous.following_descriptor(id, metadata.start,
+            window.start, window.end, &payload).ok_or_else(invalid)?;
+        descriptor[..8].copy_from_slice(raw_span_wire::INGEST_RECLAIM_MAGIC);
+        raw_span_wire::seal(id, &mut descriptor);
+        span.tip.digest.copy_from_slice(&descriptor[raw_span_wire::DESCRIPTOR_BODY_LEN..]);
+        let write = |bytes: &[u8], offset| file.write_all_at(bytes, offset)
+            .map_err(|source| io_error("write settled fixture", path, source));
+        write(&payload, metadata.start + align)?;
+        write(&descriptor, metadata.start)?;
+        write(b"unread reclaimed log bytes", window.start)?;
+        let (_, new_birth) = Self::raw_receipt_birth(file, path, limit, pair[1])?;
+        let mut choice = [0; raw_receipt_wire::LEN];
+        file.read_exact_at(&mut choice, raw_receipt_wire::OFFSETS[0])
+            .map_err(|source| io_error("read fixture receipt predecessor", path, source))?;
+        let choice = raw_receipt_wire::Choice::decode(choice, id).ok_or_else(invalid)?;
+        let choice = choice.successor(Some(new_birth)).ok_or_else(invalid)?.encode(id);
+        for offset in raw_receipt_wire::OFFSETS { write(&choice, offset)?; }
+        for offset in [raw_span::SELECTOR, raw_span::SELECTOR + align] { write(&span.encode(id), offset)?; }
+        file.sync_data().map_err(|source| io_error("sync settled fixture", path, source))
     }
 
     /// Fixture setup for the closed Runtime consumer, not a hold installer.
@@ -20604,7 +20713,7 @@ mod block_device_open_tests {
                     let r1 = raw_receipt_selection::observe_settled_receipt_choice(
                         &observer, &member, id,
                     ).unwrap();
-                    assert_eq!(pair.receipt_choice, r1);
+                    assert_eq!(pair.receipt_digest, r1.receipt.unwrap().digest);
                     let mut different = r1;
                     different.receipt.as_mut().unwrap().digest[0] ^= 1;
                     let witness = raw_receipt_wire::WITNESS;

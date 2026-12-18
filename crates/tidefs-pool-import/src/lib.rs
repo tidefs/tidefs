@@ -1536,6 +1536,35 @@ pub fn with_exported_ingest_inspection<T>(
     result.and_then(|value| release.map(|()| value))
 }
 
+/// Observe one settled reclaimed member through the retained, read-only
+/// descriptor. The caller must exclude non-importing media writers. The
+/// callback verifies the typed composition before the claim is released.
+pub fn with_exported_ingest_reclaim<T>(
+    path: &Path,
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    inspect: impl FnOnce(tidefs_local_object_store::pool::ObservedIngestReclaim) -> Result<T, ImportError>,
+) -> Result<T, ImportError> {
+    complete_diagnostic_import(lock_dir, expected_pool, || {
+        let (config, mut members) = open_exported_members(&[path.to_path_buf()], expected_pool)?;
+        require_complete_singleton(&config)?;
+        let member = members.pop().ok_or_else(|| ImportError::Assembly {
+            msg: "missing admitted reclaim member".into(),
+        })?;
+        let selected_label = member.admitted_label.ok_or_else(|| ImportError::Assembly {
+            msg: "missing verified reclaim label".into(),
+        })?;
+        let mut admitted = AdmittedPoolMember { file: member.file, selected_label };
+        let observed = tidefs_local_object_store::pool::observe_admitted_ingest_reclaim(
+            &member.device_path, &mut admitted,
+        ).map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        if observed.pool != expected_pool {
+            return Err(ImportError::Assembly { msg: "admitted reclaim member changed Pool identity".into() });
+        }
+        inspect(observed)
+    })?.require_release()
+}
+
 /// The operation result and claim-release result are separate: a failed
 /// release must not hide an already selected successor.
 #[must_use]

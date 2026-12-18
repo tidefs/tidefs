@@ -43,6 +43,8 @@ use tidefs_local_object_store::{
 };
 
 mod ingest_startup;
+mod ingest_reclaim;
+pub use ingest_reclaim::{inspect_exported_ingest_reclaim, IngestRetirement, VerifiedIngestReclaim};
 mod replicated_volume;
 mod volume_ranges;
 mod volume_read_turn;
@@ -9843,6 +9845,10 @@ fn volume_pack_path(bytes: &[u8]) -> Result<PathBuf> {
 
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
     let wire = pool_root_wire::Root::decode_layout(bytes, true).map_err(PoolRuntimeError::CorruptRoot)?;
+    decode_typed_pool_root(wire)
+}
+
+fn decode_typed_pool_root(wire: pool_root_wire::Root<'_>) -> Result<CanonicalPoolRoot> {
     let pack_directory = wire.pack_directory.map(volume_pack_path).transpose()?;
     let catalog = DatasetCatalog::decode(wire.catalog)?;
     let pool_properties = PropertySet::from_key_value_blob(wire.properties);

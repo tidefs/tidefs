@@ -2342,6 +2342,117 @@ pub struct AdmittedPoolMember {
     pub selected_label: Vec<u8>,
 }
 
+fn verify_retained_ingest_member(
+    file: &mut fs::File, path: &Path, label: &[u8],
+) -> Result<(PoolLabelV1, u64)> {
+    const LABEL_LEN: usize = pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
+        + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
+        + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE
+        + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE;
+    let mismatch = || StoreError::InvalidOptions { reason: "ingest startup requires both exact admitted labels" };
+    let expected = label.get(..LABEL_LEN).ok_or_else(mismatch)?;
+    let decoded = pool_label::decode_label(expected).map_err(|_| mismatch())?;
+    let size = file.seek(SeekFrom::End(0)).map_err(|source| StoreError::Io {
+        operation: "size retained ingest member", path: path.to_path_buf(), source,
+    })?;
+    if decoded.device_count != 1 || decoded.features_compat & features::POOL_LIFECYCLE_V1 != 0
+        || !matches!(pool_label::decode_topology_roster_v1(expected), Ok(Some(roster)) if roster.len() == 1
+            && roster.member_guid(0) == Some(decoded.device_guid)
+            && roster.topology_generation() == decoded.topology_generation)
+        || size < LocalObjectStore::minimum_block_device_capacity()
+    {
+        return Err(mismatch());
+    }
+    let limit = size - pool_label::POOL_LABEL_SIZE as u64;
+    // PoolCreator describes the whole member; a Pool export records the
+    // Store-visible capacity. Both use the same trailing label offset.
+    if decoded.device_capacity_bytes != limit && decoded.device_capacity_bytes != size {
+        return Err(mismatch());
+    }
+    let mut observed = [0; LABEL_LEN];
+    for offset in [0, limit] {
+        file.read_exact_at(&mut observed, offset).map_err(|source| StoreError::Io {
+            operation: "read retained ingest label", path: path.to_path_buf(), source,
+        })?;
+        if observed != expected {
+            return Err(mismatch());
+        }
+    }
+    let evidence = LocalObjectStore::read_open_destroy_evidence(file, path, limit)?;
+    if evidence != Some((decoded.pool_guid, decoded.device_guid, [0; 32])) {
+        return Err(StoreError::InvalidOptions {
+            reason: "ingest startup requires a matching raw member with a clear destroy witness",
+        });
+    }
+    Ok((decoded, limit))
+}
+
+/// Settled, receipt-authenticated evidence, not a Store or a write grant.
+pub struct ObservedIngestReclaim {
+    pub pool: [u8; 16],
+    pub member: [u8; 16],
+    pub topology: u64,
+    pub root: Vec<u8>,
+    pub root_birth: u64,
+    pub receipt_birth: u64,
+    pub predecessor_birth: u64,
+    pub receipt_digest: [u8; 32],
+    pub receipt_plan: Vec<u8>,
+    pub landing: std::ops::Range<u64>,
+    pub metadata: std::ops::Range<u64>,
+    pub window: std::ops::Range<u64>,
+    pub data_end: u64,
+    pub frontier: u64,
+    pub projection: [u8; 32],
+}
+
+/// Read under retained member custody, without opening a Pool or replaying
+/// the returned range. The owner must exclude other media writers through
+/// verification of the enclosing typed composition.
+pub fn observe_admitted_ingest_reclaim(
+    path: &Path,
+    admitted: &mut AdmittedPoolMember,
+) -> Result<ObservedIngestReclaim> {
+    let (label, limit) = verify_retained_ingest_member(
+        &mut admitted.file, path, &admitted.selected_label,
+    )?;
+    let invalid = || StoreError::InvalidOptions {
+        reason: "ingest reclaim requires an exported plain singleton and its exact receipt",
+    };
+    let policy = PoolRedundancyPolicy::from_label_policy(label.redundancy_policy);
+    if label.pool_state != PoolState::Exported || label.device_index != 0
+        || label.device_health != 0 || label.features_incompat != features::POOL_LABEL_V1
+        || label.features_ro_compat != 0 || policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+        || !matches!(label.device_class, LabelDeviceClass::Hdd | LabelDeviceClass::Ssd | LabelDeviceClass::Nvme)
+    {
+        return Err(invalid());
+    }
+    let id = crate::store::BlockStoreIdentity { pool_guid: label.pool_guid, device_guid: label.device_guid };
+    let pair = LocalObjectStore::observe_settled_reclaim_pair(&admitted.file, path, id, limit)?;
+    let mut shape = ReceiptCursor::new(&pair.receipt);
+    shape.prefix().filter(|p| p.replay && p.width == 1).ok_or_else(invalid)?;
+    shape.target().ok_or_else(invalid)?;
+    shape.replay().filter(|r| r.width == 1).ok_or_else(invalid)?;
+    let mut receipt = decode_strict_receipt(&pair.receipt, Pool::canonical_root_key())?;
+    if receipt.policy != policy || receipt.epoch != label.topology_generation
+        || !matches!(receipt.targets.as_slice(), [t] if t.device_index == 0 && t.device_guid == label.device_guid)
+        || receipt.encode()? != pair.receipt
+    {
+        return Err(invalid());
+    }
+    verify_detached_payload(&pair.root, &receipt)?;
+    receipt.payload_digest = [0; 32];
+    receipt.targets[0].stored_digest = [0; 32];
+    Ok(ObservedIngestReclaim {
+        pool: label.pool_guid, member: label.device_guid, topology: label.topology_generation,
+        root: pair.root, root_birth: pair.root_location.sequence,
+        receipt_birth: pair.receipt_location.sequence, predecessor_birth: pair.receipt_parent,
+        receipt_digest: pair.receipt_digest, receipt_plan: receipt.encode()?,
+        landing: pair.landing.ok_or_else(invalid)?, metadata: pair.metadata, window: pair.window,
+        data_end: limit, frontier: pair.frontier, projection: pair.projection,
+    })
+}
+
 impl PoolOpenMode {
     const fn has_read_only_namespace(self) -> bool {
         !matches!(self, Self::Writable | Self::OfflineRebake)
@@ -5851,42 +5962,7 @@ impl Pool {
             let [member] = config.devices.as_slice() else { return Err(invalid()); };
             let file = admitted_files.as_mut().and_then(|files| files.get_mut(&member.path))
                 .ok_or_else(invalid)?;
-            let size = file.seek(SeekFrom::End(0)).map_err(|source| StoreError::Io {
-                operation: "size retained ingest member", path: member.path.clone(), source,
-            })?;
-            let label = &selected_label_bytes[&member.path];
-            // This mode admits one roster member and no lifecycle record.
-            // The rest of each label region is not discovery authority.
-            const LABEL_LEN: usize = pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET
-                + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_HEADER_SIZE
-                + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE
-                + pool_label::POOL_LABEL_TOPOLOGY_ROSTER_V1_CHECKSUM_SIZE;
-            let mismatch = || StoreError::InvalidOptions { reason: "ingest startup requires both exact admitted labels" };
-            let expected = label.get(..LABEL_LEN).ok_or_else(mismatch)?;
-            let decoded = pool_label::decode_label(expected).map_err(|_| mismatch())?;
-            if decoded.device_count != 1 || decoded.features_compat & features::POOL_LIFECYCLE_V1 != 0
-                || !matches!(pool_label::decode_topology_roster_v1(expected), Ok(Some(roster)) if roster.len() == 1)
-                || size < 2 * pool_label::POOL_LABEL_SIZE as u64
-            {
-                return Err(mismatch());
-            }
-            let mut observed = [0; LABEL_LEN];
-            for offset in [0, size - pool_label::POOL_LABEL_SIZE as u64] {
-                file.read_exact_at(&mut observed, offset).map_err(|source| StoreError::Io {
-                    operation: "read retained ingest label", path: member.path.clone(), source,
-                })?;
-                if observed != expected {
-                    return Err(mismatch());
-                }
-            }
-            let evidence = LocalObjectStore::read_open_destroy_evidence(
-                file, &member.path, size - pool_label::POOL_LABEL_SIZE as u64,
-            )?;
-            if evidence != Some((decoded.pool_guid, decoded.device_guid, [0; 32])) {
-                return Err(StoreError::InvalidOptions {
-                    reason: "ingest startup requires a matching raw member with a clear destroy witness",
-                });
-            }
+            verify_retained_ingest_member(file, &member.path, &selected_label_bytes[&member.path])?;
         }
         let mut properties = properties;
         if mode.has_read_only_namespace() {

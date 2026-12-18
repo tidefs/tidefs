@@ -3489,6 +3489,7 @@ dependencies = [
  "tidefs-dataset-catalog",
  "tidefs-dataset-properties",
  "tidefs-local-object-store",
+ "tidefs-pool-import",
  "tidefs-pool-scan",
  "tidefs-space-accounting",
 ]

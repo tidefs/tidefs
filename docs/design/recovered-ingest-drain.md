@@ -1637,9 +1637,9 @@ or rewrite the selected image or completion. A failed repair ends this
 attempt; on reopen start from observed bytes again. Grant the trial
 append window only after rereading both selector sets against the exact
 verified choice. Keep the first carrier on `R1`: no new receipt choice,
-ordinary checkpoint or startup cleanup in the trial. A successful
-in-memory check is not a durable handoff. No marker or fence is
-implemented here.
+ordinary checkpoint or startup cleanup in the trial. The reclaim marker
+fences ordinary open; the read-only inspector does not repair either
+selector set. A successful observation is not a durable handoff.
 
 Do the check once per acquired member, not per file open or I/O request.
 A settled startup adds no writes. A recoverable split needs at most two
@@ -1704,11 +1704,19 @@ equal-guarantee throughput.
 [IngestCompletionWorkspace.SelectableCompletion](../../proofs/local-root/IngestCompletionWorkspace.v)
 checks that only the exact installed and verified typed candidate can be
 selected, and that omitting the binding needs reverified handoff. The
-model assumes exact encoding and custody. Test wrong closure and wrong
-projection with otherwise valid placement receipts, an inspection body
-in the exact slot, and a successor that omits the binding before handoff.
-Each must refuse without changing a selector. No format or selection
-path is implemented here.
+model assumes exact encoding and custody. It also distinguishes a valid
+receipt for a different closure or projection from observation of the
+expected completion.
+
+The retained exported-singleton inspector implements only the settled
+`I2/R1` check. `TFSPOOL1` authority byte `4` adds one 384-byte inline
+record after the ordinary sections. It cannot coexist with the replicated
+or external pack bindings. The inspector compares the installed root and
+receipt plan with independently supplied expectations from the closed
+assignment, then checks the typed filesystem row and the exact sealed
+inventory. It reads neither the returned window nor the discarded log.
+Ordinary open still refuses the marked member; there is no publication,
+selector repair, trial append, charge release, or `I3` admission.
 
 #### Publish an ordinary handoff without another root choice
 
