@@ -45,3 +45,33 @@ Proof. reflexivity. Qed.
 Print Assumptions no_selection_without_exact_status_and_both_barriers.
 Print Assumptions late_success_cannot_select_after_loss.
 Print Assumptions no_durability_effect_from_a_nonterminal_reply.
+
+(* The Pool distinguishes a foreign collector, which cannot consume this
+   token, from a terminal error in the actual owner's attempt. New and
+   reused dependency checks are both independent of the worker reply. *)
+Definition collect_checkpoint (same_owner : bool) (p : phase)
+    (staged_exact reused_exact durable_normals : bool) :=
+  if same_owner then
+    match p with
+    | Prepared => if staged_exact && reused_exact then select p durable_normals else Fenced
+    | _ => p
+    end
+  else p.
+
+Theorem foreign_pool_cannot_consume_the_continuation p staged reused normals :
+  collect_checkpoint false p staged reused normals = p.
+Proof. reflexivity. Qed.
+
+Theorem prepared_checkpoint_requires_new_and_reused_dependencies staged reused normals :
+  collect_checkpoint true Prepared staged reused normals = Selected ->
+  staged = true /\ reused = true /\ normals = true.
+Proof. destruct staged, reused, normals; simpl; intros; try discriminate; auto. Qed.
+
+Theorem exact_worker_reply_is_not_dependency_verification reused normals :
+  collect_checkpoint true (prepare (rejoin Exact true) true true true true true)
+    false reused normals = Fenced.
+Proof. reflexivity. Qed.
+
+Print Assumptions foreign_pool_cannot_consume_the_continuation.
+Print Assumptions prepared_checkpoint_requires_new_and_reused_dependencies.
+Print Assumptions exact_worker_reply_is_not_dependency_verification.
