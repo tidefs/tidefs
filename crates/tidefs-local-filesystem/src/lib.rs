@@ -2494,6 +2494,8 @@ pub struct FsyncStatsSnapshot {
 /// mounted block I/O lock the same owner for one bounded operation.
 #[derive(Debug)]
 pub struct PoolDatasetOwner {
+    #[cfg(target_os = "linux")]
+    content_turn_parked: bool,
     store: PoolRuntime,
     filesystem: Box<FilesystemDatasetEngine>,
     parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
@@ -3136,6 +3138,10 @@ impl DerefMut for PoolOwnerTurn<'_> {
 
 impl Drop for PoolOwnerTurn<'_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.owner.content_turn_parked {
+            return;
+        }
         if self.changed && !std::thread::panicking() {
             self.owner.publish_dataset_space(self.published);
         }
@@ -3582,6 +3588,8 @@ impl Drop for PreparationPermit<'_> {
 #[derive(Clone)]
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
+    #[cfg(target_os = "linux")]
+    content_turn_released: Arc<Condvar>,
     read_wake: MountedReadWake,
     published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
     missing_member_reads: Arc<RwLock<Option<Arc<vfs_engine_impl::MountedMissingMemberReads>>>>,
@@ -3595,6 +3603,77 @@ pub struct SharedPoolDatasetOwner {
     file_preparation: Arc<[PreparationCredits; 2]>,
     volume_preparation: Arc<PreparationCredits>,
     attached: bool,
+}
+
+/// One exact parked filesystem materialization. Only this token can use the
+/// suspended owner turn. Dropping it fences the raw tail and wakes waiters.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+#[must_use = "an unfinished content turn fences its Pool on drop"]
+pub struct ParkedContentTurn {
+    shared: SharedPoolDatasetOwner,
+    inode: Option<InodeId>,
+    work: Option<HostedMaterialization>,
+    pending: Option<tidefs_local_object_store::pool::PostedDependencyBatch>,
+}
+
+#[cfg(target_os = "linux")]
+impl ParkedContentTurn {
+    /// A socket notification means a result can be collected, not that any
+    /// contents are verified or durable.
+    pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, Instant) {
+        self.pending.as_ref().expect("posted content turn").completion()
+    }
+
+    /// Collect the worker result, verify its bytes, install the layout and
+    /// perform the ordinary full file sync in the same exclusive owner turn.
+    /// Ok(false) does not consume any state or notify waiting owner callers.
+    pub fn try_finish(&mut self) -> Result<bool> {
+        let inode = self.inode.expect("content turn already settled");
+        let mut turn = self.shared.lock_owner();
+        debug_assert!(turn.content_turn_parked);
+        debug_assert_eq!(turn.mounted_dataset_id(), self.shared.dataset);
+        let verified = turn.ensure_mutation_allowed("resume posted content append").and_then(|()| {
+            turn.store.pool_mut().pool_store_mut().try_finish_hosted_dependencies(&mut self.pending)
+                .map_err(FileSystemError::from)
+        });
+        let receipts = match verified {
+            Ok(None) => return Ok(false),
+            Ok(Some(receipts)) => receipts,
+            Err(error) => {
+                drop(self.pending.take());
+                drop(self.work.take());
+                turn.arm_mutation_reopen_fence();
+                self.shared.release_content_turn(&mut turn);
+                self.inode = None;
+                return Err(error);
+            }
+        };
+        let work = self.work.take().expect("only the posted owner resumes materialization");
+        let result = turn.finish_hosted_materialization(work, receipts).inspect_err(|_| turn.arm_mutation_reopen_fence());
+        // Keep ordinary admission closed through both installation and selection.
+        let result = result.and_then(|()| turn.sync_inode(inode));
+        self.shared.release_content_turn(&mut turn);
+        self.inode = None;
+        if result.is_err() {
+            self.shared.open_file_reads.lock().unwrap().fill(None);
+        } else {
+            SharedPoolOwnerGuard { owner: turn, open_reads: &self.shared.open_file_reads }.serve_raw_file_checkpoint();
+        }
+        result.map(|()| true)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ParkedContentTurn {
+    fn drop(&mut self) {
+        if self.inode.is_some() {
+            let mut turn = self.shared.lock_owner();
+            drop(self.pending.take());
+            turn.arm_mutation_reopen_fence();
+            self.shared.release_content_turn(&mut turn);
+        }
+    }
 }
 
 impl SharedPoolDatasetOwner {
@@ -3640,6 +3719,8 @@ impl SharedPoolDatasetOwner {
             missing_member_wake: Arc::default(),
             read_wake: owner.store.mounted_read_wake(),
             owner: Arc::new(Mutex::new(owner)),
+            #[cfg(target_os = "linux")]
+            content_turn_released: Arc::default(),
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
@@ -3669,13 +3750,59 @@ impl SharedPoolDatasetOwner {
         self.direct_manifest_stats.lock().unwrap().clone()
     }
 
-    fn lock_selected(&self) -> PoolOwnerTurn<'_> {
-        let mut owner = self
-            .owner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        owner.select_attached_filesystem(self.dataset);
+    // Completion is the only caller that may borrow without selecting or
+    // waiting on the tentative turn. Ordinary lock/try-lock go through the
+    // same state under the mutex, including attached datasets.
+    #[cfg(target_os = "linux")]
+    fn lock_owner(&self) -> PoolOwnerTurn<'_> {
+        self.owner_turn(self.owner.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    fn owner_turn<'a>(&'a self, owner: MutexGuard<'a, PoolDatasetOwner>) -> PoolOwnerTurn<'a> {
         PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake, &self.missing_member_wake), published: &self.published_dataset_space, changed: false }
+    }
+
+    fn lock_selected(&self) -> PoolOwnerTurn<'_> {
+        let owner = self.owner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        #[cfg(target_os = "linux")]
+        let owner = self.content_turn_released.wait_while(owner, |owner| owner.content_turn_parked)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut owner = owner;
+        owner.select_attached_filesystem(self.dataset);
+        self.owner_turn(owner)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn release_content_turn(&self, turn: &mut PoolOwnerTurn<'_>) {
+        debug_assert!(turn.content_turn_parked);
+        turn.content_turn_parked = false;
+        self.content_turn_released.notify_all();
+    }
+
+    /// Try the narrowly qualified full-file sync before the adapter's
+    /// ordinary pre-flush. The caller must validate the live file handle.
+    /// None selects the ordinary synchronous path.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn try_park_content_turn(&self, inode: InodeId) -> Result<Option<ParkedContentTurn>> {
+        use tidefs_local_object_store::pool::HostedDependencyStart;
+        let mut owner = self.lock_selected();
+        owner.ensure_mutation_allowed("start mounted content append")?;
+        let Some((work, start)) = owner.start_hosted_materialization(inode)? else { return Ok(None); };
+        let pending = match start {
+            HostedDependencyStart::Posted(pending) => pending,
+            HostedDependencyStart::Verified(receipts) => {
+                owner.finish_hosted_materialization(work, receipts).inspect_err(|_| owner.arm_mutation_reopen_fence())?;
+                return Ok(None);
+            }
+        };
+        for view in self.open_file_reads.lock().unwrap().iter_mut() {
+            if view.as_ref().is_some_and(|entry| entry.dataset == self.dataset && entry.read.file.inode == inode) {
+                *view = None;
+            }
+        }
+        owner.content_turn_parked = true;
+        Ok(Some(ParkedContentTurn { shared: self.clone(), inode: Some(inode), work: Some(work), pending: Some(pending) }))
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
@@ -4824,8 +4951,12 @@ impl SharedPoolDatasetOwner {
             std::sync::TryLockError::WouldBlock => Errno::EBUSY,
             std::sync::TryLockError::Poisoned(_) => Errno::EIO,
         })?;
+        #[cfg(target_os = "linux")]
+        if owner.content_turn_parked {
+            return Err(Errno::EBUSY);
+        }
         owner.select_attached_filesystem(self.dataset);
-        let owner = PoolOwnerTurn { owner, _wake: WakeAfterUnlock(&self.read_wake, &self.missing_member_wake), published: &self.published_dataset_space, changed: false };
+        let owner = self.owner_turn(owner);
         Ok(SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads })
     }
 
@@ -4901,6 +5032,8 @@ impl SharedPoolDatasetOwner {
         self.direct_manifest_stats.lock().unwrap().datasets.insert(dataset, DirectManifestCacheStats::default());
         Ok(Self {
             owner: Arc::clone(&self.owner),
+            #[cfg(target_os = "linux")]
+            content_turn_released: Arc::clone(&self.content_turn_released),
             read_wake: self.read_wake.clone(),
             published_dataset_space: Arc::clone(&self.published_dataset_space),
             missing_member_reads: Arc::clone(&self.missing_member_reads),
@@ -8208,6 +8341,8 @@ impl PoolDatasetOwner {
         filesystem.feature_flags = feature_flags;
         filesystem.feature_read_only = feature_read_only;
         let mut fs = Self {
+            #[cfg(target_os = "linux")]
+            content_turn_parked: false,
             store,
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),

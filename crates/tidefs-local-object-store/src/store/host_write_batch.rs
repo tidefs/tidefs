@@ -102,6 +102,10 @@ pub(super) struct PostedWrite {
 }
 
 impl PostedWrite {
+    pub(super) fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, Instant) {
+        (self.socket.as_fd(), self.deadline)
+    }
+
     pub(super) fn try_status(&self) -> io::Result<Option<()>> {
         if Instant::now() >= self.deadline {
             return Err(io::ErrorKind::TimedOut.into());

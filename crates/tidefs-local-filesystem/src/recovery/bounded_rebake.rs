@@ -714,6 +714,10 @@ impl<T: Send + 'static> PreparationLane<T> {
                 return self.try_collect();
             }
         };
+        #[cfg(target_os = "linux")]
+        if owner.content_turn_parked {
+            return None;
+        }
         if demand.load(Ordering::Acquire) {
             self.cancel();
         }

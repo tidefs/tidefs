@@ -2474,6 +2474,11 @@ pub struct PostedDependencyBatch {
 
 #[cfg(target_os = "linux")]
 impl PostedDependencyBatch {
+    /// The already-submitted worker's status socket and absolute deadline.
+    pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.transfer.as_ref().expect("pending dependency transfer").completion()
+    }
+
     pub fn wait_ready(&self) -> std::io::Result<()> {
         self.transfer.as_ref().expect("pending dependency transfer").wait_ready()
     }

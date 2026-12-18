@@ -524,6 +524,10 @@ impl PostedAppend {
         Arc::ptr_eq(&self.gate, gate)
     }
 
+    pub(crate) fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.transfer.completion()
+    }
+
     pub(crate) fn wait_ready(&self) -> io::Result<()> {
         self.transfer.wait_ready()
     }
