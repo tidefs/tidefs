@@ -25448,10 +25448,12 @@ missed after consideration lacked a live view for the handle. On the
 write side, `sync_inode` took longer than the worker interval in 285 of
 288 syncs. The [ordinary READ trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#route-ordinary-direct-read-without-a-parked-write)
 proved no-writer routing, same-inode order and import custody after a
-worker timeout. Mixed performance diverged at one and two Pools. Keep
-the runtime private pending conflict-aware progress, live control and
-reclaim cuts, and a matched performance repeat. Cross-Pool fairness
-remains unproven.
+worker timeout. The [two-slot trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#complete-a-disjoint-ordinary-read-while-another-is-held)
+proved that a disjoint same-mount read can finish on the shared service
+without bypassing an older deferred request. OpenZFS finished faster in
+all six matched mixed rounds. Keep the runtime private. Live control
+and reclaim cuts, exact-view admission under mixed load, and cross-Pool
+fairness remain open.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)

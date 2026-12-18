@@ -617,19 +617,83 @@ matched OpenZFS comparison. Keep the runtime private.
 | Timeout and import custody log | `26d65a220635d86a9682eb3dfffe7ba56ebb1cd6df2807d726a6b44ae3d0d456` |
 | Mixed comparison log | `230752be78186538970bd412e80448d66120a4db2af8cf0cd3fe090aa1c9707a` |
 
+## Complete a disjoint ordinary READ while another is held
+
+The private native receiver can now track two independent READs, with
+no second executor. Both use the same host service and each keeps its
+own view, raw lease, descriptor handoff, completion and deadline. The
+receiver admits a peer only for a different inode, with a free slot and
+no older deferred frame. Mutations still wait. The parked WRITE path
+retains its previous single READ slot.
+
+The mounted test stopped the first read in a member `pread`. With two
+workers, a read of a different file on the same mount returned exact
+bytes using a different worker thread before the first hold ended.
+With one worker, the receiver posted the peer but it did not finish
+until release. With overlap disabled, or an older same-inode read
+already deferred, the receiver did not post the peer during the hold.
+There was no WRITE submission or selector change before release. On
+clean runs the subsequent overwrite synced, scrub found six clean
+blocks, and cold reopen matched all three files.
+
+In the timeout cut the peer returned exact bytes while the first read
+remained blocked. The first read and a later same-inode overwrite both
+returned `EIO`; the three checked selector regions stayed unchanged.
+The worker retained the import lock after the owner died. After worker
+exit, cold reopen selected the predecessor. The Rocq model checks that
+one successful read cannot retire the other read's lease or clear its
+fence; mounted tests cover the actual transport and lock lifetime.
+
+Three rotated, untraced rounds compared the same TideFS binary with
+one or two pending READ slots and an OpenZFS arm. Each Pool issued 32
+128 KiB overwrites with `fsync()` and 512 direct 64 KiB reads across two
+unchanged files. All 18 runs reopened with exact data. The guest had
+six virtual CPUs and the timed intervals recorded 22–41% CPU steal.
+The arms matched the application sync boundary and file-backed test
+disk, but did not prove identical cache or lower device behavior.
+
+| Pools | Median elapsed, one slot / two slots / OpenZFS | Read p95, one slot / two slots / OpenZFS | Write p95, one slot / two slots / OpenZFS |
+| --- | ---: | ---: | ---: |
+| 1 | 2.73 / 1.64 / 0.68 s | 20.38 / 19.22 / 7.85 ms | 51.99 / 78.90 / 26.49 ms |
+| 2 | 3.04 / 3.50 / 0.95 s | 30.48 / 38.53 / 10.69 ms | 115.25 / 127.00 / 32.56 ms |
+
+OpenZFS finished faster than either TideFS arm in all six matched
+rounds. Two slots beat one in two of three one-Pool pairs and only one
+of three two-Pool pairs. Separate traced runs recorded 2,048 and 1,524
+worker member `pread` calls at one and two Pools, respectively. They
+logged 681 missing exact handle bindings across the two-Pool run and
+none in the one-Pool run. These are counts of attempts, not causes or
+throughput. Keep the candidate private.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `9c4b3303018714eca485e3d84c66f7a5595220ad` |
+| Mounted fixture | `5af18239036723e85a86c29101385133cd62ca85` |
+| Checked model | `3c19c819a8157bf732540ea807d9027af0e58495` |
+| Mixed fixture | `4db25627fb0ada8e9e63557befae74a7c11997c7` |
+| Linux candidate | `009f9319e4ff9331b0f37d7a0217c246c274565c9e14ee9beabe9abd76a4639e` |
+| Two-worker progress log | `7a215d6cba0a9a9c29ea1a6aa66251c4084ddf40f17bd3224634c68b9369e4fb` |
+| One-worker control log | `59283db59c4304f18b08a5ba4fe150d1065d6da2e3ae61340d8f03a0ad8157fe` |
+| Older-frame control log | `667a9a5b0e8c244501b661abf0e38274ae6dbb89cce6233bc40703e32193d5c1` |
+| Timeout and import custody log | `faca1c4f05b7d0d16e4b951e60bf21d65c8bd90ec7809b6a521906244feb4e89` |
+| Overlap-disabled control log | `7687219a79832771185d3b997093675612669d906e212251e837843a22826932` |
+| Matched and traced comparison log | `4f9508d8884d9f0f76a1b4bb06b9453d2b376c7502aaa6ecda3eb9fbb419408d` |
+
 ## Next gate
 
-Use strict order as the control for testing independent progress.
-A later disjoint request must finish while a worker holds a read. A
-conflicting edit or older deferred request must still retain its order.
-Serialize admission with view withdrawal and test live control and
-reclaim cuts that would invalidate or reuse the pinned range. Keep the
-physical lease charged until confirmed retirement or a reuse fence.
-Record view admission and withdrawal reasons before changing cache
-policy. On the WRITE side, split `sync_inode` at the allocation,
-metadata and selector durability boundaries. Repeat the mixed OpenZFS
-comparison with stable CPU availability and verified cache and member
-I/O behavior before promoting the runtime.
+Keep the two-read test as a progress and custody control. Exercise
+live control and reclaim cuts that would withdraw a view or reuse its
+pinned range. Trace registration and withdrawal separately before
+changing view capacity or admitting more file types. A small or
+otherwise ineligible file going through the owner does not prove a
+missed admission for a qualifying file.
+
+On the WRITE side, measure the intervals in `sync_inode`: intent flush,
+commit preparation, root publication and the final sync barrier. Then
+trace the largest serial interval at its actual allocation, metadata or
+selector boundary. Keep the same durability contract and repeat against
+OpenZFS with verified cache and member behavior before promoting the
+runtime.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
