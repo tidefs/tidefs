@@ -39193,6 +39193,12 @@ left an incomplete replacement with an exact degraded read-only view.
 The wrong target was refused without writing any disk. The original
 target finished under its persisted identity and reopened exactly.
 
+**Taken — session b851, disconnected installed `1ca86f8a9` package.**
+Pin the stock build after exported resize and recovered-ingest changes.
+Re-evaluate the exact Cargo vendor and build graph, then verify the
+signed QA bundle in a fresh disconnected receiver before running
+carrier gates. This is not a release-signed independent rebuild.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
