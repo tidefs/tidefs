@@ -3826,6 +3826,18 @@ Check list SHA-256:
 These are local process and queue failures, not independent-node fencing
 or physical power loss.
 
+### Changed recovery models on `727428d27`
+
+In a disconnected guest namespace, Rocq 9.3 compiled and kernel-checked
+`RawReclaimInventory`, `RetainedSnapshotScrub` and the latter's importing
+model, `SnapshotScope`. The runner matched the source archive and tree
+before compiling and retained the tool and proof input hashes. These
+checks do not qualify the corresponding runtime paths.
+
+The logs and compiled models are in `727428-proof-delta.15qlgB`.
+Check list SHA-256:
+`55b1e3b346c13570f1241ec311e8c7ee4ff0c6aaffe02e459521bb10899bc9d0`.
+
 ### Installed Strict snapshot turnover on `6d39d4b8f`
 
 The disconnected stock CLI passed 4,096 mounted snapshot create/destroy
