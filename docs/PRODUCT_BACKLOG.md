@@ -34547,10 +34547,12 @@ selected four lanes on the benchmark guest and matched the portable
 build's digest fingerprint. Reusing the compact checksum's derived
 seed gave no repeatable gain. Keep the existing dispatch and hashes.
 
-**Taken — session 1550, test vectored transport for ordinary raw reads.**
-Try the bounded header-and-tail transfer on the ordinary read path.
-Keep the checked indexed frame, receipt and split fallback. Compare
-full mounted scan latency and throughput in both build orders.
+**Ordinary direct raw reads use one bounded vectored transfer.**
+The [mounted comparison](../validation/owner-cache-scan/README.md#use-one-vectored-transfer-on-ordinary-raw-reads)
+reused the pinned worker's checked header-and-tail transport on the
+ordinary strict read. Overlap p95 improved in both build orders, and
+scan throughput did not regress. Both receipt observations and every
+frame, digest, manifest and identity check remain in place.
 
 **Measured — raw transfers and digest passes dominate inline cold reads.**
 The [mounted stage trace](../validation/owner-cache-scan/README.md#split-inline-cold-member-work)
