@@ -58116,18 +58116,28 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
-**Taken — session three, mounted volume clone turnover on complete raw mirrors.**
-Exercise repeated clone creation and deletion from one retained volume
-snapshot with the FUSE owner mounted. Check exact lineage, writable clone
-isolation and cold source recovery. Own only the quiescent raw mirror
-history boundary; keep exported commands and mounted write admission
-unchanged.
+**Landed — mounted volume clone creation and deletion reuse bounded mirror history.**
+On a complete raw mirror, the mounted owner can retire obsolete history
+when due and quiescent. Creation verifies the retained snapshot and
+creation parent before the turn and rechecks both before publication.
+Deletion checks the bounded release plan and rechecks the exact clone and
+snapshot identities. Neither turn changes held writer credits or the rules
+for exported or standalone commands.
 
-**Taken — session b851, installed mounted volume rollback on `727428d27`.**
-Run the complete-mirror rollback fixture with the offline-installed CLI.
-Cross the earlier refusal at restore 4,116 and verify the last selected
-volume, both retained snapshots, and unchanged media on cold read-only
-import. This is package integration, not the mounted clone path or a cut.
+On VM104 with two 16 MiB loop members, Strict refused deletion on cycle
+926 and Writeback refused creation on the same cycle before the fix. Both
+fixed profiles completed 8,192 create/delete cycles. The fixture refused
+duplicate creation and deletion with an active target export. A synced
+ublk change to the clone left the source unchanged. Cold read-only reopen
+verified the exact source, catalog, FUSE guard, and original snapshot
+identity and scrub without writing either member. The control also reopened
+the correct catalog and images after each refusal. This does not test
+physical power loss or OpenZFS parity.
+[Run the mounted clone regression](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-clone-creation-and-deletion).
+Candidate CLI SHA-256 `d2bae5a0d64acc9d69ee6b558873aabbe1727597cef1381d36d2ec5addc28b18`.
+Strict and Writeback candidate logs, SHA-256:
+`1ed2db68a50e048da2191756343bab11c0d52a107bb6216d27368dedd841bd1d` /
+`708ea0cbc46644f1b8038f4ee23e43370048523b76746e7894fe26a03e1f8b8d`.
 
 **Landed — mounted volume rollback reuses bounded history on complete raw mirrors.**
 After the serving owner verifies the retained volume, it may retire obsolete
