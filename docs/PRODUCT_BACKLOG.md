@@ -39454,6 +39454,12 @@ refused overlaps without writes, accepted adjacent ranges, and resumed an
 interrupted rebuild using the same identity. Cold file and ublk readback
 remained exact. This does not cover physical media or quorum.
 
+**Taken — session b851, installed same-host native block on `727428d27`.**
+Use the changed installed native module for the existing three-voter
+handoff and minority read/write rows. Check cold ublk/native readback,
+retained uncertain grants and fenced successor behavior. Excludes
+credential renewal, RDMA and independent physical fencing.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
