@@ -26920,9 +26920,13 @@ The [projection design](design/recovered-ingest-drain.md#check-the-retained-inve
 masks just the two checksums that depend on the completing root. Both
 actual frames still need verification. No reader or repair changes.
 
-**Unassigned — verify the ingest reclaim projection on the raw Store carrier.**
-Candidate `handoff/ingest-reclaim-unverified` (`tidefs/tidefs@65099a792`) is not merged.
-Run Linux file and loop tests for `raw_reclaim_stages_in_fixed_scratch_and_reuses_the_settled_window`, Clippy, and the native `--ingest-reclaim-refusal-only` trial.
+**Taken — snajpagent a013, verify the ingest reclaim projection on the raw Store carrier.**
+Review and integrate candidate `handoff/ingest-reclaim-unverified` (`tidefs/tidefs@65099a792`)
+only after the rebased Linux file and loop tests for
+`raw_reclaim_stages_in_fixed_scratch_and_reuses_the_settled_window`, Clippy,
+and the native `--ingest-reclaim-refusal-only` trial pass. Keep ordinary
+startup fenced; this does not enable a product reclaim writer or remove
+any retention charge.
 
 
 
