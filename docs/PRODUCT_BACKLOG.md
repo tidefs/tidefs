@@ -39258,10 +39258,10 @@ acknowledged file and volume data recovered and corrupt reads returned
 EIO. Native VFS refused both types of admission on the tested reclaim
 fences without changing the member. This is not an electrical cut.
 
-**Taken — session b851, software and circuit correspondence on `1ca86f8a9`.**
-Use the selected source and exact offline Cargo vendor to check the
-rotation guard, emitted software blocks and clocked frame and receipt
-replay. This is M2 correspondence, not board validation.
+**Frame and receipt correspondence passed on `1ca86f8a9`.** The
+[offline run](../validation/offline-transfer/README.md#frame-and-receipt-correspondence-on-1ca86f8a9)
+checked the rotation guard, emitted software blocks and clocked replay
+against the exact locked source. This does not qualify the FPGA board.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

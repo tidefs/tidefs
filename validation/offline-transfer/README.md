@@ -3806,6 +3806,21 @@ completion image. Neither test removes physical power.
 | `1ca-m2-nvme.VxQztV` | `1ddac516e76015b9049635581add6533d033e2b6f0c498a74fbf535aab2e4b63` |
 | `1ca-reclaim-fence.C1KkS9` | `eaa7b33086a9be92637e4d93db7d52028ae5d7e26010ad89084a5f6c87c2d417` |
 
+### Frame and receipt correspondence on `1ca86f8a9`
+
+The disconnected check matched the package source archive and used its
+331-path locked Cargo vendor closure. Verus checked the production
+rotation guard and both deliberate mutations were rejected. Coq checked
+package-closure models and matched the generated write, batch, receipt
+and software Join blocks to the Rust includes. The Rust vectors passed
+186 clocked frame cases, 24 full hashes and 29 LiteDRAM transactions.
+The scheduled Kôika replay checked file-backed receipts, allocator
+faults and takeover. The final circuit proof objects passed `coqchk`.
+
+The logs remain in `1ca-correspondence.Vnw4Ft`. Check list SHA-256:
+`429c586a14954c284fe29354ff29715c8322de23ab9b57c352670de287d9823d`.
+This does not prove complete Pool recovery or physical FPGA behavior.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
