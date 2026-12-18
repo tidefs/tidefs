@@ -878,6 +878,48 @@ restart budgets, not by the number of datasets. Keep the existing publisher
 if the trial cannot fund those checks and still win through drain and replay.
 Do not extend this local rule to a mirror or a remote quorum.
 
+#### One wait needs untorn whole images
+
+The [offline inline trial](foreground-storage-redesign.md#gate-an-inline-intent-window-on-exact-cold-authority)
+preinitializes both slots with authenticated empty records. That avoids
+reading arbitrary zeros as absence, but a power cut can still tear both
+replacements before either becomes a complete record. The same two
+invalid records could be the result of losing both copies of a write
+that already succeeded. Returning the predecessor in the first case
+without distinguishing evidence would also return it in the second.
+Even one torn copy beside an authenticated empty is ambiguous if the
+member can restore that same slot's old bytes after acknowledgement.
+Rejecting an empty from a different epoch does not detect this case.
+
+A stronger member contract need not atomically update both copies
+as a group. It must keep **each complete image** either the exact empty
+or the exact bound overwrite through an interruption. At least one
+complete record then supplies the successor; two exact current empties
+end an optional, gap-free suffix. After the wait and both exact
+readbacks, losing copies must not restore authentic empties at that
+same binding. One surviving record supplies the successor; loss of
+both must refuse. An unresolved I/O error still refuses. Whole-image
+atomicity alone does not provide non-rollback or truthful durability.
+The current 4 KiB control uses an 8 KiB image per copy; preserving just
+an untorn header or a 4 KiB payload sector is not the required contract.
+
+[AtomicInlineCut.v](../../proofs/local-root/AtomicInlineCut.v) checks
+one already bound position under those assumptions. Rocq 9.3.0 and
+`rocqchk` checked eight closed obligations. Both changes that treated
+a pair with a tear as empty failed the intended proof. Check list:
+`538aa30ce66121dc861ba5c99f2243e8ce392f54b09e86a0ed818d986e8ab5d2`.
+This is not a native writer, replay-chain proof or device result.
+
+Do not start a new layout on that assumption. First demonstrate whole
+replacement, truthful stabilization and no restore-on-loss for the
+exact admitted member stack, with destructive cuts only on approved
+scratch media. Then test the complete 4 KiB native write with a
+retained view, a lost reply, repeated wrap and a second cut in fold or
+recovery. Cold native block and ublk must agree. Price both images,
+arming and the worst-case fold against the reference at steady state;
+refuse the design if either throughput or p95 misses parity. The
+ordinary owner keeps both waits in the meantime.
+
 ### Fold selected native block overwrites as one volume graph update
 
 **Candidate, not yet implemented.** The matched Linux ordinary-block
