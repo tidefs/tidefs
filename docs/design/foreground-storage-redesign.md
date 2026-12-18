@@ -11224,3 +11224,55 @@ a matched OpenZFS comparison.
 | Selected payload refusal | `0b6035f7e557e957b5d2c1357c717f45762e82392e24926f7cc89f08e0daa1e7` |
 | Selected receipt refusal | `08326286e73a6ed94f14cc19e42fa1d5dffaea4e73c06fc7b4613f67916fda89` |
 | Model compile and check | `fb540cfe222af8a7cc007d136a3c77059f5be70cc8925003ae58cd02557a2644` |
+
+### Measure reopen through the first full read
+
+Borrowing the verified plain chunk body removed a copy but did not show
+an end-to-end win worth shipping. The same-binary control and candidate
+both reused the raw checksum. They recovered exact live bytes, block
+counts, and snapshots in 32 read-only mounts after an owner kill. On
+the dense 96 MiB image, the candidate borrowed all 768 chunk bodies;
+median mount time moved from 433 to 423 ms, with one of four pairs
+slower. The 32 MiB dense image moved from 162 to 163 ms. Both paths
+refused the damaged selected chunk before mount and recovered exactly
+once the test byte was restored. Keep the copy-free case private.
+
+A separate test measured two endpoints after a **clean export**:
+read-only mount ready and completion of the first full read of the
+96 MiB file. Each pair used the same deterministic seed, snapshot, and
+three acknowledged overwrites, on the same VM with fresh 512 MiB sparse
+file-backed members. OpenZFS used 128 KiB records, `primarycache=metadata`,
+`compression=off`, and `sync=standard`. TideFS used ordinary native
+FUSE, with 128 KiB chunks and no configured host foreground workers.
+The host caches were not dropped. Each of six alternating pairs compared
+exact live and guard bytes, stable per-filesystem block counts, and the
+prior snapshot (extracted bytes on TideFS; stable send hash on OpenZFS).
+
+| Pair | Implementation | Ready (ms) | First full read (ms) | Through first full read (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Prototype | TideFS borrowed body | 542 | 1,072 | 1,677 |
+| Prototype | OpenZFS | 362 | 178 | 559 |
+| Stock | TideFS `b898065704` | 686 | 1,670 | 2,443 |
+| Stock | OpenZFS | 765 | 182 | 947 |
+
+Each cell is a median of six samples for that run. Compare only within
+pairs of implementations, not between the runs: OpenZFS mount time
+varied substantially. TideFS lost all six comparisons through the
+first full read in each run, even though its median mount-ready time
+was lower in the stock run. This benchmark does not equate clean import
+with crash replay, or OpenZFS mount readiness with TideFS eager selected
+content verification. Do not remove the integrity check to improve the
+mount-ready number. Measure the foreground full read separately on
+pinned stock code before spending more work on mount micro-optimizations.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private borrowed-body change | `a43f9a4c83040583fbc733f70850352b051eacb6` |
+| Same-binary borrowed-body control | `a262f1c7c032d799903d432a586e90f74627a1d3` |
+| Same-image mounted comparison | `56f55964283370c814f1331991555fd401b8840375aff61f810b0f3b60b33e71` |
+| Selected payload refusal | `d676496d29c08b761a2236b3fe16b7c903e15f6c54be76c9952d39791a0c0806` |
+| Model compile and check | `7f6ff8c1e43bc09d43ed59ef214d75fb6b65f71731b04205fe9336ef502ad0b8` |
+| OpenZFS and borrowed-body prototype | `0d6720ebeccd1255b9aff13f442e8ebe1b6fa73ceb90717b8bbb45a2d18a43f7` |
+| OpenZFS and stock TideFS | `41252c1b74eaf3e4e7e100bc3ef6d142d0befc94861bd22e629d01bfda584bc1` |
+| Stock revision | `b89806570470b9fea4523ebba721961563d08202` |
+| OpenZFS user tools / kernel module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |

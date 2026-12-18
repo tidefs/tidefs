@@ -22719,6 +22719,11 @@ when all bounded verification waves completed. The [checksum reuse trial](design
 retained fresh payload checks and refused damage. It cut the dense
 96 MiB median reopen from 568 to 514 ms. Keep the runtime private
 until broader recovery and matched OpenZFS tests qualify it.
+The [reopen-through-first-read comparison](design/foreground-storage-redesign.md#measure-reopen-through-the-first-full-read)
+found no substantial additional gain from avoiding one plain-body copy.
+Both TideFS builds lost every clean-export comparison through the first
+full read against OpenZFS. Measure the foreground read separately from
+recovery before further mount tuning.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
