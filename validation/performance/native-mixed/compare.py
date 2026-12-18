@@ -2,6 +2,7 @@
 """Disposable Linux mixed overwrites and clean direct reads, with no delay hooks."""
 from collections import Counter
 import contextlib
+import errno
 import hashlib
 import json
 import mmap
@@ -26,6 +27,10 @@ assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/p
 assert scratch.is_mount() and base.is_dir()
 cli = base / ('stock' if arm == 'stock' else 'trial')
 zfs = arm in ('openzfs', 'pair-openzfs')
+status_trace = os.environ.get('QA_WRITE_STATUS') in ('trace', 'suppress')
+suppress_status = os.environ.get('QA_WRITE_STATUS') == 'suppress'
+assert not status_trace or arm == 'sync-breakdown'
+assert not suppress_status or count == 2
 readers_per_pool = 2 if arm in pair_arms else 1
 traced_route = arm in ('route', 'ordinary-route', 'pair-route')
 
@@ -117,6 +122,8 @@ class Pool:
                            TIDEFS_QA_HOSTED_READ=str(service))
                 if traced_route:
                     env['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
+                if status_trace:
+                    env['TIDEFS_QA_WRITE_STATUS'] = '1'
                 if arm in ('ordinary', 'ordinary-route', 'pair-control', 'pair', 'pair-route', 'sync-breakdown'):
                     env['TIDEFS_QA_NATIVE_ORDINARY_READ'] = '1'
                 if arm in ('pair', 'pair-route', 'sync-breakdown'):
@@ -174,6 +181,121 @@ def guest_ticks():
     return list(map(int, Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
 
 
+def selector_images(pool):
+    with pool.member.open('rb', buffering=0) as member:
+        return tuple(os.pread(member.fileno(), 216, off) for off in (282624, 286720, 290816))
+
+
+def require_status_trace(pools, worker_log, expected_loss):
+    worker = {}
+    accepted = {}
+    spans = {}
+    for line in worker_log.read_text().splitlines():
+        if line.startswith('qa-write-worker '):
+            _, accept, tag, event, value = line.split()
+            if event == 'accept-pid':
+                assert accept not in accepted
+                accepted[accept] = int(value)
+            if tag != '-':
+                spans.setdefault(accept, (tag, {}))[1][event] = int(value)
+    for accept, (tag, events) in spans.items():
+        assert tag not in worker and accept in accepted, (accept, tag, events)
+        worker[tag] = events
+    assert worker
+    seen = set()
+    loss = []
+    for p in pools:
+        owner = {}
+        for line in p.log.read_text().splitlines():
+            if line.startswith('qa-write-owner '):
+                _, tag, event, value = line.split()
+                events = owner.setdefault(tag, {})
+                assert event not in events, (tag, events, line)
+                events[event] = int(value)
+        assert owner, p.log
+        for tag, events in owner.items():
+            obs = worker[tag]
+            assert tag not in seen and events['submit'] == 20 and obs['frame'] == 0 and obs['transfer'] == 0, (tag, events, obs)
+            seen.add(tag)
+            if 'suppressed' in obs:
+                assert events == {'submit': 20, 'length': 0} and 'send' not in obs, (tag, events, obs)
+                loss.append((p.path.name, tag))
+            else:
+                assert events == {'submit': 20, 'status': 0} and obs['send'] == 4, (tag, events, obs)
+    assert seen == worker.keys() and len(loss) == expected_loss, (seen ^ worker.keys(), loss)
+    print('WRITE_STATUS', json.dumps(dict(jobs=len(seen), accepted=len(accepted), loss=loss)), flush=True)
+
+
+def require_eio(op):
+    try:
+        op()
+    except OSError as error:
+        assert error.errno == errno.EIO, error
+    else:
+        raise AssertionError('expected EIO')
+
+
+def background_status_cut(pools, workers, worker_log, token):
+    a, b = pools
+    last = None
+    failed = False
+    fd = os.open(a.mountpoint / 'data', os.O_WRONLY)
+    try:
+        for i, body in enumerate(a.edits):
+            assert os.pwrite(fd, body, 0) == len(body)
+            os.fsync(fd)
+            last = body
+            # No pending file edit and no FUSE request until the scheduler
+            # consumes the arm in a member append or this bounded gap ends.
+            if i < 1:
+                continue
+            before = selector_images(a)
+            token.touch(exist_ok=False)
+            limit = time.monotonic() + 0.60
+            while token.exists() and time.monotonic() < limit:
+                time.sleep(.015)
+            if token.exists():
+                try:
+                    token.unlink()
+                except FileNotFoundError:
+                    pass
+                else:
+                    continue
+            wait(lambda: 'background-reclaim: mounted reclaim requires reopen:' in a.log.read_text(), a.owner)
+            assert workers[0].poll() is None
+            after = selector_images(a)
+            assert before[:2] == after[:2], (i, before[:2], after[:2])
+            print('RECLAIM_CUT', json.dumps(dict(overwrites=i+1, normals_unchanged=True,
+                                                witness_unchanged=before[2] == after[2])), flush=True)
+            require_eio(lambda: os.pwrite(fd, a.start_bytes, 0))
+            assert selector_images(a) == after
+            failed = True
+            break
+    finally:
+        if failed:
+            try:
+                os.close(fd)
+            except OSError as error:
+                assert error.errno == errno.EIO, error
+        else:
+            os.close(fd)
+    assert failed, 'no background reclaim batch was suppressed'
+    with (b.mountpoint / 'data').open('r+b', buffering=0) as out:
+        assert out.write(b.edits[-1]) == len(b.edits[-1])
+        os.fsync(out.fileno())
+    b.verify(b.edits[-1])
+    b.close_mount()
+    command('umount', '--lazy', '--no-canonicalize', a.mountpoint)
+    stop(a.owner)
+    a.owner = None
+    require_status_trace(pools, worker_log, 1)
+    for pool, expected in ((a, last), (b, b.edits[-1])):
+        pool.start(readonly=True)
+        pool.verify(expected)
+        pool.close_mount()
+    print('WRITE_COLD_EXACT 2', flush=True)
+
+
 with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
     root = Path(root)
     service = root / 'service' if arm in ('shared', 'route', 'attribute', 'ordinary', 'ordinary-route', 'pair', 'pair-control', 'pair-route', 'sync-breakdown') else None
@@ -181,6 +303,8 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
         service.mkdir(mode=0o700)
     pools = [Pool(root / str(i), i) for i in range(count)]
     workers = []
+    worker_log = root / 'write-status.log'
+    token = root / 'suppress-next-status'
     try:
         for pool in pools:
             pool.create()
@@ -192,10 +316,21 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                                QA_HELD_MEMBER=str(pools[0].member))
                     if count == 2:
                         env['QA_PEER_MEMBER'] = str(pools[1].member)
-                workers.append(sp.Popen([base / binary, service, '2'], env=env))
+                if status_trace and binary == 'service':
+                    env['TIDEFS_QA_WRITE_STATUS'] = '1'
+                    if suppress_status:
+                        env.update(TIDEFS_QA_WRITE_STATUS_MEMBER=str(pools[0].member),
+                                   TIDEFS_QA_WRITE_STATUS_ARM=str(token))
+                    with worker_log.open('wb') as log:
+                        workers.append(sp.Popen([base / binary, service, '2'], env=env, stderr=log))
+                else:
+                    workers.append(sp.Popen([base / binary, service, '2'], env=env))
                 wait((service / socket).is_socket, workers[-1])
         for pool in pools:
             pool.start(service=service)
+        if suppress_status:
+            background_status_cut(pools, workers, worker_log, token)
+            sys.exit(0)
         participants = (1 + readers_per_pool) * count
         barrier = threading.Barrier(participants)
 
@@ -330,12 +465,18 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
             pool.start(readonly=True)
             pool.verify(pool.edits[-1])
             pool.close_mount()
+        if status_trace:
+            require_status_trace(pools, worker_log, 0)
         print(json.dumps(dict(arm=arm, round=round_id, pools=count, writes=len(write_time), reads=len(read_time),
               elapsed_ms=elapsed / 1e6, write_median_p95_us=[n / 1e3 for n in nearest(write_time)],
               read_median_p95_us=[n / 1e3 for n in nearest(read_time)], exact=True,
               cpu_ticks={k: cpu_end[k] - cpu_start[k] for k in cpu_start},
               guest_ticks=[b - a for a, b in zip(system_start, system_end)])), flush=True)
+    except SystemExit:
+        raise
     except BaseException:
+        if worker_log.exists():
+            print(worker_log.read_text(), file=sys.stderr)
         for pool in pools:
             if pool.log.exists():
                 print(pool.log.read_text(), file=sys.stderr)
