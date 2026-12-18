@@ -44135,6 +44135,13 @@ to the file's atime failed the check. The focused and full daemon suites
 passed. No runtime changed. This does not qualify the full upstream row,
 automatic atime updates, or crash recovery.
 
+**Taken — snajpagent a013, preserve the signed nanosecond boundary.**
+Check ordinary Linux FUSE SETATTR and attribute replies near the lowest
+representable nanosecond. Fix any premature clamp in shared POSIX time
+conversion, preserve the existing output range and invalid-nanosecond policy,
+and prove the values round-trip through clean reopen. Leave automatic atime,
+mount policy, and native VFS timestamp handling unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
