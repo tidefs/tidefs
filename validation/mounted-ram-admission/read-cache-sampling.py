@@ -17,9 +17,11 @@ def check(pool, phase, mounts, admission):
     status = pool.status()
     assert status['mounted_cache_host_admission'] == admission, status
     report = status['mounted_read_cache']
-    sampling = dict(sampled_mounts=mounts, unavailable_mounts=0, retired_activity_complete=True)
+    sampling = dict(sampled_mounts=mounts, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True)
     assert report['sampling'] == sampling, report
     assert all(report[k] is not None for k in ('activity', 'residency', 'history')), report
+    cache_only = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-only', '--json'))
+    assert cache_only['mounted_read_cache'] == report, cache_only
     inode = status['mounted_inode_cache']
     assert inode['getattr_sampling'] == sampling, inode
     attrs = inode['getattr']

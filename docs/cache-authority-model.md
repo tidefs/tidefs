@@ -1884,6 +1884,11 @@ if either side changes EOF, adjacent bytes, or the cache fence.
 `pool status` shows how many read-cache tables responded and how many it
 could not sample without waiting. JSON reports those counts under
 `mounted_read_cache.sampling` as `sampled_mounts` and `unavailable_mounts`.
+`busy_mounts` is the subset of `unavailable_mounts` whose cache lock
+reported contention. A poisoned cache lock counts as unavailable but not
+busy. For contention, try another sample; a repeat cannot repair poison.
+These counts apply to the live tables the owner reached. They are not an
+`owner_busy` refusal from the registry or Pool owner.
 It also reports `retired_activity_complete`: whether the owner collected
 read activity from each carrier it has closed since import.
 
@@ -2058,6 +2063,11 @@ that could not be sampled without waiting. `retired_activity_complete`
 reports whether the owner collected the final counters for every mount
 it closed during this import. The text view labels these fields
 `GETATTR sampling`.
+
+GETATTR reports its own `busy_mounts` subset, using the same rules as
+the read cache. `--cache-activity-only --json` exposes both coverage
+reports without collecting residency. The added count uses the result
+of the existing lock attempt; it adds no work to GETATTR or file reads.
 
 If a live table or retired activity is missing, `getattr` remains null.
 Read `mounted_inode_cache.getattr_residency` for the live `entries` and

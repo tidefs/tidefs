@@ -24,7 +24,7 @@ def sample(pool):
     status = pool.status()
     r = status['mounted_read_cache']
     assert status['mounted_cache_host_admission'] == 'reserved', status
-    assert r['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), r
+    assert r['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), r
     assert (r['limit_bytes'], r['dataset_limit_bytes']) == (32 << 20, 16 << 20), r
     if r['datasets']:
         [ds] = r['datasets']

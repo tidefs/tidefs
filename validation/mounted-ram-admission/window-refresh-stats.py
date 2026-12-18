@@ -23,7 +23,7 @@ FIELDS = ('window_refreshes', 'window_refresh_bytes')
 
 def check(pool, phase, want, mounts=1, windows=None):
     report = pool.status()['mounted_read_cache']
-    assert report['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0, retired_activity_complete=True), report
+    assert report['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), report
     assert tuple(report['activity'][k] for k in FIELDS) == want, report
     text = pool.status(text=True).splitlines()
     [total] = [line for line in text if 'activity since import:' in line]

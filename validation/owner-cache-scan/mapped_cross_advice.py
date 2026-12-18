@@ -23,7 +23,7 @@ from warm_timing import capture, tracer
 def owner_activity(pool):
     report = status(pool)
     cache = report['mounted_read_cache']
-    coverage = dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True)
+    coverage = dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True)
     assert cache['sampling'] == coverage and cache['import_id'], cache
     assert cache['retained_bytes'] >= FILES * WIDTH, cache
     keys = ('hits', 'hit_bytes', 'misses', 'fills', 'refused_fills', 'invalidations', 'evictions')

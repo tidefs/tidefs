@@ -206,7 +206,7 @@ def read_pass(fds, want, indices, *, drop_pages=True):
 
 def sample(pool):
     cache = pool.status()['mounted_read_cache']
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), cache
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), cache
     return cache['activity'], cache['retained_bytes']
 
 

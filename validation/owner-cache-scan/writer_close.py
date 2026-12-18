@@ -21,7 +21,7 @@ COUNTERS = ('hits', 'misses', 'fills', 'invalidations', 'file_refreshes', 'file_
 
 def sample(pool):
     report = pool.status()['mounted_read_cache']
-    assert report['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), report
+    assert report['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), report
     return report['retained_bytes'], {k:report['activity'][k] for k in COUNTERS}
 
 

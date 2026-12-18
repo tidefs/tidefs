@@ -54,7 +54,7 @@ def sample(w, pool, expected):
     cache = row['mounted_read_cache']
     assert set(cache) == {'activity', 'import_id', 'sampling'}, cache
     assert (row['pool_uuid'], cache['import_id']) == expected, row
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, retired_activity_complete=True), row
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), row
     assert cache['activity'] is not None, row
     assert row['mounted_getattr_cache']['sampling']['retired_activity_complete'], row
     return cache['activity']

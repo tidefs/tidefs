@@ -35,7 +35,7 @@ def run(cli, scratch):
 
             def report():
                 detail = pool.status()['mounted_read_cache']
-                assert detail['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0,
+                assert detail['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0,
                                                    retired_activity_complete=True), detail
                 return detail
 

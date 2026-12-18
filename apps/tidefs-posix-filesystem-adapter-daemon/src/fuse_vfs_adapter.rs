@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::capacity::{
@@ -833,6 +833,23 @@ pub(crate) struct KernelDirectoryCachePolicy {
     pub plus_child_retention: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CacheSampleError {
+    Busy,
+    Poisoned,
+}
+
+fn try_sample_cache<C, T>(
+    cache: &Mutex<C>,
+    sample: impl FnOnce(&C) -> T,
+) -> Result<T, CacheSampleError> {
+    match cache.try_lock() {
+        Ok(cache) => Ok(sample(&cache)),
+        Err(TryLockError::WouldBlock) => Err(CacheSampleError::Busy),
+        Err(TryLockError::Poisoned(_)) => Err(CacheSampleError::Poisoned),
+    }
+}
+
 impl DatasetReplacementHandle {
     #[cfg(target_os = "linux")]
     pub(crate) fn kernel_directory_cache_policy(&self) -> Option<KernelDirectoryCachePolicy> {
@@ -860,24 +877,32 @@ impl DatasetReplacementHandle {
             .is_ok_and(|mut cache| cache.donate(request))
     }
 
-    pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheSample> {
-        self.page_cache.try_lock().ok().map(|cache| cache.sample())
+    pub(crate) fn read_cache_stats(
+        &self,
+    ) -> Result<crate::read_cache::ReadCacheSample, CacheSampleError> {
+        try_sample_cache(&self.page_cache, ReadCache::sample)
     }
 
-    pub(crate) fn read_cache_sample_available(&self) -> bool {
-        self.page_cache.try_lock().is_ok()
+    pub(crate) fn probe_read_cache_sample(&self) -> Result<(), CacheSampleError> {
+        try_sample_cache(&self.page_cache, |_| ())
     }
 
-    pub(crate) fn getattr_cache_stats(&self) -> Option<crate::getattr_cache::GetattrSample> {
-        self.getattr_cache.try_lock().ok().map(|cache| cache.sample())
+    pub(crate) fn getattr_cache_stats(
+        &self,
+    ) -> Result<crate::getattr_cache::GetattrSample, CacheSampleError> {
+        try_sample_cache(&self.getattr_cache, GetattrCache::sample)
     }
 
-    pub(crate) fn read_cache_activity(&self) -> Option<crate::read_cache::ReadCacheStats> {
-        self.page_cache.try_lock().ok().map(|cache| cache.activity())
+    pub(crate) fn read_cache_activity(
+        &self,
+    ) -> Result<crate::read_cache::ReadCacheStats, CacheSampleError> {
+        try_sample_cache(&self.page_cache, ReadCache::activity)
     }
 
-    pub(crate) fn getattr_cache_activity(&self) -> Option<crate::getattr_cache::GetattrActivity> {
-        self.getattr_cache.try_lock().ok().map(|cache| cache.activity())
+    pub(crate) fn getattr_cache_activity(
+        &self,
+    ) -> Result<crate::getattr_cache::GetattrActivity, CacheSampleError> {
+        try_sample_cache(&self.getattr_cache, GetattrCache::activity)
     }
 
     #[cfg(target_os = "linux")]
@@ -38077,12 +38102,18 @@ mod tests {
         assert_ne!(attrs, crate::getattr_cache::GetattrActivity::default());
         {
             let _guard = adapter.getattr_cache.lock().unwrap();
-            assert!(handle.getattr_cache_activity().is_none());
-            assert_eq!(handle.read_cache_activity(), Some(reads));
+            assert!(matches!(
+                handle.getattr_cache_activity(),
+                Err(CacheSampleError::Busy)
+            ));
+            assert_eq!(handle.read_cache_activity(), Ok(reads));
         }
         let _guard = adapter.page_cache.lock().unwrap();
-        assert!(handle.read_cache_activity().is_none());
-        assert_eq!(handle.getattr_cache_activity(), Some(attrs));
+        assert!(matches!(
+            handle.read_cache_activity(),
+            Err(CacheSampleError::Busy)
+        ));
+        assert_eq!(handle.getattr_cache_activity(), Ok(attrs));
     }
 
     #[test]
@@ -38091,14 +38122,49 @@ mod tests {
         let handle = fixture.adapter.dataset_replacement_handle();
         {
             let _guard = fixture.adapter.getattr_cache.lock().unwrap();
-            assert!(handle.getattr_cache_stats().is_none());
-            assert!(handle.read_cache_stats().is_some());
-            assert!(handle.read_cache_sample_available());
+            assert!(matches!(
+                handle.getattr_cache_stats(),
+                Err(CacheSampleError::Busy)
+            ));
+            assert!(handle.read_cache_stats().is_ok());
+            assert_eq!(handle.probe_read_cache_sample(), Ok(()));
         }
         let _guard = fixture.adapter.page_cache.lock().unwrap();
-        assert!(handle.read_cache_stats().is_none());
-        assert!(!handle.read_cache_sample_available());
-        assert!(handle.getattr_cache_stats().is_some());
+        assert!(matches!(
+            handle.read_cache_stats(),
+            Err(CacheSampleError::Busy)
+        ));
+        assert_eq!(
+            handle.probe_read_cache_sample(),
+            Err(CacheSampleError::Busy)
+        );
+        assert!(handle.getattr_cache_stats().is_ok());
+    }
+
+    #[test]
+    fn poisoned_payload_cache_is_not_reported_as_busy() {
+        let fixture = adapter_fixture();
+        let cache = &fixture.adapter.page_cache;
+        let handle = fixture.adapter.dataset_replacement_handle();
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = cache.lock().unwrap();
+            panic!("poison the payload cache");
+        }));
+        assert!(unwind.is_err());
+        assert!(matches!(
+            handle.read_cache_stats(),
+            Err(CacheSampleError::Poisoned)
+        ));
+        assert_eq!(
+            handle.read_cache_activity(),
+            Err(CacheSampleError::Poisoned)
+        );
+        assert_eq!(
+            handle.probe_read_cache_sample(),
+            Err(CacheSampleError::Poisoned)
+        );
+        assert!(handle.getattr_cache_stats().is_ok());
+        cache.clear_poison();
     }
 
     #[test]
