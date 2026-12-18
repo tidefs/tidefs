@@ -333,6 +333,8 @@ mod records;
 mod root_authentication_wire;
 mod reclaim_persistence;
 mod recovery;
+#[cfg(target_os = "linux")]
+pub use recovery::ingest_coverage::VerifiedIngestCoverage;
 pub mod release_dispatch;
 #[cfg(any(test, feature = "distributed-repair"))]
 mod repair;
@@ -8072,9 +8074,13 @@ impl PoolDatasetOwner {
     /// Check direct reuse into one existing empty file on a closed member.
     /// `None` means no installed pair. An unsupported or mismatched pair
     /// returns an error. Success neither selects the successor nor grants
-    /// write, retirement, or acknowledgment authority.
+    /// write, retirement, or acknowledgment authority. The digest covers
+    /// the authenticated assignment and exact ordered receipted content.
     #[cfg(target_os = "linux")]
-    pub fn inspect_ingest_file_coverage(pool: Pool, key: RootAuthenticationKey) -> Result<Option<()>> {
+    pub fn inspect_ingest_file_coverage(
+        pool: Pool,
+        key: RootAuthenticationKey,
+    ) -> Result<Option<VerifiedIngestCoverage>> {
         recovery::ingest_coverage::inspect(pool, key)
     }
 

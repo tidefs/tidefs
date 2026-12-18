@@ -1,13 +1,38 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only coverage of the bounded direct-reuse ingest carrier.
 use super::{signed_graph, *};
-use tidefs_pool_runtime::{IngestGraphRead, IngestStreamTarget};
+use tidefs_local_object_store::pool::IngestDependencyIdentity;
+use tidefs_pool_runtime::{DatasetRootRef, IngestFrozenClosure, IngestGraphRead, IngestStreamExtent, IngestStreamTarget};
+
+/// A point-in-time proof that a closed assignment matches both signed graphs.
+/// This value is not a write or selection grant. Recheck under the selecting
+/// owner's custody before using it to publish anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerifiedIngestCoverage {
+    closure: IngestFrozenClosure,
+    predecessor: DatasetRootRef,
+    successor: DatasetRootRef,
+    target: IngestStreamTarget,
+    digest: [u8; 32],
+}
+
+impl VerifiedIngestCoverage {
+    pub fn closure(&self) -> IngestFrozenClosure { self.closure }
+
+    pub fn roots(&self) -> (DatasetRootRef, DatasetRootRef) {
+        (self.predecessor, self.successor)
+    }
+
+    pub fn target(&self) -> IngestStreamTarget { self.target }
+
+    pub fn digest(&self) -> [u8; 32] { self.digest }
+}
 
 fn refuse(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
 }
 
-pub(crate) fn inspect(pool: Pool, key: RootAuthenticationKey) -> Result<Option<()>> {
+pub(crate) fn inspect(pool: Pool, key: RootAuthenticationKey) -> Result<Option<VerifiedIngestCoverage>> {
     PoolRuntime::inspect_ingest_graph(pool, |mut reads| {
         let (base, successor) = reads.roots();
         let keyspace = FilesystemObjectKeyspace::new(base.dataset_id);
@@ -42,8 +67,59 @@ pub(crate) fn inspect(pool: Pool, key: RootAuthenticationKey) -> Result<Option<(
         }) {
             return Err(refuse("signed destination does not cover the ordered frozen stream"));
         }
-        Ok(())
+        let closure = reads.closure();
+        Ok(VerifiedIngestCoverage {
+            closure,
+            predecessor: base,
+            successor,
+            target,
+            digest: coverage_digest(closure, base, successor, target, frozen),
+        })
     })
+}
+
+fn coverage_digest(
+    closure: IngestFrozenClosure,
+    predecessor: DatasetRootRef,
+    successor: DatasetRootRef,
+    target: IngestStreamTarget,
+    frozen: &[IngestStreamExtent],
+) -> [u8; 32] {
+    fn operand(hash: &mut blake3::Hasher, item: &IngestDependencyIdentity) {
+        hash.update(item.key.as_bytes());
+        for value in [item.payload_len, item.payload_birth, item.receipt_birth] {
+            hash.update(&value.to_le_bytes());
+        }
+        hash.update(&item.receipt_digest);
+    }
+
+    // Both roots are filesystem rows for one dataset, and all operands have
+    // the same member scope. Encode those shared identities only once.
+    let mut hash = blake3::Hasher::new_derive_key("tidefs:ingest:signed-coverage:v1");
+    hash.update(&closure.terminal.pool);
+    hash.update(&closure.terminal.member);
+    hash.update(predecessor.dataset_id.as_bytes());
+    for value in [
+        closure.terminal.topology, closure.predecessor_root_birth,
+        closure.predecessor_receipt_birth, closure.stream,
+        target.inode, target.inode_generation, target.logical_len,
+    ] {
+        hash.update(&value.to_le_bytes());
+    }
+    hash.update(&closure.predecessor_receipt_digest);
+    operand(&mut hash, &closure.terminal);
+    for root in [predecessor, successor] {
+        hash.update(&root.semantic_generation.to_le_bytes());
+        hash.update(root.object_key.as_bytes());
+        hash.update(&root.digest);
+    }
+    hash.update(&(frozen.len() as u64).to_le_bytes());
+    for row in frozen {
+        hash.update(&row.logical_offset.to_le_bytes());
+        hash.update(&row.logical_len.to_le_bytes());
+        operand(&mut hash, &row.operand);
+    }
+    *hash.finalize().as_bytes()
 }
 
 fn check_unchanged(

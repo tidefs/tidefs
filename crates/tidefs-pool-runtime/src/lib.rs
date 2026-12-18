@@ -36,7 +36,7 @@ use tidefs_local_object_store::pool::{
     ReplacementCommitAdmission, ReplacementReread,
 };
 pub use tidefs_local_object_store::pool::{IngestDependencyIdentity, ReplacementCommitCredit, ReplacementReadCredit};
-pub use ingest_startup::{IngestGraphRead, IngestStreamExtent, IngestStreamTarget};
+pub use ingest_startup::{IngestFrozenClosure, IngestGraphRead, IngestStreamExtent, IngestStreamTarget};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass, DeviceKind, DeviceMediaClass,
     ObjectKey, PlacementReceipt, RawRepack, StoreError, StoreOptions,

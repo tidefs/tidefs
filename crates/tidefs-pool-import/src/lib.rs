@@ -1520,20 +1520,16 @@ pub fn with_exported_ingest_inspection<T>(
     expected_pool: [u8; 16],
     metadata_dir: &Path,
     options: &StoreOptions,
-    inspect: impl FnOnce(&Pool) -> T,
+    inspect: impl FnOnce(Pool) -> Result<T, ImportError>,
 ) -> Result<T, ImportError> {
-    let path_to_claim = lock_dir.join(hex_uuid(&expected_pool));
-    let claim = acquire_import_lock(&path_to_claim, expected_pool, ImportClaim::Diagnostic)?;
-    let result = (|| {
+    with_diagnostic_import_claim(lock_dir, expected_pool, || {
         let (config, members) = open_exported_members(&[path.to_path_buf()], expected_pool)?;
         require_complete_singleton(&config)?;
         let pool = open_retained_pool(
             &config, &members, metadata_dir, options, AdmittedPoolOpen::IngestStartupInspection,
         )?;
-        Ok(inspect(&pool))
-    })();
-    let release = release_exact_offline_claim(lock_dir, &path_to_claim, expected_pool, &claim);
-    result.and_then(|value| release.map(|()| value))
+        inspect(pool)
+    })
 }
 
 /// Observe one settled reclaimed member through the retained, read-only
@@ -7177,7 +7173,7 @@ mod tests {
                 assert_eq!(path.metadata().unwrap().len(), 0);
                 fs::rename(&moved, &path).unwrap();
             }
-            identity
+            Ok(identity)
         }).unwrap();
         assert!(!record.exists());
 
@@ -7186,12 +7182,14 @@ mod tests {
             assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
             fs::rename(&record, &moved_claim).unwrap();
             fs::copy(&moved_claim, &record).unwrap();
+            Ok(())
         }).unwrap_err();
         assert!(error.to_string().contains("claim was replaced"), "{error}");
         assert_eq!(fs::read(&record).unwrap(), fs::read(&moved_claim).unwrap());
         fs::remove_file(&record).unwrap();
         with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
             assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
+            Ok(())
         }).unwrap();
         assert!(!record.exists());
         assert_eq!(digest(), before);
@@ -7220,6 +7218,7 @@ mod tests {
         drop(disk);
         with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
             assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
+            Ok(())
         }).unwrap();
         assert!(!record.exists());
         assert_eq!(digest(), before);

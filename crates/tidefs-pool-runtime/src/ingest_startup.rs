@@ -28,11 +28,23 @@ pub struct IngestGraphRead<'a> {
     predecessor: DatasetRootRef,
     successor: DatasetRootRef,
     target: IngestStreamTarget,
+    closure: IngestFrozenClosure,
     selected_reclaim: bool,
     ordered: Vec<IngestStreamExtent>,
     dependencies: BTreeMap<ObjectKey, IngestDependencyIdentity>,
     checked: BTreeMap<ObjectKey, (Vec<u8>, u64)>,
     budget: ReplacementReadCredit,
+}
+
+/// Identity read from the exact selected freeze envelope and terminal.
+/// This does not establish signed filesystem coverage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IngestFrozenClosure {
+    pub predecessor_root_birth: u64,
+    pub predecessor_receipt_birth: u64,
+    pub predecessor_receipt_digest: [u8; 32],
+    pub stream: u64,
+    pub terminal: IngestDependencyIdentity,
 }
 
 /// The destination identity and final logical size named by the terminal.
@@ -54,6 +66,10 @@ pub struct IngestStreamExtent {
 impl IngestGraphRead<'_> {
     pub fn roots(&self) -> (DatasetRootRef, DatasetRootRef) {
         (self.predecessor, self.successor)
+    }
+
+    pub fn closure(&self) -> IngestFrozenClosure {
+        self.closure
     }
 
     /// The terminal's claim, in stream order (including repeated births).
@@ -271,7 +287,14 @@ pub(super) fn decode<'a>(pool: &'a Pool, identity: IngestStartupRootIdentity, by
         if declared.len() > MAX_DEPENDENCIES { return Err(invalid()); }
         ordered.map(|ordered| {
             checked.insert(typed.key, body);
-            IngestGraphRead { pool, predecessor: *base, successor, target, ordered, dependencies: declared, checked, budget,
+            let closure = IngestFrozenClosure {
+                predecessor_root_birth: root_birth,
+                predecessor_receipt_birth: receipt_birth,
+                predecessor_receipt_digest: identity.receipt_digest(),
+                stream,
+                terminal: head,
+            };
+            IngestGraphRead { pool, predecessor: *base, successor, target, closure, ordered, dependencies: declared, checked, budget,
                 selected_reclaim: root.filesystem_reclaim_indexes.contains_key(&dataset) }
         })
     } else { None };

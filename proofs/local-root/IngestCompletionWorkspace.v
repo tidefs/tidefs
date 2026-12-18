@@ -480,6 +480,43 @@ Proof. destruct landing, predecessor_ok, successor_ok; simpl; intuition discrimi
 Print Assumptions checked_requires_signed_exact_ordered_coverage.
 Print Assumptions closed_coverage_requires_quiescence_and_unchanged_state.
 Print Assumptions successful_inspection_requires_both_graphs.
+(* The evidence preimage names the exact authenticated assignment, both
+   signed roots, the stream target and the ordered exact receipt operands.
+   Identities abstract the full fixed-width wire fields. Equality of hashes
+   is not axiomatized as injective: the caller assumes collision resistance
+   and a canonical, unambiguous encoding of this preimage. *)
+Record coverage_preimage := CoveragePreimage {
+  predecessor_choice : nat;
+  signed_base : nat;
+  signed_successor : nat;
+  terminal : nat;
+  stream_target : nat;
+  ordered_receipts : list chunk
+}.
+
+Definition coverage_evidence quiet inode_edit unrelated accounting landing graphs funded
+    expected_inode signed_inode signed (assignment : coverage_preimage) :=
+  if closed_coverage quiet inode_edit unrelated accounting landing graphs funded
+       expected_inode signed_inode (ordered_receipts assignment) signed
+  then Some assignment else None.
+
+Theorem coverage_evidence_keeps_the_exact_verified_preimage
+    quiet edit unrelated accounting landing graphs funded expected_inode signed_inode signed
+    assignment evidence :
+  coverage_evidence quiet edit unrelated accounting landing graphs funded
+    expected_inode signed_inode signed assignment = Some evidence ->
+  evidence = assignment /\ ordered_receipts evidence = signed /\
+  quiet = true /\ edit = true /\ unrelated = true /\ accounting = true.
+Proof.
+  unfold coverage_evidence.
+  destruct (closed_coverage quiet edit unrelated accounting landing graphs funded
+    expected_inode signed_inode (ordered_receipts assignment) signed) eqn:Checked;
+    try discriminate.
+  intros Accepted. inversion Accepted; subst evidence.
+  apply closed_coverage_requires_quiescence_and_unchanged_state in Checked.
+  intuition.
+Qed.
+
 End SignedCoverage.
 
 Module PreWitness.
