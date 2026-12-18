@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess as sp
 import tempfile
+from time import monotonic, sleep
 
 from run import Pool, configure, mounted, require_private_runtime
 
@@ -53,6 +54,30 @@ def check(pool, phase, mounts, admission):
     return report, attrs
 
 
+def detach_path(point):
+    sp.run(['umount', '--lazy', '--no-canonicalize', point], check=True, timeout=15)
+    assert not mounted(point), point
+
+
+def retire_detached(pool, dataset):
+    deadline = monotonic() + 10
+    while True:
+        reply = sp.run([pool.cli, 'fs', 'umount', dataset, '--json'], env=pool.env,
+                       capture_output=True, text=True, timeout=15)
+        result = json.loads(reply.stdout)
+        if reply.returncode == 0:
+            assert result['ok'] is True and result['operation'] == 'unmount', result
+            # The root's public name is the Pool, even for an explicit /root request.
+            expected = pool.name if dataset == pool.name + '/root' else dataset
+            assert result['pool_name'] == pool.name and result['dataset'] == expected, result
+            return
+        assert reply.returncode == 1 and result['ok'] is False, reply
+        assert (result['command'], result['operation'], result['kind'], result['retryable']) == (
+            'filesystem', 'unmount', 'owner_busy', True), result
+        assert monotonic() < deadline and pool.owner.poll() is None, reply
+        sleep(.025)
+
+
 def run(cli, scratch):
     require_private_runtime()
     with tempfile.TemporaryDirectory(prefix='cache-sampling-', dir=scratch) as root, ExitStack() as stack:
@@ -88,17 +113,24 @@ def run(cli, scratch):
 
         pool.ctl('fs', 'mount', child, child_mount)
         assert mounted(child_mount)
-        check(pool, 'root and empty child', 2, 'reserved')
+        _, empty_child_attrs = check(pool, 'root and empty child', 2, 'reserved')
         with child_file.open('rb', buffering=0) as f:
             assert f.read() == b'child'
-            warm, warm_attrs = check(pool, 'root and warm child', 2, 'reserved')
+            warm, _ = check(pool, 'root and warm child', 2, 'reserved')
             assert len(warm['datasets']) == 2, warm
-        pool.ctl('fs', 'umount', child)
-        assert not mounted(child_mount)
-        detached, detached_attrs = check(pool, 'child detached', 1, 'reserved')
+            # Path resolution can issue GETATTR during detach. Sample once
+            # the path is gone, while this fd still pins the child carrier.
+            detach_path(child_mount)
+            draining, draining_attrs = check(pool, 'child path detached', 2, 'reserved')
+            assert draining['activity'] == warm['activity'], (draining, warm)
+            assert draining['retained_bytes'] == warm['retained_bytes'], (draining, warm)
+            assert draining_attrs['activity']['fills'] > empty_child_attrs['activity']['fills'], draining_attrs
+        retire_detached(pool, child)
+        detached, detached_attrs = check(pool, 'child retired', 1, 'reserved')
         assert detached['activity'] == warm['activity'], (detached, warm)
         assert detached['retained_bytes'] == root_report['retained_bytes'], detached
-        assert detached_attrs['activity'] == warm_attrs['activity'], (detached_attrs, warm_attrs)
+        assert detached_attrs['activity'] == draining_attrs['activity'], (detached_attrs, draining_attrs)
+        assert detached_attrs['table_bytes'] < draining_attrs['table_bytes'], (detached_attrs, draining_attrs)
 
         peer.mount('bypassed', '--options', 'noatime')
         assert peer.file.read_bytes() == peer.payload
@@ -108,11 +140,14 @@ def run(cli, scratch):
         assert unchanged['activity'] == detached['activity'], unchanged
         assert unchanged_attrs == detached_attrs, (unchanged_attrs, detached_attrs)
         peer.export()
-        sp.run(['umount', '--no-canonicalize', pool.mnt], check=True, timeout=15)
-        pool.ctl('fs', 'umount', pool.name + '/root')
+        with pool.file.open('rb', buffering=0):
+            detach_path(pool.mnt)
+            draining, draining_attrs = check(pool, 'root path detached', 1, 'reserved')
+            assert draining['activity'] == detached['activity'], (draining, detached)
+        retire_detached(pool, pool.name + '/root')
         unmounted, unmounted_attrs = check(pool, 'owner without mounts', 0, 'reserved')
         assert unmounted['retained_bytes'] == 0 and unmounted['activity'] == detached['activity'], unmounted
-        assert unmounted_attrs['activity'] == detached_attrs['activity'], unmounted_attrs
+        assert unmounted_attrs['activity'] == draining_attrs['activity'], (unmounted_attrs, draining_attrs)
         assert unmounted_attrs['entries'] == unmounted_attrs['table_bytes'] == 0, unmounted_attrs
         pool.export()
         pool.mount('fresh', '--read-only')
