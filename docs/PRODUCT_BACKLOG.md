@@ -39437,6 +39437,11 @@ is not physical power loss or a throughput test.
 checked virtiofs and vhost-user-blk reset, guest replacement and exact
 host readback. This does not cover clustered owners or a physical card.
 
+**Taken — session b851, installed local loop lifecycle on `727428d27`.**
+Exercise overlapping target refusal, adjacent ranges and interrupted
+same-identity rebuild on the installed kernel and CLI. Check cold file
+and ublk state. This is local media lifecycle, not quorum or raw history.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
