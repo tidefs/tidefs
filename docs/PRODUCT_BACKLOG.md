@@ -27104,18 +27104,25 @@ The handoff gate distinguishes two identical `I3` copies from a lone
 survivor, a conflicting valid choice, or an unread slot. Both carriers
 still need runtime admission and recovery tests.
 
-**Taken — snajpagent a013, verify the typed ingest root on a settled reclaimed member.**
-Use the raw settled-pair reader and the shared typed Pool-root decoder to
-check an exact installed completion against independently authenticated
-expectations, including the closed stream and inventory projection. Exercise
-the read-only singleton carrier, including wrong closure and wrong
-projection with valid receipts, and keep ordinary userspace and native
-startup fenced. No writer, repair, trial append, or handoff admission.
+**Read-only Runtime verifies the exact typed completion on a settled reclaimed singleton.**
+Under the exported-member claim it checks both span copies, all three
+receipt choices, the sealed inventory, and the inline retirement record
+against the independently verified assignment. Linux file and 64 MiB
+loop tests refused a different closure or projection with valid receipts,
+inspection-shaped bytes, an ordinary root with no binding, and a wrong
+receipt plan. Whole-member hashes did not change. On Linux 7.3.8, the
+native read-only and range-write imports both refused the same marked
+typed image with `EUCLEAN` and left it unchanged (typed console SHA-256
+`e19cfbcd105aca0cb136a1548547ea97d2d1950a2e42df5393f7c1d2ac5e5ae1`).
+The fixture is not a production publisher. Selector repair, trial append,
+charge release, ordinary handoff and native admission remain open.
 
-**Model checked — bind the typed ingest completion without selecting the inspection envelope.**
-The [typed completion design](design/recovered-ingest-drain.md#bind-retirement-to-the-selectable-typed-composition)
-puts the evidence in the receipt-authenticated root and keeps it through
-guarded handoff. Shared format changes, publication and native admission are open.
+Runtime and Import library suites passed; all 96 raw Store block-open
+tests passed. Six failures in the full Store suite reproduced on the
+unmodified `b2871b7065` base. The
+[typed completion model](design/recovered-ingest-drain.md#bind-retirement-to-the-selectable-typed-composition)
+checks the exact observation under retained custody, not selection or
+publication on disk.
 
 **Private Store trial — append into a returned ingest log range.**
 On Linux file and loop block members, partial writes to fixed scratch
