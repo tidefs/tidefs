@@ -59500,11 +59500,15 @@ failures; the old truncation assertion is no longer one of them. Clippy
 completed with existing warnings. Rocq checked the identity and segment-bound
 requirements before body admission. No format, repair or native I/O change.
 
-**Taken — snajpagent a013, restore the checkpoint credit boundary test.**
-Use the immediate receipt-generation append charge for the short-member
-fixture and check refusal with one byte missing, unchanged member images,
-and cold recovery at exact credit. Test-only scope; no change to receipt
-reservation, Pool admission, mounted refill, or raw placement.
+**Integrated — test the immediate checkpoint credit boundary.**
+`1f10e050b4` uses the immediate marker charge in the short-member fixture.
+The file-backed raw singleton and asymmetric mirror refused one byte short
+without changing either image; the exact-credit retry recovered both the
+root and dependency on cold read-only open. The conservative quote for a
+checkpoint with intervening work is unchanged. No production code changed.
+Linux checkpoint tests (81) and receipt-generation tests (13) passed; Clippy
+completed with existing warnings. The full Store run had 1,463 passes, two
+ignored tests and three known Pool failures.
 
 **Not shipped — direct sector writes to the existing bounded mirror receipt slots.**
 The installed `0c1aba3dd` trial used aligned 512-byte writes for the witness
