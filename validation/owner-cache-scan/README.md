@@ -869,6 +869,72 @@ production deployments or estimate physical I/O. It also does not
 isolate the kernel's effect from the older run's build and host load.
 
 
+### Compare warm page advice during a paced scan
+
+Keeping Linux pages removed the warm TideFS payload-cache reads in this
+workload. TideFS held the same charged owner copy in both arms. OpenZFS
+continued to report ARC demand-data hits in both.
+
+Use the [private mount and network setup](#rotate-the-four-mounted-carriers):
+
+```sh
+bash validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 4 --owner-cache-warm-advice
+bash validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 4 --owner-cache-warm-advice-reverse
+```
+
+Prime the same 127 files of 128 KiB with three passes and page discard
+advice before each trial. This gives both arms the same owner-cache
+starting state. Then read those files nine times while a second reader
+scans 381 different files on the same mount. Both readers hold their
+descriptors. The cold reader always requests page discard; only the
+timed warm reader's discard advice changes. Warm reads target one start
+every 2 ms with one request in flight. If a reader falls behind, the
+fixture also measures time from each scheduled start to completion. The
+overlap p95 uses `pread` intervals that intersect a cold `pread`; it
+excludes advice and schedule delay. Scan rate includes advice and byte
+checks. Warm throughput is not a result of this paced workload.
+
+The tables give medians of four trials for each order, listed as first /
+reverse. The guest used Linux `7.0.0-44-generic`, TideFS
+`tidefs/tidefs@08455c9134`, OpenZFS tools `2.2.2-0ubuntu9.5` and module
+`2.4.1-1ubuntu5.1`, and Ceph `19.2.3-0ubuntu0.24.04.3`.
+
+| Carrier | Warm overlap p95 ms, discard | Warm overlap p95 ms, keep | Scan MiB/s, discard | Scan MiB/s, keep |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS | 2.75 / 2.66 | 0.98 / 0.87 | 50.23 / 49.74 | 58.78 / 69.03 |
+| OpenZFS | 1.42 / 1.29 | 1.50 / 0.93 | 49.72 / 60.07 | 45.61 / 81.57 |
+| Kernel CephFS | 4.49 / 4.44 | 1.15 / 0.73 | 34.35 / 38.00 | 29.15 / 49.90 |
+| CephFS/FUSE | 3.32 / 2.72 | 1.53 / 1.75 | 19.94 / 22.65 | 23.84 / 24.00 |
+
+| Carrier | Scheduled warm p95 ms, discard | Scheduled warm p95 ms, keep |
+| --- | ---: | ---: |
+| TideFS | 124.32 / 119.47 | 1.98 / 1.01 |
+| OpenZFS | 4.74 / 1.60 | 8.09 / 3.16 |
+| Kernel CephFS | 888.03 / 584.26 | 10.69 / 15.60 |
+| CephFS/FUSE | 650.90 / 532.07 | 9.88 / 32.40 |
+
+Each TideFS trial held 16,657,680 charged bytes and made 381 scan misses
+and bypasses without filling or evicting any entry during timing. Warm
+owner hits went from 1,143 with discard advice to zero without it.
+OpenZFS counted 1,143 ARC demand-data hits and 381 misses in both arms.
+CephFS/FUSE issued 381 client read operations in both arms. The fixture
+does not sample equivalent counters for kernel CephFS.
+
+The two runs checked 73,152 warm reads, 24,384 scan reads, and 4,064
+files after reimport or remount. A pilot timed out before producing any
+samples. Guest-wide CPU steal peaked at 9.62% and 30.35%. The references
+use different cache budgets and backing topology, and the overlap
+subsets differ. Use this comparison to distinguish the owner path from
+the retained-page path. It does not establish a cross-carrier ranking
+or tell how long Linux retains the warm set under memory pressure.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| TideFS CLI | `fd9ea3cabe267b2b59b183ac4530a4eb7ca19779437d88a08e18dc24f76d2e3a` |
+| First order | `39cf8a35ba8b848505f6bbddaef36af729bf70dec5f4af4a95643a683c282bb7` |
+| Reverse order | `b5a31bd16366339e5095b078c6455dbaf0fd064c5d282e6b316ac26398d2856c` |
+
+
 ### Locate the delay on an overlapping warm hit
 
 Overlapping reads spend most of their time waiting for the TideFS

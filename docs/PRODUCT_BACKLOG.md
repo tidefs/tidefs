@@ -34605,12 +34605,12 @@ filesystem reused the stored compact checksum in all sampled chunks.
 Test reducing the cost of the same integrity checks before changing
 cache admission or moving work to another thread.
 
-**Taken — compare warm page advice during a four-carrier scan (session `1550dd71`).**
-Pace held warm reads on one writable mount while a cold reader scans.
-Change only the warm-page discard advice and compare the owner counters
-and foreground latency with OpenZFS, kernel CephFS, and CephFS/FUSE.
-Scope: the rotated owner-cache scan fixture and its evidence. No runtime
-or cache-budget change.
+**Retaining Linux pages avoided warm owner reads during the paced scan.**
+In the [four-carrier comparison](../validation/owner-cache-scan/README.md#compare-warm-page-advice-during-a-paced-scan),
+TideFS served all 1,143 warm reads from the owner after discard advice
+and none without it. The charge and cold scan bypasses stayed the same.
+CPU steal and different cache budgets limit cross-carrier timing claims.
+Keep the two conditions separate when qualifying cache or read changes.
 
 **OpenZFS led foreground reads in the Linux 7.0 scan repeat.**
 The [counterbalanced comparison](../validation/owner-cache-scan/README.md#repeat-the-four-carrier-scan-on-linux-70)
