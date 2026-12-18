@@ -281,13 +281,17 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                     granular = [row for row in rows if row.startswith('qa-native-checkpoint-choice ')]
                     if granular:
                         observation = []
+                        current = {}
                         for line in rows:
                             tag, _, payload = line.partition(' ')
                             if tag == 'qa-native-reclaim-ns':
-                                observation.append({'reclaim': list(map(int, payload.split()))})
+                                current = {'reclaim': list(map(int, payload.split()))}
                             elif tag in ('qa-native-shared-ns', 'qa-native-shared-seal-ns', 'qa-native-pool-ns', 'qa-native-checkpoint-choice'):
-                                assert observation and tag not in observation[-1], (line, observation[-1])
-                                observation[-1][tag] = payload.split()
+                                assert current and tag not in current, (line, current)
+                                current[tag] = payload.split()
+                            elif tag == 'qa-native-checkpoint-ns':
+                                observation.append(current)
+                                current = {}
                         assert len(observation) == repeats
                         for r, (_, outer) in zip(observation, checkpoint_phases):
                             assert sum(r['reclaim'][:3]) <= outer[3] and r['qa-native-checkpoint-choice'] == ['combined'], r
