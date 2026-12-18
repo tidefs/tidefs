@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Disposable Linux mixed overwrites and clean direct reads, with no delay hooks."""
+from collections import Counter
 import contextlib
 import hashlib
 import json
@@ -18,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 base, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count, repeats = sys.argv[3:7]
 count, repeats = int(count), int(repeats)
-assert arm in {'stock', 'inline', 'shared', 'openzfs', 'route'}
+assert arm in {'stock', 'inline', 'shared', 'openzfs', 'route', 'attribute'}
 assert count in (1, 2) and 1 <= repeats <= 64
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert scratch.is_mount() and base.is_dir()
@@ -113,6 +114,8 @@ class Pool:
                            TIDEFS_QA_HOSTED_READ=str(service))
                 if arm == 'route':
                     env['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
+                elif arm == 'attribute':
+                    env['TIDEFS_QA_NATIVE_ATTRIBUTION'] = '1'
             ro = ['--read-only'] if readonly else []
             with self.log.open('ab') as log:
                 self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
@@ -160,7 +163,7 @@ def guest_ticks():
 
 with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
     root = Path(root)
-    service = root / 'service' if arm in ('shared', 'route') else None
+    service = root / 'service' if arm in ('shared', 'route', 'attribute') else None
     if service:
         service.mkdir(mode=0o700)
     pools = [Pool(root / str(i), i) for i in range(count)]
@@ -235,6 +238,17 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
             print('ROUTE worker member preads:', len(physical), flush=True)
         for pool in pools:
             pool.close_mount()
+            if arm == 'attribute':
+                rows = pool.log.read_text().splitlines()
+                intake, = [tuple(map(int, row.split()[1:])) for row in rows if row.startswith('qa-native-read-intake ')
+                           and row != 'qa-native-read-intake 0 0 0']
+                decisions = Counter(row.split()[1] for row in rows if row.startswith('qa-native-read-decision '))
+                phases = [tuple(map(int, row.split()[1:])) for row in rows if row.startswith('qa-native-write-phase ')]
+                assert sum(intake) == 8 * repeats and sum(decisions.values()) == intake[1], (intake, decisions)
+                assert len(phases) == repeats and all(len(row) == 6 for row in phases), phases
+                print('ATTR', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
+                    outside=intake[0], considered=intake[1], behind=intake[2], decisions=decisions,
+                    write_phases_us=phases)), flush=True)
             pool.start(readonly=True)
             pool.verify(pool.edits[-1])
             pool.close_mount()
