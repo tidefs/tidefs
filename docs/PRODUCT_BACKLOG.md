@@ -39448,10 +39448,11 @@ is not physical power loss or a throughput test.
 checked virtiofs and vhost-user-blk reset, guest replacement and exact
 host readback. This does not cover clustered owners or a physical card.
 
-**Taken — session b851, installed local loop lifecycle on `727428d27`.**
-Exercise overlapping target refusal, adjacent ranges and interrupted
-same-identity rebuild on the installed kernel and CLI. Check cold file
-and ublk state. This is local media lifecycle, not quorum or raw history.
+**Installed local loop lifecycle passed on `727428d27`.** The
+[six cases](../validation/offline-transfer/README.md#installed-local-loop-lifecycle-on-727428d27)
+refused overlaps without writes, accepted adjacent ranges, and resumed an
+interrupted rebuild using the same identity. Cold file and ublk readback
+remained exact. This does not cover physical media or quorum.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native

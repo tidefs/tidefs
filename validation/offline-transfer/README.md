@@ -3939,6 +3939,21 @@ Check list SHA-256:
 `a75ecab4c7e979b4c41c5c10b4f4d2757d36a1d82b1d5fe64f08447e0d391784`.
 These are local guest results, not clustered or physical acceptance.
 
+### Installed local loop lifecycle on `727428d27`
+
+The packaged CLI and kernel ran six real loop cases in a fresh guest.
+Replacement refused overlap with either the survivor or predecessor;
+rebuild refused overlap with the survivor. The refusal cases checked
+unchanged backing bytes. Both operations accepted adjacent ranges.
+Rebuild resumed with the same candidate identity after interruption and
+rejected its remapped overlap in between. Fresh mounts recovered the
+acknowledged files and exact ublk image at the applicable boundaries.
+
+The console, expected and observed rows, and checked model inputs are
+in `727428-loop-lifecycle.z4TR7R`. Check list SHA-256:
+`8704e6ff142ab8426ba68f84ef9aa05365b9085adcbe0f84c217e0304788a07a`.
+This covers Linux loop ranges in a guest, not physical media or quorum.
+
 ### Installed local native handoffs on `727428d27`
 
 The installed kernel, CLI and both changed native modules passed the
