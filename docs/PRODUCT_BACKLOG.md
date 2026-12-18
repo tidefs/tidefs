@@ -58020,26 +58020,39 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
-**Taken — session three, mounted volume snapshot turnover on a complete raw mirror.**
-Repeat create/destroy of a named volume snapshot on both mounted profiles
-with two 64 MiB Linux loop members, synced ublk data, a FUSE guard, and a
-second retained snapshot. Compare the control and the live paired history
-checkpoint already used by resize; verify the exact snapshot list and
-cold data. On VM104 the pre-checkpoint build returned `ENOSPC` on the
-destroy in cycle 1,051. With the live resize checkpoint enabled, Strict
-still returned `ENOSPC` on the create in cycle 2,598. Both failures left
-the entire 256 MiB ublk image, FUSE guard, and exact snapshot list intact
-on a fresh read-only owner. Neither read-only reopen changed either
-member. Continue at the bounded mirror history turn; this is not a
-completed fix or a near-full mixed file refill result.
+**Landed — bounded release keeps mounted volume snapshots turning over on a complete raw mirror.**
+After the operator selects a deletion, the Runtime uses the existing
+protected release batch even without a file grant. The batch accounts for
+selected roots and attached readers, and verifies the retirement prefix
+on both members before advancing the cursor. An unfunded batch leaves its
+cursor pending. This does not widen writable reopen authority.
 
-[Reproduction](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-snapshot-turnover)
-uses `--mirror --rounds 4096`. Control / Strict CLI SHA-256:
-`b25bb9c7cbcdacc2fd89a8188407dd83ed2c045eb43c4c4a2f9495fb23a9255c` /
-`95c6711095d6567abb63692655734617155ab8d058f85aec11b05d763ce9faf2`.
-Control / Strict log SHA-256:
-`d24321f231a72fd065fadf32a4708edc8f8c98a72133801b67d7cf4f0fd22198` /
-`76aad7ad345ba13aa522e507d63d7e248cea1e0438cb380c7d8c59c7351c16af`.
+On VM104 with two 64 MiB Linux loop members, the pre-checkpoint control
+returned `ENOSPC` on destroy in cycle 1,051. With the live resize checkpoint
+enabled, both Strict and Writeback refused create in cycle 2,598. The fix
+completed all 4,096 create/destroy cycles in each profile. Fresh read-only
+imports verified the full 256 MiB ublk image, synced FUSE guard, exact
+snapshot list and retained snapshot scrub without changing either member.
+The integrated build repeated 256 cycles and the same cold checks in both
+profiles. [Run the turnover regression](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-snapshot-turnover)
+with `--mirror --rounds 4096`.
+
+In a separate two-member test, killing the owner after the first member
+synced its retirement prefix interrupted the destroy before its reply.
+Read-only reopen kept the already-selected deletion, the live volume,
+FUSE guard and retained snapshot exact. Writable reopen reused the deleted
+name and drained the new release. Populated clone and volume deletion also
+passed on mounted and exported mirrors in both profiles. The
+[`SnapshotReclaimPublication` model](../proofs/local-root/SnapshotReclaimPublication.v)
+checks the release eligibility and protection rules, not Rust or I/O.
+These tests do not establish physical power-loss safety, near-full mixed
+refill, or OpenZFS parity.
+
+Long-run CLI SHA-256:
+`52e940aea44e555517d8cb0357d9fea5ec99ea5fd48fd3f1f2d77c25f924ff07`.
+Strict and Writeback log SHA-256:
+`ffe7b17e8f6d5289668a92d62071501deac8ac06b37e31cedde9185fe855fe14` /
+`73046505ae1b3860b57c6ca766b427ea6fb810b9f79c41b7f1b1d9d9be05d18d`.
 
 **Verified — mounted volume snapshots reuse bounded named history.**
 The shared FUSE owner validates volume snapshot creation before the same
