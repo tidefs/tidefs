@@ -28559,7 +28559,12 @@ replaced the filesystem intent. A
 [second image trial](design/foreground-storage-redesign.md#keep-the-receipt-intent-and-append-frontier-in-one-choice)
 kept the receipt, intent, and frontier in the same three slots. The
 existing CLI refused the new member marker without changing the image.
-The new-layout writer, native handoff, and cold replay are unqualified.
+A [mounted interleaved frontier trial](design/foreground-storage-redesign.md#validate-the-selected-frontier-before-activating-mount-labels)
+reopened exact acknowledged bytes and fenced an injected first-normal
+write failure. A split choice has to refuse before label activation to
+leave the entire member unchanged. Keep this trial private: it rereads
+the prefix and does not qualify aligned layout, native handoff, span
+transitions, or split repair.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.

@@ -10089,6 +10089,65 @@ handoff on the new layout, and matched performance remain open.
 | CLI format-fence binary source | `b62d0238e5f1d72604bf96ae2c2b66102acc97bd` |
 | Mounted legacy control and CLI format refusals | `69b0fe3cec197de756587882860de109348874fc6540a6b3c26621cdbfaa8846` |
 
+#### Validate the selected frontier before activating mount labels
+
+A private trial connected the frontier to ordinary Strict FUSE publication
+and cold import. It used one fresh 64 MiB regular-file member, the first
+raw span, and the existing interleaved record layout. The trial gave the
+member a distinct format marker. The 304-byte choice wraps the ordinary
+receipt and intent bytes, and binds an exclusive end, last sequence, and
+full prefix digest. Its span is fixed by the format gate. The writer
+rejects span rollover and does not publish active intents in this trial.
+
+The writer reads the installed prefix to make the choice. The prepared
+path checks it again after its existing prepare barrier. Cold import
+checks the selected digest, replays to the exact end and sequence, and
+checks the canonical receipt by birth through the normal Pool path.
+Read-only import does not project the later suffix. Writable import
+requires settled receipt copies and a zero stop at the selected end. It
+refuses an unresolved suffix rather than truncating records such as a
+higher generation reservation. This format does not enable repair.
+
+The first run refused a split choice but changed 33 bytes in the first
+label page. The mounted owner activated labels before opening the
+writable Store, and its unwind did not restore those exact bytes. The
+revised trial checks the experimental member on the retained descriptor
+under the same import claim before activating labels. A format-specific
+refusal no longer reaches label activation in the tested mounted path.
+The ordinary Store check still runs at writable open.
+
+On Linux, two mounted 128 KiB overwrites with `fsync` produced distinct
+settled choices. After killing the owner, cold import returned the last
+acknowledged bytes and an independent guard. A settled writable cold
+import could publish another overwrite and reopen it. Staged image cuts
+returned the predecessor with a witness and either two old normals or
+one old normal and a torn first normal. A complete first normal returned
+the successor. Writable split refusals left the entire image unchanged.
+Damage under the selected successor made both modes refuse without
+falling back to the older normal. A lone witness also refused.
+
+A separate injection returned `EIO` at the first normal write in the
+mounted owner. The application's `fsync` and retry both failed, the
+witness advanced, and both normal copies stayed unchanged. Cold
+read-only import returned the prior bytes and guard. Writable import
+refused without changing the image. The staged copies and injected
+system-call error do not simulate device power loss.
+
+Keep this runtime private. Whole-prefix reads in prepare and import make
+it a correctness control, not a way to reduce first-inventory work.
+The production design needs an authoritative framing digest that does
+not reread old payloads on every publication. Preserve the pre-activation
+refusal boundary when replacing the verifier. Native intent handoff,
+span transitions, split repair, and matched OpenZFS performance remain
+open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private mounted interleaved trial | `f3453da75439303aa306804e0450709d496dc4dd` |
+| Initial label change on writable refusal | `cf71cec6e9feb360a6473208984f99402227acd2a00b447da55acbd210a08132` |
+| Mounted Linux cold import and staged cuts | `ced10f47275101f1bdeafddf5fa0049f6c60461d85d988501b440ecf4eff27b7` |
+| Mounted Linux first-normal write failure | `e773efada3c9f52770819ffe0a970ce83b57d30da21254740d4072e0ecdf5d42` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
