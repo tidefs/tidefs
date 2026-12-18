@@ -436,7 +436,7 @@ Proof. destruct written, flushed; simpl; intuition discriminate. Qed.
 
 Print Assumptions failed_resize_refusal_preserves_reason.
 
-(* The live singleton may use the existing bounded named-retirement turn
+(* A live singleton or complete raw mirror may use bounded named retirement
    between validating the request and trying its normal publication. The
    checkpoint preserves the selected logical root, even if it changes its
    physical inventory; that is the obligation of PoolCheckpointRetention.
@@ -482,6 +482,26 @@ Proof. apply unfunded_resize_does_not_append.
 Qed.
 
 Print Assumptions named_retirement_never_spends_protected_credit.
+
+(* An admin turn is narrower than a pressure hint. Mirror eligibility is
+   the settled complete-roster birth check; both member plans and verified
+   selection are still properties of the allocator, not of this predicate. *)
+Definition mounted_admin_history_due
+    publishable no_claims no_grants singleton_due mirror_due :=
+  publishable && no_claims && no_grants && (singleton_due || mirror_due).
+
+Lemma mounted_admin_mirror_requires_unheld_writer publishable no_claims no_grants due :
+  mounted_admin_history_due publishable no_claims no_grants false due = true ->
+  publishable = true /\ no_claims = true /\ no_grants = true /\ due = true.
+Proof. unfold mounted_admin_history_due. cbn. repeat rewrite andb_true_iff. intuition. Qed.
+
+Lemma mounted_admin_preserves_singleton_gate publishable no_claims no_grants due :
+  mounted_admin_history_due publishable no_claims no_grants due false =
+  (publishable && no_claims && no_grants && due).
+Proof. unfold mounted_admin_history_due. now rewrite orb_false_r. Qed.
+
+Print Assumptions mounted_admin_mirror_requires_unheld_writer.
+Print Assumptions mounted_admin_preserves_singleton_gate.
 
 (* The exported complete-roster owner can reuse the same bounded standalone
    retirement turn only after labels are active and the operation checks

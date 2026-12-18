@@ -6486,7 +6486,7 @@ impl PoolDatasetOwner {
     ) -> Result<()> {
         if !self.idle_reclaim
             || has_raw_filesystem_root_slots(self.store.pool())
-            || !self.store.mounted_singleton_named_history_due()
+            || !self.store.mounted_admin_named_history_due()
             || self.mounted_mutation_quiescence_failure().is_some()
         {
             return Ok(());

@@ -4226,6 +4226,16 @@ impl PoolRuntime {
             && self.pool.has_raw_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
     }
 
+    /// Administrative mutations can drive a due turn even when no volume
+    /// attachment is scheduling it. Never take a writer's held capacity.
+    pub fn mounted_admin_named_history_due(&self) -> bool {
+        self.mounted_singleton_named_history_due()
+            || (self.may_drain_mounted_volume()
+                && self.pending_payload.total() == 0
+                && self.root.file_reservations.total == 0
+                && self.mounted_mirror_near_scan_limit())
+    }
+
     fn mounted_mirror_near_scan_limit(&self) -> bool {
         self.pool.has_raw_mirror_birth_checkpoint_work(volume_retirement::MAX_ROOT_BIRTHS)
     }
