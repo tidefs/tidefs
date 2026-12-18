@@ -18,14 +18,19 @@ scratch = Path(sys.argv[1]).resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert sp.check_output(['stat', '-f', '-c', '%T', '/run']).strip() == b'tmpfs'
 assert Path('/run').stat().st_dev == Path('/run/tidefs').stat().st_dev
-assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt', 'native-read', 'native-read-loss', 'native-read-timeout', 'native-body', 'native-body-one', 'native-body-loss')
+assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt', 'native-read', 'native-read-loss', 'native-read-timeout', 'native-body', 'native-body-one', 'native-body-loss',
+    'native-cross-read-one', 'native-cross-read-two', 'native-cross-write-one', 'native-cross-write-two')
 mode = sys.argv[3]
 cli = scratch / 'trial'
 case = Path(tempfile.mkdtemp(prefix='host-batch-', dir=scratch))
 provider_dir, arm, trace = (case / name for name in ('provider', 'arm', 'trace'))
 provider_dir.mkdir(mode=0o700)
 env = dict(os.environ, LC_ALL='C', TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='37' * 32)
-workers = 2 if mode in ('two', 'same', 'native-body', 'native-body-loss') else 1
+cross_read = mode.startswith('native-cross-read')
+cross_write = mode.startswith('native-cross-write')
+peer_arm = case / 'peer-arm'
+reader_threads = 2 if mode == 'native-cross-read-two' else 1
+workers = 2 if cross_read or mode == 'native-cross-write-two' or mode in ('two', 'same', 'native-body', 'native-body-loss') else 1
 seed = bytes(range(251)) * 522 + b'a' * 50
 replacement = seed.translate(bytes(range(255, -1, -1)))
 assert len(seed) == 131072
@@ -72,7 +77,7 @@ class Pool:
         self.mount.mkdir()
         self.owner = None
         self.expected = seed
-        self.other_expected = seed
+        self.other_expected = seed if index == 0 else bytes(byte ^ 0x7f for byte in seed)
         self.guard = (self.name + ' guard').encode()
         with self.image.open('xb') as f:
             f.truncate(64 << 20)
@@ -84,7 +89,7 @@ class Pool:
         flags = ['--read-only'] if readonly else []
         self.log = self.root / (label + '.log')
         mode_env = {'TIDEFS_QA_HOST_WRITE_BATCH': str(provider_dir), 'TIDEFS_QA_HOST_WRITE_TRACE':'1'} if hosted else {}
-        if hosted and mode.startswith('native-read'):
+        if hosted and (cross_read or mode.startswith('native-read')):
             mode_env['TIDEFS_QA_HOSTED_READ'] = str(provider_dir)
         if hosted and mode.startswith('native-body'):
             mode_env['TIDEFS_QA_NATIVE_SUCCESSOR_BODY'] = '1'
@@ -107,7 +112,7 @@ class Pool:
 
     def init(self):
         self.start('seed')
-        for name, data in [('data', seed), ('other', seed), ('guard', self.guard)]:
+        for name, data in [('data', seed), ('other', self.other_expected), ('guard', self.guard)]:
             with (self.mount / name).open('wb', buffering=0) as out:
                 assert out.write(data) == len(data)
                 os.fsync(out.fileno())
@@ -146,10 +151,12 @@ class Pool:
         assert (self.mount / 'guard').read_bytes() == self.guard
 
 
-def setup_provider(a):
+def setup_provider(a, b):
     assert provider is None
     kwargs = {'LD_PRELOAD': str(scratch / 'hold.so'), 'QA_HELD_MEMBER': str(a.image),
               'QA_ARM': str(arm), 'QA_PROVIDER_TRACE': str(trace)}
+    if cross_read:
+        kwargs.update(QA_PEER_MEMBER=str(b.image), QA_PEER_ARM=str(peer_arm))
     if mode.startswith('native-body'):
         kwargs['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
     if mode == 'short':
@@ -163,29 +170,117 @@ def setup_provider(a):
 try:
     a = Pool(0)
     peers.append(a)
-    provider = setup_provider(a)
+    b = Pool(1) if cross_read or cross_write or mode in ('one', 'two', 'queued') else None
+    if b is not None:
+        peers.append(b)
+    provider = setup_provider(a, b)
     wait_for(lambda: (provider_dir / 'write').is_socket(), 'provider socket')
-    if mode.startswith('native-read'):
+    if cross_read or mode.startswith('native-read'):
         trace_env = {'LD_PRELOAD': str(scratch / 'hold.so'), 'QA_HELD_MEMBER': str(a.image),
                      'QA_READ_TRACE': str(read_trace)}
-        if mode in ('native-read-loss', 'native-read-timeout'):
+        if cross_read:
+            trace_env['QA_PEER_MEMBER'] = str(b.image)
+        if cross_read or mode in ('native-read-loss', 'native-read-timeout'):
             read_arm.touch(exist_ok=False)
             trace_env['QA_READ_ARM'] = str(read_arm)
         with (case / 'reader.log').open('xb') as out:
-            read_provider = sp.Popen([scratch / 'reader', provider_dir, '1'], env=env | trace_env,
+            read_provider = sp.Popen([scratch / 'reader', provider_dir, str(reader_threads)], env=env | trace_env,
                                      stdout=out, stderr=sp.STDOUT, stdin=sp.DEVNULL)
         wait_for(lambda: (provider_dir / 'read').is_socket(), 'shared READ socket')
     a.init()
-    if mode in ('one', 'two', 'queued'):
-        b = Pool(1)
-        peers.append(b)
+    if b is not None:
         b.init()
-        assert a.owner.pid != b.owner.pid
+        assert len({a.owner.pid, b.owner.pid, provider.pid}) == 3
+        if cross_read:
+            assert read_provider.pid not in {a.owner.pid, b.owner.pid, provider.pid}
     old = slots(a.image)
     a_submitted = a.submissions()
     old_count = len(trace_lines())
     if mode not in ('smoke', 'dependency-stock'):
         arm.touch(exist_ok=False)
+    if cross_read or cross_write:
+        previous_b = slots(b.image)
+        b_submitted = b.submissions()
+        newer_b = bytes(x ^ 0x53 for x in seed)
+
+        def direct(fd):
+            with mmap.mmap(-1, 65536) as buffer:
+                assert os.preadv(fd, [buffer], 4096) == 65536
+                return buffer[:]
+
+        def read_rows():
+            return [line.split() for line in read_trace.read_text().splitlines()] if read_trace.exists() else []
+
+        def release(gate):
+            gate.with_suffix('.release').touch(exist_ok=True)
+
+        with ThreadPoolExecutor(max_workers=4) as jobs:
+            fds = []
+            try:
+                if cross_read:
+                    fds = [os.open(pool.mount / 'other', os.O_RDONLY | os.O_DIRECT) for pool in (a, b)]
+                    peer_arm.touch(exist_ok=False)
+                head_a = jobs.submit(a.overwrite, replacement)
+                wait_for(arm.with_suffix('.entered').exists, 'first Pool held in actual member append')
+                head_b = jobs.submit(b.overwrite, newer_b)
+                wait_for(lambda: b.submissions() > b_submitted, 'second Pool handed off actual member append')
+                if cross_read:
+                    wait_for(peer_arm.with_suffix('.entered').exists, 'second Pool held in actual member append')
+                    assert not head_a.done() and not head_b.done()
+                    read_a = jobs.submit(direct, fds[0])
+                    wait_for(read_arm.with_suffix('.entered').exists, 'first Pool held in actual READ pread', timeout=1.5)
+                    read_b = jobs.submit(direct, fds[1])
+                    if reader_threads > 1:
+                        assert read_b.result(timeout=1.25) == b.other_expected[4096:65536 + 4096]
+                        assert not read_a.done()
+                    else:
+                        time.sleep(0.20)
+                        assert not read_b.done() and not any(row[-1] == '1' for row in read_rows())
+                    assert slots(a.image) == old and slots(b.image) == previous_b
+                    assert not head_a.done() and not head_b.done()
+                    release(read_arm)
+                    assert read_a.result(timeout=1.25) == a.other_expected[4096:65536 + 4096]
+                    assert read_b.result(timeout=1.25) == b.other_expected[4096:65536 + 4096]
+                    readers = [{row[1] for row in read_rows() if row[-1] == str(index)} for index in range(2)]
+                    assert [sum(row[-1] == str(index) for row in read_rows()) for index in range(2)] == [4, 4]
+                    if reader_threads == 1:
+                        assert len(readers[0] | readers[1]) == 1
+                    else:
+                        assert any(tid != read_rows()[0][1] for tid in readers[1])
+                    print(mode, 'READ worker tids', *map(sorted, readers), flush=True)
+                    release(peer_arm)
+                    assert head_b.result(timeout=10) == 0
+                elif workers == 1:
+                    time.sleep(0.20)
+                    assert not head_b.done() and slots(b.image) == previous_b
+                    assert not any(row.endswith(str(b.image)) for row in trace_lines()[old_count:])
+                    release(arm)
+                    assert head_b.result(timeout=15) == 0
+                else:
+                    assert head_b.result(timeout=10) == 0
+                if cross_read or workers > 1:
+                    assert not head_a.done() and not arm.with_suffix('.release').exists()
+                    assert slots(a.image) == old and slots(b.image) != previous_b
+                release(arm)
+                assert head_a.result(timeout=10) == 0
+                rows = trace_lines()[old_count:]
+                first_a = next(row for row in rows if row.endswith(str(a.image)))
+                first_b = next(row for row in rows if row.endswith(str(b.image)))
+                assert (first_a.split()[1] == first_b.split()[1]) == (workers == 1)
+                print(mode, 'WRITE worker tids', first_a.split()[1], first_b.split()[1], flush=True)
+                for pool in (a, b):
+                    result = json.loads(sp.check_output([cli, 'pool', 'scrub', pool.name, '--json'], env=env, timeout=30))
+                    assert result['pass'] and result['blocks_clean'] > 0, result
+                    print(mode, pool.name, 'clean blocks', result['blocks_clean'], flush=True)
+            finally:
+                for gate in (read_arm, peer_arm, arm):
+                    release(gate)
+            for fd in fds:
+                os.close(fd)
+        for pool in (a, b):
+            pool.verify_cold()
+        print(mode, 'exact cold data, peer and guard on each Pool', flush=True)
+        sys.exit(0)
     if mode == 'native-interrupt':
         (case / 'replacement').write_bytes(replacement)
         # os.fsync transparently retries EINTR. Use the actual libc syscall
