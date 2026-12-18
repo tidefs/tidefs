@@ -39206,6 +39206,11 @@ Re-evaluate the exact Cargo vendor and build graph, then verify the
 signed QA bundle in a fresh disconnected receiver before running
 carrier gates. This is not a release-signed independent rebuild.
 
+**Taken — session b851, changed recovery models on `1ca86f8a9`.**
+Kernel-check the exact packaged source for typed ingest completion,
+exported volume geometry and the dependent clustered geometry model.
+This verifies the models, not the product's physical persistence.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
