@@ -2023,10 +2023,10 @@ fn edit_offline_dataset<A, T>(
     source: &DatasetTarget,
     object_type: DatasetTypeArg,
     operation: &str,
-    devices: &[PathBuf],
+    devices: Option<&[PathBuf]>,
     json: bool,
     live_args: LivePoolAdminArgs,
-    validate: impl FnOnce(&PoolRuntime) -> Result<A, String>,
+    validate: impl FnOnce(&PoolRuntime) -> Result<ControlFlow<T, A>, String>,
     edit: impl FnOnce(&mut PoolRuntime, A) -> Result<T, String>,
     completed: impl FnOnce(&T) -> String,
 ) -> Result<T, String> {
@@ -2034,7 +2034,7 @@ fn edit_offline_dataset<A, T>(
 
     let pool = &source.pool;
     let (devices, config, selected) = route_dataset_devices(
-        pool, Some(devices), operation, object_type.command(operation), json, live_args.clone(),
+        pool, devices, operation, object_type.command(operation), json, live_args.clone(),
     );
     let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
     let options = StoreOptions::default();
@@ -2062,10 +2062,17 @@ fn edit_offline_dataset<A, T>(
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
         let catalog = runtime.dataset_catalog();
         let source_id = require_catalog_object_type(catalog, &source.dataset, object_type)?;
-        Ok((source_id, validate(&runtime)?))
+        Ok(match validate(&runtime)? {
+            ControlFlow::Continue(admitted) => ControlFlow::Continue((source_id, admitted)),
+            ControlFlow::Break(value) => ControlFlow::Break(value),
+        })
     })();
     let (source_id, admission) = match preflight {
-        Ok(admitted) => admitted,
+        Ok(ControlFlow::Continue(admitted)) => admitted,
+        Ok(ControlFlow::Break(value)) => {
+            return owner.export().map(|()| value)
+                .map_err(|error| format!("release read-only import claim: {error}"));
+        }
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -2134,8 +2141,9 @@ fn rename_offline_dataset(
     live_args: LivePoolAdminArgs,
 ) -> Result<DatasetId, String> {
     edit_offline_dataset(
-        source, object_type, "rename", devices, false, live_args,
-        |runtime| runtime.check_dataset_rename(&source.dataset, destination).map_err(|error| error.to_string()),
+        source, object_type, "rename", Some(devices), false, live_args,
+        |runtime| runtime.check_dataset_rename(&source.dataset, destination)
+            .map(ControlFlow::Continue).map_err(|error| error.to_string()),
         |runtime, admitted| runtime.rename_admitted_dataset(&source.dataset, destination, admitted)
             .map_err(|error| error.to_string()),
         |id| format!(
@@ -2689,10 +2697,11 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     ]);
     let registry = tidefs_dataset_properties::build_registry();
     let key = PropertyKey::new(&assignment.key);
+    let definition = || tidefs_dataset_properties::lookup_property(&registry, &key)
+        .ok_or_else(|| format!("unsupported object property key: {key}"));
     let prepare = |runtime: &PoolRuntime| {
         let id = require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, object_type)?;
-        let def = tidefs_dataset_properties::lookup_property(&registry, &key)
-            .ok_or_else(|| format!("unsupported object property key: {key}"))?;
+        let def = definition()?;
         let props = runtime
             .prepare_dataset_property_edit(&target.dataset, def, &assignment.value)
             .map_err(|error| error.to_string())?;
@@ -2726,14 +2735,28 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             apply,
         )
     } else {
-        update_offline_volume_properties(
-            &target,
-            args.devices.as_deref(),
-            args.json,
-            live_args,
-            prepare,
-            |id| describe_edit(id, "property committed"),
-        )
+        edit_offline_dataset(
+            &target, object_type, "set", args.devices.as_deref(), args.json, live_args,
+            |runtime| {
+                if runtime.pool().topology_status().missing_members != 0 {
+                    return Err("offline volume updates require the complete requested Pool".into());
+                }
+                let admitted = runtime.check_volume_property_edit(
+                    &target.dataset, definition()?, &assignment.value,
+                ).map_err(|error| error.to_string())?;
+                Ok(match admitted {
+                    Some(admitted) => ControlFlow::Continue(admitted),
+                    None => ControlFlow::Break(None),
+                })
+            },
+            |runtime, admitted| runtime.apply_admitted_volume_property_edit(
+                &target.dataset, definition()?, &assignment.value, admitted,
+            ).map_err(|error| format!("publish volume properties: {error}")),
+            |changed| match changed {
+                Some(id) => describe_edit(*id, "property committed"),
+                None => "property unchanged after recovery".into(),
+            },
+        ).map(|_| ())
     };
     result.unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
     let confirmation = if assignment.clear {
@@ -2759,109 +2782,6 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     } else {
         write_dataset_stdout(command, &confirmation, Some(&outcome));
     }
-}
-
-fn update_offline_volume_properties(
-    target: &DatasetTarget,
-    devices: Option<&[PathBuf]>,
-    json: bool,
-    live_args: LivePoolAdminArgs,
-    prepare: impl Fn(&PoolRuntime) -> Result<(DatasetId, Option<PropertySet>), String>,
-    describe_commit: impl FnOnce(DatasetId) -> String,
-) -> Result<(), String> {
-    use tidefs_local_object_store::pool::AdmittedPoolOpen;
-
-    let pool = &target.pool;
-    let (devs, config, selected) =
-        route_dataset_devices(pool, devices, "set", "volume set", json, live_args.clone());
-    let metadata_dir = super::offline_pool::prepare_metadata_dir(&config.pool_uuid)?;
-    let options = StoreOptions::default();
-    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
-        devs,
-        Path::new("/run/tidefs/import"),
-        config.pool_uuid,
-    ) {
-        Ok(owner) => owner,
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
-            require_reopened_dataset_members(&config, &selected, "volume set", json);
-            super::live_owner::route_imported_with_format_and_args(
-                "dataset", "set", pool, pool_uuid, json, live_args,
-            )
-        }
-        Err(error) => return Err(format!("offline Pool import refused: {error}")),
-    };
-    let inspected = (|| {
-        let admitted = &owner.imported().config;
-        if admitted.pool_name != *pool
-            || admitted.state != tidefs_types_pool_label_core::PoolState::Exported
-        {
-            return Err(
-                "opened member name or export state no longer matches the requested Pool".into(),
-            );
-        }
-        let read_only = owner
-            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
-            .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
-        if read_only.topology_status().missing_members != 0 {
-            return Err("offline volume updates require the complete requested Pool".into());
-        }
-        let runtime = PoolRuntime::open(read_only)
-            .map_err(|error| format!("read-only catalog open failed: {error}"))?;
-        prepare(&runtime).map(|(id, props)| (id, props.is_some()))
-    })();
-    let id = match inspected {
-        Ok((id, true)) => id,
-        Ok((_, false)) => {
-            return owner.export().map_err(|error| format!("property unchanged; release read-only import claim: {error}"));
-        }
-        Err(error) => {
-            return match owner.export() {
-                Ok(()) => Err(error),
-                Err(release) => Err(format!("{error}; release refused import claim: {release}")),
-            }
-        }
-    };
-
-    let mut needs_reopen = true;
-    let result = (|| {
-        let writable = owner
-            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
-            .map_err(|error| format!("writable Pool open failed: {error}"))?;
-        owner
-            .activate_admitted_labels()
-            .map_err(|error| format!("activate Pool labels: {error}"))?;
-        let mut runtime = PoolRuntime::open(writable)
-            .map_err(|error| format!("writable catalog open failed: {error}"))?;
-        let updated = (|| {
-            let (selected, props) = prepare(&runtime)?;
-            if selected != id {
-                return Err("volume identity changed during writable recovery".into());
-            }
-            let Some(props) = props else { return Ok(false) };
-            runtime
-                .replace_dataset_properties(&target.dataset, &props)
-                .map_err(|error| format!("publish volume properties: {error}"))?;
-            Ok(true)
-        })();
-        needs_reopen = runtime.publication_requires_reopen();
-        updated
-    })();
-    if needs_reopen {
-        let error = result.expect_err("uncertain Pool publication cannot report success");
-        return Err(match owner.release_for_recovery() {
-            Ok(()) => {
-                format!("{error}; Pool not cleanly exported; reopen to establish the outcome")
-            }
-            Err(release) => {
-                format!("{error}; Pool not cleanly exported; claim release also failed: {release}")
-            }
-        });
-    }
-    finish_offline_dataset_edit(
-        |changed| if *changed { describe_commit(id) } else { "property unchanged after recovery".into() },
-        result,
-        owner.export_offline(),
-    ).map(|_| ())
 }
 
 fn with_offline_filesystem_mutation<T>(
@@ -3049,10 +2969,11 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             &target,
             object_type,
             "destroy",
-            devices,
+            Some(devices),
             args.json,
             live_args,
-            |runtime| runtime.check_volume_destroy(&name).map_err(|error| error.to_string()),
+            |runtime| runtime.check_volume_destroy(&name)
+                .map(ControlFlow::Continue).map_err(|error| error.to_string()),
             |runtime, admitted| runtime.destroy_admitted_volume(&name, admitted).map_err(|error| error.to_string()),
             describe_destroy,
         ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
@@ -3099,8 +3020,8 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
         Ok::<_, String>(admission)
     };
     let (admission, deleted) = edit_offline_dataset(
-        &target, object_type, "destroy", devices, args.json, live_args,
-        |runtime| authenticate_leaf(runtime).map(|_| ()),
+        &target, object_type, "destroy", Some(devices), args.json, live_args,
+        |runtime| authenticate_leaf(runtime).map(|_| ControlFlow::Continue(())),
         |runtime, ()| {
             let admission = authenticate_leaf(runtime)?;
             let deleted = runtime.destroy_filesystem(&name).map_err(|error| error.to_string())?;

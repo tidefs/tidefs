@@ -1182,11 +1182,77 @@ impl PoolRuntime {
     /// it as a pending transaction for a file checkpoint or a volume flush.
     pub fn replace_dataset_properties(&mut self, path: &str, props: &PropertySet) -> Result<()> {
         self.ensure_publishable()?;
+        let next = self.plan_dataset_property_replacement(path, props)?;
+        self.publish_administrative_root(next)
+    }
+
+    fn plan_dataset_property_replacement(&self, path: &str, props: &PropertySet) -> Result<CanonicalPoolRoot> {
         let catalog = self.property_edit_catalog()?.with_properties(path, props)?;
         let mut next = self.root.clone();
         next.catalog = Arc::new(catalog);
         next.generation = next_generation(next.generation)?;
-        self.publish_administrative_root(next)
+        Ok(next)
+    }
+
+    /// Admit a changed catalog row against the exact typed volume while the
+    /// fixed-roster owner holds an inspection claim. No change opens no writer.
+    pub fn check_volume_property_edit(
+        &self,
+        path: &str,
+        def: &PropertyDefinitionV1,
+        value: &PropertyValue,
+    ) -> Result<Option<VolumePropertyEditAdmission>> {
+        Ok(self.plan_volume_property_edit(path, def, value)?.map(|(admitted, _)| admitted))
+    }
+
+    fn plan_volume_property_edit(
+        &self,
+        path: &str,
+        def: &PropertyDefinitionV1,
+        value: &PropertyValue,
+    ) -> Result<Option<(VolumePropertyEditAdmission, CanonicalPoolRoot)>> {
+        let Some(props) = self.prepare_dataset_property_edit(path, def, value)? else {
+            return Ok(None);
+        };
+        let volume = self.open_volume(path)?;
+        let admitted = VolumePropertyEditAdmission {
+            volume: volume.committed_reference,
+            replacement: props.to_key_value_blob(),
+        };
+        let next = self.plan_dataset_property_replacement(path, &props)?;
+        self.validate_root_candidate(&next)?;
+        Ok(Some((admitted, next)))
+    }
+
+    /// Change only the admitted row under the recovered exported Pool claim.
+    pub fn apply_admitted_volume_property_edit(
+        &mut self,
+        path: &str,
+        def: &PropertyDefinitionV1,
+        value: &PropertyValue,
+        admitted: VolumePropertyEditAdmission,
+    ) -> Result<Option<DatasetId>> {
+        self.ensure_publishable()?;
+        let plan = |runtime: &Self| {
+            let Some((observed, next)) = runtime.plan_volume_property_edit(path, def, value)? else {
+                return Ok(None);
+            };
+            if observed != admitted {
+                return Err(PoolRuntimeError::UnsupportedDatasetProperties(
+                    "volume identity or property replacement changed during writable recovery",
+                ));
+            }
+            Ok(Some(next))
+        };
+        let Some(mut next) = plan(self)? else { return Ok(None) };
+        if self.exported_named_history_overflow() {
+            drop(next);
+            self.checkpoint_exported_named_history()?;
+            let Some(settled) = plan(self)? else { return Ok(None) };
+            next = settled;
+        }
+        self.publish_administrative_root(next)?;
+        Ok(Some(admitted.volume.dataset_id))
     }
 
     /// Abandon the caller's staged catalog transaction without
@@ -5155,6 +5221,13 @@ pub struct VolumeSnapshotRestoreResult {
     pub generation: u64,
     pub resize_generation: u64,
     pub snapshot_generation: u64,
+}
+
+/// Exact typed volume and validated successor row from exported inspection.
+#[derive(PartialEq, Eq)]
+pub struct VolumePropertyEditAdmission {
+    volume: DatasetRootRef,
+    replacement: Vec<u8>,
 }
 
 /// Stable catalog identities from a read-only rename preflight.

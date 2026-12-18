@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Coq Require Import Bool List.
+From Coq Require Import Arith Bool List.
 
 (* Project the selected Pool composition onto its dataset references and
    catalog. Dirty filesystem state is not an input. An uncertain attempt
@@ -136,3 +136,42 @@ End Admission.
 Print Assumptions admit_exact.
 Print Assumptions unchanged_or_clean.
 End Edit.
+
+Module ExportedVolumeEdit.
+(* Inspection returns a change only for a valid, non-no-op request. The
+   witness pairs the exact typed volume with its validated replacement row.
+   Replanning under the same claim may reject but may not widen either. *)
+Definition exact (admitted : nat * nat) (planned : option (nat * nat)) :=
+  match planned with
+  | Some (volume, row) => Nat.eqb (fst admitted) volume && Nat.eqb (snd admitted) row
+  | None => false
+  end.
+
+Definition may_retire claimed overflow admitted before :=
+  claimed && overflow && exact admitted before.
+
+Definition may_select claimed overflow admitted before after retired :=
+  claimed && exact admitted before && exact admitted after && (negb overflow || retired).
+
+Theorem no_change_never_retires claimed overflow admitted :
+  may_retire claimed overflow admitted None = false.
+Proof. unfold may_retire; now rewrite andb_false_r. Qed.
+
+Theorem failed_retirement_never_selects claimed admitted before after :
+  may_select claimed true admitted before after false = false.
+Proof. unfold may_select; now rewrite andb_false_r. Qed.
+
+Theorem selection_requires_exact_plans claimed overflow admitted before after retired :
+  may_select claimed overflow admitted before after retired = true ->
+  before = Some admitted /\ after = Some admitted.
+Proof.
+  unfold may_select, exact. destruct admitted as [a b].
+  destruct before as [[c d]|], after as [[e f]|]; simpl;
+    try (intros H; repeat rewrite andb_false_r in H; discriminate).
+  rewrite !andb_true_iff, !Nat.eqb_eq.
+  intros [[[Claim [A B]] [C D]] Settled]. now subst.
+Qed.
+Print Assumptions no_change_never_retires.
+Print Assumptions failed_retirement_never_selects.
+Print Assumptions selection_requires_exact_plans.
+End ExportedVolumeEdit.
