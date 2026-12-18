@@ -227,17 +227,64 @@ OpenZFS with the same durability contract and multiple clients.
 | Linux `tidefsctl` | `7722672085e229a9c0d72b71da1de0a35c23e46a57fb6e859da1ec9107d10e73` |
 | Linux WRITE service | `d2a64d08be9c6eb8ae5cbc13bfa96794b051641d0286fcc3dee332b2ebd944c1` |
 
+## Separate the ordinary content transfer from its seal
+
+An ordinary file sync can wait on a coalesced content append before it
+starts the selecting checkpoint. File materialization goes through
+`put_prepublication_data_with_parent()`: the Pool computes leaf and parent
+placements, the Store stages the bytes, and the Pool verifies payloads and
+receipts after the member barrier. Parking only the later checkpoint does
+not move this earlier wait.
+
+A private trial gives the ordinary transfer an owned token. While the
+worker holds the member and import descriptors, the token binds collection
+to the originating Pool gate, staged range, next birth, span selector and
+in-memory receipt choice. The worker's terminal status only makes the
+range available for readback. The owner still verifies the stop header,
+runs the barrier, and checks persisted records. Dropping an uncollected
+token fences mutation. It does not release the worker's import descriptor.
+
+A Store test held a real member write. The owner could poll without
+waiting, but a competing Store write and barrier were refused. On release,
+the transfer reply provided no verified payload before the barrier and
+readback. A changed record byte was rejected on readback. When the test
+abandoned a held transfer, the import lock remained held even after the
+Store dropped its copy; the lock became available after worker exit.
+There was no change to receipt selectors. The success and abandonment
+arms reopened their scratch members read-only and recovered the expected
+bytes. The damage arm checked rejection, not damaged-member recovery.
+
+The mounted route still waits inline under the Pool turn. On disposable
+Strict FUSE mounts, it passed the ordinary overwrite, short-write, and
+worker-loss controls. The latter two returned errors on the original
+request and retry, left the normal selectors unchanged, and recovered
+exact bytes on fresh read-only reopen. No timing or same-mount progress
+claim follows from this split. Rocq checked the abstract distinction
+between transfer and verification. Keep the runtime private.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private exact carrier base | `c16c1877fe91ea03ddabda3599dad2ffbb0d648e` |
+| Private runtime | `7185317339468f125f09b734da2103e50001680b` |
+| Private model and fixture | `73c3df52924ca76467e87fa3cddd7a15bf212562`, `406a0c59ff038a50b6dc171577a400905c02ad7a` |
+| Five focused Linux tests and three mounted controls | `43fa2e63daf91f9735b165e24e70173c710b321cc7ec442334fd29070a81f0ef`, `24a1e08fb8b8952defd76f7715c22269083db32bf6b0b4721a608f96449e8e8f` |
+
 ## Next gate
 
-Carry the active raw-prefix claim out of the mutable owner turn into an
-owned checkpoint continuation. Reuse the earlier [native reply park](HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
-for readiness and cancellation, while keeping the current Store seal and
-publication order. A competing mutation must wait before it changes dirty
-state or withdraws a retained read view. An admitted clean read must bind
-to the committed view; the staged index is not that view. A later writer may prepare bytes outside the candidate, but it must not
-install them or overtake root selection. Test that
-boundary on the same mount and across independent Pools, then measure
-matched foreground and recovery cost against stock TideFS and OpenZFS.
+Carry the ordinary content append through a Pool-owned continuation.
+Freeze exact source bytes and receipts when staging finishes. Only the
+original owner may collect the transfer, verify the barrier and readback,
+return placements, and resume the file's metadata update. Do not release
+the Pool turn until this continuation owns the pending materialization
+and the filesystem can distinguish a busy owner from one requiring reopen.
+Check every alternate mutation entry, including close and reclaim. A clean
+read must use a pinned committed view, not the tentative Store index.
+Independent writes may prepare outside the candidate, but cannot install
+there or overtake selection. Reuse the [native reply park](HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
+for readiness and cancellation. The first mounted test must hold the
+**content** append, not the later selecting append. Require real independent
+same-mount work before release, ordered sync replies, and exact recovery.
+Then measure the combined carrier against stock TideFS and matched OpenZFS.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
