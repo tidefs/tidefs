@@ -3908,6 +3908,20 @@ The logs and compiled models are in `727428-proof-delta.15qlgB`.
 Check list SHA-256:
 `55b1e3b346c13570f1241ec311e8c7ee4ff0c6aaffe02e459521bb10899bc9d0`.
 
+### Installed native block publication faults on `727428d27`
+
+The installed CLI, kernel and changed block module passed the unchanged
+fault fixtures. A reservation write error left the whole image unchanged.
+A receipt witness write error left the normal selections unchanged and
+cold ublk recovered all 2,048 predecessor blocks. Errors writing either
+rollover selector fenced the native writer; cold ublk verified all 896
+acknowledged writes, the retained clone, and the retained snapshot.
+
+The eleven consoles and four injection configurations are in
+`727428-native-publication-faults.UsXBWd`. Check list SHA-256:
+`368b8559c6f09ed336d0a74ba1add8cacda87e4e3d9955fd7371be5d32407497`.
+This covers local QEMU fault injection, not physical power loss.
+
 ### Installed local native handoffs on `727428d27`
 
 The installed kernel, CLI and both changed native modules passed the
