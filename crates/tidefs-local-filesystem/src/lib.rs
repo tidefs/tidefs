@@ -20812,6 +20812,9 @@ impl PoolDatasetOwner {
         // publish unrelated dirty state or force another Pool-wide barrier for
         // an idempotent fsync request.
         if !self.inode_has_pending_sync_work(inode_id) {
+            if std::env::var_os("TIDEFS_QA_NATIVE_SYNC_BREAKDOWN").is_some() {
+                eprintln!("qa-native-inode-sync-clean {}", inode_id.get());
+            }
             self.record_fsync_stats(started);
             self.record_full_local_placement_ack_receipt(
                 LocalAckOperation::Fsync,

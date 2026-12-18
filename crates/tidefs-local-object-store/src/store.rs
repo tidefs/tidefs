@@ -12727,6 +12727,9 @@ impl LocalObjectStore {
     }
 
     fn sync_raw_records(&self, path: &Path, data_only: bool, operation: &'static str) -> Result<()> {
+        if std::env::var_os("TIDEFS_QA_NATIVE_RAW_CALLS").is_some() {
+            eprintln!("qa-native-member-sync {operation}");
+        }
         if data_only {
             self.current_file.sync_data()
         } else {
