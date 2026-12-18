@@ -39410,6 +39410,11 @@ release-signed independent build.
 recovered the acknowledged FUSE name and ublk data, and damaged reads
 returned `EIO`. This is not a physical cut or signed-ingest test.
 
+**Taken — session b851, installed native VFS reclaim refusal on `727428d27`.**
+Check the changed importer and native VFS module reject pending reclaim
+without altering members, and reopen the unmarked and restored controls exactly.
+This covers ordinary native opens, not typed ingest or receipt repair.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
