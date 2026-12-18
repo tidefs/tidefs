@@ -39496,13 +39496,13 @@ cut during recovery. The corrupt reads returned `EIO`.
 rebuilt the changed Rust dependencies and matched the scheduled
 file-backed recovery histories. This is not a board run.
 
-**Taken — session b851, installed mounted erasure recovery on `cd4ca134b`.**
-Build the stock closure with the raw 2+1 file-shard reader, install it in
-an empty disconnected store, and run the supported FUSE fixture in
-Strict and Writeback. Check exact data after one body error, scrub damage,
-and refusal of lost or untrusted survivors with the caller buffer and
-member bytes unchanged. This covers damage introduced after read-only
-admission. Session three owns cold admission with existing damage.
+**Installed mounted erasure recovery passed on `cd4ca134b`.** The
+[offline-installed package](../validation/offline-transfer/README.md#disconnected-qa-install-on-cd4ca134b)
+read the exact file after one shard-body error in Strict and Writeback
+FUSE. Live scrub still reported damage. The simultaneous body and
+trailer or receipt errors and the two-body error returned `EIO` without
+changing the buffer or member bytes. This covers damage introduced
+after read-only admission, not cold admission with existing damage.
 
 **Taken — session b851, installed mounted mirror clone and rename on `c328be6ff`.**
 Run the existing 8,192-cycle Strict and Writeback regressions from the

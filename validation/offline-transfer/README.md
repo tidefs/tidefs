@@ -3998,6 +3998,49 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Disconnected QA install on `cd4ca134b`
+
+The stock build used revision `cd4ca134bc5ef3221c99e958e1cb26cb7275f748`,
+tree `615dc482fee304291a387dea2cfb7499068ed1f6`, and source archive SHA-256
+`817fa1dc2b2301d388b87eb8fbff92c68ff6f4ec6a95fa198ba9cb678e7b7ca2`.
+The receiver installed 42 verified paths in an empty disconnected Nix
+store. Unsigned and wrong-revision bundles were refused before import.
+The new CLI SHA-256 is
+`f2734b7cbd2011c3bfb19ae1cf46da45dd9d307fc145cd0b45600097782e63bc`.
+The Linux 7.3.8 kernel and both module outputs and derivations matched
+`c328be6ff`; Nix checked both module rebuilds offline. The locked
+vendor closure was unchanged and staging fetched no dependency roots.
+This used a local QA key, not an approved release key or independent rebuild.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Manifest | `4f382d5c1a9ab02480710b3d9a9dedd154b4ccee9751951affb20f92dfa454d7` |
+| Transfer | `6ed86d63a056fdeb5d82a3b3781ae8c7b3b51d39b36fd41ec0804510b3e765db` |
+| Check list, `exact-cd4ca134b-stock.HmOMv3` | `fa85081a7322247de035b3461c5bde15a6c3b119923910fcffc5417398ecc6f8` |
+
+Rocq 9.3.0 and `rocqchk` checked all four changed models:
+`AtomicInlineCut`, `EcReadIntegrityErasure`, `IndexedSegmentRead`, and
+`SnapshotReclaimPublication`. The check reported 39 closed theorems.
+The check list in `cd4ca134b-proof-delta.tLtvPB` has SHA-256
+`88c7926fce7113b5c2744b499a1c5303a32afc3dcc19c3782b1802308d2df352`.
+
+#### Installed mounted erasure read on `cd4ca134b`
+
+On Linux `7.0.0-44-generic`, the freshly installed CLI ran the
+[raw 2+1 fixture](../mounted-ec-body-read/README.md) in both Strict and
+Writeback FUSE. Each mode read the full 128 KiB file exactly after one
+shard body was damaged on a live read-only mount. Scrub reported damage
+and did not repair. Two damaged bodies, or one damaged body with a
+malformed trailer or damaged placement receipt, returned `EIO` with
+the caller buffer unchanged. Reads and scrub changed no member bytes.
+After restoring the deliberate damage, the member hashes returned to
+their originals and a fresh read-only mount returned the exact file.
+
+The check list in `cd4ca134b-mounted-ec.kkIsJY` has SHA-256
+`e432e73819048cb453c3275a82b2b339b56c93e9b24c6d3bd663740110e0c0a2`.
+This is not cold import with existing damage, shard repair, a timed
+performance check, or a power cut.
+
 ### Disconnected QA install on `c328be6ff`
 
 Revision `c328be6ff3da48d96828cd20b361c08ef9585574`, tree
