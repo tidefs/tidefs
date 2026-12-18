@@ -58075,19 +58075,28 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
-**Taken — session three, mounted volume rollback under raw mirror history pressure.**
-Use Strict and Writeback FUSE owners with complete Linux loop mirrors and
-alternate between two independently verified volume snapshots. Check whether
-repeated operator rollback can exhaust obsolete named history even though it
-only changes the selected volume root. Keep both retained images, active
-writer credit, and exact cold ublk recovery; leave filesystem rollback,
-exclusive exported rollback, and degraded ownership outside this claim.
+**Landed — mounted volume rollback reuses bounded history on complete raw mirrors.**
+After the serving owner verifies the retained volume, it may retire obsolete
+named history on a quiescent complete mirror. The rollback then rechecks the
+exact snapshot, live predecessor and placement before selecting a root. The
+retirement turn cannot spend held writer credit or authorize rollback. An
+active target export still prevents rollback; offline, standalone and
+filesystem rollback are unchanged.
 
-**Taken — session b851, installed snapshot turnover on `6d39d4b8f`.**
-Run the existing complete-mirror Strict and Writeback create/destroy
-fixture on the disconnected package, through 4,096 cycles and exact
-cold FUSE and ublk readback. This does not cover rollback, raw body
-turnover, or power cuts.
+On VM104 with two 16 MiB Linux loop members, Strict and Writeback both
+returned `ENOSPC` on restore 4,116 before the fix. With the fix both
+completed 8,192 alternating restores. In all four runs a fresh read-only
+owner verified the exact last selected ublk image, FUSE guard, both original
+snapshot identities and scrub results, and neither member changed.
+[Run the mounted rollback regression](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-rollback-on-a-mirror).
+This covers quiescent history turnover and cold reopen after export, not
+power loss or the OpenZFS performance target.
+
+Candidate CLI SHA-256:
+`8275e69263554f09c86bfdf5eb7fe7f838dbb5d52fc1526f3813db929833c113`.
+Control Strict and Writeback logs:
+`0efded6162e5c77cbd48439e732f7bb02f57a48af1e40489bb25bb59c6d2b054` /
+`d27844d9e49c1d23d10e1a01c7cfccd2f1bce26beac514fb1053346c95082b04`.
 
 **Landed — bounded release keeps mounted volume snapshots turning over on a complete raw mirror.**
 After the operator selects a deletion, the Runtime uses the existing
