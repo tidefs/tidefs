@@ -11561,3 +11561,40 @@ runtime private.
 | Warm chunk corruption and worker exit | `ae5f7c259736662873bc208866a89ab2bf7bf3f2e6215f49eed87c21d854b67c`, `a60d2bf3abde5b91acd95230039bb6db624b1a1cbc433e70e464c6d0942ba3a9` |
 | One- and two-lane progress repeated | `52a9ebd22de35ef3e3226189decfd85b8289cbc3eeb042376e2b047d23ad7cea`, `01e06e6a99c22c37354fb4e4084f8991733b5e34f5ab012384e16dbdd82ac196` |
 | EOF and short-reply bounds model | `f53a36032ab6a61993363543f66c1454f0fbea8602e0d98f48654d65a82a153f` |
+
+### Fill verified sparse holes without masking a named chunk failure
+
+A fixed read-only import now returns zeros for a verified hole row or
+an omitted row in the sparse manifest format. A named row still requires
+its exact chunk and placement receipt. The owner checks the entire
+manifest before projecting the requested window. For a mixed window,
+it combines the verified chunks with zeros and replies only after every
+named chunk passes verification.
+
+The 32 MiB fixture had 4,352 allocated 512-byte blocks, and used 64 KiB
+chunks to exercise both hole/data and data/hole order inside a 128 KiB
+request. All 256 aligned requests returned exact bytes in each of four
+cold mounts. In each reuse arm, only 18 requests needed a worker post;
+238 hole-only requests reused the manifest after checking its source and
+both indexed births. With reuse disabled, each request posted at least
+its manifest read. This counts posts, not throughput.
+
+A corrupt named chunk failed the mixed FUSE request. Linux retried the
+request in pages and the application recovered exact bytes. When the
+worker exited, the original mixed request failed. The application read
+returned only the 64 KiB hole prefix from separate page requests, and a
+read at the start of the named region returned `EIO`. No named data
+came from the owner-local read path. Reopen checks preserved the live
+file, allocation, snapshot, root selectors, and witness. The short-tail
+and one- and two-lane progress tests passed again.
+
+Keep this runtime private. The test did not cover writable buffered
+reads or qualify throughput against OpenZFS.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `9d1fbc6bec37c3a9b1a8e0ded95428c7e7786bf7` |
+| Mounted sparse file and manifest reuse control | `7219d8e987611feb536f3459fced901d8ed8b0e3b3e6b4efce2ce57621e2bbb4` |
+| Mixed range corruption and worker exit | `e9f8e57d60a785b930a6a7085c69985fdfc7768237203fd515f3dc572ef9582f`, `78085321e0992745cdaf9a20683ec7caa607847478c46b23d560a88c84704dab` |
+| Tail and lane regressions | `27a0f753118691c8893c0f17b54fc21d0ad6f7b8ffb601e1e848a87e75570037`, `30d65d6973d3393c2ce280fcd44c3f7c4832a4ee4ec1e960d4c7bee20c62622a`, `071d80a08b65dfd99a4409df377e6243666ce525c031bae7e8625d5dca123e8b` |
+| Sparse range result model | `40e5b80e67fc5350e8c3e948d2c800bdebce07ae08acfac42399012af4130724` |
