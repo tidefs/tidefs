@@ -57456,6 +57456,22 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
+**Taken — session three, create a named filesystem on an exhausted exported singleton.**
+`filesystem create --devices` returned `ENOSPC` on the same legacy 64 MiB
+member whose retained volume snapshot verified all 640 payloads. Validate
+catalog admission and root authentication before one bounded history turn.
+Afterward sign fresh filesystem metadata under the final dataset identity
+and use the existing combined Pool publisher. Keep mounted creation, the
+canonical root bootstrap route, mirrored publication, reserve, and format
+out of this change.
+
+Require the predecessor refusal and an exact new named FUSE mount after
+export and reopen. Check invalid requests, wrong signing key, and a
+process cut on each side of selection. Preserve the existing root FUSE
+file, full sibling ublk volume, and retained snapshot. A read-only reopen
+must not modify the member. Prove only the abstract selection properties;
+the actual CLI, mount, and process-cut results are separate gates.
+
 **Verified — create a named volume on an exhausted exported singleton.**
 On VM104 the old explicit-device CLI returned `ENOSPC` on the same
 64 MiB image whose retained snapshot verified all 640 payloads. The
