@@ -3010,7 +3010,7 @@ file-backed receipt-join histories.
 
 Rocq 9.3 compiled and kernel-checked the three changed models
 `MountedFallocateReply`, `RawRelocationStaging`, and `SparseTruncate`, plus
-the latter's `RawCheckpointWindow` dependency. The existing package-closure
+`RawRelocationStaging`'s `RawCheckpointWindow` dependency. The existing package-closure
 proofs, Verus rotation check, and production write, batch, receipt, and
 software-Join blocks also passed. Two setup attempts stopped before the full
 gate: one used the nonexistent `rocq chk` spelling and one omitted the
@@ -3118,3 +3118,57 @@ revision refused before import.
 
 This is a disposable QA signature and an installation result for this exact
 revision, not release provenance, carrier coverage, or recovery acceptance.
+
+### Offline-verified `5c68cd976`
+
+Revision `5c68cd9765ac3128de4f7d7dda16caacd271a252` (tree
+`4037d1c6593a79629c360c8eaf4d45f28add1fcc`) includes the bounded vectored
+transfer for ordinary raw reads. The workspace output was absent before the
+locked, network-isolated build. This revision selected the same kernel and
+native-module derivations and output paths as `702e2b5a1`; their verified
+export was byte-identical. The repository producer and installer verified
+all 42 paths (411,196,192 NAR bytes) in an empty, disconnected store, ran
+`tidefsctl`, and matched both native modules to Linux 7.3.8. The receiver
+refused unsigned input and a valid QA signature for a different selected
+revision before importing anything.
+
+| Record | SHA-256 |
+| --- | --- |
+| Source archive | `a6bd7587435dde08ad08546f19fa3c096b0545cffe90d7179425d67beaadea1b` |
+| Manifest | `d40f4c401197c1a140969f3cf8e209be691ff304c552f832b8dbd1d388ed9570` |
+| Compressed transfer | `b5562aeb1765444a770a6874e4c062baf2a1a83a9d4f945186c85c9b1a527e01` |
+| Installed `tidefsctl` | `d44f514ce2a3f730456dae02478790ba468368e67c4ea8ed2f0373befbd2dd8b` |
+| Bundle check list | `c3585148189201c39e911548c7bc73939aec7b11b11c48c7a50c38d8ef6af21c` |
+| Receiver evidence check list | `cf7140820f6c76eb9b1137e7178bb4736f49eeb85b7595a2b7178e063d1a8ec9` |
+| QA-disk package metadata manifest | `f211387b378f8e4c5acb16f191453d3b170b66ab8a468f5c4f14d739d154b838` |
+
+#### Emulated NVMe recovery and changed proofs on `5c68cd976`
+
+A second empty, disconnected store installed the same signed bundle. The
+external-boot runner used its Linux 7.3.8 kernel and CLI for all nine QEMU
+NVMe boots. It killed the whole QEMU process after an acknowledged FUSE
+rename and ublk flush, and again after persisting partial filesystem and
+volume records. Cold recovery returned the acknowledged rename and exact
+volume bytes. Separate corruption controls returned `EIO` and refused
+writable admission. The wrong device, wrong filesystem UUID, and missing,
+malformed, or mismatched NVMe namespace identities were rejected without
+mutating the emulated media.
+
+From the same source revision, Rocq 9.3.0 compiled and `rocqchk` kernel-checked
+`CachedWholeFileRead`, `MountedAdvisoryLocks`, `MountedRegularPoll`, and
+`VolumeResizePublication`: the four changed models since the
+`a28e9a6d7` correspondence run. That earlier full run is not evidence
+for this revision.
+
+| Record | SHA-256 |
+| --- | --- |
+| Recovery check list | `c966557a3f9eb6e7d9045ea5c5e76209767589b32547551bdf1e24f049bccc86` |
+| Boot image | `bd6141666765793e62dfd15b5860267762dcfc45658893ad838b53bf9f66d2ac` |
+| Changed-proof check list | `851a39b0c5a75b06cfd7e87ad1f75e91d3acc67a70276e49a3fee415316f7593` |
+| QA-disk recovery and proof metadata manifest | `937c87490baab96a4b2a16ea105b5810bef5206a0f4b29e78e401c268180001b` |
+
+The QA disk retains serial logs, exact proof inputs, and checksum manifests.
+The compressed media, boot image, and compiled proofs remain in the QA
+guest's temporary storage. These are QA signatures and emulated cuts, not
+release provenance or physical M2 acceptance. No new read-path performance
+or full carrier result is claimed here.

@@ -38653,18 +38653,12 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
-**Taken — session b851, disconnected package on `5c68cd976`.** Build the
-exact selected revision with the vectored raw-read change and verify its
-signed QA bundle in a fresh store. Keep this revision pinned for the next
-recovery and installed-carrier checks. This does not claim a new read-path
-implementation, a new performance comparison, or a release signature.
-
-**Taken — session b851, installed recovery and changed proofs on `5c68cd976`.**
-Use the pinned signed package in an empty disconnected store for the
-external-boot QEMU NVMe recovery fixture, then check the four changed
-Rocq models against the pinned source with the locked tools. This is not a
-physical power cut, a new full correspondence pass, or a read-path timing
-or integrity-cost attribution claim.
+**Offline installation, emulated recovery and changed proofs passed on
+`5c68cd976`.** The [exact QA bundle and results](../validation/offline-transfer/README.md#offline-verified-5c68cd976)
+cover the vectored raw-read revision, nine QEMU NVMe boots, and four
+changed Rocq models. Keep this revision pinned for the installed-carrier
+checks. Full correspondence on this pin, the physical cut, and release
+provenance remain open.
 
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
