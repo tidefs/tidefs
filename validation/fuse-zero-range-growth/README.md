@@ -28,6 +28,13 @@ Both direct and buffered reads must see the retained byte, the zero-filled
 hole, the new extent, and exact EOF. It tests Strict and Writeback live
 and after clean read-only reopen; it does not run the full upstream row.
 
+Use `--negative-timestamps` to check the pre-epoch timestamp boundary in
+`generic/258` on ordinary local Linux FUSE. The fixture sets exact negative
+atime and mtime values on a file and directory. It checks those values,
+positive ctime, and the original file bytes before and after a clean
+read-only reopen. Both mounts use `noatime` so reading the file does not
+replace the explicit atime. This does not run the full upstream row.
+
 Use `--readonly-mounted-devices` for the device-node portion of `generic/306`.
 The fixture creates character devices 1:3 and 1:5, reopens the filesystem
 read-only with `dev`, and verifies read-write opens, positioned I/O, `O_TRUNC`,

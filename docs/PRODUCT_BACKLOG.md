@@ -44125,12 +44125,15 @@ tests passed. No runtime changed; the upstream row's external symlink and
 bind-mount cases, guest, clustered, block-device, FIFO, and socket behavior
 remain unqualified.
 
-**Taken — snajpagent a013, preserve mounted pre-epoch timestamps.**
-Use the `generic/258` boundary on ordinary local Linux FUSE. Set exact
-negative atime and mtime values on a file and directory, verify positive
-ctime and unchanged bytes, then cleanly reopen read-only and compare every
-nanosecond. Leave native, guest, clustered and timestamp-cache policy work
-unchanged.
+**Local Linux FUSE preserves pre-epoch file and directory timestamps.**
+The [mounted fixture](../validation/fuse-zero-range-growth/README.md)
+covers the timestamp boundary in `generic/258`. On Linux 6.8, a file and
+directory kept distinct negative atime and mtime values to the nanosecond,
+with positive ctime and unchanged file bytes, after `fsync` and clean
+read-only reopen. ext4 agreed on the signed values. Setting the directory
+to the file's atime failed the check. The focused and full daemon suites
+passed. No runtime changed. This does not qualify the full upstream row,
+automatic atime updates, or crash recovery.
 
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,

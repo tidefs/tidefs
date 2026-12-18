@@ -542,6 +542,43 @@ def run(cli, scratch, mode):
         assert not failures, failures
         print('writes honored current O_APPEND and exact bytes survived reopen', flush=True)
 
+    def negative_timestamps():
+        payload = b'pre-epoch-timestamp-witness'
+        expected = {
+            'file': (-315_619_198_876_543_211, -157_766_399_123_456_789),
+            'directory': (-631_151_999_222_333_444, -473_385_599_777_666_555),
+        }
+        file_path = mount / 'negative-file'
+        dir_path = mount / 'negative-directory'
+
+        def check(phase):
+            file_stat = os.stat(file_path)
+            dir_stat = os.stat(dir_path)
+            for name, observed in (('file', file_stat), ('directory', dir_stat)):
+                atime, mtime = expected[name]
+                assert observed.st_atime_ns == atime, (phase, name, 'atime', observed.st_atime_ns)
+                assert observed.st_mtime_ns == mtime, (phase, name, 'mtime', observed.st_mtime_ns)
+                assert observed.st_ctime_ns > 0, (phase, name, 'ctime', observed.st_ctime_ns)
+            assert file_path.read_bytes() == payload, (phase, 'bytes')
+            print(f'{phase}: exact negative file and directory timestamps', flush=True)
+
+        start('negative-timestamps-create', options=('--options', 'noatime'))
+        file_path.write_bytes(payload)
+        dir_path.mkdir()
+        os.utime(file_path, ns=expected['file'])
+        os.utime(dir_path, ns=expected['directory'])
+        with file_path.open('rb', buffering=0) as source:
+            os.fsync(source.fileno())
+        sync_dir()
+        check('live')
+        stop()
+
+        start('negative-timestamps-readonly',
+              options=('--read-only', '--options', 'noatime'))
+        assert os.statvfs(mount).f_flag & os.ST_RDONLY
+        check('reopened')
+        stop()
+
     def readonly_mounted_devices():
         null = mount / 'null'
         zero = mount / 'zero'
@@ -1384,6 +1421,7 @@ finally:
              'chown-times': lambda: ownership_or_mode_times(chown=True),
              'equal-timestamp-updates': equal_timestamp_updates,
              'current-append-flag': current_append_flag,
+             'negative-timestamps': negative_timestamps,
              'readonly-mounted-devices': readonly_mounted_devices,
              'mounted-character-device': mounted_character_device,
              'regular-file-readiness': regular_file_readiness,
@@ -1504,6 +1542,9 @@ if __name__ == '__main__':
                       const='current-append-flag', help='check F_SETFL O_APPEND on positioned writes')
     mode.add_argument('--current-direct-flag', dest='mode', action='store_const',
                       const='current-direct-flag', help='check F_SETFL O_DIRECT on positioned writes')
+    mode.add_argument('--negative-timestamps', dest='mode', action='store_const',
+                      const='negative-timestamps',
+                      help='check exact pre-epoch file and directory timestamps')
     mode.add_argument('--readonly-mounted-devices', dest='mode', action='store_const',
                       const='readonly-mounted-devices',
                       help='check device I/O through a read-only filesystem')
