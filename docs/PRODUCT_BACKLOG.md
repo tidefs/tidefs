@@ -38700,6 +38700,12 @@ media are outside this result.
 verified local virtiofs and vhost-user-blk sync, interrupted teardown, and
 exact host reopen. Independent-node failover is outside this result.
 
+**Taken — session b851, installed clustered host filesystem on `5c68cd976`.**
+Use the existing same-host multi-VM raw-voter fixtures to check mounted FUSE
+and native VFS handling of minority, owner loss, staged writes, and recall.
+Continue with this signed install and kernel. This is not a new clustered
+path, the first canonical FUSE mutation slice, or a physical fence test.
+
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
 includes the local-FUSE regular-file poll change and verifies all 42 paths
