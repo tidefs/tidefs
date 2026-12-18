@@ -2816,11 +2816,17 @@ impl PoolRuntime {
     }
 
     /// Capture the current root of the volume admitted before writable recovery.
+    /// The caller holds the exported Pool claim and has activated its labels.
     pub fn create_admitted_volume_snapshot(
         &mut self,
         path: &str,
         admitted_source: DatasetId,
     ) -> Result<VolumeSnapshotSummary> {
+        // Validate the recovered source before any retirement writes. The
+        // selecting publication then plans again against the new inventory.
+        self.ensure_publishable()?;
+        self.plan_volume_snapshot_create(path, Some(admitted_source))?;
+        self.checkpoint_exported_named_history()?;
         self.create_volume_snapshot_inner(path, Some(admitted_source))
     }
 
@@ -4121,10 +4127,11 @@ impl PoolRuntime {
         Ok(())
     }
 
-    /// Retire bounded named history before one validated exported resize.
+    /// Retire bounded named history before validated named administration under
+    /// the fixed-roster writable import claim.
     /// A legacy owner may have crossed the ordinary mounted scan limit; only
     /// this exclusive complete singleton path uses the larger recovery bound.
-    pub fn checkpoint_offline_resize_raw_retirement(&mut self) -> Result<()> {
+    pub fn checkpoint_exported_named_history(&mut self) -> Result<()> {
         if self.standalone_turn.closed()
             || self.external_mutation_deadline.is_some()
             || self.root.replicated_volume.is_some()
@@ -4138,9 +4145,9 @@ impl PoolRuntime {
         self.ensure_publishable()?;
         let result = if self.pool.raw_singleton_has_named_history_overflow(
             volume_retirement::MAX_ROOT_BIRTHS,
-            volume_retirement::MAX_OFFLINE_RESIZE_ROOT_BIRTHS,
+            volume_retirement::MAX_EXPORTED_NAMED_ROOT_BIRTHS,
         ) {
-            volume_retirement::retire_named_for_offline_resize(self)
+            volume_retirement::retire_exported_named_history_overflow(self)
         } else {
             self.checkpoint_raw_retirement(
                 None,
