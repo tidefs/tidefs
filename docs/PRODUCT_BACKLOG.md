@@ -39112,10 +39112,11 @@ failed explicitly. A held named ublk descriptor stayed fenced during
 queue loss and the cold reopen verified the file and entire volume.
 This does not cover cluster fencing or clean native carrier handoff.
 
-**Taken — session b851, installed native host handoffs on `4252b6835`.**
-Check the FUSE/native VFS descriptor-cut handoff and native-block/ublk
-flush-cut handoff through the newly packaged readers. This is local
-carrier integration, not replacement, guest handback or performance.
+**Installed native host handoffs passed on `4252b6835`.** The
+[FUSE/native VFS and native block/ublk rows](../validation/offline-transfer/README.md#installed-native-host-handoffs-on-4252b6835)
+reopened exact file bytes, hard-link identity and all 2,048 volume blocks
+across VM cuts. This is local carrier integration, not replacement,
+guest handback or performance.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

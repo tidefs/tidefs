@@ -3519,6 +3519,21 @@ Check list SHA-256:
 `7a28c681e1f2f4e7ef55730b3fc57a9cdb63a3a28bce33439048e16f805c216e`.
 Neither row covers a committed mutation with a lost reply or cluster fencing.
 
+#### Installed native host handoffs on `4252b6835`
+
+A fresh disconnected install used the stock CLI, Linux 7.3.8 kernel
+and both packaged native modules. The FUSE-to-native fixture cut before
+writing the backup descriptor. Native VFS opened the exact selected
+root read-only; FUSE reopened the selected bytes and hard-link identity.
+The native block writer excluded the alternate name. After its first
+flush succeeded, the fixture killed QEMU. Ublk found and replayed the
+pending height intent; both cold readbacks matched all 2,048 blocks.
+
+The three consoles and run logs remain in `4252-native-handoffs.hBuh0N`.
+Check list SHA-256:
+`5dde813349f4f4d865778acb85dd3bd4282734a63b19de35deff5f6356da7085`.
+These are local VM cuts, not electrical power-loss or cluster results.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
