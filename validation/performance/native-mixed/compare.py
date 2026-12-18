@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 base, scratch = map(Path, sys.argv[1:3])
 arm, round_id, count, repeats = sys.argv[3:7]
 count, repeats = int(count), int(repeats)
-assert arm in {'stock', 'inline', 'shared', 'openzfs', 'route', 'attribute'}
+assert arm in {'stock', 'inline', 'shared', 'openzfs', 'route', 'attribute', 'ordinary', 'ordinary-route'}
 assert count in (1, 2) and 1 <= repeats <= 64
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert scratch.is_mount() and base.is_dir()
@@ -112,8 +112,10 @@ class Pool:
             if service:
                 env.update(TIDEFS_QA_NATIVE_CONTENT_FSYNC='1', TIDEFS_QA_HOST_WRITE_BATCH=str(service),
                            TIDEFS_QA_HOSTED_READ=str(service))
-                if arm == 'route':
+                if arm in ('route', 'ordinary-route'):
                     env['TIDEFS_QA_HOST_WRITE_TRACE'] = '1'
+                if arm in ('ordinary', 'ordinary-route'):
+                    env['TIDEFS_QA_NATIVE_ORDINARY_READ'] = '1'
                 elif arm == 'attribute':
                     env['TIDEFS_QA_NATIVE_ATTRIBUTION'] = '1'
             ro = ['--read-only'] if readonly else []
@@ -163,7 +165,7 @@ def guest_ticks():
 
 with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
     root = Path(root)
-    service = root / 'service' if arm in ('shared', 'route', 'attribute') else None
+    service = root / 'service' if arm in ('shared', 'route', 'attribute', 'ordinary', 'ordinary-route') else None
     if service:
         service.mkdir(mode=0o700)
     pools = [Pool(root / str(i), i) for i in range(count)]
@@ -174,7 +176,7 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
         if service:
             for binary, socket in [('service', 'write'), ('reader', 'read')]:
                 env = os.environ.copy()
-                if arm == 'route' and binary == 'reader':
+                if arm in ('route', 'ordinary-route') and binary == 'reader':
                     env.update(LD_PRELOAD=str(base / 'hold.so'), QA_READ_TRACE=str(root / 'read-trace'),
                                QA_HELD_MEMBER=str(pools[0].member))
                     if count == 2:
@@ -229,7 +231,7 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
             read_time = [x for job in readers for x in job.result()]
             elapsed = time.perf_counter_ns() - start
             cpu_end, system_end = sample(), guest_ticks()
-        if arm == 'route':
+        if arm in ('route', 'ordinary-route'):
             for pool in pools:
                 text = pool.log.read_text()
                 print('ROUTE', pool.name, 'parked content turns:', text.count('qa-ordinary-dependencies-posted '), flush=True)
