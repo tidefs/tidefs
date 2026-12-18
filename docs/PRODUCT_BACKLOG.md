@@ -34547,6 +34547,12 @@ selected four lanes on the benchmark guest and matched the portable
 build's digest fingerprint. Reusing the compact checksum's derived
 seed gave no repeatable gain. Keep the existing dispatch and hashes.
 
+**Taken — distinguish busy mounted-cache samples (session `1550dd71`).**
+Expose how many missed live payload and GETATTR samples reported lock
+contention in Pool status. Preserve the existing missed-sample count,
+retirement rules, and nonblocking sampling. Scope: the POSIX live owner,
+status output, and its sampling fixtures.
+
 **Ordinary direct raw reads use one bounded vectored transfer.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#use-one-vectored-transfer-on-ordinary-raw-reads)
 reused the pinned worker's checked header-and-tail transport on the
