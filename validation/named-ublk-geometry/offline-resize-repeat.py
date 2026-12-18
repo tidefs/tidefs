@@ -68,6 +68,15 @@ def volume_image(disk, *, write=False):
         os.close(fd)
 
 
+def check_empty_volume(disk, size):
+    assert int(run('blockdev', '--getsize64', disk)) == size
+    with disk.open('rb', buffering=0) as f:
+        empty = bytes(TRANSFER)
+        for offset in range(0, size, TRANSFER):
+            assert f.read(TRANSFER) == empty[:min(TRANSFER, size - offset)], offset
+        assert f.read(1) == b''
+
+
 def overwrite_first_block(disk, content):
     fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
     try:
@@ -98,7 +107,7 @@ def rotate_snapshots(cli, target, snapshot, rounds, devices=()):
     return None
 
 
-def case(candidate, control, work, profile, precondition, rounds, snapshot_turnover):
+def case(candidate, control, work, profile, precondition, rounds, mode):
     member = work / 'member'
     with member.open('xb') as f:
         f.truncate(64 << 20)
@@ -107,6 +116,8 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
     target = f'{pool}/vol'
     snapshot = target + '@retained'
     release = target + '@release'
+    extra = f'{pool}/extra'
+    extra_size = (3 << 20) + 4096
     guard_bytes = b'keep through exported resize retirement'
 
     def ctl(cli, *args, **kw):
@@ -148,15 +159,15 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
                 run('umount', '-l', mnt)
 
     @contextmanager
-    def attach(cli, label):
+    def attach(cli, label, volume=target):
         log = work / ('attach-' + label + '.log')
         with log.open('xb') as out:
-            child = sp.Popen([cli, 'block', 'attach', target], stdin=sp.DEVNULL,
+            child = sp.Popen([cli, 'block', 'attach', volume], stdin=sp.DEVNULL,
                              stdout=out, stderr=sp.STDOUT)
 
         def find_disk():
             for row in status(cli)['block_attachments']:
-                if row['volume'] == 'vol' and row.get('device'):
+                if row['volume'] == volume.split('/', 1)[1] and row.get('device'):
                     disk = Path(row['device'])
                     if disk.is_block_device():
                         return disk
@@ -165,7 +176,7 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
         try:
             disk = wait_for(child, log, find_disk)
             yield disk
-            ctl(cli, 'volume', 'detach', target)
+            ctl(cli, 'volume', 'detach', volume)
             assert child.wait(timeout=20) == 0 and not disk.exists(), log.read_text()
         finally:
             stop(child)
@@ -176,7 +187,7 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
         ctl(control, 'pool', 'create', pool, '--no-mount', '--zero', '--devices', loop)
         ctl(control, 'volume', 'create', target, '--size', str(LOW), '--devices', loop)
         last = LOW
-        warm_cli = candidate if snapshot_turnover == 'mounted' else control
+        warm_cli = candidate if mode == 'mounted' else control
         with owner(warm_cli, 'warm') as mounted:
             guard = mounted / 'guard'
             with guard.open('xb') as f:
@@ -191,10 +202,10 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
             with attach(warm_cli, 'warm') as disk:
                 volume_image(disk, write=True)
             ctl(warm_cli, 'snapshot', 'create', snapshot)
-            if snapshot_turnover == 'mounted':
+            if mode == 'mounted':
                 failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
-            elif snapshot_turnover in ('exported', 'exported-destroy'):
-                if snapshot_turnover == 'exported-destroy':
+            elif mode in ('exported', 'exported-destroy', 'exported-volume-create'):
+                if mode == 'exported-destroy':
                     with attach(warm_cli, 'release') as disk:
                         overwrite_first_block(disk, b'R' * 4096)
                     ctl(warm_cli, 'snapshot', 'create', release)
@@ -204,7 +215,7 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
                 assert exhausted is not None, 'control did not exhaust named history'
                 _, verb, _, stderr = exhausted
                 assert verb == 'create' and 'no space left on device' in stderr, exhausted
-            for step in range(0 if snapshot_turnover else precondition):
+            for step in range(0 if mode else precondition):
                 size = HIGH if step % 2 == 0 else LOW
                 report = json.loads(ctl(control, 'volume', 'resize', target,
                                         '--size', str(size), '--json'))
@@ -214,7 +225,30 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
                     print('precondition', step + 1, flush=True)
         print('exported', last, digest().hex(), flush=True)
 
-        if snapshot_turnover == 'exported-destroy':
+        if mode == 'exported-volume-create':
+            devices = ('--devices', loop)
+            before = digest()
+            for path, size, reason in (
+                (extra, 4097, 'aligned to 4096'),
+                (target, extra_size, 'already exists'),
+                (f'{pool}/absent/extra', extra_size, 'does not exist'),
+                (f'{target}/extra', extra_size, 'not a filesystem'),
+            ):
+                refusal = sp.run([candidate, 'volume', 'create', path, '--size', str(size), *devices, '--json'],
+                                 text=True, capture_output=True, timeout=30)
+                assert refusal.returncode == 1, refusal
+                report = json.loads(refusal.stdout)
+                assert not report['ok'] and reason in report['error'], report
+                assert digest() == before, f'invalid exported create changed the member: {reason}'
+            result = sp.run([candidate, 'volume', 'create', extra, '--size', str(extra_size), *devices, '--json'],
+                            text=True, capture_output=True, timeout=60)
+            failure = None if result.returncode == 0 else result
+            report = json.loads(result.stdout)
+            print('exported volume create', report, flush=True)
+            if failure is None:
+                assert report['ok'] and report['size'] == extra_size and report['block_size'] == 4096, report
+                assert report['name'] == 'extra' and report['id'], report
+        elif mode == 'exported-destroy':
             devices = ('--devices', loop)
             before = digest()
             refusal = sp.run([candidate, 'snapshot', 'destroy', target + '@missing', *devices],
@@ -231,7 +265,7 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
                 assert 'logically destroyed' in result.stdout, result
                 receipt = result.stdout.split(' candidates=', 1)[1].split()[0]
                 assert int(receipt) > 0, result
-        elif snapshot_turnover == 'exported':
+        elif mode == 'exported':
             devices = ('--devices', loop)
             before = digest()
             refusal = sp.run([candidate, 'snapshot', 'create', snapshot, *devices],
@@ -239,7 +273,7 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
             assert refusal.returncode == 1 and 'already exists' in refusal.stderr, refusal
             assert digest() == before, 'invalid exported snapshot creation changed the member'
             failure = rotate_snapshots(candidate, target, snapshot, rounds, devices)
-        elif not snapshot_turnover:
+        elif not mode:
             before = digest()
             refused = sp.run([candidate, 'volume', 'resize', target, '--size', str(last),
                               '--devices', loop, '--json'], text=True, capture_output=True, timeout=30)
@@ -269,11 +303,18 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
             with attach(candidate, 'cold') as disk:
                 assert int(run('blockdev', '--getsize64', disk)) == last
                 volume_image(disk)
+            if mode == 'exported-volume-create':
+                report = json.loads(ctl(candidate, 'volume', 'list', '--pool', pool, '--json'))
+                names = ['extra', 'vol'] if failure is None else ['vol']
+                assert sorted(row['path'] for row in report['items']) == names, report
+                if failure is None:
+                    with attach(candidate, 'extra', extra) as disk:
+                        check_empty_volume(disk, extra_size)
             assert (mounted / 'guard').read_bytes() == guard_bytes
-            if snapshot_turnover:
+            if mode:
                 inventory = json.loads(ctl(candidate, 'snapshot', 'list', pool, '--json'))
                 expected = ['vol@retained']
-                if snapshot_turnover == 'exported-destroy' and failure is not None:
+                if mode == 'exported-destroy' and failure is not None:
                     expected.append('vol@release')
                 assert sorted(row['path'] for row in inventory['volume_snapshots']) == sorted(expected), inventory
             report = json.loads(ctl(candidate, 'snapshot', 'scrub', snapshot, '--json'))
@@ -294,13 +335,15 @@ def main():
     parser.add_argument('control', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('profile', choices=('strict', 'writeback'))
-    snapshots = parser.add_mutually_exclusive_group()
-    snapshots.add_argument('--mounted-snapshots', dest='snapshot_turnover',
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--mounted-snapshots', dest='mode',
                            action='store_const', const='mounted')
-    snapshots.add_argument('--exported-snapshots', dest='snapshot_turnover',
+    modes.add_argument('--exported-snapshots', dest='mode',
                            action='store_const', const='exported')
-    snapshots.add_argument('--exported-snapshot-destroy', dest='snapshot_turnover',
+    modes.add_argument('--exported-snapshot-destroy', dest='mode',
                            action='store_const', const='exported-destroy')
+    modes.add_argument('--exported-volume-create', dest='mode',
+                           action='store_const', const='exported-volume-create')
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
@@ -313,11 +356,14 @@ def main():
     run('mount', '-t', 'tmpfs', '-o', 'size=8m,mode=700', 'tmpfs', '/run/tidefs')
     try:
         case(args.candidate.resolve(strict=True), args.control.resolve(strict=True), work,
-             args.profile, args.precondition, args.rounds, args.snapshot_turnover)
+             args.profile, args.precondition, args.rounds, args.mode)
     finally:
         run('umount', '/run/tidefs')
-    print(f'{args.snapshot_turnover.upper()}-SNAPSHOT-PASS' if args.snapshot_turnover
-          else 'OFFLINE-RESIZE-PASS', flush=True)
+    if args.mode == 'exported-volume-create':
+        print('EXPORTED-VOLUME-CREATE-PASS', flush=True)
+    else:
+        print(f'{args.mode.upper()}-SNAPSHOT-PASS' if args.mode
+              else 'OFFLINE-RESIZE-PASS', flush=True)
 
 
 if __name__ == '__main__':

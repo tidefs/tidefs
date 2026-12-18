@@ -12131,6 +12131,46 @@ mod tests {
     }
 
     #[test]
+    fn admitted_volume_create_requires_the_same_parent_after_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let original = DatasetId::from_bytes([47; 16]);
+        let replacement = DatasetId::from_bytes([48; 16]);
+        let create_parent = |owner: &mut PoolRuntime, id| {
+            owner.create_dataset_with_root(
+                "parent", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+                SyncGuarantee::Local, 1, b"filesystem-root",
+            ).unwrap();
+        };
+        let path = "parent/volume";
+        create_parent(&mut owner, original);
+        let admitted = owner.dataset_catalog().check_creation_parent(path).unwrap();
+        assert_eq!(admitted, Some(original));
+        owner.rename_dataset("parent", "previous").unwrap();
+        create_parent(&mut owner, replacement);
+        let mut owner = reopen(owner);
+        let generation = owner.generation();
+        let frontier = owner.pool.raw_member_next_records();
+        let create = |owner: &mut PoolRuntime, parent| {
+            owner.create_admitted_volume(path, parent, 8192, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local)
+        };
+        assert!(matches!(create(&mut owner, admitted), Err(PoolRuntimeError::InvalidVolume(
+            "create parent identity changed during writable recovery"
+        ))));
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert!(!owner.dataset_catalog().contains(path));
+
+        let (id, geometry) = create(&mut owner, Some(replacement)).unwrap();
+        let owner = reopen(owner);
+        assert_eq!(owner.dataset_catalog().lookup(path), Ok(id));
+        let volume = owner.open_volume(path).unwrap();
+        assert_eq!(volume.geometry(), geometry);
+        assert_eq!(geometry.capacity_bytes, 8192);
+        assert_eq!(volume.read_blocks(&owner, 0, 2).unwrap(), vec![0; 8192]);
+    }
+
+    #[test]
     fn volume_destroy_removes_catalog_and_typed_root_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());

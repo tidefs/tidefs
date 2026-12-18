@@ -234,3 +234,27 @@ inventory and scrub. The member must stay unchanged through read-only
 reopen. The runner checks the predecessor after a refused deletion, then
 fails. Logical deletion is not secure erasure or a promise of immediate
 physical reuse. This test is specific to one raw member.
+
+## Create a named volume on an exhausted exported singleton
+
+The mounted control exhausts the same 64 MiB member and cleanly exports it.
+The candidate rejects bad geometry, existing names, and missing or non-filesystem
+parents without writing the member. It then uses `volume create --devices`
+to publish a 3 MiB + 4 KiB sparse volume alongside the existing volume and
+snapshot.
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CANDIDATE" "$CONTROL" "$SCRATCH" "$profile" \
+    --exported-volume-create --precondition 2304
+done
+```
+
+Require `EXPORTED-VOLUME-CREATE-PASS`. The fresh read-only owner checks the
+exact size and every zero byte of the new ublk device, reads all 256 MiB of
+its sibling, checks the FUSE guard, and scrubs the retained snapshot. Before
+and after read-only reopen the member must be byte-identical. This tests
+creation on one exported raw member, not subsequent writes at the limit,
+mirrors, or physical power loss.

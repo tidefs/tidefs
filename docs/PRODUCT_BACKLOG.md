@@ -57456,23 +57456,35 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
-**Taken — session three, create a named volume on an exhausted exported singleton.**
-The raw 64 MiB snapshot-turnover control also refused `volume create`
-with `ENOSPC`; the retained snapshot still passed scrub. Reuse the
-bounded ordinary-history turnover under the exclusive exported claim.
-Check the admitted filesystem parent, target absence, and sparse volume
-request before retirement. Allocate the new ID against the generation
-that selects the new catalog and typed root, not the pre-retirement
-one. Do not spend the recovery reserve or change mounted creation,
-filesystem creation, mirrored behavior, or the format.
+**Verified — create a named volume on an exhausted exported singleton.**
+On VM104 the old explicit-device CLI returned `ENOSPC` on the same
+64 MiB image whose retained snapshot verified all 640 payloads. The
+writer now validates the recovered parent and empty-volume request
+before bounded history retirement. It assigns the new ID and publishes
+the catalog entry and sparse root using the post-retirement generation.
+Mounted creation, filesystem creation, mirror handling, the recovery
+reserve, and the format are unchanged.
 
-Require the old CLI refusal and a successful explicit-device create on
-copies of the same exhausted member. Check an invalid parent, duplicate
-name, and bad geometry without changing the member. Use cold FUSE and
-ublk reopens to verify the existing volume and snapshot as well as an
-exact-sized, initially zero new volume. Cut the owner before and after
-selection; a cold owner must see no new catalog entry or the full typed
-empty root, never a partial volume.
+In [fresh Strict and Writeback runs](../validation/named-ublk-geometry/README.md#create-a-named-volume-on-an-exhausted-exported-singleton),
+the mounted control exhausted history on cycle 1,536 in both profiles.
+The candidate refused bad geometry, duplicate name, missing parent and
+non-filesystem parent without changing the member. It then created a
+3 MiB + 4 KiB volume. Read-only reopen verified all its zero bytes, all
+256 MiB of the original volume, the FUSE guard, and the retained snapshot
+without changing the member. A process cut after retirement but before
+publication left only the original volume and allowed retry. A cut after
+publication left the new exact volume present and refused a duplicate
+without changing the member. The focused runtime test refused a
+same-name replacement parent. The `VolumeResizePublication` model
+checks admission and selection, not Rust refinement or physical I/O.
+No claim for later writes at the limit, power loss, or performance.
+
+CLI / exact control and process-cut log SHA-256:
+`ae6f4ace5030fa43d9d9c678a1034e8bd79e15c88c53ad9509a83c477997507d` /
+`3569121211cb94535807dad174f6998b72616d06421ac6f1a5670786ca02c16f`.
+Fresh Strict / Writeback log SHA-256:
+`e856164e0ca285f841b63616a081e036e45d9ed334b6406a2f516015fdc67860` /
+`308be6ea3457bb50d9e138b6493df311b2a32648e35222671d8d5cbac4716201`.
 
 **Verified — destroy an exported volume snapshot after history exhaustion.**
 The explicit-device `snapshot destroy` command used to return `ENOSPC`
