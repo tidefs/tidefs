@@ -3529,6 +3529,28 @@ remain in the QA guest under `b347-m2-nvme.42QjSi/evidence/retained`.
 This run does not qualify physical power loss or the prepared-ingest
 handoff. The signature is a local QA identity, not a release signature.
 
+#### Installed host handoffs on `b347e143b`
+
+A fresh empty, disconnected QA receiver installed the same stock bundle
+as the two-cut rehearsal. The actual kernel, CLI and both profile module
+paths matched the verified package. Three unchanged fixtures passed:
+
+- FUSE/native VFS cut before writing the backup descriptor, after five
+  staged frames. Native reopened the selected root read-only; FUSE
+  verified the exact selected bytes and hard-link identity.
+- Native block excluded a competing name and acknowledged the first flush
+  before QEMU stopped. Ublk found the pending height change, replayed it,
+  and both cold checks matched all 2,048 blocks.
+- Ordinary FUSE acknowledged buffered, direct and mapped I/O with the
+  mapping still held before QEMU stopped. A cold read-only import matched
+  the expected bytes.
+
+The run and five consoles remain in QA scratch `b347-m3-host-exact.t1xbYc`.
+Run check list SHA-256:
+`8ce3b68d1e9d69b96cbc13aee815cb0bb46e664eef82cddf3d8c1df460b9d765`.
+These are local handoff checks, not the full M3 lifecycle, a parity result,
+independent-node fencing, or an electrical power cut.
+
 #### Installed native growth control on `64150fa37`
 
 The unchanged `--sync-growth-only` fixture passed 15 KVM boots with the
