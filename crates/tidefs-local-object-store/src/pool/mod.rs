@@ -12063,15 +12063,24 @@ impl Pool {
     fn finish_shared_checkpoint_barrier(
         &mut self, indices: &[usize], prepared: &[(usize, u64)], before_unscoped: &mut dyn FnMut(),
     ) -> Result<()> {
+        let start = std::env::var_os("TIDEFS_QA_NATIVE_RAW_CALLS").is_some().then(std::time::Instant::now);
         if self.has_complete_raw_canonical_roster(IoClass::Data, Self::canonical_root_key(), indices)
             && prepared.iter().map(|&(idx, _)| idx).eq(indices.iter().copied())
             && prepared.iter().all(|&(idx, birth)| self.devices[idx].store().selector_covers_final_barrier(birth))
         {
             self.ensure_writable("complete shared checkpoint barrier")?;
-            return self.validate_receipt_generation_high_water();
+            self.validate_receipt_generation_high_water()?;
+            if let Some(start) = start {
+                eprintln!("qa-native-raw-final covered {}", start.elapsed().as_nanos());
+            }
+            return Ok(());
         }
         before_unscoped();
-        self.sync_all()
+        self.sync_all()?;
+        if let Some(start) = start {
+            eprintln!("qa-native-raw-final full {}", start.elapsed().as_nanos());
+        }
+        Ok(())
     }
 
     fn finish_canonical_root_dependencies(&mut self, batch: PreparedDependencyBatch) -> Result<()> {

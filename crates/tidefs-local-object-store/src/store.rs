@@ -196,6 +196,56 @@ thread_local! {
     static SHORT_CHECKPOINT_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+// Disposable QA observation only. The scope restores the prior state on
+// every exit; only the named Store prepare/select calls collect these rows.
+#[derive(Clone, Copy, Default)]
+struct CheckpointCalls {
+    calls: [u64; 3],
+    ns: [u128; 3],
+}
+
+std::thread_local! {
+    static CHECKPOINT_CALLS: std::cell::Cell<Option<CheckpointCalls>> = const { std::cell::Cell::new(None) };
+}
+
+struct CheckpointCallScope(Option<CheckpointCalls>);
+
+impl CheckpointCallScope {
+    fn new() -> Option<Self> {
+        std::env::var_os("TIDEFS_QA_NATIVE_RAW_CALLS").is_some()
+            .then(|| Self(CHECKPOINT_CALLS.replace(Some(CheckpointCalls::default()))))
+    }
+
+    fn observe<T>(kind: usize, op: impl FnOnce() -> T) -> T {
+        if CHECKPOINT_CALLS.get().is_none() {
+            return op();
+        }
+        let start = std::time::Instant::now();
+        let result = op();
+        let elapsed = start.elapsed().as_nanos();
+        if let Some(mut stats) = CHECKPOINT_CALLS.get() {
+            stats.calls[kind] += 1;
+            stats.ns[kind] += elapsed;
+            CHECKPOINT_CALLS.set(Some(stats));
+        }
+        result
+    }
+
+    fn emit(&self, phase: &str, detail: [u128; 5]) {
+        let stats = CHECKPOINT_CALLS.get().expect("raw checkpoint trace scope");
+        let [reads, writes, syncs] = stats.calls;
+        let [read_ns, write_ns, sync_ns] = stats.ns;
+        let [a, b, c, d, e] = detail;
+        eprintln!("qa-native-raw-calls {phase} {reads} {writes} {syncs} {read_ns} {write_ns} {sync_ns} {a} {b} {c} {d} {e}");
+    }
+}
+
+impl Drop for CheckpointCallScope {
+    fn drop(&mut self) {
+        CHECKPOINT_CALLS.set(self.0);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum RawPositionedIo {
     Recovery,
@@ -208,7 +258,7 @@ impl RawPositionedIo {
         // one barrier even when that submission returns EINTR.
         #[cfg(target_os = "linux")]
         if matches!(self, Self::SingleAttempt) {
-            return rustix::fs::fdatasync(file).map_err(Into::into);
+            return CheckpointCallScope::observe(2, || rustix::fs::fdatasync(file)).map_err(Into::into);
         }
         file.sync_data()
     }
@@ -217,7 +267,7 @@ impl RawPositionedIo {
         match self {
             Self::Recovery => file.read_exact_at(dest, offset),
             Self::SingleAttempt => {
-                if file.read_at(dest, offset)? != dest.len() {
+                if CheckpointCallScope::observe(0, || file.read_at(dest, offset))? != dest.len() {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
                 Ok(())
@@ -228,7 +278,7 @@ impl RawPositionedIo {
         match self {
             Self::Recovery => file.write_all_at(src, offset),
             Self::SingleAttempt => {
-                if file.write_at(src, offset)? != src.len() {
+                if CheckpointCallScope::observe(1, || file.write_at(src, offset))? != src.len() {
                     return Err(io::Error::new(io::ErrorKind::WriteZero, "short raw publication write"));
                 }
                 Ok(())
@@ -9550,24 +9600,40 @@ impl LocalObjectStore {
     pub(crate) fn sync_raw_checkpoint_with_receipt_witness(
         &mut self, birth: u64, payload: &[u8],
     ) -> Result<()> {
+        let calls = CheckpointCallScope::new();
+        let mut last = calls.as_ref().map(|_| std::time::Instant::now());
+        let mut lap = || last.as_mut().map_or(0, |previous| {
+            let now = std::time::Instant::now();
+            let elapsed = (now - *previous).as_nanos();
+            *previous = now;
+            elapsed
+        });
         let result = (|| {
             self.ensure_writable("prepare raw canonical receipt witness")?;
             self.ensure_pool_raw_mutation_allowed()?;
             let tail = self.prepared_witness_tail(birth, payload.len())?;
             let activation = self.stage_raw_checkpoint_receipt_witness(birth, payload)?;
+            let stage = lap();
             let once = RawPositionedIo::SingleAttempt;
             // The checked prefix already includes the terminator. Do not
             // enter the ordinary seal, which can repair or rotate a span.
             self.flush_prepublication_append_bytes(once)?;
+            let append = lap();
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_tail_verification_deferred = false;
+            let pre = lap();
             once.sync_data(&self.current_file).map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
+            let barrier = lap();
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_checksums_dirty = false;
             let activation = activation.verify_prepared(&self.current_file, &self.root)?;
             self.prepared_receipt_activation = Some(activation);
+            let post = lap();
+            if let Some(calls) = &calls {
+                calls.emit("prepare", [stage, append, pre, barrier, post]);
+            }
             Ok(())
         })();
         if result.is_err() {
@@ -9752,6 +9818,9 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
+        let calls = CheckpointCallScope::new();
+        let start = calls.as_ref().map(|_| std::time::Instant::now());
+        let prepared = self.prepared_receipt_activation.is_some();
         self.ensure_writable("select prepared canonical receipt")?;
         if self.prepublication_tail_verification_deferred {
             return Err(StoreError::InvalidOptions {
@@ -9783,8 +9852,15 @@ impl LocalObjectStore {
                     }
                 })?;
         }
+        let checked = start.map(|_| std::time::Instant::now());
         self.set_raw_receipt_selection(Some(birth))?;
+        let activated = start.map(|_| std::time::Instant::now());
         self.set_index_location(crate::pool::canonical_root_receipt_key(), location);
+        if let (Some(calls), Some(start), Some(checked), Some(activated)) = (calls, start, checked, activated) {
+            calls.emit(if prepared { "prepared-select" } else { "other-select" }, [
+                (checked - start).as_nanos(), (activated - checked).as_nanos(), activated.elapsed().as_nanos(), 0, 0,
+            ]);
+        }
         Ok(())
     }
 
