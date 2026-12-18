@@ -191,3 +191,32 @@ Proof. reflexivity. Qed.
 Print Assumptions classified_member_io_requires_exact_read.
 Print Assumptions ordinary_member_error_uses_only_survivors.
 Print Assumptions strict_refuses_member_error.
+
+(* On the mounted path, an indexed body that failed its checksum is
+   admitted only if the rebuilt shard satisfies that same record's
+   retained framing and integrity witnesses. This check is not repair. *)
+Definition mounted_verified_body_read eligible receipt before after stripe
+    digest_matches frame_matches rebuilt_record_matches :=
+  mounted_body_read eligible receipt before after stripe digest_matches frame_matches
+    && rebuilt_record_matches.
+
+Theorem mounted_verified_body_refuses_inexact_rebuilt_record
+    eligible receipt before after stripe digest_matches frame_matches :
+  mounted_verified_body_read eligible receipt before after stripe
+    digest_matches frame_matches false = false.
+Proof. unfold mounted_verified_body_read. now rewrite andb_false_r. Qed.
+
+Theorem mounted_verified_body_keeps_current_authority
+    eligible receipt before after stripe digest_matches frame_matches rebuilt_record_matches :
+  mounted_verified_body_read eligible receipt before after stripe
+    digest_matches frame_matches rebuilt_record_matches = true ->
+  eligible = true /\ before = repeat (Some receipt) 3 /\ after = before /\
+  2 <= length (filter usable stripe) /\ digest_matches = true /\ frame_matches = true /\
+  rebuilt_record_matches = true.
+Proof.
+  unfold mounted_verified_body_read. rewrite andb_true_iff. intros [Read Record].
+  apply mounted_body_read_requires_authority_and_exact_payload in Read.
+  tauto.
+Qed.
+
+Print Assumptions mounted_verified_body_keeps_current_authority.

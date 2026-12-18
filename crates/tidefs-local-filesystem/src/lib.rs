@@ -4635,15 +4635,19 @@ impl SharedPoolDatasetOwner {
             }
             let reader = owner.mounted_content_reader();
             let retained = retained.and_then(|m| reader.reuse_patch_predecessor(inode_id, &record, m));
-            let (layout, speculative) = match retained {
-                Some(verified) => (verified.into_layout(), true),
-                None => (reader.read_layout(inode_id, &record)?, false),
+            let speculative = retained.is_some();
+            let layout = match retained {
+                Some(verified) => verified.into_layout(),
+                None => reader.read_layout(inode_id, &record)?,
             };
             match MemberReadPlan::prepare(&reader, &layout, inode_id, &record, offset, len)? {
                 Some(plan) => plan,
+                None if !speculative && !owner.has_read_only_projection(inode_id)
+                    && owner.can_serve_erasure_file() => {
+                    return reader.read_served_range(&layout, offset, clipped);
+                }
                 None if speculative => return owner.read_file_range_by_inode(inode_id, offset, len),
-                // The exact committed layout and the clean inode were checked
-                // under this guard. Do not retain them across an unlock.
+                // No unlock: use the exact committed layout checked above.
                 None if offset == 0 && len as u64 >= record.size => {
                     return reader.read_all_from_layout(layout, record.size);
                 }
@@ -22101,6 +22105,12 @@ impl PoolDatasetOwner {
         Ok(bytes)
     }
 
+    fn can_serve_erasure_file(&self) -> bool {
+        self.store.pool().is_read_only()
+            && self.store.pool().redundancy_policy()
+                == tidefs_local_object_store::pool::PoolRedundancyPolicy::erasure(2, 1)
+    }
+
     fn read_committed_content_range(
         &self,
         inode_id: InodeId,
@@ -22121,6 +22131,12 @@ impl PoolDatasetOwner {
             usize::try_from(clipped_len_u64).map_err(|_| FileSystemError::SizeOverflow {
                 requested: clipped_len_u64,
             })?;
+        if record.kind() == NodeKind::File && !self.has_read_only_projection(inode_id)
+            && self.can_serve_erasure_file()
+        {
+            let layout = self.read_committed_content_layout(inode_id, record)?;
+            return self.mounted_content_reader().read_served_range(&layout, offset, clipped_len);
+        }
         if offset == 0 && length_u64 >= record.size {
             let content_reader = self.mounted_content_reader();
             return content_reader.read_all(inode_id, record);

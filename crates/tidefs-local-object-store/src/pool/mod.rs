@@ -1401,6 +1401,7 @@ struct ReconstructedErasureRead {
 
 #[derive(Clone, Copy)]
 enum ErasureReadMode {
+    MountedBody,
     Ordinary,
     Strict,
     Repair,
@@ -14293,6 +14294,36 @@ impl Pool {
             .map(|((bytes, checksum), receipt)| (bytes, receipt, checksum)))
     }
 
+    /// Serve one chunk named by a mounted file manifest. Outside a quiet,
+    /// complete read-only raw 2+1 Pool, use ordinary strict verification.
+    /// Only a body checksum failure can be reconstructed here; this is not
+    /// evidence for scrub, repair, startup, or publication.
+    pub fn read_mounted_file_chunk(
+        &self, key: ObjectKey, generation: u64, max_frame_len: u64,
+    ) -> Result<Option<(Vec<u8>, PlacementReceipt, Option<IntegrityDigest64>)>> {
+        let indices = self.class_map.get(IoClass::Data);
+        if !cfg!(feature = "distributed-repair") || key == Self::canonical_root_key()
+            || !self.read_only || self.mutation_requires_reopen()
+            || self.expected_device_count != 3 || self.devices.len() != 3
+            || indices != [0, 1, 2] || self.device_label_indices.as_slice() != [0, 1, 2]
+            || self.device_guids != self.durable_device_guids
+            || self.properties.redundancy_policy != PoolRedundancyPolicy::erasure(2, 1)
+            || self.receipt_generation_authority_state != ReceiptGenerationAuthorityState::Converged
+            || self.allocation_fenced_device_guid.is_some()
+            || self.missing_member_rebuild_active || self.missing_member_rebuild_only
+            || self.replacement.is_some() || self.replacement_evidence.is_some()
+            || self.device_removal_marker.is_some()
+            || !self.devices.iter().all(|member| {
+                member.is_online_direct_member() && member.has_single_raw_receipt_slot()
+            })
+        {
+            return self.get_with_current_receipt_and_stored_checksum(IoClass::Data, key);
+        }
+        Ok(self.read_current_checked_payload_from_indices(
+            IoClass::Data, key, indices, Some((generation, max_frame_len)),
+        )?.map(|((bytes, checksum), receipt)| (bytes, receipt, checksum)))
+    }
+
     fn read_current_checked_payload(
         &self,
         class: IoClass,
@@ -14300,7 +14331,7 @@ impl Pool {
     ) -> Result<Option<(CheckedPayload, PlacementReceipt)>> {
         let class_indices = self.class_map.get(class);
         let Some(fenced_guid) = self.allocation_fenced_device_guid else {
-            return self.read_current_checked_payload_from_indices(class, key, class_indices);
+            return self.read_current_checked_payload_from_indices(class, key, class_indices, None);
         };
         let indices = class_indices
             .iter()
@@ -14308,7 +14339,7 @@ impl Pool {
             .filter(|idx| self.device_guids.get(*idx) != Some(&fenced_guid))
             .collect::<Vec<_>>();
         if !indices.is_empty() {
-            let current = self.read_current_checked_payload_from_indices(class, key, &indices)?;
+            let current = self.read_current_checked_payload_from_indices(class, key, &indices, None)?;
             if current.is_some() {
                 return Ok(current);
             }
@@ -14932,7 +14963,7 @@ impl Pool {
         key: ObjectKey,
         indices: &[usize],
     ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
-        Ok(self.read_current_checked_payload_from_indices(class, key, indices)?
+        Ok(self.read_current_checked_payload_from_indices(class, key, indices, None)?
             .map(|((bytes, _), receipt)| (bytes, receipt)))
     }
 
@@ -14941,6 +14972,7 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
         indices: &[usize],
+        mounted_chunk: Option<(u64, u64)>,
     ) -> Result<Option<(CheckedPayload, PlacementReceipt)>> {
         if self.locked {
             return Err(StoreError::InvalidOptions {
@@ -15050,11 +15082,23 @@ impl Pool {
         }
 
         self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
-        let payload =
+        let payload = if let Some((generation, max_frame_len)) = mounted_chunk {
+            if receipt.generation != generation
+                || receipt.policy != PoolRedundancyPolicy::erasure(2, 1)
+                || receipt.payload_len == 0 || receipt.payload_len > max_frame_len
+                || u64::from(receipt.shard_len) != receipt.payload_len.div_ceil(2)
+            {
+                return Err(StoreError::InvalidOptions {
+                    reason: "strict read found a receipt outside the selected mounted chunk",
+                });
+            }
+            self.reconstruct_erasure_with_receipt(&receipt, ErasureReadMode::MountedBody)?
+                .map(|read| (read.payload, None))
+        } else {
             self.read_checked_payload_strict(&receipt)?
-                .ok_or(StoreError::InvalidOptions {
-                    reason: "strict read could not recover the current receipted payload",
-                })?;
+        }.ok_or(StoreError::InvalidOptions {
+            reason: "strict read could not recover the current receipted payload",
+        })?;
         let expected_len =
             usize::try_from(receipt.payload_len).map_err(|_| StoreError::InvalidOptions {
                 reason: "placement receipt payload length exceeds platform usize",
@@ -15336,6 +15380,8 @@ impl Pool {
         let mut seen_indices = vec![false; width];
         let canonical = receipt.object_key == Self::canonical_root_key();
         let mut body_error = None;
+        let mut damaged = None;
+        let mounted = matches!(mode, ErasureReadMode::MountedBody);
 
         for target in &receipt.targets {
             let shard_index = target.shard_index as usize;
@@ -15362,7 +15408,22 @@ impl Pool {
             let Some(idx) = self.resolve_receipt_target(target) else {
                 continue;
             };
-            let bytes = if canonical && matches!(mode, ErasureReadMode::Strict) {
+            let bytes = if mounted {
+                let store = self.devices[idx].single_raw_receipt_store().ok_or(StoreError::InvalidOptions {
+                    reason: "strict read could not resolve the direct erasure shard store",
+                })?;
+                let key = placement_shard_object_key(receipt.object_key, target.shard_index);
+                match store.read_raw_shard_body(key, u64::from(receipt.shard_len))? {
+                    crate::store::RawShardBody::Verified(bytes) if digest32(&bytes) == target.stored_digest => Some(bytes),
+                    crate::store::RawShardBody::Damaged(record) if damaged.is_none() => {
+                        damaged = Some((shard_index, store, record));
+                        continue;
+                    }
+                    _ => return Err(StoreError::InvalidOptions {
+                        reason: "strict read found an unverified erasure shard outside body recovery",
+                    }),
+                }
+            } else if canonical && matches!(mode, ErasureReadMode::Strict) {
                 self.read_canonical_checkpoint_shard(receipt, idx, target)?
             } else {
                 let shard_key = placement_shard_object_key(receipt.object_key, target.shard_index);
@@ -15439,6 +15500,16 @@ impl Pool {
         reconstructed.payload.truncate(receipt.payload_len as usize);
         if digest32(&reconstructed.payload) != receipt.payload_digest {
             return body_error.map_or(Ok(None), Err);
+        }
+        if let Some((index, store, record)) = damaged {
+            let rebuilt = reconstructed.rebuilt_shards.iter().find(|shard| shard.index == index)
+                .filter(|shard| digest32(&shard.bytes) == receipt.targets[index].stored_digest)
+                .ok_or(StoreError::InvalidOptions {
+                    reason: "strict read rebuilt a shard that does not match the placement receipt",
+                })?;
+            // Verify the exact raw record with reconstructed bytes. A damaged
+            // footer or trailer accompanying the payload still refuses.
+            record.verify_rebuilt(store, &rebuilt.bytes)?;
         }
         if matches!(mode, ErasureReadMode::Repair) {
             // The logical digest excludes parity and padding. Do not write

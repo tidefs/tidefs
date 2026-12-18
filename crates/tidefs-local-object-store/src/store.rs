@@ -14031,6 +14031,41 @@ impl LocalObjectStore {
         Ok((record.header.compression_algorithm == 0).then_some(record.payload))
     }
 
+    /// One exact current shard, or its retained raw evidence for verifying a
+    /// parity reconstruction. Never treat missing records or media I/O as
+    /// successful observations on this path.
+    #[cfg(any(feature = "distributed-repair", test))]
+    pub(crate) fn read_raw_shard_body(
+        &self, key: ObjectKey, len: u64,
+    ) -> Result<RawShardBody> {
+        let location = self.location_of(key).filter(|at| at.payload_len == len)
+            .ok_or(StoreError::InvalidOptions {
+                reason: "strict read could not locate the exact indexed erasure shard",
+            })?;
+        Self::validate_indexed_payload_offset(location)?;
+        let tail = Self::read_raw_record_tail_with_read(
+            &self.current_file, &self.root, self.capacity_bytes(), location,
+            RawPositionedIo::SingleAttempt,
+        )?;
+        validate_location_header(location, tail.header)?;
+        if tail.header.compression_algorithm != 0 {
+            return Err(StoreError::InvalidOptions {
+                reason: "strict read expected a plain erasure shard frame",
+            });
+        }
+        match tail.verify(&self.root, location) {
+            Ok(_) => {
+                let mut bytes = tail.bytes;
+                bytes.truncate(len as usize);
+                Ok(RawShardBody::Verified(bytes))
+            }
+            Err(StoreError::ChecksumMismatch { .. }) => {
+                Ok(RawShardBody::Damaged(IndexedRawShard { tail, location }))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn read_indexed_raw_frame_once(&self, location: ObjectLocation) -> Result<DecodedStoredRecord> {
         debug_assert!(self.supports_raw_retirement());
         Self::read_indexed_frame_once(&self.current_file, &self.root, self.capacity_bytes(), location)
@@ -15738,6 +15773,30 @@ struct RawRecordTail {
     bytes: Vec<u8>,
 }
 
+#[cfg(any(feature = "distributed-repair", test))]
+pub(crate) enum RawShardBody {
+    Verified(Vec<u8>),
+    Damaged(IndexedRawShard),
+}
+
+#[cfg(any(feature = "distributed-repair", test))]
+pub(crate) struct IndexedRawShard {
+    tail: RawRecordTail,
+    location: ObjectLocation,
+}
+
+#[cfg(any(feature = "distributed-repair", test))]
+impl IndexedRawShard {
+    pub(crate) fn verify_rebuilt(&self, store: &LocalObjectStore, body: &[u8]) -> Result<()> {
+        if body.len() as u64 != self.location.payload_len {
+            return Err(StoreError::InvalidOptions {
+                reason: "strict read rebuilt a different erasure shard length",
+            });
+        }
+        self.tail.verify_with_body(store.root(), self.location, body).map(|_| ())
+    }
+}
+
 impl RawRecordTail {
     fn into_verified_record(
         mut self,
@@ -15760,19 +15819,20 @@ impl RawRecordTail {
     ) -> Result<(&[u8], Option<ProductionIntegrityDigest>)> {
         // The entire range already fit in usize and was read exactly.
         let len = (self.range.payload_end_offset - self.range.payload_offset) as usize;
-        let (payload, mut framing) = self.bytes.split_at(len);
+        let payload = &self.bytes[..len];
+        Ok((payload, self.verify_with_body(path, location, payload)?))
+    }
+
+    fn verify_with_body(
+        &self, path: &Path, location: ObjectLocation, payload: &[u8],
+    ) -> Result<Option<ProductionIntegrityDigest>> {
+        let mut framing = &self.bytes[payload.len()..];
         let digest = verify_stored_record_tail(
-            &mut framing,
-            path,
-            location.segment_id,
-            self.header,
-            &self.header_bytes,
-            self.range,
-            payload,
-            Some(location),
+            &mut framing, path, location.segment_id, self.header,
+            &self.header_bytes, self.range, payload, Some(location),
         )?;
         validate_location_header(location, self.header)?;
-        Ok((payload, digest))
+        Ok(digest)
     }
 }
 

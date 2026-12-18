@@ -26,7 +26,7 @@ use crate::ack_receipt::{classify_read_receipt, ReadReceiptEvidence};
 use crate::constants::*;
 use crate::dedup::DedupIndex;
 use crate::encoding::{
-    decode_content, decode_content_chunk, decode_content_chunk_frame, decode_content_manifest,
+    chunk_wire_len, decode_content, decode_content_chunk, decode_content_chunk_frame, decode_content_manifest,
     decode_dedup_redirect,
     decode_manifest_header, decode_manifest_row, encode_content, encode_content_chunk,
     encode_content_manifest, encode_content_manifest_sparse, is_dedup_redirect, split_inline_checksum,
@@ -1039,7 +1039,7 @@ impl PublicationChunkEvidence {
                 return Ok(());
             }
         }
-        let (_, redirect) = reader.read_chunk_with_redirect(inode_id, reference)?;
+        let (_, redirect) = reader.read_chunk_with_redirect(inode_id, reference, false)?;
         // A redirect also depends on an independently placed canonical
         // object. Keep both reads strict rather than retaining partial evidence.
         if let Some(witness) = witness.filter(|_| !redirect && !reference.is_hole()) {
@@ -1809,12 +1809,20 @@ impl<'a> MountedContentReadAuthority<'a> {
         })
     }
 
+    pub(crate) fn read_served_range(
+        &self, layout: &ContentLayout, offset: u64, len: usize,
+    ) -> Result<Vec<u8>> {
+        read_content_range_with(layout, offset, len, |inode_id, chunk_ref| {
+            self.read_chunk_with_redirect(inode_id, chunk_ref, true).map(|(chunk, _)| chunk)
+        })
+    }
+
     pub(crate) fn read_chunk(
         &self,
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,
     ) -> Result<ContentChunkObject> {
-        self.read_chunk_with_redirect(inode_id, chunk_ref)
+        self.read_chunk_with_redirect(inode_id, chunk_ref, false)
             .map(|(chunk, _)| chunk)
     }
 
@@ -1883,6 +1891,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         &self,
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,
+        serve_file: bool,
     ) -> Result<(ContentChunkObject, bool)> {
         if chunk_ref.is_hole() {
             return Ok((
@@ -1896,7 +1905,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             ));
         }
 
-        let (bytes, checksum) = self.read_stored_chunk_with_checksum(inode_id, chunk_ref)?;
+        let (bytes, checksum) = self.read_stored_chunk_with_checksum(inode_id, chunk_ref, serve_file)?;
         if checksum.unwrap_or_else(|| checksum64(&bytes)) != chunk_ref.checksum {
             return Err(FileSystemError::CorruptState {
                 reason: "Pool-authorized content chunk checksum or decode mismatch",
@@ -1919,13 +1928,14 @@ impl<'a> MountedContentReadAuthority<'a> {
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,
     ) -> Result<Vec<u8>> {
-        self.read_stored_chunk_with_checksum(inode_id, chunk_ref).map(|(bytes, _)| bytes)
+        self.read_stored_chunk_with_checksum(inode_id, chunk_ref, false).map(|(bytes, _)| bytes)
     }
 
     fn read_stored_chunk_with_checksum(
         &self,
         inode_id: InodeId,
         chunk_ref: &ContentChunkRef,
+        serve_file: bool,
     ) -> Result<(Vec<u8>, Option<IntegrityDigest64>)> {
         let key = content_chunk_object_key_for_version(
             inode_id,
@@ -1939,13 +1949,18 @@ impl<'a> MountedContentReadAuthority<'a> {
                 expected_generation,
             });
         }
-        let (bytes, receipt, checksum) = self.pool.get_with_current_receipt_and_stored_checksum(
-                DeviceIoClass::Data, self.keyspace.scope(key),
+        let scoped_key = self.keyspace.scope(key);
+        let observed = if serve_file {
+            self.pool.read_mounted_file_chunk(
+                scoped_key, expected_generation, chunk_wire_len(u64::from(chunk_ref.len)),
             )?
-                .ok_or(FileSystemError::ReceiptAuthorityUnavailable {
-                    object_key: key,
-                    expected_generation,
-                })?;
+        } else {
+            self.pool.get_with_current_receipt_and_stored_checksum(DeviceIoClass::Data, scoped_key)?
+        };
+        let (bytes, receipt, checksum) = observed.ok_or(FileSystemError::ReceiptAuthorityUnavailable {
+            object_key: key,
+            expected_generation,
+        })?;
         if receipt.generation != expected_generation
             && !self
                 .pool
