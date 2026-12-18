@@ -541,6 +541,7 @@ pub(crate) fn recover_canonical_committed_state_for_dataset(
                     None,
                     false,
                     crate::persistence::CheckpointPurpose::Ordinary,
+                    &mut crate::persistence::CheckpointTiming::default(),
                 )?
             } else {
                 persist_state_with_runtime_at_vacant_successor(runtime, &state, transaction_id, root_authentication_key)?

@@ -219,6 +219,7 @@ fn capture(
         Some(&mut fs.filesystem.publication_chunk_evidence),
         true,
         CheckpointPurpose::Ordinary,
+        &mut CheckpointTiming::default(),
         true,
     );
     std::mem::swap(

@@ -2543,6 +2543,7 @@ struct HostedMaterialization {
 struct InodeSyncTiming {
     last: Option<Instant>,
     phases: [u128; 8],
+    checkpoint: persistence::CheckpointTiming,
 }
 
 #[derive(Clone, Copy)]
@@ -2559,7 +2560,7 @@ enum InodeSyncPhase {
 
 impl InodeSyncTiming {
     fn start(enabled: bool) -> Self {
-        Self { last: enabled.then(Instant::now), ..Self::default() }
+        Self { last: enabled.then(Instant::now), checkpoint: persistence::CheckpointTiming::new(enabled), phases: [0; 8] }
     }
 
     fn mark(&mut self, phase: InodeSyncPhase) {
@@ -3703,6 +3704,9 @@ impl ParkedContentTurn {
         if result.is_ok() && timing.phases[InodeSyncPhase::Barrier as usize] != 0 {
             let [ingress, intents, prepare, publish, install, tail, settle, barrier] = timing.phases;
             eprintln!("qa-native-sync-ns {ingress} {intents} {prepare} {publish} {install} {tail} {settle} {barrier}");
+            let trace = timing.checkpoint;
+            let [prior, metadata, compose, queue, pool] = trace.phases;
+            eprintln!("qa-native-checkpoint-ns {} {prior} {metadata} {compose} {queue} {pool}", trace.route);
         }
         if let (Some((prepare, posted)), Some(resume), Some(collected), Some(installed), Some(selected)) =
             (self.timing, resume, collected, installed, selected)
@@ -21401,6 +21405,7 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 purpose,
+                &mut timing.checkpoint,
             );
             drop(staged);
             timing.mark(InodeSyncPhase::Publish);

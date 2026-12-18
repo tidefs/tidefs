@@ -647,6 +647,34 @@ pub(crate) enum CheckpointPurpose {
     SnapshotRollback,
 }
 
+// Subtract these intervals from the enclosing publish phase without moving
+// the existing queue guard, checkpoint handoff or failure boundaries.
+#[derive(Default)]
+pub(crate) struct CheckpointTiming {
+    enabled: bool,
+    last: Option<std::time::Instant>,
+    pub(crate) phases: [u128; 5],
+    pub(crate) route: &'static str,
+}
+
+impl CheckpointTiming {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self { enabled, ..Self::default() }
+    }
+
+    fn begin(&mut self) {
+        self.last = self.enabled.then(std::time::Instant::now);
+    }
+
+    fn mark(&mut self, phase: usize) {
+        if let Some(last) = self.last.as_mut() {
+            let now = std::time::Instant::now();
+            self.phases[phase] = now.duration_since(*last).as_nanos();
+            *last = now;
+        }
+    }
+}
+
 /// Persist filesystem transaction objects, then publish the authenticated
 /// filesystem semantic root together with any staged Pool metadata.
 pub(crate) fn persist_state_with_runtime_at_vacant_successor(
@@ -665,6 +693,7 @@ pub(crate) fn persist_state_with_runtime_at_vacant_successor(
             None,
             false,
             CheckpointPurpose::Ordinary,
+            &mut CheckpointTiming::default(),
     )
 }
 
@@ -686,10 +715,12 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
+    timing: &mut CheckpointTiming,
 ) -> Result<FilesystemStatePublication> {
+    timing.begin();
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
-        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, purpose, timing,
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
@@ -698,7 +729,10 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
-            checkpoint.select(runtime, &mut queue, pending)
+            timing.mark(3);
+            let result = checkpoint.select(runtime, &mut queue, pending);
+            timing.mark(4);
+            result
         }
     }
 }
@@ -723,6 +757,7 @@ fn stage_filesystem_checkpoint<'q>(
     chunk_evidence: Option<&mut PublicationChunkEvidence>,
     retain_reclaim_evidence: bool,
     purpose: CheckpointPurpose,
+    timing: &mut CheckpointTiming,
     #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
 ) -> Result<FilesystemCheckpointOutcome<'q>> {
     let protect_snapshot_append = purpose == CheckpointPurpose::SnapshotCreate;
@@ -737,6 +772,7 @@ fn stage_filesystem_checkpoint<'q>(
     }
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
+    timing.mark(0);
     let (
         PreparedFilesystemTransaction {
             signed,
@@ -759,6 +795,7 @@ fn stage_filesystem_checkpoint<'q>(
     let successor_keys = successor_keys.ok_or(FileSystemError::CorruptState {
         reason: "mounted successor was sealed without a validated manifest",
     })?;
+    timing.mark(1);
     let bytes = encode_root_commit(&signed);
     let mut snapshot_roots = Vec::new();
     let mut consumed_snapshot_predecessors = BTreeSet::new();
@@ -848,6 +885,7 @@ fn stage_filesystem_checkpoint<'q>(
             unwritten_bytes: 0,
         },
     ));
+    timing.mark(2);
     let reclaim = if let Some(queue) = mounted_reclaim_queue {
         let keyspace = FilesystemObjectKeyspace::new(source_dataset_id);
         // Pages still referenced by the successor are not obsolete. A
@@ -912,6 +950,7 @@ fn stage_filesystem_checkpoint<'q>(
                         candidate: with_payload.unwrap_or(candidate),
                         protected_rollback: try_protected_rollback,
                     };
+                    timing.route = "staged";
                     return Ok(FilesystemCheckpointOutcome::Staged { checkpoint, queue });
                 }
             }
@@ -949,9 +988,12 @@ fn stage_filesystem_checkpoint<'q>(
         }
         None => None,
     };
+    timing.route = "direct";
+    timing.mark(3);
     runtime.publish_metadata_with_roots_and_reclaim(
         &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
     )?;
+    timing.mark(4);
     Ok(FilesystemCheckpointOutcome::Published(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,
