@@ -3826,6 +3826,29 @@ Check list SHA-256:
 These are local process and queue failures, not independent-node fencing
 or physical power loss.
 
+### Disconnected QA install on `727428d27`
+
+The source is `727428d2756466584a56137d6c7ff311ecf750ef`, tree
+`5d00b2cc8654b25896f08084f57ca76931ed42a6`; source archive SHA-256
+`daa0b60b6bcfea7ae3c001cf5c2bf1e07a668e3d10cd82af904402064fe24297`.
+The offline producer used the verified locked Cargo vendor tree and
+built fresh workspace, VFS and block outputs. The packaged Linux 7.3.8
+kernel was unchanged. No additional cache roots were downloaded.
+
+With builds and substitutes disabled, the empty disconnected receiver
+refused the unsigned bundle and a wrong selected revision before import.
+It installed all 42 closure paths from the verified QA-signed bundle.
+The CLI, kernel and both installed module hashes were checked. This is
+not a release signature, independent rebuild, or carrier behavior result.
+
+The receipts and bundle are in `exact-727428-stock.BfsvVF`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| QA bundle manifest | `7bc141f018bba105b7cb75683ac8860225d19feff6bee1fd4640968b34b4bfbe` |
+| Transfer stream | `19979e4d8900a6543e83b09899d5c9eba6e230cbf7cb131830c34e85d5bd412f` |
+| Package check list | `173168f8f99c1c996eef31709995239bf69e3cb2cb2b79d7caddfb49aeba1826` |
+
 ### Changed recovery models on `727428d27`
 
 In a disconnected guest namespace, Rocq 9.3 compiled and kernel-checked

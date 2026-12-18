@@ -39390,11 +39390,12 @@ The old ublk descriptor stayed fenced after fatal queue failure, and a
 cold owner recovered the exact file and volume. Local only, not quorum
 fencing.
 
-**Taken — session b851, disconnected package on `727428d27`.**
-Build the exact integrated source and install it into an empty disconnected
-store. [The changed reclaim and retained-snapshot models passed kernel checking](../validation/offline-transfer/README.md#changed-recovery-models-on-727428d27).
-This does not claim signed ingest runtime tests or mirror rollback and
-clone workloads.
+**Disconnected QA install passed on `727428d27`.** The
+[offline build and install](../validation/offline-transfer/README.md#disconnected-qa-install-on-727428d27)
+used the locked inputs, built both changed native modules, and imported
+42 paths into an empty store. The changed recovery models also passed
+kernel checking. Neither check substitutes for runtime tests or the
+release-signed independent build.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
