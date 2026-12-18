@@ -16884,8 +16884,17 @@ selected data (header or payload). It also refused a valid witness with a
 delta inconsistent with the verified old width. Every copy was unchanged
 by the read-only attempt. Fixture check list SHA-256
 `4928da5beb0afc2c14764f21c27ffbac40a023705673ebac1e56c329b1318d6b`.
-Next run the same cases through real Linux FUSE and the exact native
-module; the library probe does not exercise either mount or a power cut.
+The same eight images then produced the same decisions and read spans
+with the real FUSE adapter on Linux 7.0.0-44: five read-only mounts and
+three refusals before mount. The mounted check used the adapter directly,
+not the installed CLI/import service. It checked the exact bytes, a read
+across the old EOF, end-of-file, block count and nanosecond timestamps;
+write-open returned `EROFS`. Each successful mount unmounted cleanly
+and all eight copies remained unchanged. The trial used base `16b8e00b7`
+plus the retained private patch. Mounted fixture check list SHA-256
+`095432d6a401441d7f0e4ce938fffb8eac1f774681c75fd0dec1260af9db41e3`.
+Next run the same cases through the exact Linux 7.3.8 native module.
+This does not exercise writable recovery, an installed package or a power cut.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
