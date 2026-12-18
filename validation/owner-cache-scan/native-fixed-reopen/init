@@ -20,6 +20,7 @@ f=/dev/vda
 m=/mnt
 arm=$($bb sed -n 's/.* tidefs_arm=\([a-z-]*\).*/\1/p' /proc/cmdline)
 order=$($bb sed -n 's/.* tidefs_order=\([a-z0-9]*\).*/\1/p' /proc/cmdline)
+payback=$($bb sed -n 's/.* tidefs_payback=\([a-z]*\) .*/\1/p' /proc/cmdline)
 export_fuse() {
     tidefsctl pool export "$p"
     wait "$owner"
@@ -61,7 +62,12 @@ case "$arm" in
     seed|seed-acl)
         tidefsctl pool create --zero "$p" --no-mount --devices "$f"
         mount_fuse --options noatime
-        /bin/probe "$arm" "$m"
+        if [ -n "$payback" ]; then
+            [ "$arm" = seed ]
+            /bin/payback seed "$m"
+        else
+            /bin/probe "$arm" "$m"
+        fi
         export_fuse
         exit 0;;
     fuse-acl)
@@ -93,14 +99,40 @@ case "$arm" in
         mount_fuse --read-only --options noatime,allow_other;;
     native)
         tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
-        imported=$(/bin/probe now)
-        printf 'MEMBER mount imported '
-        $bb cat /sys/block/vda/stat
-        mounting=$(/bin/probe now)
+        if [ -z "$payback" ]; then
+            imported=$(/bin/probe now)
+            printf 'MEMBER mount imported '
+            $bb cat /sys/block/vda/stat
+            mounting=$(/bin/probe now)
+        fi
         tidefsctl filesystem mount "$p/root" "$m" --owner kernel --read-only;;
     *) exit 2;;
 esac
 end=$(/bin/probe now)
+if [ -n "$payback" ]; then
+    member_before=$($bb cat /sys/block/vda/stat)
+    /bin/payback "$payback" "$m" "$order" >/payback.log
+    member_after=$($bb cat /sys/block/vda/stat)
+    echo "PAYBACK $start $end"
+    printf 'MEMBER payback before %s\nMEMBER payback after %s\n' "$member_before" "$member_after"
+    $bb cat /payback.log
+    $bb grep " $m " /proc/self/mountinfo
+    if [ "$arm" = fuse ]; then
+        printf 'STATUS payback-before\n'
+        $bb cat /ready.log
+        echo STATUS-END
+        status payback-after
+        export_fuse
+    else
+        /bin/probe held "$f"
+        $bb umount "$m"
+        ! $bb grep -q " $m " /proc/self/mountinfo
+        tidefsctl pool export "$p" --owner kernel
+        /bin/probe released "$f"
+        $bb rmmod tidefs_posix_vfs
+    fi
+    exit 0
+fi
 echo "MOUNT $arm $((end-start))"
 if [ "$arm" = native ]; then
     echo "NATIVE-STARTUP $((imported-start)) $((end-mounting))"

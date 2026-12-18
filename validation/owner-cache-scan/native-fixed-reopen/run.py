@@ -13,9 +13,8 @@ import statistics
 import subprocess as sp
 
 
-def initramfs(src, cli, module, busybox, work):
+def initramfs(src, cli, module, busybox, work, payback=False):
     runtime = runpy.run_path(str(src / 'validation/power-cut/run.py'))['elf_runtime_paths']
-    data = runpy.run_path(str(src / 'validation/owner-cache-scan/run.py'))['data']
     directory = work / 'initramfs'
     here = Path(__file__).parent
     for name in ('bin', 'dev', 'etc', 'proc', 'sys', 'run', 'mnt'):
@@ -33,9 +32,14 @@ def initramfs(src, cli, module, busybox, work):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             directory / 'probe.c', '-o', directory / 'bin/probe'], check=True, timeout=30)
     (directory / 'probe.c').unlink()
-    with (directory / 'fixture').open('xb') as f:
-        for i in range(32):
-            f.write(data(i))
+    if payback:
+        sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+                here / 'payback.c', '-o', directory / 'bin/payback'], check=True, timeout=30)
+    else:
+        data = runpy.run_path(str(src / 'validation/owner-cache-scan/run.py'))['data']
+        with (directory / 'fixture').open('xb') as f:
+            for i in range(32):
+                f.write(data(i))
     names = ['./' + str(p.relative_to(directory)) for p in sorted(directory.rglob('*'))]
     archive = work / 'initrd.cpio'
     with archive.open('xb') as out:
@@ -54,13 +58,15 @@ def cpu():
     return list(map(int, Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
 
 
-def boot(arm, trial, order, kernel, archive, disk, work):
-    log = work / f'{trial}-{arm}.console'
+def boot(arm, trial, order, kernel, archive, disk, work, payback=''):
+    mode = f'tidefs_payback={payback} ' if payback else ''
+    label = f'{arm}-{payback}' if payback else arm
+    log = work / f'{trial}-{label}.console'
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2',
             '-m', '768', '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none',
             '-monitor', 'none', '-serial', 'stdio', '-no-reboot', '-kernel', kernel,
             '-initrd', archive, '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 '
-            f'bdev_allow_write_mounted=0 tidefs_arm={arm} tidefs_order={order}',
+            f'bdev_allow_write_mounted=0 tidefs_arm={arm} {mode}tidefs_order={order}',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none,werror=report',
             '-device', 'virtio-blk-pci,drive=member,serial=tfs-fixed-ro-qa']
     before = cpu()
@@ -97,12 +103,16 @@ def member_reads(lines, phase, start='before', end='after'):
     return after - before
 
 
-def result(lines, arm):
+def check_mount(lines, arm):
     mount = [line for line in lines if ' /mnt ' in line and ' - ' in line]
     [mount] = mount
     header, types = mount.split(' - ', 1)
     assert 'ro' in header.split()[5].split(','), mount
     assert types.split()[0].split('.')[0] == ('tidefs' if arm == 'native' else 'fuse'), mount
+
+
+def result(lines, arm):
+    check_mount(lines, arm)
     results = dict(mount_ns=int(extract(lines, f'MOUNT {arm} ')),
                    mount_read_sectors=member_reads(lines, 'mount'))
     if arm == 'native':
@@ -143,6 +153,39 @@ def result(lines, arm):
     return results, files[:32]
 
 
+def payback_result(lines, arm, mode):
+    check_mount(lines, arm)
+    start, mounted = map(int, extract(lines, 'PAYBACK ').split())
+    assert 0 < start < mounted
+    passes = [tuple(map(int, ln.split()[1:])) for ln in lines if ln.startswith('PASS ')]
+    assert [n for n, _, _ in passes] == list(range(1, 9)), passes
+    previous = mounted
+    for _, elapsed, end in passes:
+        assert 0 < elapsed <= end - previous, passes
+        previous = end
+    discard = [tuple(map(int, ln.split()[1:])) for ln in lines if ln.startswith('DISCARD ')]
+    assert [n for n, *_ in discard] == (list(range(2, 9)) if mode == 'discard' else []), discard
+    assert all(observed in (0, 32) for _, observed, _, _ in discard), discard
+    files = [tuple(map(int, ln.split()[1:])) for ln in lines if ln.startswith('SHAPE ')]
+    assert [n for n, _, _ in files] == list(range(32)) and len({ino for _, ino, _ in files}) == 32, files
+    assert [size for _, _, size in files] == [3072, 8192, (512 << 10) + 2117, (1 << 20) + 3333] * 8, files
+    first_sector = int(extract(lines, 'MEMBER mount before ').split()[2])
+    ready_sector = int(extract(lines, 'MEMBER payback before ').split()[2])
+    assert ready_sector >= first_sector
+    result = dict(mount_ns=mounted - start, mount_read_sectors=ready_sector - first_sector,
+                  passes_ns=[elapsed for _, elapsed, _ in passes],
+                  through_pass_ns=[end - start for _, _, end in passes],
+                  member_read_sectors=member_reads(lines, 'payback'),
+                  discard_pages=[dict(pass_number=n, files_observed=count, before=before, after=after)
+                                 for n, count, before, after in discard])
+    if arm == 'fuse':
+        before, after = (counts(lines, f'payback-{point}') for point in ('before', 'after'))
+        delta = {key: after[key] - before[key] for key in before}
+        assert min(delta.values()) >= 0 and delta['misses'] > 0, delta
+        result['owner_payload'] = delta
+    return result, files
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ('source', 'cli', 'kernel', 'module', 'busybox', 'work'):
@@ -150,11 +193,15 @@ def main():
     p.add_argument('--pairs', type=int, choices=(1, 8), default=1)
     p.add_argument('--native-first', action='store_true')
     p.add_argument('--check-acl-refusal', action='store_true')
+    p.add_argument('--payback', action='store_true', help='measure eight mixed-size passes with and without page discard')
+    p.add_argument('--sealed-member', type=Path, help='reuse an exported mixed image for the second payback run')
     a = p.parse_args()
+    if (a.payback and a.check_acl_refusal) or (a.sealed_member and not a.payback):
+        p.error('payback uses a separate mixed image; reuse that image only in payback mode')
     src, cli, kernel, module, busybox, work = (getattr(a, name).resolve(strict=True)
         for name in ('source', 'cli', 'kernel', 'module', 'busybox', 'work'))
     assert not any(work.iterdir())
-    archive = initramfs(src, cli, module, busybox, work)
+    archive = initramfs(src, cli, module, busybox, work, a.payback)
     if a.check_acl_refusal:
         acl_disk = work / 'acl.raw'
         with acl_disk.open('xb') as f:
@@ -167,9 +214,16 @@ def main():
         print(json.dumps(dict(acl_seed_sha256=acl_digest, fuse_named_acl_verified=True,
                               native_acl_mount_refused=True)), flush=True)
     disk = work / 'singleton.raw'
-    with disk.open('xb') as f:
-        f.truncate(256 << 20)
-    boot('seed', 0, '0123456789abcdefghijklmnopqrstuv', kernel, archive, disk, work)
+    if a.sealed_member:
+        existing = a.sealed_member.resolve(strict=True)
+        assert existing.is_file() and existing.stat().st_size == 256 << 20, existing
+        shutil.copyfile(existing, disk)
+        assert digest(existing) == digest(disk)
+    else:
+        with disk.open('xb') as f:
+            f.truncate(256 << 20)
+        boot('seed', 0, '0123456789abcdefghijklmnopqrstuv', kernel, archive, disk, work,
+             'resident' if a.payback else '')
     sealed = digest(disk)
     print(json.dumps(dict(seed_sha256=sealed, cli_sha256=digest(cli), kernel_sha256=digest(kernel),
                           module_sha256=digest(module), initramfs_sha256=digest(archive))), flush=True)
@@ -179,15 +233,21 @@ def main():
         arms = ('fuse', 'native')
         if bool(trial % 2) != a.native_first:
             arms = arms[::-1]
+        modes = ('resident', 'discard') if a.payback else ('',)
+        if a.payback and bool(trial % 2) != a.native_first:
+            modes = modes[::-1]
         entries = []
-        for arm in arms:
-            lines, steal, ticks = boot(arm, trial, ''.join(order), kernel, archive, disk, work)
-            row, files = result(lines, arm)
-            assert digest(disk) == sealed, ('read-only carrier changed exported member', arm)
-            entries.append(files)
-            print(json.dumps(dict(trial=trial, carrier=arm, outer_steal_ticks=steal,
-                                  outer_cpu_ticks=ticks, **row)), flush=True)
-        assert entries[0] == entries[1], entries
+        for mode in modes:
+            for arm in arms:
+                lines, steal, ticks = boot(arm, trial, ''.join(order), kernel, archive, disk, work, mode)
+                row, files = payback_result(lines, arm, mode) if mode else result(lines, arm)
+                assert digest(disk) == sealed, ('read-only carrier changed exported member', arm, mode)
+                entries.append(files)
+                if mode:
+                    row['mode'] = mode
+                print(json.dumps(dict(trial=trial, carrier=arm, outer_steal_ticks=steal,
+                                      outer_cpu_ticks=ticks, **row)), flush=True)
+        assert all(files == entries[0] for files in entries), entries
         print(json.dumps(dict(trial=trial, matching_visible_inodes=32)), flush=True)
 
 
