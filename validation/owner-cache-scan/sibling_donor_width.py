@@ -12,7 +12,7 @@ import subprocess as sp
 import tempfile
 from uuid import UUID
 
-from cache_lifecycle import ROOT, scan, status
+from cache_lifecycle import ROOT, scan, status, unmount
 from cache_watch import digest
 from interleaved import advised
 from run import PAYLOAD_LIMIT as LIMIT, mounted
@@ -91,8 +91,10 @@ def measure(pool, layout, donors, ids, trial):
                 assert active['hits'] == active['sibling_grants'] == active['evictions'] == active['fills'] == 0, active
                 assert active['misses'] == active['refused_fills'] == 17 and active['pressure_retry_failures'] > 0, active
                 assert before['retained_bytes'] == after['retained_bytes'], (before, after)
+            print(json.dumps(dict(trial=trial, layout=layout, donor_width=width, charges=charges,
+                                  free=free, before_detach=active)), flush=True)
             first.close()
-            pool.ctl('dataset', 'unmount', f'{pool.name}/{donors[0].name}')
+            unmount(pool, f'{pool.name}/{donors[0].name}')
             assert not mounted(donors[0]), donors[0]
             released, remaining = current(pool)
             assert ids[0] not in remaining and ids[1] in remaining, remaining
@@ -102,8 +104,7 @@ def measure(pool, layout, donors, ids, trial):
             recovery = diff(released, final)
             assert recovery == dict.fromkeys(KEYS, 0) | (
                 dict(hits=2) if layout == 'wide' else dict(hits=1, misses=1, fills=1)), recovery
-            print(json.dumps(dict(trial=trial, layout=layout, donor_width=width, charges=charges,
-                                  free=free, before_detach=active, after_detach=recovery)), flush=True)
+            print(json.dumps(dict(trial=trial, layout=layout, after_detach=recovery)), flush=True)
 
 
 def run(cli, scratch, *, pilot):
@@ -135,7 +136,7 @@ def run(cli, scratch, *, pilot):
                 pool.mount(f'check-{i}', '--options', 'noatime')
                 for donor in donors:
                     if not mounted(donor):
-                        pool.ctl('dataset', 'mount', f'{pool.name}/{donor.name}')
+                        pool.ctl('fs', 'mount', f'{pool.name}/{donor.name}', donor)
                     assert mounted(donor)
                 measure(pool, layout, donors, ids, i)
                 pool.export()
@@ -146,7 +147,7 @@ def run(cli, scratch, *, pilot):
             for donor in donors:
                 # The detached dataset is not necessarily auto-mounted.
                 if not mounted(donor):
-                    pool.ctl('dataset', 'mount', f'{pool.name}/{donor.name}')
+                    pool.ctl('fs', 'mount', f'{pool.name}/{donor.name}', donor, '--read-only')
                 for layout, width in WIDTHS.items():
                     for path, body in files(donor / layout, width):
                         assert path.read_bytes() == body, path
