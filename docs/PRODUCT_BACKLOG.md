@@ -39127,6 +39127,12 @@ verified unchanged overlap refusals, resumption with the original
 replacement identity and exact cold readback. Foreground rebuild
 progress and near-full replacement are separate checks.
 
+**Taken — session b851, installed local guest handback on `4252b6835`.**
+Use the packaged x86 kernel and CLI for named virtiofs and vhost-user-blk
+sync, reset, host handback and held-request cases. Check failed member
+barriers and selector writes through the named block guest. This does not
+include independent clustered guests or a second architecture.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
