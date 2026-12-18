@@ -44095,6 +44095,12 @@ The preallocation regression and all 2,607 enabled daemon tests passed.
 the connection fallback, requested-event mask and unchanged I/O admission.
 Guest, clustered and non-Linux behavior are unchanged.
 
+**Taken — snajpagent a013, check a working mounted character device.**
+Use the `generic/184` `/dev/null` operation on an ordinary local Linux FUSE
+mount with `dev`: create character device 1:3, write through it, and verify
+kind and `rdev` after clean reopen. A matched `nodev` mount must preserve the
+metadata node but refuse opening it. Leave guest and clustered mounts unchanged.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
