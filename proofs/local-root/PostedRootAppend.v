@@ -75,3 +75,27 @@ Proof. reflexivity. Qed.
 Print Assumptions foreign_pool_cannot_consume_the_continuation.
 Print Assumptions prepared_checkpoint_requires_new_and_reused_dependencies.
 Print Assumptions exact_worker_reply_is_not_dependency_verification.
+
+(* The native turn can serve a pinned read while its sole pending selector
+   obligation remains outstanding. The reactor only releases dirty admission
+   on a terminal result, and only the owner may install on selection. *)
+Definition serve_pinned_read (p : phase) (binding_valid : bool) :=
+  (p, binding_valid).
+
+Definition settle_native_turn (p : phase) (install_and_barrier_complete : bool) :=
+  match p with
+  | Selected => (true, install_and_barrier_complete)
+  | Fenced => (true, false)
+  | _ => (false, false)
+  end.
+
+Theorem pinned_read_does_not_finish_the_waiting_fsync binding installed :
+  settle_native_turn (fst (serve_pinned_read Pending binding)) installed = (false, false).
+Proof. reflexivity. Qed.
+
+Theorem native_fsync_requires_selection_and_local_install p installed :
+  snd (settle_native_turn p installed) = true -> p = Selected /\ installed = true.
+Proof. destruct p, installed; simpl; intros; try discriminate; auto. Qed.
+
+Print Assumptions pinned_read_does_not_finish_the_waiting_fsync.
+Print Assumptions native_fsync_requires_selection_and_local_install.
