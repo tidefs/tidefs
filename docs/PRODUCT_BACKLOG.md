@@ -22755,8 +22755,10 @@ moving that boundary.
 **Measured — write admission can share unchanged inode maps.**
 The [mounted ownership trial](design/foreground-storage-redesign.md#share-unchanged-inode-maps-across-write-admission)
 retained nine of ten maps and verified exact rollback and cold recovery.
-The inode index and written inode map still copy. Concurrent reader
-progress and publication work remain separate gates.
+The inode index and written inode map still copy. A [retirement merge](design/foreground-storage-redesign.md#scan-sorted-retirement-rows-without-rebuilding-their-index)
+reduced that classification step without a consistent full-run gain.
+Keep the runtime private. Concurrent reader progress and bounded
+publication and replay remain separate gates.
 
 **Verified — a retained direct read revalidates after a mounted write.**
 The [mounted reply trial](design/foreground-storage-redesign.md#revalidate-a-retained-direct-read-after-a-write)

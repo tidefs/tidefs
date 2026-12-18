@@ -11668,3 +11668,47 @@ to FUSE.
 | Short-tail regression | `c8529091e0683e5e78c64c4a477031cbd671eed3016bb543404bfec7d6acfe0c` |
 | Mixed corruption and worker exit | `a8bc4770f1b3878bb3a791302b46b2a9c6c42838c25103f27f11299f65c605fa`, `f403e34f49b6635fc713dde04ff7f54e54dcf1fd6e58771378dc57d4e2f4ce1d` |
 | Held-slot deadline | `c2bac2a7b4480beb9fd497993222bf1cecab6a8be3f4386e65b15d27f2b5dc22` |
+
+### Scan sorted retirement rows without rebuilding their index
+
+On the ordinary mounted patch path, the Pool owner compared the old and
+new legacy manifests after the new layout had a receipt. The trial
+walked the two sorted chunk lists instead of building a second index for
+the successor. It kept the same key comparison: an old chunk remains
+live when the successor names the same chunk index and data version.
+The trial did not change the durable reclaim queue, snapshot protection,
+or publication order. It still walked both manifests and rebuilt the
+allocation map for the written file.
+
+The traced test compared the entire ordered obsolete-key list for each
+of 32 overwrites. Each list contained the replaced chunk and the old
+manifest. The table shows medians of eight traced overwrites per TideFS
+arm and three separate untraced runs per arm. Each untraced run issued
+12 aligned 128 KiB overwrites, each followed by `fsync()`. The arms used
+fresh 512 MiB file members and retained a snapshot. OpenZFS used a 128 KiB
+record size and `sync=standard`. All 18 untraced runs reopened with exact
+live and snapshot data. Guest CPU steal ranged from 27.6% to 37.6%.
+
+| Retained file | Retirement step, index / merge (µs) | Full run, index / merge / OpenZFS (ms) |
+| --- | ---: | ---: |
+| 2 MiB | 12.88 / 5.76 | 1,178.31 / 748.61 / 266.74 |
+| 32 MiB | 37.46 / 9.49 | 1,550.83 / 1,842.91 / 228.15 |
+
+Both TideFS arms refused `fsync()` after a retained leaf was damaged.
+The owner did not reach retirement classification or change the
+selectors or witness. After a process cut and restoration of the test
+byte, a read-only reopen recovered the exact predecessor and guard.
+
+The merge sped up classification. The full run did not show a gain
+across both sizes, and the trial lost all six comparisons with OpenZFS.
+Keep the runtime private. Use this result to stop tuning flat-list
+bookkeeping in isolation. The next design should bound the rows touched
+by a change from admission through selection and replay.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Upstream base | `c0921884b9de72de07c020a77b76f90366ba1336` |
+| Private runtime | `361e503c39a0f05523c7e7226101e2495fbb6ec9` |
+| Mounted comparison and classification trace | `a4401c3292dca22a4b9b1fbcd8a76d9de4eeccb1ff966dd7f6619e108eb51b07` |
+| Untraced rotated runs | `049f72757fa06da7f6b57f63eceeff5745b227b5503cadab502899b549304b47` |
+| Retained leaf fault and predecessor reopen | `be849386f48af76fc1e63ebf5169a5363a6a9893629254a10b0c2b931496ca52` |
