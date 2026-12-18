@@ -341,6 +341,27 @@ The unfixed CLI refused cycle 926 on VM104 (Strict during deletion,
 Writeback during creation). For the fixed CLI, require `MOUNTED-CLONE-PASS`
 after the full run. This does not test physical power loss or throughput.
 
+## Repeat mounted volume rename on a mirror
+
+Use the isolated FUSE and ublk setup with two disposable 16 MiB loop
+members. Pass the same CLI in both positions so it owns the whole run:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -B -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CLI" "$CLI" "$SCRATCH" "$profile" --mounted-rename --mirror --rounds 8192
+done
+```
+
+The fixture alternates top-level and nested names while retaining the
+same snapshot. Renaming an active export or moving to a missing parent
+must fail. After a successful run or the first refused rename, a new
+read-only owner verifies the last selected name, all volume bytes, the
+synced FUSE file, and the original snapshot identity and scrub. Neither
+member may change during read-only reopen. Omit `--mirror` to run the
+same check on a raw singleton.
+
 ## Recover exported volume snapshot turnover
 
 Run with a mounted control without the named snapshot history fix and the

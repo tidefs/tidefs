@@ -128,7 +128,7 @@ def scratch_member(member, size):
 
 def case(candidate, control, work, profile, precondition, rounds, mode, mirror):
     members = [work / name for name in ('member', 'mate')[:2 if mirror else 1]]
-    member_size = (16 if mode in ('mounted-rollback', 'mounted-clones') else 64) << 20
+    member_size = (16 if mode in ('mounted-rollback', 'mounted-clones', 'mounted-rename') else 64) << 20
     with ExitStack() as cleanup:
         loops = [cleanup.enter_context(scratch_member(member, member_size)) for member in members]
         keep = exercise(candidate, control, work, profile, precondition, rounds, mode, members, loops)
@@ -221,6 +221,10 @@ def exercise(candidate, control, work, profile, precondition, rounds, mode, memb
 
     if mode == 'mounted-clones':
         clone_turnover(candidate, pool, target, loops, owner, attach, digest, rounds)
+        return False
+
+    if mode == 'mounted-rename':
+        rename_turnover(candidate, pool, target, loops, owner, attach, digest, rounds)
         return False
 
     redundancy = ('--redundancy', 'replicated=2') if len(loops) == 2 else ()
@@ -546,6 +550,78 @@ def clone_turnover(cli, pool, target, loops, owner, attach, digest, rounds):
     assert failure is None, failure
 
 
+def rename_turnover(cli, pool, target, loops, owner, attach, digest, rounds):
+    size = 16 << 20
+    data = 1 << 20
+    guard = b'keep FUSE guard through volume rename'
+    names = ('vol', 'parent/moved')
+    redundancy = ('--redundancy', 'replicated=2') if len(loops) == 2 else ()
+    run(cli, 'pool', 'create', pool, '--no-mount', '--zero', *redundancy, '--devices', *loops)
+    run(cli, 'volume', 'create', target, '--size', str(size), '--devices', *loops)
+
+    def inventory(path):
+        rows = json.loads(run(cli, 'snapshot', 'list', pool, '--json'))['volume_snapshots']
+        assert len(rows) == 1 and rows[0]['path'] == path + '@retained', rows
+        return {key: value for key, value in rows[0].items() if key not in ('path', 'source')}
+
+    def rename(current, dest):
+        return sp.run([cli, 'volume', 'rename', f'{pool}/{current}', f'{pool}/{dest}'],
+                      text=True, capture_output=True, timeout=30)
+
+    def verify_image(disk):
+        assert int(run('blockdev', '--getsize64', disk)) == size
+        volume_image(disk, size=size, data=data)
+
+    index, failure = 0, None
+    with owner(cli, 'warm') as mounted:
+        run(cli, 'filesystem', 'create', f'{pool}/parent')
+        with (mounted / 'guard').open('xb') as f:
+            f.write(guard)
+            f.flush()
+            os.fsync(f.fileno())
+        directory = os.open(mounted, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        with attach(cli, 'seed') as disk:
+            volume_image(disk, write=True, size=size, data=data)
+            refused = rename('vol', 'parent/moved')
+            assert refused.returncode and not refused.stdout and 'export' in refused.stderr.lower(), refused
+            verify_image(disk)
+        run(cli, 'snapshot', 'create', target + '@retained')
+        retained = inventory(names[index])
+        invalid = rename('vol', 'missing/moved')
+        assert invalid.returncode and not invalid.stdout and 'parent' in invalid.stderr.lower(), invalid
+        for step in range(1, rounds + 1):
+            current, dest = names[index], names[1 - index]
+            reply = rename(current, dest)
+            if reply.returncode:
+                failure = (step, current, dest, reply.stdout, reply.stderr)
+                print('stopped', failure, flush=True)
+                break
+            assert f"'{current}' renamed to '{dest}'" in reply.stdout, reply
+            index = 1 - index
+            if step <= 2 or step % 512 == 0:
+                assert inventory(dest) == retained
+                print('RENAME-TURNS', step, dest, flush=True)
+
+    before = digest()
+    name = names[index]
+    with owner(cli, 'cold', read_only=True) as mounted:
+        rows = json.loads(run(cli, 'volume', 'list', '--pool', pool, '--json'))['items']
+        assert [row['path'] for row in rows] == [name], rows
+        with attach(cli, 'cold', f'{pool}/{name}') as disk:
+            verify_image(disk)
+        assert (mounted / 'guard').read_bytes() == guard
+        assert inventory(name) == retained
+        report = json.loads(run(cli, 'snapshot', 'scrub', f'{pool}/{name}@retained', '--json'))
+        assert report['pass'] and report['payloads'] > 0, report
+    assert digest() == before, 'read-only reopen changed a member'
+    print('COLD-EXACT', name, *before, flush=True)
+    assert failure is None, failure
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
@@ -555,6 +631,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--mounted-snapshots', dest='mode',
                            action='store_const', const='mounted')
+    modes.add_argument('--mounted-rename', dest='mode',
+                       action='store_const', const='mounted-rename')
     modes.add_argument('--mounted-clones', dest='mode',
                        action='store_const', const='mounted-clones')
     modes.add_argument('--mounted-rollback', dest='mode',
@@ -577,8 +655,8 @@ def main():
     args = parser.parse_args()
     if args.mode in ('mounted-rollback', 'mounted-clones'):
         args.mirror = True
-    if args.mirror and args.mode not in ('mounted', 'mounted-rollback', 'mounted-clones'):
-        parser.error('--mirror is only available for the mounted snapshot, rollback and clone tests')
+    if args.mirror and args.mode not in ('mounted', 'mounted-rollback', 'mounted-clones', 'mounted-rename'):
+        parser.error('--mirror is only available for mounted administration tests')
     if not __debug__ or args.rounds < 1:
         parser.error('run without -O and with at least one round')
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -597,6 +675,8 @@ def main():
         print('EXPORTED-HISTORY-READY', work / 'member', flush=True)
     elif args.mode == 'exported-volume-create':
         print('EXPORTED-VOLUME-CREATE-PASS', flush=True)
+    elif args.mode == 'mounted-rename':
+        print('MOUNTED-RENAME-PASS', flush=True)
     elif args.mode == 'mounted-rollback':
         print('MOUNTED-ROLLBACK-PASS', flush=True)
     elif args.mode == 'mounted-clones':
