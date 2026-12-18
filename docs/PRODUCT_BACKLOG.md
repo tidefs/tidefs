@@ -39225,6 +39225,11 @@ passed the [local handoff tests](../validation/offline-transfer/README.md#instal
 Cold recovery checked the selected file and hard link, the complete
 volume after an acknowledged native flush, and both rename cut points.
 
+**Taken — session b851, installed local durability on `1ca86f8a9`.**
+Repeat the two-cut NVMe rehearsal and native VFS reclaim-fence control on
+the installed package. The latter uses the existing reconstructed mixed
+and settled selector controls, not the separate typed-ingest proof run.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
