@@ -2754,6 +2754,7 @@ pub struct FilesystemDatasetEngine {
     // Cold, validated read-only intent projection. Never part of writeback,
     // replay retirement, a content version, or filesystem accounting.
     read_only_overwrites: BTreeMap<InodeId, WriteBuffer>,
+    read_only_append: Option<intent_log::ReadOnlyAppend>,
     /// Pool-readable inode record from before the first currently buffered
     /// write for each inode. `state.inodes` owns the live dirty metadata and
     /// content version observed by stat/readers; this map keeps content reads
@@ -3674,7 +3675,7 @@ impl SharedPoolDatasetOwner {
         let record = owner.inode(inode)?;
         Ok((Self::plain_member_file(owner, &record)
             && !owner.filesystem.write_buffers.contains_key(&inode)
-            && !owner.filesystem.read_only_overwrites.contains_key(&inode))
+            && !owner.has_read_only_projection(inode))
             .then_some(record))
     }
 
@@ -3709,7 +3710,7 @@ impl SharedPoolDatasetOwner {
         // The installed inode may still describe a predecessor after an
         // uncertain publication. Reopen, not a new handle, restores authority.
         if owner.store.publication_requires_reopen()
-            || owner.filesystem.read_only_overwrites.contains_key(&inode)
+            || owner.has_read_only_projection(inode)
         {
             return OpenReadRegistration::Unavailable;
         }
@@ -3847,7 +3848,7 @@ impl SharedPoolDatasetOwner {
         if selected.store.pool().is_read_only() != read_only || selected.store.publication_requires_reopen() {
             return Err(FixedReadRefusal::Unavailable);
         }
-        if buffered && selected.filesystem.read_only_overwrites.contains_key(&inode) {
+        if buffered && selected.has_read_only_projection(inode) {
             return Err(FixedReadRefusal::Unavailable);
         }
         let pin = || self.pin_open_range(inode, binding.0, binding.1)
@@ -4660,7 +4661,7 @@ impl SharedPoolDatasetOwner {
                 && !owner.inode_has_pending_sync_work(inode)
         };
         let owner = self.borrow();
-        if !self.supports_open_read() || !clean(&owner) {
+        if !self.supports_open_read() || !clean(&owner) || owner.read_only_append_for(inode).is_some() {
             return owner.mounted_data_ranges(inode);
         }
         let record = owner.inode(inode)?;
@@ -5967,6 +5968,12 @@ impl PoolDatasetOwner {
             });
         }
         let root = self.selected_current_root_summary()?;
+        if self.filesystem.intent_log.has_extending_prefix() {
+            self.filesystem.read_only_append = intent_log::read_only_append_projection(
+                &self.filesystem.intent_log, &self.filesystem.state, self.store.pool(), &root,
+            )?;
+            return Ok(());
+        }
         let projection = intent_log::read_only_overwrite_projection(
             &self.filesystem.intent_log,
             &self.filesystem.state,
@@ -8520,6 +8527,12 @@ impl PoolDatasetOwner {
         // Load intent log for operational use (crash replay was already
         // handled by load_latest_committed_state above).
         let mut intent_log = open_recovery.load_operational_intent_log()?;
+        if recovery_policy.allows_any_mutation() && intent_log.has_extending_prefix() {
+            return Err(FileSystemError::Unsupported {
+                operation: "open selected native EOF prefix",
+                reason: "extending fold not enabled",
+            });
+        }
         // Wire the log device into the intent log for future writes.
         if let Some(log_device_path) = log_device_device_path {
             intent_log.open_log_device(log_device_path)?;
@@ -8757,6 +8770,7 @@ impl PoolDatasetOwner {
             dataset_mount_id,
             write_buffers: BTreeMap::new(),
             read_only_overwrites: BTreeMap::new(),
+            read_only_append: None,
             buffered_write_base_records: BTreeMap::new(),
             authenticated_content_allocation_cache: AuthenticatedContentAllocationCache::default(),
             write_buffer_config: WriteBufferConfig::default(),
@@ -11416,7 +11430,14 @@ impl PoolDatasetOwner {
     }
 
     fn with_allocated_blocks(&self, mut attr: InodeAttr) -> InodeAttr {
-        attr.posix.blocks_512 = self.extent_allocator.st_blocks(attr.inode_id.get());
+        if let Some(view) = self.read_only_append_for(attr.inode_id) {
+            attr.posix.size = view.eof;
+            attr.posix.mtime_ns = view.stamp;
+            attr.posix.ctime_ns = view.stamp;
+            attr.posix.blocks_512 = view.eof.div_ceil(512);
+        } else {
+            attr.posix.blocks_512 = self.extent_allocator.st_blocks(attr.inode_id.get());
+        }
         attr
     }
 
@@ -13623,7 +13644,7 @@ impl PoolDatasetOwner {
         let record = self.inode(inode)?;
         if !self.store.pool().is_read_only() || record.kind() != NodeKind::File
             || self.has_buffered_file_state(inode)
-            || self.filesystem.read_only_overwrites.contains_key(&inode)
+            || self.has_read_only_projection(inode)
             || self.filesystem.state.corrupted_inodes.contains(&inode)
             || length == 0 || offset >= record.size
             || (offset == 0 && length as u64 >= record.size)
@@ -13668,7 +13689,8 @@ impl PoolDatasetOwner {
             });
         }
         let bytes = self.read_content_range(inode_id, &record, offset, length)?;
-        Ok((bytes, record.size))
+        let size = self.read_only_append_for(inode_id).map_or(record.size, |view| view.eof);
+        Ok((bytes, size))
     }
 
     /// Record a copy_file_range intent-log entry for crash-recovery replay.
@@ -16815,6 +16837,10 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         retained: Option<&RetainedPatchManifest>,
     ) -> Result<Vec<(u64, u64)>> {
+        if let Some(view) = self.read_only_append_for(inode_id) {
+            // Cold admission checked that both the base and selected tail are dense.
+            return Ok(vec![(0, view.eof)]);
+        }
         let live = self.inode(inode_id)?;
         if !live.is_file_like() {
             return Err(FileSystemError::NotFile {
@@ -16891,6 +16917,9 @@ impl PoolDatasetOwner {
     /// Query the canonical live data ranges for the next hole at or after
     /// `offset`.
     pub fn find_next_hole_offset(&self, inode_id: InodeId, offset: u64) -> Result<u64> {
+        if let Some(view) = self.read_only_append_for(inode_id) {
+            return Ok(view.eof);
+        }
         let file_size = self.inode(inode_id)?.size;
         if offset >= file_size {
             return Ok(file_size);
@@ -16911,6 +16940,9 @@ impl PoolDatasetOwner {
     /// Query the canonical live data ranges for the next data byte at or after
     /// `offset`.
     pub fn find_next_data_offset(&self, inode_id: InodeId, offset: u64) -> Result<Option<u64>> {
+        if let Some(view) = self.read_only_append_for(inode_id) {
+            return Ok((offset < view.eof).then_some(offset));
+        }
         let file_size = self.inode(inode_id)?.size;
         if offset >= file_size {
             return Ok(None);
@@ -21962,7 +21994,19 @@ impl PoolDatasetOwner {
         Ok(())
     }
 
+    fn read_only_append_for(&self, inode: InodeId) -> Option<&intent_log::ReadOnlyAppend> {
+        self.filesystem.read_only_append.as_ref().filter(|view| view.inode == inode)
+    }
+
+    fn has_read_only_projection(&self, inode: InodeId) -> bool {
+        self.read_only_append_for(inode).is_some() || self.filesystem.read_only_overwrites.contains_key(&inode)
+    }
+
     fn read_content(&self, inode_id: InodeId, record: &InodeRecord) -> Result<Vec<u8>> {
+        if let Some(view) = self.read_only_append_for(inode_id) {
+            let len = usize::try_from(view.eof).map_err(|_| FileSystemError::SizeOverflow { requested: view.eof })?;
+            return self.read_content_range(inode_id, record, 0, len);
+        }
         if let Some(wb) = self.filesystem.write_buffers.get(&inode_id) {
             let read_len_u64 = wb.max_offset().unwrap_or(0).max(record.size);
             let read_len =
@@ -22007,6 +22051,14 @@ impl PoolDatasetOwner {
         }
 
         let mut bytes = self.read_committed_content_range(inode_id, record, offset, length)?;
+        if let Some(view) = self.read_only_append_for(inode_id) {
+            let stop = offset.saturating_add(length as u64).min(view.eof);
+            let start = offset.max(view.base_eof);
+            if start < stop {
+                let range = (start - view.base_eof) as usize..(stop - view.base_eof) as usize;
+                bytes.extend_from_slice(&view.bytes[range]);
+            }
+        }
         if let Some(projection) = self.filesystem.read_only_overwrites.get(&inode_id) {
             projection.overlay_range(offset, &mut bytes);
         }

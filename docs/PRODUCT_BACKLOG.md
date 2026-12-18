@@ -16904,9 +16904,13 @@ Both guest and host hashes confirmed that every image was unchanged. The
 retained CLI was the native import and mount harness, not a package built
 from this overlay. Native check-list SHA-256
 `e9133657db569e13830cd1a02d5b1746cc4db27305855307dae0d3690fa52b13`.
-Next separate the tested reader from the writable covering-root trial, then
-exercise covering-root selection and retirement cuts. These runs do not
-qualify writable recovery, an installed package or a physical power cut.
+The [shared read-only replay path](../validation/ordinary-native-vfs/README.md#read-only-eof-replay-and-writable-refusal)
+now serves both carriers. Both refuse writable import of a selected EOF
+prefix before changing the member, even when the log ends cleanly.
+Neither an append producer nor covering-root recovery or retirement is
+enabled. Next verify real covering-root selection and interrupted
+retirement on the same media before enabling any writer. The current
+checks do not qualify an exact installed package or a physical power cut.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

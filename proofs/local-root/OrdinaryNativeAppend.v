@@ -360,3 +360,50 @@ Print Assumptions provisional_stop_requires_exact_verified_width.
 Print Assumptions missing_or_unverified_cannot_clip.
 Print Assumptions trial_never_clips_append_for_writing.
 Print Assumptions verified_append_accepts_its_full_grain_only_in_read_only_trial.
+
+(* After verifying a selected prefix, writable admission has a separate
+   mode check even when replay reached a clean end without a cutoff. *)
+Definition accepts_selected_width read_only width :=
+  match width with OverwriteRow => true | AppendRow => read_only end.
+
+Definition admit_selected_prefix read_only verified_width staged position delta :=
+  match verified_width with
+  | Some width => accepts_selected_width read_only width &&
+      match staged with
+      | None => true
+      | Some _ => match witnessed_cutoff (negb read_only) staged verified_width position delta with
+                  | Some _ => true | None => false end
+      end
+  | None => false
+  end.
+
+Theorem no_writable_append_admission staged position delta :
+  admit_selected_prefix false (Some AppendRow) staged position delta = false.
+Proof. reflexivity. Qed.
+
+Theorem clean_overwrite_and_read_only_append_admission position delta :
+  admit_selected_prefix false (Some OverwriteRow) None position delta = true /\
+  admit_selected_prefix true (Some AppendRow) None position delta = true.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions no_writable_append_admission.
+Print Assumptions clean_overwrite_and_read_only_append_admission.
+
+(* The caller has verified that the predecessor has no holes. Each
+   accepted row starts exactly where that dense range ends. *)
+Definition dense_data eof offset := offset <? eof.
+
+Theorem selected_dense_range_contains_base_and_append {Byte} base limit grain
+    max_rows count (prior next : Tail Byte) rows offset :
+  appended prior = [] ->
+  recover_prefix base limit grain max_rows count prior rows = Some next ->
+  dense_data (eof next) offset = true <->
+    offset < eof prior \/
+    eof prior <= offset < eof prior + length (appended next).
+Proof.
+  intros Empty Selected. apply selected_payload_is_bounded in Selected.
+  destruct Selected as [_ [End _]]. rewrite Empty in End. simpl in End.
+  unfold dense_data. rewrite Nat.ltb_lt. lia.
+Qed.
+
+Print Assumptions selected_dense_range_contains_base_and_append.

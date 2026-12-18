@@ -66,6 +66,12 @@ impl Attr {
         self == *expected
     }
 
+    pub(super) fn set_append(&mut self, eof: u64, timestamp: u64) {
+        self.size = eof;
+        self.blocks = eof.div_ceil(512); // dense file, chunk size is a multiple of 512
+        self.set_write_times(timestamp);
+    }
+
     pub(super) fn set_write_times(&mut self, timestamp: u64) {
         self.times[1] = timestamp as i64;
         self.times[2] = timestamp as i64;
@@ -75,6 +81,7 @@ impl Attr {
 struct Inode {
     attr: Attr,
     data_version: u64,
+    birth: u64,
     file: Option<Arc<File>>,
     link_target: Option<KVVec<u8>>,
     kind: u32,
@@ -114,10 +121,11 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
         return Err(dirty());
     }
     let n = u64_at(bytes, 12)?;
+    let birth = u64_at(bytes, 20)?;
     let kind = u32_at(bytes, 28)?;
     let links = u32_at(bytes, 44)?;
     let modes = u32_at(bytes, 32)?;
-    if n == 0 || u64_at(bytes, 20)? == 0 || kind == 0 || kind > 8 {
+    if n == 0 || birth == 0 || kind == 0 || kind > 8 {
         return Err(dirty());
     }
     if !matches!(kind, DIR | FILE | SYMLINK)
@@ -171,6 +179,7 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
             },
             kind,
             data_version: u64_at(bytes, 60)?,
+            birth,
             file: None,
             link_target: None,
             size,
@@ -523,6 +532,23 @@ impl Namespace {
             inode.file.as_deref().ok_or_else(dirty)?,
             stamp,
         ))
+    }
+
+    /// Exact inode incarnation and dense allocated base of a selected append.
+    pub(super) fn append_base(&self, n: u64, eof: u64) -> Result<(u64, u64, u64)> {
+        let (version, file, timestamp) = self.growth_base(n, eof)?;
+        let grain = wire::NATIVE_GROWTH_GRAIN;
+        if file.len() as u64 != eof.div_ceil(grain) {
+            return Err(unsupported());
+        }
+        for (i, extent) in file.iter().enumerate() {
+            let start = (i as u64).checked_mul(grain).ok_or_else(dirty)?;
+            if extent.start != start || extent.len as u64 != (eof - start).min(grain) {
+                return Err(unsupported());
+            }
+        }
+        let birth = self.0.get(&n).ok_or_else(dirty)?.birth;
+        Ok((birth, version, timestamp))
     }
 
     pub(super) fn max_data_version(&self) -> u64 {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded synchronous in-file overwrites through the existing dataset intent log.
-use super::{namespace::Namespace, wire};
+use super::{namespace::{Attr, Namespace}, wire};
 use crate::ordinary::{
     append::RawAppend, dirty, object::Objects, pool_keys_wire, publish::Credit, record_wire, unsupported, Member,
 };
@@ -25,7 +25,13 @@ pub(super) struct Writer {
 }
 
 #[derive(Default)]
-pub(super) struct Ranges(KVVec<Range>, [u8; 32]);
+pub(super) struct Ranges(KVVec<Range>, [u8; 32], Option<AppendView>);
+
+struct AppendView {
+    inode: u64,
+    eof: u64,
+    timestamp: u64,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Checkpoint {
@@ -296,6 +302,51 @@ impl Ranges {
         self.0.is_empty()
     }
 
+    pub(super) fn has_append(&self) -> bool {
+        self.2.is_some()
+    }
+
+    pub(super) fn project_attr(&self, inode: u64, mut attr: Attr) -> Attr {
+        if let Some(view) = self.2.as_ref().filter(|v| v.inode == inode) {
+            attr.set_append(view.eof, view.timestamp);
+        }
+        attr
+    }
+
+    // A selected prefix extends one exact authenticated dense predecessor.
+    #[inline(never)]
+    fn read_append(
+        objects: &Objects<'_>, id: [u8; 16], root: &wire::Commit, ns: &Namespace,
+        head: u64, first: wire::AppendEntry, coverage: [u8; 32],
+    ) -> Result<Self> {
+        let (birth, base, timestamp) = ns.append_base(first.inode, first.base_eof)?;
+        let generation = target_generation(root, ns.max_data_version())?;
+        let mut prior = wire::AppendPredecessor {
+            entry: 0, root: anchor(root), inode: first.inode, inode_birth: birth,
+            base, generation, base_eof: first.base_eof, eof: first.base_eof, timestamp,
+        };
+        let mut rows = KVVec::new();
+        for entry in 0..head {
+            let row = if entry == 0 {
+                first
+            } else {
+                let raw = objects.read_raw_for_intent(id, pool_keys_wire::ordinary_intent_entry_key(id, entry), wire::ORDINARY_APPEND_BYTES)?
+                    .ok_or_else(dirty)?;
+                wire::AppendEntry::decode(&raw).ok_or_else(dirty)?
+            };
+            let len = row.end.checked_sub(row.start)
+                .filter(|&n| (1..=MAX_BYTES as u64).contains(&n)).ok_or_else(dirty)? as usize;
+            prior = row.advance(prior, len).ok_or_else(dirty)?;
+            let bytes = objects.read_raw_for_intent(id, pool_keys_wire::ordinary_intent_data_key(id, entry), len)?
+                .ok_or_else(dirty)?;
+            if bytes.len() != len || record_wire::checksum64(&bytes) != row.payload_digest {
+                return Err(dirty());
+            }
+            rows.push(Range { inode: row.inode, start: row.start, timestamp: row.timestamp, bytes }, GFP_KERNEL)?;
+        }
+        Ok(Self(rows, coverage, Some(AppendView { inode: first.inode, eof: prior.eof, timestamp: prior.timestamp })))
+    }
+
     pub(super) fn read_selected(
         objects: &Objects<'_>,
         id: [u8; 16],
@@ -326,9 +377,16 @@ impl Ranges {
                 .read_raw_for_intent(
                     id,
                     pool_keys_wire::ordinary_intent_entry_key(id, entry),
-                    wire::SYNC_RANGE_INTENT_BYTES,
+                    if entry == 0 { wire::ORDINARY_APPEND_BYTES } else { wire::SYNC_RANGE_INTENT_BYTES },
                 )?
                 .ok_or_else(dirty)?;
+            if entry == 0 && raw.get(wire::INTENT_KIND_OFFSET) == Some(&wire::KIND_ORDINARY_APPEND) {
+                let first = wire::AppendEntry::decode(&raw).ok_or_else(dirty)?;
+                if covered_bound {
+                    return Err(unsupported());
+                }
+                return Self::read_append(objects, id, root, ns, head, first, coverage);
+            }
             if raw.get(wire::INTENT_KIND_OFFSET) != Some(&wire::KIND_SYNC_WRITE_RANGE) {
                 return Err(unsupported());
             }
@@ -372,7 +430,7 @@ impl Ranges {
                 GFP_KERNEL,
             )?;
         }
-        let selected = Self(ranges, coverage);
+        let selected = Self(ranges, coverage, None);
         if covered_bound {
             selected.check_final_bytes(ns)?;
             return Ok(Self::default());
@@ -412,6 +470,9 @@ impl Ranges {
         head: u64,
         checkpoint: Checkpoint,
     ) -> Result<Option<CheckpointFile<'a>>> {
+        if self.has_append() {
+            return Err(unsupported()); // requires a growth checkpoint, not an overwrite fold
+        }
         let Some(last) = self.0.last() else {
             return Ok(None);
         };

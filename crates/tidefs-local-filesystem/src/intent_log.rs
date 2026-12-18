@@ -13,7 +13,7 @@ use crate::encoding::*;
 use crate::error::FileSystemError;
 use crate::object_keys::*;
 use crate::records::NamespaceCreateIntentRecord;
-use crate::root_authentication_wire::{sync_range_intent, KIND_SYNC_WRITE_RANGE};
+use crate::root_authentication_wire::{self as wire, sync_range_intent, KIND_SYNC_WRITE_RANGE};
 use crate::types::{CommittedRootSummary, InodeRecord, NamespaceEntry};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -1088,6 +1088,9 @@ pub struct IntentLog {
     requires_reopen: bool,
     /// All entries that have been appended (both flushed and unflushed).
     entries: Vec<IntentLogEntry>,
+    // Selected native EOF rows cannot enter generic range replay or its
+    // retirement logic. Load only from the independently bounded raw lane.
+    extending: Vec<wire::AppendEntry>,
     /// Number of entries that have been written to durable storage.
     /// entries[0..flushed_entry_count] are on disk; the rest are batched in memory.
     flushed_entry_count: usize,
@@ -1124,6 +1127,7 @@ impl IntentLog {
             next_entry_id: 0,
             requires_reopen: false,
             entries: Vec::new(),
+            extending: Vec::new(),
             flushed_entry_count: 0,
             config,
             last_flush: None,
@@ -1221,6 +1225,32 @@ impl IntentLog {
         {
             return Ok(Self::with_config_for_dataset(IntentLogConfig::default(), dataset_id));
         }
+        let keyspace = FilesystemObjectKeyspace::new(dataset_id);
+        if raw.filesystem_intent_authority(*dataset_id.as_bytes()).is_some() {
+            let count = IntentLogRawStateAuthority::read_head_entry_id(raw, keyspace)?;
+            if !(1..=wire::ORDINARY_SYNC_RANGE_ENTRIES as u64).contains(&count) {
+                return Err(invalid_append());
+            }
+            let first = raw.get_filesystem_intent_object(*dataset_id.as_bytes(), keyspace.intent_log_entry(0))?
+                .ok_or_else(invalid_append)?;
+            if first.get(wire::INTENT_KIND_OFFSET) == Some(&wire::KIND_ORDINARY_APPEND) {
+                if !pool.has_single_raw_filesystem_intent_lane() {
+                    return Err(invalid_append());
+                }
+                let mut log = Self::with_config_for_dataset(IntentLogConfig::default(), dataset_id);
+                for id in 0..count {
+                    let bytes = if id == 0 { None } else {
+                        Some(raw.get_filesystem_intent_object(*dataset_id.as_bytes(), keyspace.intent_log_entry(id))?
+                            .ok_or_else(invalid_append)?)
+                    };
+                    let row = wire::AppendEntry::decode(bytes.as_deref().unwrap_or(&first)).ok_or_else(invalid_append)?;
+                    if row.entry != id { return Err(invalid_append()); }
+                    log.extending.push(row);
+                }
+                log.next_entry_id = count;
+                return Ok(log);
+            }
+        }
         Self::load_for_dataset(raw, dataset_id)
     }
 
@@ -1262,6 +1292,7 @@ impl IntentLog {
             next_entry_id: entry_count as u64,
             requires_reopen: false,
             entries,
+            extending: Vec::new(),
             flushed_entry_count: entry_count,
             config,
             last_flush: None,
@@ -1392,12 +1423,16 @@ impl IntentLog {
     #[allow(dead_code)] // INTENT: intent-log types for planned log device fast path and crash recovery
     /// Number of entries currently in the log.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.extending.len()
     }
 
     /// Whether the log is empty.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && !self.has_extending_prefix()
+    }
+
+    pub(crate) fn has_extending_prefix(&self) -> bool {
+        !self.extending.is_empty()
     }
 
     /// The entry ID that will be assigned to the next append.
@@ -1652,6 +1687,9 @@ impl IntentLog {
     pub(crate) fn clear_folded_prefix(
         &mut self, store: &mut LocalObjectStore, selected_root: &CommittedRootSummary,
     ) -> Result<()> {
+        if self.has_extending_prefix() {
+            return Err(invalid_append());
+        }
         let dataset = *self.keyspace.dataset_id().as_bytes();
         let Some((_, coverage)) = store.filesystem_intent_authority(dataset) else {
             return self.clear(store);
@@ -1673,6 +1711,9 @@ impl IntentLog {
     /// intended mutations through the normal transaction-root path).
     pub fn clear(&mut self, store: &mut LocalObjectStore) -> Result<()> {
         self.ensure_usable()?;
+        if self.has_extending_prefix() {
+            return Err(invalid_append());
+        }
         if store.filesystem_intent_authority(*self.keyspace.dataset_id().as_bytes()).is_some() {
             return Err(FileSystemError::CorruptState {
                 reason: "a generic retirement cannot clear a selected raw intent prefix",
@@ -3570,6 +3611,98 @@ fn validated_pool_replay_payload(
     Ok(payload)
 }
 
+pub(crate) struct ReadOnlyAppend {
+    pub(crate) inode: InodeId,
+    pub(crate) base_eof: u64,
+    pub(crate) eof: u64,
+    pub(crate) stamp: i64,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for ReadOnlyAppend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadOnlyAppend")
+            .field("inode", &self.inode)
+            .field("base_eof", &self.base_eof)
+            .field("eof", &self.eof)
+            .field("stamp", &self.stamp)
+            .field("payload_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+fn invalid_append() -> FileSystemError {
+    FileSystemError::CorruptState { reason: "invalid or unsupported selected native EOF prefix" }
+}
+
+pub(crate) fn read_only_append_projection(
+    log: &IntentLog, state: &crate::FileSystemState, pool: &Pool, root: &CommittedRootSummary,
+) -> Result<Option<ReadOnlyAppend>> {
+    use crate::content::MountedContentReadAuthority;
+    use crate::ContentLayout;
+
+    let Some(first) = log.extending.first() else { return Ok(None); };
+    let (base_tag, coverage) = pool.raw_primary_store().filesystem_intent_authority(*log.keyspace.dataset_id().as_bytes())
+        .ok_or_else(invalid_append)?;
+    if root.intent_coverage.is_some_and(|tag| tag.as_bytes32() == coverage) {
+        return Err(invalid_append());
+    }
+    let inode = InodeId::new(first.inode);
+    let record = state.inodes.get(&inode).ok_or_else(invalid_append)?;
+    if record.kind() != NodeKind::File || record.mode & 0o6000 != 0 || record.nlink != 1
+        || state.corrupted_inodes.contains(&inode)
+        || record.generation.get() != first.inode_birth
+    {
+        return Err(invalid_append());
+    }
+    if root.root_authentication_code.is_none_or(|tag| tag.as_bytes32() != base_tag)
+        || record.size != first.base_eof
+    {
+        return Err(invalid_append());
+    }
+    let generation = state.inodes.values().map(|inode| inode.data_version)
+        .max().unwrap_or(0).max(root.generation).checked_add(1).ok_or_else(invalid_append)?;
+    let anchor = [root.transaction_id, root.generation, root.manifest_checksum.0];
+    let current_stamp = record.posix_time.mtime_ns.max(record.posix_time.ctime_ns).max(0) as u64;
+    let reader = MountedContentReadAuthority::for_dataset(pool, log.keyspace.dataset_id());
+    let layout = reader.read_layout(inode, record)?;
+    let grain = wire::NATIVE_GROWTH_GRAIN;
+    match &layout {
+        ContentLayout::Inline(inline) if record.size == 0 && inline.bytes.is_empty() => (),
+        ContentLayout::Chunked(manifest) if (record.size == 0 || u64::from(manifest.chunk_size) == grain)
+            && manifest.chunks.len() as u64 == record.size.div_ceil(grain) => {
+            for (index, row) in manifest.chunks.iter().enumerate() {
+                let start = (index as u64).checked_mul(grain).ok_or_else(invalid_append)?;
+                if row.chunk_index != index as u64 || row.is_hole() || row.placement_receipt_generation == 0
+                    || u64::from(row.len) != (record.size - start).min(grain)
+                {
+                    return Err(invalid_append());
+                }
+                reader.read_chunk(inode, row)?;
+            }
+        }
+        _ => return Err(invalid_append()),
+    }
+    let mut prior = wire::AppendPredecessor {
+        entry: 0, root: anchor, inode: first.inode, inode_birth: record.generation.get(), base: record.data_version, generation,
+        base_eof: first.base_eof, eof: first.base_eof, timestamp: current_stamp,
+    };
+    let mut bytes = Vec::new();
+    for &row in &log.extending {
+        let len = row.end.checked_sub(row.start)
+            .filter(|&n| (1..=wire::ORDINARY_SYNC_RANGE_BYTES as u64).contains(&n)).ok_or_else(invalid_append)? as usize;
+        prior = row.advance(prior, len).ok_or_else(invalid_append)?;
+        let chunk = IntentLogRawStateAuthority::read_data_payload(pool.raw_primary_store(), row.entry, log.keyspace)?
+            .ok_or_else(invalid_append)?;
+        if chunk.len() != len || tidefs_local_object_store::checksum64(&chunk).0 != row.payload_digest {
+            return Err(invalid_append());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let stamp = prior.timestamp as i64;
+    Ok(Some(ReadOnlyAppend { inode, base_eof: prior.base_eof, eof: prior.eof, stamp, bytes }))
+}
+
 pub(crate) fn read_only_overwrite_projection(
     log: &IntentLog,
     state: &crate::FileSystemState,
@@ -3581,6 +3714,7 @@ pub(crate) fn read_only_overwrite_projection(
     use crate::write_buffer::{WriteBuffer, WriteBufferConfig};
     use crate::ContentLayout;
 
+    if log.has_extending_prefix() { return Err(invalid_append()); }
     let unsupported = || FileSystemError::Unsupported {
         operation: "observe mounted read-only intent prefix",
         reason: "selected filesystem intents require recovery before a read-only mount",
@@ -3695,6 +3829,9 @@ impl IntentLog {
     pub(crate) fn check_selected_raw_fold_before_repair(
         &self, state: &crate::FileSystemState, pool: &Pool, root: &CommittedRootSummary,
     ) -> Result<()> {
+        if self.has_extending_prefix() {
+            return Err(invalid_append());
+        }
         let dataset = *self.keyspace.dataset_id().as_bytes();
         let Some((_, coverage)) = pool.raw_primary_store().filesystem_intent_authority(dataset) else {
             return Ok(());
@@ -3718,6 +3855,7 @@ impl IntentLog {
     fn selected_raw_fold(
         &self, store: &LocalObjectStore, root: &CommittedRootSummary,
     ) -> Result<Option<FoldedRawIntentPrefix>> {
+        if self.has_extending_prefix() { return Err(invalid_append()); }
         let dataset = *self.keyspace.dataset_id().as_bytes();
         let Some((base, coverage)) = store.filesystem_intent_authority(dataset) else {
             return Ok(None);
@@ -3770,6 +3908,9 @@ pub(crate) fn fold_selected_raw_intents(
     pool: &mut Pool,
     selected_root: &CommittedRootSummary,
 ) -> Result<Option<FoldedRawIntentPrefix>> {
+    if log.has_extending_prefix() {
+        return Err(invalid_append());
+    }
     let dataset = *log.keyspace.dataset_id().as_bytes();
     if pool.raw_primary_store().filesystem_intent_authority(dataset)
         .is_some_and(|(_, coverage)| selected_root.intent_coverage.is_some_and(|digest| digest.as_bytes32() == coverage))

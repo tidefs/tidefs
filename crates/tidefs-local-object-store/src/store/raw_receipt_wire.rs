@@ -74,6 +74,19 @@ pub(crate) struct IntentBound {
 }
 
 pub(crate) const MAX_INTENT_ROWS: u64 = 32;
+pub(crate) const OVERWRITE_INTENT_ENTRY_BYTES: u64 = 101;
+pub(crate) const APPEND_INTENT_ENTRY_BYTES: u64 = 117;
+
+/// The exact record lengths covered by the same raw selector. This only
+/// decides raw framing size, not operation semantics or writer admission.
+pub(crate) fn intent_entry_wire_width_at(slot: u64, previous: Option<u64>, next: u64) -> Option<usize> {
+    match (slot, previous, next) {
+        (0, None, OVERWRITE_INTENT_ENTRY_BYTES | APPEND_INTENT_ENTRY_BYTES) => Some(next as usize),
+        (1..=31, Some(prior), OVERWRITE_INTENT_ENTRY_BYTES | APPEND_INTENT_ENTRY_BYTES)
+            if prior == next => Some(next as usize),
+        _ => None,
+    }
+}
 
 pub(crate) fn intent_first_sequence(head: u64, count: u64) -> Option<u64> {
     if !(1..=MAX_INTENT_ROWS).contains(&count) {
@@ -340,13 +353,38 @@ impl IntentRepair {
     }
 }
 
-/// A checked next overwrite witness with both normals still old. Only
-/// these two exact ends are usable; the caller checks the selected span
-/// (including space for the staged stop) and authenticates everything it
-/// needs through the old end before exposing any view. No frame after that
-/// end is part of the old view.
+/// A possible next row with both normals still old. This can bound a
+/// provisional scan but cannot authorize using its result. The old prefix
+/// must verify through the exact end and match the witnessed geometry at
+/// its verified homogeneous row width. No width is encoded in the witness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WitnessedSuffix {
+    old_end: u64,
+    next_stop_end: u64,
+}
+
+impl WitnessedSuffix {
+    pub(crate) fn accepts_width(self, width: u64, writable: bool) -> bool {
+        if !(width == OVERWRITE_INTENT_ENTRY_BYTES || (width == APPEND_INTENT_ENTRY_BYTES && !writable)) {
+            return false;
+        }
+        let overhead = super::record_wire::RECORD_HEADER_LEN_U64
+            + 3 * super::record_wire::RECORD_OVERHEAD_BYTES + width + 8;
+        self.next_stop_end.checked_sub(self.old_end)
+            .and_then(|delta| delta.checked_sub(overhead))
+            .is_some_and(|payload| (1..=4096).contains(&payload))
+    }
+
+    pub(crate) fn provisional_stop(self, scan_end: u64, writable: bool) -> Option<u64> {
+        (self.next_stop_end <= scan_end
+            && (self.accepts_width(OVERWRITE_INTENT_ENTRY_BYTES, writable)
+                || self.accepts_width(APPEND_INTENT_ENTRY_BYTES, writable)))
+            .then_some(self.old_end)
+    }
+}
+
 #[inline(never)]
-pub(crate) fn unselected_overwrite_ends(copies: &[Option<Choice>; 3]) -> Option<(u64, u64)> {
+pub(crate) fn witnessed_suffix(copies: &[Option<Choice>; 3]) -> Option<WitnessedSuffix> {
     let [a, b, witness] = copies.each_ref().map(Option::as_ref);
     let (a, b, witness) = (a?, b?, witness?);
     if a != b || a.receipt != witness.receipt || a.generation.checked_add(1) != Some(witness.generation) {
@@ -355,14 +393,15 @@ pub(crate) fn unselected_overwrite_ends(copies: &[Option<Choice>; 3]) -> Option<
     let old = a.intent.as_ref()?;
     let next = witness.intent.as_ref()?;
     let birth = a.receipt?;
-    let overhead = 3 * super::record_wire::RECORD_OVERHEAD_BYTES + 101 + 8;
-    let payload = next.end.checked_sub(old.end)?.checked_sub(overhead)?;
-    let stop = next.end.checked_add(super::record_wire::RECORD_HEADER_LEN_U64)?;
+    let next_stop_end = next.end.checked_add(super::record_wire::RECORD_HEADER_LEN_U64)?;
+    let suffix = WitnessedSuffix { old_end: old.end, next_stop_end };
     (old.dataset == next.dataset && old.base_root == next.base_root
         && old.span_generation == next.span_generation && old.span_digest == next.span_digest
         && birth.sequence < old.head_sequence
         && old.head_sequence.checked_add(3) == Some(next.head_sequence)
-        && (1..=4096).contains(&payload)).then_some((old.end, stop))
+        && (suffix.accepts_width(OVERWRITE_INTENT_ENTRY_BYTES, false)
+            || suffix.accepts_width(APPEND_INTENT_ENTRY_BYTES, false)))
+        .then_some(suffix)
 }
 
 #[cfg(test)]
@@ -414,8 +453,9 @@ mod tests {
         };
         let stage = |bound| old.with_intent(bound).unwrap();
         let next = stage(new_bound);
-        let at = |witness| unselected_overwrite_ends(&[Some(old), Some(old), witness]);
-        assert_eq!(at(Some(next)), Some((BOUND.end, new_bound.end + 96)));
+        let at = |witness| witnessed_suffix(&[Some(old), Some(old), witness])
+            .and_then(|suffix| suffix.provisional_stop(u64::MAX, true));
+        assert_eq!(at(Some(next)), Some(BOUND.end));
         for refused in [None, Some(old), Some(stage(IntentBound { head_sequence: 8, ..new_bound })),
             Some(stage(IntentBound { end: new_bound.end + 1, ..new_bound })),
             Some(Choice { intent: Some(IntentBound { dataset: [9; 16], ..new_bound }), ..next }),
@@ -423,12 +463,29 @@ mod tests {
         ] {
             assert_eq!(at(refused), None);
         }
-        assert_eq!(unselected_overwrite_ends(&[Some(old), Some(next), Some(next)]), None);
-        assert_eq!(unselected_overwrite_ends(&[None, Some(old), Some(next)]), None);
+        assert_eq!(witnessed_suffix(&[Some(old), Some(next), Some(next)]), None);
+        assert_eq!(witnessed_suffix(&[None, Some(old), Some(next)]), None);
         let covered_birth = Some(ReceiptBirth { sequence: BOUND.head_sequence + 1, digest: [9; 32] });
         let covered = Choice { receipt: covered_birth, ..old };
         let later = Choice { receipt: covered_birth, ..next };
-        assert_eq!(unselected_overwrite_ends(&[Some(covered), Some(covered), Some(later)]), None);
+        assert_eq!(witnessed_suffix(&[Some(covered), Some(covered), Some(later)]), None);
+    }
+
+    #[test]
+    fn witnessed_eof_geometry_requires_verified_width_and_read_only() {
+        let old = root().with_intent(BOUND).unwrap();
+        for payload in [1, 4080, 4081, 4096] {
+            let end = BOUND.end + 3 * super::super::record_wire::RECORD_OVERHEAD_BYTES + 117 + 8 + payload;
+            let next = old.with_intent(IntentBound { end, head_sequence: BOUND.head_sequence + 3,
+                prefix_digest: [8; 32], ..BOUND }).unwrap();
+            let suffix = witnessed_suffix(&[Some(old), Some(old), Some(next)]).unwrap();
+            assert_eq!(suffix.provisional_stop(end + 95, false), None);
+            assert_eq!(suffix.provisional_stop(end + 96, false), Some(BOUND.end));
+            assert!(suffix.accepts_width(117, false));
+            assert!(!suffix.accepts_width(117, true));
+            assert_eq!(suffix.accepts_width(101, false), payload <= 4080);
+            assert!(!suffix.accepts_width(118, false));
+        }
     }
 
     #[test]

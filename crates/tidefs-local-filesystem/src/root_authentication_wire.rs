@@ -97,6 +97,122 @@ pub(crate) fn sync_range_intent(
     out
 }
 
+// Read-only entry kind distinct from all existing write intents. The enclosing
+// selector still authenticates the exact dataset, base root and prefix.
+pub(crate) const KIND_ORDINARY_APPEND: u8 = 10;
+pub(crate) const ORDINARY_APPEND_BYTES: usize = 117;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AppendEntry {
+    pub(crate) entry: u64,
+    pub(crate) timestamp: u64,
+    pub(crate) root: [u64; 3],
+    pub(crate) inode: u64,
+    pub(crate) inode_birth: u64,
+    pub(crate) base: u64,
+    pub(crate) generation: u64,
+    pub(crate) base_eof: u64,
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) payload_digest: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AppendPredecessor {
+    pub(crate) entry: u64,
+    pub(crate) root: [u64; 3],
+    pub(crate) inode: u64,
+    pub(crate) inode_birth: u64,
+    pub(crate) base: u64,
+    pub(crate) generation: u64,
+    pub(crate) base_eof: u64,
+    pub(crate) eof: u64,
+    pub(crate) timestamp: u64,
+}
+
+impl AppendEntry {
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let bytes: &[u8; ORDINARY_APPEND_BYTES] = bytes.try_into().ok()?;
+        if bytes[..8] != INTENT_LOG_MAGIC_BYTES
+            || bytes[8..10] != INTENT_LOG_ENTRY_VERSION.to_le_bytes()
+            || bytes[10..12] != [0, 0]
+            || bytes[INTENT_KIND_OFFSET] != KIND_ORDINARY_APPEND
+        {
+            return None;
+        }
+        let field = |at: usize| Some(u64::from_le_bytes(bytes[at..at + 8].try_into().ok()?));
+        Some(Self {
+            entry: field(12)?,
+            timestamp: field(20)?,
+            root: [field(28)?, field(36)?, field(44)?],
+            inode: field(53)?,
+            inode_birth: field(61)?,
+            base: field(69)?,
+            generation: field(77)?,
+            base_eof: field(85)?,
+            start: field(93)?,
+            end: field(101)?,
+            payload_digest: field(109)?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn encode(self) -> [u8; ORDINARY_APPEND_BYTES] {
+        let mut bytes = [0; ORDINARY_APPEND_BYTES];
+        bytes[..8].copy_from_slice(&INTENT_LOG_MAGIC_BYTES);
+        bytes[8..10].copy_from_slice(&INTENT_LOG_ENTRY_VERSION.to_le_bytes());
+        for (field, value) in bytes[12..52]
+            .chunks_exact_mut(8)
+            .zip([self.entry, self.timestamp].into_iter().chain(self.root))
+        {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[INTENT_KIND_OFFSET] = KIND_ORDINARY_APPEND;
+        for (field, value) in bytes[53..].chunks_exact_mut(8).zip([
+            self.inode, self.inode_birth, self.base, self.generation,
+            self.base_eof, self.start, self.end, self.payload_digest,
+        ]) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+
+    // Only the authenticated selected interval may supply rows here. The
+    // caller pins the dense base layout, loads the exact payload and compares
+    // its digest.
+    pub(crate) fn advance(self, prior: AppendPredecessor, payload_len: usize) -> Option<AppendPredecessor> {
+        if self.entry != prior.entry
+            || self.entry >= ORDINARY_SYNC_RANGE_ENTRIES as u64
+            || self.root != prior.root
+            || self.inode != prior.inode
+            || self.inode == 0
+            || self.inode_birth != prior.inode_birth
+            || self.inode_birth == 0
+            || self.base != prior.base
+            || self.generation != prior.generation
+            || self.generation <= self.base
+            || self.base_eof != prior.base_eof
+            || self.start != prior.eof
+            || self.start < self.base_eof
+            || self.timestamp < prior.timestamp
+            || self.timestamp > i64::MAX as u64
+            || !(1..=ORDINARY_SYNC_RANGE_BYTES).contains(&payload_len)
+            || self.start.checked_add(payload_len as u64) != Some(self.end)
+            || self.end > i64::MAX as u64
+        {
+            return None;
+        }
+        Some(AppendPredecessor {
+            entry: self.entry + 1,
+            eof: self.end,
+            timestamp: self.timestamp,
+            ..prior
+        })
+    }
+}
+
+pub(crate) const NATIVE_GROWTH_GRAIN: u64 = 131_072;
+
 pub(crate) const INODE_MAGIC: [u8; 8] = *b"VFSINOD1";
 pub(crate) const DIRECTORY_MAGIC: [u8; 8] = *b"VFSDIRS1";
 pub(crate) const INODE_PAGE_MAGIC: [u8; 8] = *b"VFSIPAGE";
@@ -468,6 +584,78 @@ impl RootTranscript<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn append_fixture() -> (AppendEntry, AppendPredecessor) {
+        (AppendEntry {
+            entry: 0, timestamp: 9, root: [3, 2, 1], inode: 4, inode_birth: 1,
+            base: 2, generation: 3, base_eof: 5, start: 5, end: 7, payload_digest: 8,
+        }, AppendPredecessor {
+            entry: 0, root: [3, 2, 1], inode: 4, inode_birth: 1, base: 2,
+            generation: 3, base_eof: 5, eof: 5, timestamp: 6,
+        })
+    }
+
+    #[test]
+    fn ordinary_append_has_distinct_bytes_and_requires_exact_wire_shape() {
+        let (row, _) = append_fixture();
+        let append = row.encode();
+        let mut golden = b"VFSILOG1\x03\x00\x00\x00".to_vec();
+        for n in [0u64, 9, 3, 2, 1] { golden.extend_from_slice(&n.to_le_bytes()); }
+        golden.push(10);
+        for n in [4u64, 1, 2, 3, 5, 5, 7, 8] { golden.extend_from_slice(&n.to_le_bytes()); }
+        assert_eq!(append.as_slice(), golden);
+        assert_eq!(AppendEntry::decode(&append), Some(row));
+        for at in 0..append.len() {
+            assert_eq!(AppendEntry::decode(&append[..at]), None);
+        }
+        golden.push(0);
+        assert_eq!(AppendEntry::decode(&golden), None);
+        for at in [0, 8, 10, 52] {
+            let mut changed = append;
+            changed[at] ^= 1;
+            assert_eq!(AppendEntry::decode(&changed), None);
+        }
+        let overwrite = sync_range_intent(0, 9, [3, 2, 1], [4, 5, 2, 8], [2, 3]);
+        assert!(decode_sync_range_intent(&overwrite).is_some());
+        assert_eq!(AppendEntry::decode(&overwrite), None);
+        assert!(decode_sync_range_intent(&append).is_none());
+        assert!(decode_sync_range_intent(&append[..SYNC_RANGE_INTENT_BYTES]).is_none());
+    }
+
+    #[test]
+    fn ordinary_append_refuses_wrong_predecessor_and_checked_geometry() {
+        let (first, prior) = append_fixture();
+        let next = first.advance(prior, 2).unwrap();
+        assert_eq!((next.entry, next.eof, next.timestamp), (1, 7, 9));
+        let second = AppendEntry { entry: 1, start: 7, end: 9, timestamp: 10, ..first };
+        let next2 = second.advance(next, 2).unwrap();
+        assert_eq!((next2.entry, next2.eof, next2.timestamp), (2, 9, 10));
+        for row in [
+            first,
+            AppendEntry { root: [3, 2, 3], ..second },
+            AppendEntry { inode: 5, ..second },
+            AppendEntry { inode_birth: 2, ..second },
+            AppendEntry { base: 1, ..second },
+            AppendEntry { generation: 4, ..second },
+            AppendEntry { base_eof: 6, ..second },
+            AppendEntry { start: 8, end: 10, ..second },
+            AppendEntry { start: 6, end: 8, ..second },
+            AppendEntry { end: 8, ..second },
+            AppendEntry { timestamp: 8, ..second },
+            AppendEntry { timestamp: u64::MAX, ..second },
+        ] {
+            assert!(row.advance(next, 2).is_none(), "{row:?}");
+        }
+        for len in [0, 1, 3, 4097, usize::MAX] { assert!(second.advance(next, len).is_none()); }
+        let at_limit = i64::MAX as u64;
+        let second = AppendEntry { start: at_limit - 1, end: at_limit + 1, ..second };
+        assert!(second.advance(AppendPredecessor { eof: at_limit - 1, ..next }, 2).is_none());
+        let second = AppendEntry { start: u64::MAX, end: 1, ..second };
+        assert!(second.advance(AppendPredecessor { eof: u64::MAX, ..next }, 2).is_none());
+        let at_capacity = ORDINARY_SYNC_RANGE_ENTRIES as u64;
+        assert!(AppendEntry { entry: at_capacity, start: 7, end: 9, ..second }
+            .advance(AppendPredecessor { entry: at_capacity, ..next }, 2).is_none());
+    }
 
     #[test]
     fn durable_dependency_names() {

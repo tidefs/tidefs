@@ -2006,7 +2006,8 @@ impl LocalObjectStore {
         checkpoint: Option<raw_span::Checkpoint>,
         pool_bound: bool,
         intent: Option<&raw_receipt_wire::IntentBound>,
-        discard_stop: Option<u64>,
+        allow_append_read: bool,
+        discard: Option<(raw_receipt_wire::WitnessedSuffix, u64, bool)>,
         framing_read: RawPositionedIo,
     ) -> Result<BlockIndexScan> {
         let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions) = checkpoint
@@ -2018,7 +2019,7 @@ impl LocalObjectStore {
         let sealed_count = sealed.len();
         let span = active.selector();
         let active_end = active.end.min(device_end);
-        let scan_end = discard_stop.unwrap_or(active_end);
+        let scan_end = discard.map_or(active_end, |(_, stop, _)| stop);
         let intent_key = if let Some(bound) = intent {
             if !pool_bound || !bound.fits_span(
                 span.generation, &span.tip.digest, active.start, active_end, next_sequence,
@@ -2205,9 +2206,23 @@ impl LocalObjectStore {
                 offset: cursor,
                 reason: "raw stream stopped before selected intent end",
             })?;
-            Self::verify_raw_intent_prefix(file, path, active.start, bound, count, framing_read, |key| {
+            let width = Self::verify_raw_intent_prefix(file, path, active.start, bound, count, framing_read, |key| {
                 intent_shadow.get(&key).copied().unwrap_or_else(|| index.get(&key).copied())
             })?;
+            if discard.is_some_and(|(suffix, stop, writable)| {
+                cursor != stop || !suffix.accepts_width(width, writable)
+            }) {
+                return Err(StoreError::CorruptHeader {
+                    segment_id: 0, offset: cursor, reason: "staged suffix does not follow the verified intent width",
+                });
+            }
+            // Preflight for writable Pool admission must also refuse a clean
+            // append prefix before labels, receipts or records can change.
+            if width == raw_receipt_wire::APPEND_INTENT_ENTRY_BYTES && !allow_append_read {
+                return Err(StoreError::InvalidOptions {
+                    reason: "selected raw EOF intent supports only read-only import",
+                });
+            }
         }
         Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions, intent_shadow))
     }
@@ -2215,13 +2230,14 @@ impl LocalObjectStore {
     fn verify_raw_intent_prefix(
         file: &File, path: &Path, start: u64, bound: &raw_receipt_wire::IntentBound,
         count: u64, read: RawPositionedIo, location: impl Fn(ObjectKey) -> Option<ObjectLocation>,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let bad = |offset| StoreError::CorruptHeader {
             segment_id: 0, offset, reason: "selected intent prefix identity differs",
         };
         let first = raw_receipt_wire::intent_first_sequence(bound.head_sequence, count).ok_or_else(|| bad(start))?;
         let mut prefix = [0; 32];
         let mut previous_end = None;
+        let mut previous_entry_len = None;
         let head_key = ObjectKey::filesystem_intent_head(bound.dataset);
         for slot in 0..count {
             let data = location(ObjectKey::filesystem_intent_data(bound.dataset, slot)).ok_or_else(|| bad(start))?;
@@ -2229,7 +2245,8 @@ impl LocalObjectStore {
             let sequence = first + 3 * slot;
             if data.record_offset < start || previous_end.is_some_and(|end| end != data.record_offset)
                 || entry.record_offset <= data.record_offset || data.sequence != sequence || entry.sequence != sequence + 1
-                || !(1..=4096).contains(&data.payload_len) || entry.payload_len != 101
+                || !(1..=4096).contains(&data.payload_len)
+                || raw_receipt_wire::intent_entry_wire_width_at(slot, previous_entry_len, entry.payload_len).is_none()
             {
                 return Err(bad(data.record_offset));
             }
@@ -2270,11 +2287,12 @@ impl LocalObjectStore {
             let c = c.ok_or_else(|| bad(at))?;
             prefix = raw_receipt_wire::extend_intent_prefix(prefix, a.as_bytes32(), b.as_bytes32(), c.as_bytes32());
             previous_end = Some(head_tail.range.end_offset);
+            previous_entry_len = Some(entry.payload_len);
         }
         if previous_end != Some(bound.end) || prefix != bound.prefix_digest {
             return Err(bad(bound.end));
         }
-        Ok(())
+        previous_entry_len.ok_or_else(|| bad(bound.end))
     }
 
     fn raw_receipt_birth(
@@ -3658,19 +3676,16 @@ impl LocalObjectStore {
             return Err(StoreError::InvalidOptions { reason: "guarded inspection requires settled receipt selectors" });
         }
         let scan_limit = active.end.min(device_end);
-        let staged_stop = receipt_selection.unselected_overwrite_stop(
-            scan_limit.min(active.start.saturating_add(2 * raw_span::TARGET)),
-        );
-        let repair_only = mode.is_writable()
-            && staged_stop.is_some()
-            && receipt_selection.intent_repair().is_some()
-            && !active.needs_repair()
-            && options.replica_count() == 0;
-        let discard_stop = if mode == StoreOpenMode::ReadOnlyExisting || repair_only {
-            staged_stop
-        } else {
-            None
-        };
+        let writable = mode.is_writable();
+        let may_discard = mode == StoreOpenMode::ReadOnlyExisting
+            || (writable && receipt_selection.intent_repair().is_some()
+                && !active.needs_repair() && options.replica_count() == 0);
+        let discard = receipt_selection.witnessed_suffix().filter(|_| may_discard).and_then(|suffix| {
+            let end = scan_limit.min(active.start.saturating_add(2 * raw_span::TARGET));
+            let stop = suffix.provisional_stop(end, writable)?;
+            Some((suffix, stop, writable))
+        });
+        let repair_only = writable && discard.is_some();
         #[cfg(test)]
         BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
         let (mut index, history, retired_raw_births, next_sequence, current_offset,
@@ -3684,7 +3699,8 @@ impl LocalObjectStore {
                 checkpoint,
                 expected_identity.is_some(),
                 receipt_selection.intent(),
-                discard_stop,
+                mode == StoreOpenMode::ReadOnlyExisting,
+                discard,
                 RawPositionedIo::Recovery,
             )?;
         let complete_stop = || {
@@ -3707,7 +3723,7 @@ impl LocalObjectStore {
             // A short scan can hide required Pool records after this intent,
             // including a generation reservation with the same receipt.
             if repair_only {
-                if discard_stop != Some(current_offset) {
+                if discard.map(|(_, stop, _)| stop) != Some(current_offset) {
                     return Err(StoreError::InvalidOptions {
                         reason: "verified overwrite replay did not reach the witnessed stop",
                     });
@@ -9932,7 +9948,7 @@ impl LocalObjectStore {
         };
         let head = ObjectKey::filesystem_intent_head(dataset);
         if data.is_empty() || data.len() > 4096
-            || entry.len() != 101
+            || entry.len() != raw_receipt_wire::OVERWRITE_INTENT_ENTRY_BYTES as usize
             || !(1..=raw_receipt_wire::MAX_INTENT_ROWS).contains(&next_entry) || fold_and_cleanup_bytes == 0
         {
             return Err(invalid("raw overwrite is outside its bounded append contract"));
@@ -12055,6 +12071,7 @@ impl LocalObjectStore {
             previous,
             true,
             receipt_selection.intent(),
+            false,
             None,
             predecessor_read,
         ).inspect_err(|error| {

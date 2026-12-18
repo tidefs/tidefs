@@ -13,7 +13,7 @@ pub(super) struct Selection {
     choice: Choice,
     repair_mask: u8,
     intent_repair: Option<super::raw_receipt_wire::IntentRepair>,
-    unselected_overwrite: Option<(u64, u64)>,
+    witnessed_suffix: Option<super::raw_receipt_wire::WitnessedSuffix>,
 }
 
 /// The witness write alone does not permit the bounded normal publication.
@@ -145,8 +145,8 @@ impl Selection {
                 if *copy == Some(choice) { mask } else { mask | (1 << slot) }
             }),
         };
-        let unselected_overwrite = super::raw_receipt_wire::unselected_overwrite_ends(&copies);
-        Ok(Self { id, choice, repair_mask, intent_repair, unselected_overwrite })
+        let witnessed_suffix = super::raw_receipt_wire::witnessed_suffix(&copies);
+        Ok(Self { id, choice, repair_mask, intent_repair, witnessed_suffix })
     }
 
     /// An online checkpoint may not adopt or repair a choice it did not
@@ -216,8 +216,14 @@ impl Selection {
         self.repair_mask != 0
     }
 
+    pub(super) fn witnessed_suffix(self) -> Option<super::raw_receipt_wire::WitnessedSuffix> {
+        self.witnessed_suffix
+    }
+
+    // Writable repair only follows an admitted overwrite replay. The scan
+    // verified its width before admitting this Store; append has no repair.
     pub(super) fn unselected_overwrite_stop(self, scan_end: u64) -> Option<u64> {
-        self.unselected_overwrite.filter(|&(_, next_stop)| next_stop <= scan_end).map(|(stop, _)| stop)
+        self.witnessed_suffix?.provisional_stop(scan_end, true)
     }
 
     pub(super) const fn intent_repair(self) -> Option<super::raw_receipt_wire::IntentRepair> {
@@ -274,7 +280,7 @@ impl Selection {
         }
         self.repair_mask = 0;
         self.intent_repair = None;
-        self.unselected_overwrite = None;
+        self.witnessed_suffix = None;
         Ok(())
     }
 

@@ -1399,7 +1399,7 @@ unsafe extern "C" fn tidefs_ordinary_attr(
                 }
                 attr
             }),
-        None => state.namespace.attr(n),
+        None => state.namespace.attr(n).map(|attr| state.ranges.project_attr(n, attr)),
     };
     match attr {
         Ok(attr) => {

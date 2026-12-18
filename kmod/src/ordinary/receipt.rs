@@ -478,7 +478,7 @@ struct ReceiptSelection {
     prepared: Option<Choice>,
     repair: Option<PreparedCopies>,
     intent_repair: Option<FilesystemIntentRepair>,
-    discard_unselected_overwrite: Option<(u64, u64)>,
+    witnessed_suffix: Option<raw_receipt_wire::WitnessedSuffix>,
     settled: bool,
 }
 
@@ -496,7 +496,7 @@ fn classify_receipt(
     let (choice, prepared) = selected_choices(&copies, write)?;
     let mut selected = receipt_selection(&copies, choice, prepared, None, None)?;
     if !write && prepared.is_none() {
-        selected.discard_unselected_overwrite = raw_receipt_wire::unselected_overwrite_ends(&copies);
+        selected.witnessed_suffix = raw_receipt_wire::witnessed_suffix(&copies);
     }
     Ok(selected)
 }
@@ -515,7 +515,7 @@ fn classify_repair(copies: &[Option<Choice>; 3]) -> Result<Option<KBox<ReceiptSe
         // The same exact roster authorizes both the bounded replay and the
         // later repair. The mounted filesystem still authenticates the old
         // root before it may clear this witness or publish a replacement.
-        selected.discard_unselected_overwrite = raw_receipt_wire::unselected_overwrite_ends(copies);
+        selected.witnessed_suffix = raw_receipt_wire::witnessed_suffix(copies);
         return Ok(Some(selected));
     }
     if let [Some(a), Some(b), None] = copies {
@@ -541,7 +541,7 @@ fn receipt_selection(
         prepared: prepared.copied(),
         repair: repair.copied(),
         intent_repair,
-        discard_unselected_overwrite: None,
+        witnessed_suffix: None,
         settled,
     }))
 }
@@ -549,6 +549,7 @@ fn receipt_selection(
 struct Replay {
     records: usize,
     stop: u64,
+    abandoned_overwrite_stop: Option<u64>,
     empty_window_header: Option<[u8; RECORD_HEADER_LEN]>,
     next: u64,
     found: Option<(KVVec<u8>, u64)>,
@@ -561,7 +562,7 @@ fn scan_replay(
     member: &Member, scan: &checkpoint::Scan, index: &mut Index,
     birth: ReceiptBirth, prepared_birth: Option<ReceiptBirth>,
     root_key: [u8; 32], key: [u8; 32], intent: Option<&raw_receipt_wire::IntentBound>,
-    scan_limit: u64, discard_stop: Option<u64>,
+    scan_limit: u64, write: bool, discard: Option<(raw_receipt_wire::WitnessedSuffix, u64, bool)>,
 ) -> Result<KBox<Replay>> {
     let intent_key = if let Some(bound) = intent {
         let span = scan.selection;
@@ -593,7 +594,7 @@ fn scan_replay(
         let mut at = run.start;
         let end = run.end;
         loop {
-            if (sealed && at == end) || (!sealed && discard_stop == Some(at)) {
+            if (sealed && at == end) || (!sealed && discard.is_some_and(|(_, stop, _)| stop == at)) {
                 break;
             }
             if at
@@ -698,10 +699,17 @@ fn scan_replay(
     index.seal();
     if let Some(bound) = intent {
         let count = confirmed_head.ok_or_else(|| corrupt(at, "raw stream stopped before selected intent end"))?;
-        verify_intent_prefix(member, index, key, scan.start, bound, count)?;
+        let width = verify_intent_prefix(member, index, key, scan.start, bound, count)?;
+        if discard.is_some_and(|(suffix, stop, writable)| at != stop || !suffix.accepts_width(width, writable)) {
+            return Err(corrupt(at, "staged suffix does not follow the verified intent width"));
+        }
+        if write && width == raw_receipt_wire::APPEND_INTENT_ENTRY_BYTES {
+            return Err(unsupported());
+        }
     }
+    let abandoned_overwrite_stop = discard.and_then(|(_, stop, writable)| writable.then_some(stop));
     let result = KBox::new_uninit(GFP_KERNEL)?;
-    Ok(result.write(Replay { records, stop: at, empty_window_header, next: sequence,
+    Ok(result.write(Replay { records, stop: at, abandoned_overwrite_stop, empty_window_header, next: sequence,
         found, paired_append, prepared_append }))
 }
 
@@ -753,11 +761,11 @@ fn replay_selected(
         return Err(unsupported());
     }
     let scan_limit = scan.end.min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
-    let discard_stop = selected.discard_unselected_overwrite
-        .filter(|&(_, next_stop)| next_stop <= scan_limit)
-        .map(|(stop, _)| stop);
+    let discard = selected.witnessed_suffix.and_then(|suffix| {
+        Some((suffix, suffix.provisional_stop(scan_limit, write)?, write))
+    });
     let replay = scan_replay(member, &scan, index, birth, prepared_birth,
-        root_key, key, choice.intent.as_ref(), scan_limit, discard_stop)?;
+        root_key, key, choice.intent.as_ref(), scan_limit, write, discard)?;
     Ok((scan, replay))
 }
 
@@ -933,14 +941,10 @@ fn verify_selected_root<'a>(
     {
         return Err(unsupported());
     }
-    let abandoned_overwrite_stop = selected
-        .discard_unselected_overwrite
-        .map(|(stop, _)| stop)
-        .filter(|&stop| write.is_some() && replay.stop == stop);
-    if write.is_some()
-        && selected.discard_unselected_overwrite.is_some()
-        && abandoned_overwrite_stop.is_none()
-    {
+    let abandoned_overwrite_stop = write.as_ref().and(replay.abandoned_overwrite_stop);
+    if write.is_some() && selected.witnessed_suffix.is_some_and(|suffix| {
+        suffix.provisional_stop(u64::MAX, true).is_some() && abandoned_overwrite_stop.is_none()
+    }) {
         return Err(dirty());
     }
     let verified = KBox::new_uninit(GFP_KERNEL)?;
@@ -1121,7 +1125,7 @@ fn checked_intent_count(member: &Member, record: Header, range: CheckedRecordRan
 fn verify_intent_prefix(
     member: &Member, index: &Index, receipt: [u8; 32], start: u64,
     bound: &raw_receipt_wire::IntentBound, count: u64,
-) -> Result<()> {
+) -> Result<u64> {
     let bad = || corrupt(bound.end, "selected intent prefix identity differs");
     let first = raw_receipt_wire::intent_first_sequence(bound.head_sequence, count).ok_or_else(bad)?;
     let digest = |header, range, max| -> Result<[u8; 32]> {
@@ -1130,6 +1134,7 @@ fn verify_intent_prefix(
     };
     let mut prefix = [0; 32];
     let mut previous_end = None;
+    let mut previous_entry_len = None;
     let head_key = pool_keys_wire::ordinary_intent_head_key(bound.dataset);
     for slot in 0..count {
         let (a, ar) = index.selected_intent(member, receipt, bound,
@@ -1141,19 +1146,21 @@ fn verify_intent_prefix(
         if at < start || previous_end.is_some_and(|end| end != at)
             || ar.end_offset.checked_add(RECORD_HEADER_LEN_U64) != Some(br.payload_offset)
             || a.sequence != sequence || b.sequence != sequence + 1
-            || !(1..=4096).contains(&a.payload_len) || b.payload_len != 101
+            || !(1..=4096).contains(&a.payload_len)
         {
             return Err(bad());
         }
+        let width = raw_receipt_wire::intent_entry_wire_width_at(slot, previous_entry_len, b.payload_len).ok_or_else(bad)?;
         let (end, c) = checked_historical_intent_head(member, receipt, br.end_offset, bound.end,
             head_key, b.raw_window_epoch, sequence + 2, slot + 1)?;
-        prefix = raw_receipt_wire::extend_intent_prefix(prefix, digest(a, ar, 4096)?, digest(b, br, 101)?, c);
+        prefix = raw_receipt_wire::extend_intent_prefix(prefix, digest(a, ar, 4096)?, digest(b, br, width)?, c);
         previous_end = Some(end);
+        previous_entry_len = Some(b.payload_len);
     }
     if previous_end != Some(bound.end) || prefix != bound.prefix_digest {
         return Err(bad());
     }
-    Ok(())
+    previous_entry_len.ok_or_else(bad)
 }
 
 #[inline(never)]

@@ -285,7 +285,7 @@ fixture does not attempt mutable repair. This is an injected raw-media
 countercheck, not a physical power cut. Cut evidence manifest SHA-256:
 `29e72aba88954d968bde81a769c41ad22ae7d73eedc7223482eca5aed5e668bc`.
 
-This is trial reader evidence, not a feature on `master`. It establishes
+This private trial predates the shared reader below. It establishes
 neither a bounded writable fold nor recovery in a partly written selector
 or root transition. The next cut checks must distinguish a damaged
 unselected suffix from a damaged selected frame, then verify the exact
@@ -342,6 +342,41 @@ creation. Header, body and footer damage must deny writable Pool import
 without changing the member. Read-only FUSE returns the exact selected
 file on header or footer damage and refuses body damage. These are VM I/O
 faults and synthetic record tears, not physical power-cut evidence.
+
+## Read-only EOF replay and writable refusal
+
+The shared raw replay code bounds a witnessed scan provisionally, then
+checks the selected rows, their exact homogeneous width, and the witnessed
+geometry. The mounted reader presents only a contiguous, authenticated
+append to a dense predecessor. A clean selected append is still not
+writable. Covering-root replay and retirement are not enabled for EOF
+entries; the existing overwrite recovery path remains enabled. A missing
+witness is not authority to clip replay.
+
+The same eight staged singleton members went through `tidefsctl` import
+and named mount with native VFS (Linux 7.3.8) and the userspace FUSE owner
+(Linux 7.0.0-44). Four mounts returned the old 4 KiB prefix, including
+three with torn unselected framing; one new normal plus the witness
+selected 8 KiB. Both mounted views reported the same nanosecond mtime and
+ctime, block count and EOF. `SEEK_DATA` found the appended bytes, `SEEK_HOLE`
+returned EOF, and write-open returned `EROFS`. Both refused two selected
+corruptions and a witness inconsistent with the verified old width before
+mounting. All eight writable imports also refused on both owners. Every
+member matched its original SHA-256 after both modes.
+
+The existing `--overwrite-faults-only` control passed in 62 boots against
+the changed raw replay and native module before the FUSE-only seek fix,
+including writable recovery of a previously selected overwrite. Rocq
+checked the no-write admission rule independently of the cutoff and the
+dense data range through the selected EOF. These were staged media and
+injected I/O faults, not checks of an exact installed package or physical
+power loss.
+
+| Retained check list | SHA-256 |
+| --- | --- |
+| Native VFS | `04327d03dfeea059878419e4e3f0f3969fbc900a185d3df43322438ded2e29f7` |
+| Userspace owner | `8becd5dd6f9463a7321956acd14ef1ec887f0509201b2b1d4524da01a9cc1089` |
+| Existing overwrite control | `8659adf55082471cf0f4a0bf0f065a45c3b81a8845717d6b3deb22a235bef959` |
 
 ## Same-member read-only prefix
 
