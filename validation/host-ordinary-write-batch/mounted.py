@@ -81,7 +81,7 @@ class Pool:
         self.mount = self.root / 'mount'
         self.mount.mkdir()
         self.owner = None
-        self.expected = seed
+        self.expected = seed.translate(bytes(x ^ 0x37 for x in range(256))) if read_pair else seed
         self.other_expected = seed if index == 0 else bytes(byte ^ 0x7f for byte in seed)
         self.guard = (self.name + ' guard').encode()
         with self.image.open('xb') as f:
@@ -123,7 +123,7 @@ class Pool:
 
     def init(self):
         self.start('seed')
-        for name, data in [('data', seed), ('other', self.other_expected), ('guard', self.guard)]:
+        for name, data in [('data', self.expected), ('other', self.other_expected), ('guard', self.guard)]:
             with (self.mount / name).open('wb', buffering=0) as out:
                 assert out.write(data) == len(data)
                 os.fsync(out.fileno())
@@ -135,7 +135,7 @@ class Pool:
             sp.run([cli, 'pool', 'set', self.name, 'compression.algorithm=zstd', '--devices', self.image],
                    check=True, env=env, timeout=30)
         self.start('live', hosted=mode != 'dependency-stock')
-        assert (self.mount / 'data').read_bytes() == seed
+        assert (self.mount / 'data').read_bytes() == self.expected
 
     def overwrite(self, payload, name='data'):
         assert name in ('data', 'other')
@@ -208,7 +208,7 @@ try:
     a_submitted = a.submissions()
     old_count = len(trace_lines())
     if read_pair:
-        fds = [os.open(a.mount / name, os.O_RDONLY | os.O_DIRECT) for name in ('other', 'guard')]
+        fds = [os.open(a.mount / name, os.O_RDONLY | os.O_DIRECT) for name in ('other', 'data')]
         writer = os.open(a.mount / 'other', os.O_RDWR)
 
         def direct(which):
@@ -235,7 +235,7 @@ try:
             read_arm.with_suffix('.release').touch(exist_ok=True)
 
         failed = mode.endswith('-timeout')
-        expected = [data[4096:4096 + 65536] for data in (seed, a.guard)]
+        expected = [data[4096:4096 + 65536] for data in (a.other_expected, a.expected)]
         try:
             with ThreadPoolExecutor(max_workers=4) as jobs:
                 try:
