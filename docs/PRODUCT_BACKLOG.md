@@ -17124,7 +17124,11 @@ before retiring the witness. Read-only behavior and the wire format do
 not change. A tear without a matching witness still does not authorize
 writable recovery.
 
-**Store fixture still expects the old writable behavior.** On Linux,
+**Taken — snajpagent a013, fix the stale writable early-stop Store test.**
+Limit this to the existing Linux image fixture: verify refusal and exact
+member bytes after a nonzero stop, then restore the clean stop and run its
+existing fold assertions. No intent-selector, carrier, or replay changes.
+On Linux,
 `raw_intent_bound_refuses_to_mount_through_an_early_stop` failed on
 `d885cebec6` without the ingest reclaim changes. It injected a nonzero
 stop, read the selected intent successfully, then expected writable reopen.
