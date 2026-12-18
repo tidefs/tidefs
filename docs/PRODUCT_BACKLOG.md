@@ -27092,6 +27092,14 @@ The handoff gate distinguishes two identical `I3` copies from a lone
 survivor, a conflicting valid choice, or an unread slot. Both carriers
 still need runtime admission and recovery tests.
 
+**Taken — snajpagent a013, verify the typed ingest root on a settled reclaimed member.**
+Use the raw settled-pair reader and the shared typed Pool-root decoder to
+check an exact installed completion against independently authenticated
+expectations, including the closed stream and inventory projection. Exercise
+the read-only singleton carrier, including wrong closure and wrong
+projection with valid receipts, and keep ordinary userspace and native
+startup fenced. No writer, repair, trial append, or handoff admission.
+
 **Model checked — bind the typed ingest completion without selecting the inspection envelope.**
 The [typed completion design](design/recovered-ingest-drain.md#bind-retirement-to-the-selectable-typed-composition)
 puts the evidence in the receipt-authenticated root and keeps it through
