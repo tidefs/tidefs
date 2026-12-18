@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Verify a settled reclaim before opening an ordinary Pool or Store.
+//! Observe verified reclaim without opening an ordinary Pool or Store.
 
 use std::{ops::Range, path::Path};
 
+pub use tidefs_local_object_store::pool::IngestReclaimSpan;
 use tidefs_local_object_store::pool::ObservedIngestReclaim;
 use tidefs_pool_import::ImportError;
 
@@ -85,6 +86,7 @@ impl IngestRetirement {
 /// Read-only evidence. It confers no authority to open, repair, or retire bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VerifiedIngestReclaim {
+    pub span: IngestReclaimSpan,
     pub root: DatasetRootRef,
     pub receipt_digest: [u8; 32],
 }
@@ -93,7 +95,9 @@ pub struct VerifiedIngestReclaim {
 /// The expectation, full root digest, and zero-digest receipt plan must come
 /// from the verified predecessor, assignment and signed coverage, not from
 /// the candidate being inspected. The caller must exclude non-importing raw
-/// writers. No Store is opened and the returned window is not read or armed.
+/// writers. The receipts must be settled. The span may have a read-invalid
+/// copy or an exact predecessor mate. No Store is opened and the returned
+/// window is not read or armed.
 pub fn inspect_exported_ingest_reclaim(
     path: &Path,
     lock_dir: &Path,
@@ -165,6 +169,13 @@ fn verify(
             "ingest retirement differs from the reclaimed member geometry",
         ));
     }
+    if let IngestReclaimSpan::PredecessorMate { descriptor_offset } = observed.span {
+        if descriptor_offset != binding.prepared_metadata.start {
+            return Err(PoolRuntimeError::CorruptRoot(
+                "ingest reclaim span mate does not name the assigned prepared metadata",
+            ));
+        }
+    }
     if binding.stream == 0
         || binding.inode == 0
         || binding.inode_generation == 0
@@ -215,6 +226,7 @@ fn verify(
         return Err(invalid());
     }
     Ok(VerifiedIngestReclaim {
+        span: observed.span,
         root: selected,
         receipt_digest: observed.receipt_digest,
     })
@@ -402,7 +414,7 @@ mod tests {
                 (root_len, &plan)
             };
             let store = pool.raw_primary_store();
-            store
+            let predecessor = store
                 .install_settled_ingest_reclaim_for_test(
                     pool_guid,
                     member,
@@ -495,6 +507,7 @@ mod tests {
                 0 => assert_eq!(
                     inspect(expected.as_ref().unwrap(), good_digest).unwrap(),
                     VerifiedIngestReclaim {
+                        span: IngestReclaimSpan::Settled,
                         root: selected,
                         receipt_digest: observed.1
                     }
@@ -536,6 +549,43 @@ mod tests {
                     assert_eq!(copied, 64 << 20);
                     image.sync_all().unwrap();
                 }
+                let fixture = fs::OpenOptions::new().read(true).write(true).open(&disk).unwrap();
+                let mut settled = predecessor;
+                for (offset, bytes) in &mut settled {
+                    fixture.read_exact_at(bytes, *offset).unwrap();
+                }
+                for (position, &(offset, older)) in predecessor.iter().enumerate() {
+                    for (bytes, state) in [
+                        (older, IngestReclaimSpan::PredecessorMate {
+                            descriptor_offset: expected.as_ref().unwrap().prepared_metadata.start,
+                        }),
+                        (older.map(|_| 0), IngestReclaimSpan::InvalidMate),
+                    ] {
+                        fixture.write_all_at(&bytes, offset).unwrap();
+                        fixture.sync_all().unwrap();
+                        let split_image = image();
+                        let verified = inspect(expected.as_ref().unwrap(), good_digest).unwrap();
+                        assert_eq!(verified, VerifiedIngestReclaim {
+                            span: state, root: selected, receipt_digest: observed.1,
+                        });
+                        assert!(inspect(expected.as_ref().unwrap(), [0; 32]).unwrap_err()
+                            .to_string().contains("does not bind the exact closing root and receipt"));
+                        assert_eq!(image(), split_image);
+                        fixture.write_all_at(&settled[position].1, offset).unwrap();
+                    }
+                }
+                for (at, bytes) in predecessor {
+                    fixture.write_all_at(&bytes, at).unwrap();
+                }
+                fixture.sync_all().unwrap();
+                let held = image();
+                assert!(inspect(expected.as_ref().unwrap(), good_digest).unwrap_err()
+                    .to_string().contains("ingest reclaim requires a marked checkpoint"));
+                assert_eq!(image(), held);
+                for (at, bytes) in settled {
+                    fixture.write_all_at(&bytes, at).unwrap();
+                }
+                fixture.sync_all().unwrap();
                 // The exact receipt planner envelope is part of the proof,
                 // not any otherwise valid receipt for the same payload.
                 let mut other_plan = plan.clone();

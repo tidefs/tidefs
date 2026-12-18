@@ -44,7 +44,7 @@ use tidefs_local_object_store::{
 
 mod ingest_startup;
 mod ingest_reclaim;
-pub use ingest_reclaim::{inspect_exported_ingest_reclaim, IngestRetirement, VerifiedIngestReclaim};
+pub use ingest_reclaim::{inspect_exported_ingest_reclaim, IngestReclaimSpan, IngestRetirement, VerifiedIngestReclaim};
 mod replicated_volume;
 mod volume_ranges;
 mod volume_read_turn;

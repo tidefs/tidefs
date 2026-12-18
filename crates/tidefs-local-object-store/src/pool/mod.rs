@@ -2387,8 +2387,11 @@ fn verify_retained_ingest_member(
     Ok((decoded, limit))
 }
 
-/// Settled, receipt-authenticated evidence, not a Store or a write grant.
+pub use crate::store::IngestReclaimSpan;
+
+/// Receipt-authenticated evidence, not a Store or a write grant.
 pub struct ObservedIngestReclaim {
+    pub span: IngestReclaimSpan,
     pub pool: [u8; 16],
     pub member: [u8; 16],
     pub topology: u64,
@@ -2428,7 +2431,7 @@ pub fn observe_admitted_ingest_reclaim(
         return Err(invalid());
     }
     let id = crate::store::BlockStoreIdentity { pool_guid: label.pool_guid, device_guid: label.device_guid };
-    let pair = LocalObjectStore::observe_settled_reclaim_pair(&admitted.file, path, id, limit)?;
+    let pair = LocalObjectStore::observe_reclaim_pair(&admitted.file, path, id, limit)?;
     let mut shape = ReceiptCursor::new(&pair.receipt);
     shape.prefix().filter(|p| p.replay && p.width == 1).ok_or_else(invalid)?;
     shape.target().ok_or_else(invalid)?;
@@ -2444,6 +2447,7 @@ pub fn observe_admitted_ingest_reclaim(
     receipt.payload_digest = [0; 32];
     receipt.targets[0].stored_digest = [0; 32];
     Ok(ObservedIngestReclaim {
+        span: pair.span,
         pool: label.pool_guid, member: label.device_guid, topology: label.topology_generation,
         root: pair.root, root_birth: pair.root_location.sequence,
         receipt_birth: pair.receipt_location.sequence, predecessor_birth: pair.receipt_parent,

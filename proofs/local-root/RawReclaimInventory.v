@@ -379,22 +379,37 @@ Definition guarded img owns_exact_member exact_projection exact_completion recei
 
 Definition ordinary_open img := match img with Ordinary => true | _ => false end.
 
-(* This observation has no receipt input and returns no guarded action. *)
-Definition observe_marked img spans sealed :=
-  match img, spans with
-  | Reclaim, Settled => sealed
-  | _, _ => false
+(* Read failure is not a decoded invalid copy. The predecessor case
+   abstracts both generation adjacency and the exact authenticated pointer;
+   its offset must also match the completion's assigned prepared metadata. *)
+Inductive span_mate := Unread | Invalid | Equal | LinkedPredecessor | Other.
+Inductive span_observation := MissingMate | SettledSpan | PredecessorMate.
+
+Definition observe_reclaim_span img mate receipts retained exact_image unchanged :=
+  match img, receipts with
+  | Reclaim, Settled =>
+      if retained && exact_image && unchanged then
+        match mate with
+        | Invalid => Some MissingMate
+        | Equal => Some SettledSpan
+        | LinkedPredecessor => Some PredecessorMate
+        | _ => None
+        end
+      else None
+  | _, _ => None
   end.
 
-Theorem observed_marked_requires_two_matching_copies img spans sealed :
-  observe_marked img spans sealed = true ->
-  img = Reclaim /\ spans = Settled /\ sealed = true.
-Proof. destruct img, spans, sealed; simpl; intuition discriminate. Qed.
-
-Example observing_a_marked_image_does_not_replace_receipt_authority :
-  observe_marked Reclaim Settled true = true /\
-  guarded Reclaim true true false Conflict Settled = Refuse.
-Proof. split; reflexivity. Qed.
+Theorem reclaim_span_observation_requires_retained_exact_authority
+    img mate receipts retained exact_image unchanged evidence :
+  observe_reclaim_span img mate receipts retained exact_image unchanged = Some evidence ->
+  img = Reclaim /\ receipts = Settled /\ retained = true /\ exact_image = true /\ unchanged = true /\
+  ((mate = Invalid /\ evidence = MissingMate) \/
+   (mate = Equal /\ evidence = SettledSpan) \/
+   (mate = LinkedPredecessor /\ evidence = PredecessorMate)).
+Proof.
+  destruct img, receipts, retained, exact_image, unchanged, mate;
+    simpl; intuition congruence.
+Qed.
 
 (* Equality here stands for exact nonempty choice equality, including the
    receipt birth digest. It does not decode the typed completion. *)
@@ -434,7 +449,7 @@ Theorem a_conflicting_copy_prevents_either_repair owns projection completion rec
 Proof. destruct owns, projection, completion, receipts, spans; simpl; intuition discriminate. Qed.
 
 Print Assumptions reclaim_cannot_fall_back_to_ordinary_open.
-Print Assumptions observed_marked_requires_two_matching_copies.
+Print Assumptions reclaim_span_observation_requires_retained_exact_authority.
 Print Assumptions observed_pair_agrees_with_both_normals_and_witness.
 Print Assumptions open_trial_requires_exact_settled_authority.
 Print Assumptions span_repair_requires_settled_receipt.

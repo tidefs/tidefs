@@ -39,52 +39,59 @@ fn selector_seal(selection: Selector, id: BlockStoreIdentity) -> Option<[u8; 32]
     selection.encode(id).last_chunk::<32>().copied()
 }
 
-fn read_settled_span_choice(
-    file: &File,
-    path: &Path,
-    id: BlockStoreIdentity,
-) -> Result<Selector> {
-    let read = RawPositionedIo::SingleAttempt;
-    let mut copies = [None; 2];
-    for (copy, at) in copies.iter_mut().zip([SELECTOR, SELECTOR + ALIGN]) {
-        let mut bytes = [0; SELECTOR_LEN];
-        read.read_at(file, &mut bytes, at)
+type SelectorBytes = [[u8; SELECTOR_LEN]; 2];
+
+fn read_span_copies(file: &File, path: &Path) -> Result<SelectorBytes> {
+    let mut copies = [[0; SELECTOR_LEN]; 2];
+    for (bytes, at) in copies.iter_mut().zip([SELECTOR, SELECTOR + ALIGN]) {
+        RawPositionedIo::SingleAttempt.read_at(file, bytes, at)
             .map_err(|source| io_error("read raw span selector", path, source))?;
-        *copy = Selector::decode(&bytes, id);
     }
-    copies[0].filter(|choice| copies[1] == Some(*choice))
-        .ok_or_else(|| invalid("guarded inspection requires settled raw span selectors"))
+    Ok(copies)
 }
 
-pub(super) fn recheck_settled_span_choice(
-    file: &File, path: &Path, id: BlockStoreIdentity, choice: Selector,
-) -> Result<()> {
-    if read_settled_span_choice(file, path, id)? != choice {
-        return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
-    }
-    Ok(())
+/// The exact bytes of both copies, including any invalid mate. Do not
+/// compare just the surviving selector on readback.
+pub(super) struct ObservedReclaimSpan {
+    copies: SelectorBytes,
+    pub state: super::IngestReclaimSpan,
 }
 
-/// Observe one settled marked checkpoint. No Active, receipt choice, or
-/// selector repair is produced. The caller must retain member custody.
-pub(super) fn observe_settled_reclaim(
+impl ObservedReclaimSpan {
+    pub(super) fn recheck(&self, file: &File, path: &Path) -> Result<()> {
+        if read_span_copies(file, path)? != self.copies {
+            return Err(invalid(CHECKPOINT_PREDECESSOR_CHANGED));
+        }
+        Ok(())
+    }
+}
+
+/// Observe a marked inventory without constructing an Active or a repair
+/// plan. A valid older copy must be the descriptor's direct predecessor;
+/// a short or failed read never supplies a missing mate.
+pub(super) fn observe_reclaim_span(
     file: &File,
     path: &Path,
     id: BlockStoreIdentity,
     limit: u64,
-) -> Result<(Selector, Checkpoint)> {
+) -> Result<(ObservedReclaimSpan, Checkpoint)> {
+    use super::IngestReclaimSpan;
+
+    let copies = read_span_copies(file, path)?;
+    let decoded = copies.each_ref().map(|bytes| Selector::decode(bytes, id));
+    let (selection, predecessor) = select_pair(decoded).map_err(invalid)?
+        .ok_or_else(|| invalid("ingest reclaim requires a valid raw span selector"))?;
     let read = RawPositionedIo::SingleAttempt;
-    let selection = read_settled_span_choice(file, path, id)?;
-    let mut chain = Chain::new(id, selection, None, limit);
+    let mut chain = Chain::new(id, selection, predecessor, limit);
     let offset = chain.descriptor_offset().map_err(invalid)?
-        .ok_or_else(|| invalid("settled ingest reclaim requires a marked checkpoint"))?;
+        .ok_or_else(|| invalid("ingest reclaim requires a marked checkpoint"))?;
     let mut bytes = [0; DESCRIPTOR_LEN];
     read.read_at(file, &mut bytes, offset)
         .map_err(|source| io_error("read raw span descriptor", path, source))?;
     let Step::Inventory { start, end, metadata_end, len, digest } =
-        chain.step_settled_reclaim(&bytes).map_err(invalid)?
+        chain.step_reclaim(&bytes).map_err(invalid)?
     else {
-        return Err(invalid("settled ingest reclaim requires a marked checkpoint"));
+        return Err(invalid("ingest reclaim requires a marked checkpoint"));
     };
     let payload = read_checkpoint_payload(file, path, read, offset, len, digest)?;
     let metadata = offset..metadata_end;
@@ -92,8 +99,12 @@ pub(super) fn observe_settled_reclaim(
     if super::raw_inventory::decode_hold(&payload, metadata.clone(), window.clone(), limit)?.is_some() {
         return Err(invalid("marked ingest reclaim cannot hold a workspace"));
     }
-    recheck_settled_span_choice(file, path, id, selection)?;
-    Ok((selection, Checkpoint { device_end: limit, metadata, window, hold: None, payload }))
+    let state = match predecessor {
+        Some(parent) => IngestReclaimSpan::PredecessorMate { descriptor_offset: parent.tip.offset },
+        None if decoded[0] == decoded[1] => IngestReclaimSpan::Settled,
+        None => IngestReclaimSpan::InvalidMate,
+    };
+    Ok((ObservedReclaimSpan { copies, state }, Checkpoint { device_end: limit, metadata, window, hold: None, payload }))
 }
 
 fn read_checkpoint_payload(

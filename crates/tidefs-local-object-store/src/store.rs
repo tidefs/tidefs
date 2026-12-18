@@ -923,9 +923,19 @@ pub(crate) struct RawCanonicalReceiptChoice {
     pub roster_prepared: bool,
 }
 
+/// The two span copies as observed during read-only reclaim verification.
+/// None of these states grant selection, repair, replay or append authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IngestReclaimSpan {
+    Settled,
+    InvalidMate,
+    PredecessorMate { descriptor_offset: u64 },
+}
+
 /// Bytes and positions observed under the caller's existing member custody.
 /// No field is a Pool admission or repair grant.
 pub(crate) struct ObservedRawReclaimPair {
+    pub(crate) span: IngestReclaimSpan,
     pub(crate) landing: Option<std::ops::Range<u64>>,
     pub(crate) projection: [u8; 32],
     pub(crate) metadata: std::ops::Range<u64>,
@@ -14010,7 +14020,7 @@ impl LocalObjectStore {
     /// Observe the selected raw completion on a member held by the caller.
     /// The caller still has to verify typed receipt, roster, and projection
     /// authority. The raw pair and digest confer no repair or replay access.
-    pub(crate) fn observe_settled_reclaim_pair(
+    pub(crate) fn observe_reclaim_pair(
         file: &File, path: &Path, id: BlockStoreIdentity, limit: u64,
     ) -> Result<ObservedRawReclaimPair> {
         let invalid = || StoreError::InvalidOptions {
@@ -14022,7 +14032,7 @@ impl LocalObjectStore {
         }
         let receipt = choice.receipt.ok_or_else(invalid)?;
         let root_birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
-        let (span, checkpoint) = raw_span::observe_settled_reclaim(file, path, id, limit)?;
+        let (span, checkpoint) = raw_span::observe_reclaim_span(file, path, id, limit)?;
         let ((index, history, _, frontier, _), projection) = raw_inventory::ingest_reclaim_projection(
             &checkpoint, id, root_birth, receipt.sequence,
         )?;
@@ -14061,8 +14071,9 @@ impl LocalObjectStore {
                 reason: raw_receipt_selection::CHECKPOINT_RECEIPT_SELECTION_CHANGED,
             });
         }
-        raw_span::recheck_settled_span_choice(file, path, id, span)?;
+        span.recheck(file, path)?;
         Ok(ObservedRawReclaimPair {
+            span: span.state,
             projection,
             landing: (is_assigned_pair && root.header.raw_window_epoch == 0
                 && root.header.raw_receipt_parent.is_none() && selected.header.raw_window_epoch == 0)
@@ -14366,7 +14377,7 @@ impl LocalObjectStore {
     pub fn install_settled_ingest_reclaim_for_test(
         &self, pool_guid: [u8; 16], device_guid: [u8; 16], root_len: usize, receipt_len: usize,
         build: impl FnOnce([u64; 7], [u8; 32], (u64, [u8; 32])) -> (Vec<u8>, Vec<u8>),
-    ) -> Result<()> {
+    ) -> Result<[(u64, [u8; raw_span_wire::SELECTOR_LEN]); 2]> {
         let invalid = || StoreError::InvalidOptions { reason: "invalid settled reclaim fixture" };
         let id = BlockStoreIdentity { pool_guid, device_guid };
         let path = &self.root;
@@ -14429,13 +14440,20 @@ impl LocalObjectStore {
         file.read_exact_at(&mut previous, raw_span::SELECTOR)
             .map_err(|source| io_error("read fixture predecessor", path, source))?;
         let previous = raw_span_wire::Selector::decode(&previous, id).ok_or_else(invalid)?;
-        let (mut span, mut descriptor) = previous.following_descriptor(id, metadata.start,
+        let (parent_span, parent_descriptor) = previous.following_descriptor(id, prepared.start,
+            hold.start, hold.end, &payload).ok_or_else(invalid)?;
+        let parent_end = raw_span_wire::inventory_end(prepared.start, payload.len() as u64)
+            .filter(|&end| end <= prepared.end).ok_or_else(invalid)?;
+        assert_eq!(parent_end, prepared.end);
+        let (mut span, mut descriptor) = parent_span.following_descriptor(id, metadata.start,
             window.start, window.end, &payload).ok_or_else(invalid)?;
         descriptor[..8].copy_from_slice(raw_span_wire::INGEST_RECLAIM_MAGIC);
         raw_span_wire::seal(id, &mut descriptor);
         span.tip.digest.copy_from_slice(&descriptor[raw_span_wire::DESCRIPTOR_BODY_LEN..]);
         let write = |bytes: &[u8], offset| file.write_all_at(bytes, offset)
             .map_err(|source| io_error("write settled fixture", path, source));
+        write(&parent_descriptor, prepared.start)?;
+        write(&payload, prepared.start + align)?;
         write(&payload, metadata.start + align)?;
         write(&descriptor, metadata.start)?;
         write(b"unread reclaimed log bytes", window.start)?;
@@ -14447,7 +14465,8 @@ impl LocalObjectStore {
         let choice = choice.successor(Some(new_birth)).ok_or_else(invalid)?.encode(id);
         for offset in raw_receipt_wire::OFFSETS { write(&choice, offset)?; }
         for offset in [raw_span::SELECTOR, raw_span::SELECTOR + align] { write(&span.encode(id), offset)?; }
-        file.sync_data().map_err(|source| io_error("sync settled fixture", path, source))
+        file.sync_data().map_err(|source| io_error("sync settled fixture", path, source))?;
+        Ok([raw_span::SELECTOR, raw_span::SELECTOR + align].map(|offset| (offset, parent_span.encode(id))))
     }
 
     /// Fixture setup for the closed Runtime consumer, not a hold installer.
@@ -20662,9 +20681,9 @@ mod block_device_open_tests {
         let guarded = raw_span_wire::INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP;
         let ordinary: [u8; raw_span_wire::DESCRIPTOR_LEN] =
             reclaim_before[..raw_span_wire::DESCRIPTOR_LEN].try_into().unwrap();
-        let observe = || raw_span::observe_settled_reclaim(&observer, &member, id, limit);
+        let observe = || raw_span::observe_reclaim_span(&observer, &member, id, limit);
         assert!(matches!(observe(), Err(StoreError::InvalidOptions {
-            reason: "settled ingest reclaim requires a marked checkpoint",
+            reason: "ingest reclaim requires a marked checkpoint",
         })));
         for (slots, descriptor, expected, damage_inventory) in [
             ([i1[0], marked_slots[1]], marked, guarded, false),
@@ -20688,18 +20707,34 @@ mod block_device_open_tests {
             let prefix = read(0..raw_receipt_wire::DATA_START);
             let staged = read(scratch.clone());
             match observe() {
-                Ok((_, checkpoint)) => {
-                    assert_eq!((slots, descriptor, damage_inventory), (marked_slots, marked, false));
+                Ok((span, checkpoint)) => {
+                    assert_eq!((descriptor, damage_inventory), (marked, false));
+                    let expected_state = if slots == marked_slots {
+                        IngestReclaimSpan::Settled
+                    } else if slots[1] == invalid {
+                        IngestReclaimSpan::InvalidMate
+                    } else {
+                        IngestReclaimSpan::PredecessorMate { descriptor_offset: parent_descriptor }
+                    };
+                    assert_eq!(span.state, expected_state);
+                    if expected_state == IngestReclaimSpan::InvalidMate {
+                        disk.write_all_at(&[0xFF], invalid.0).unwrap();
+                        assert!(matches!(span.recheck(&observer, &member), Err(StoreError::InvalidOptions {
+                            reason: raw_span::CHECKPOINT_PREDECESSOR_CHANGED,
+                        }))); // Both reads decode as invalid, but the bytes changed.
+                        disk.write_all_at(&invalid.1, invalid.0).unwrap();
+                    }
                     assert_eq!(checkpoint.metadata, scratch);
                     assert_eq!(checkpoint.window, returning);
                     let (_, projection) = raw_inventory::ingest_reclaim_projection(
                         &checkpoint, id, index[&root].sequence, index[&receipt].sequence,
                     ).unwrap();
                     assert_eq!(projection, planned_projection);
-                    let observe_pair = || LocalObjectStore::observe_settled_reclaim_pair(
+                    let observe_pair = || LocalObjectStore::observe_reclaim_pair(
                         &observer, &member, id, limit,
                     );
                     let pair = observe_pair().unwrap();
+                    assert_eq!(pair.span, expected_state);
                     assert_eq!(pair.projection, planned_projection);
                     assert_eq!(pair.metadata, scratch);
                     assert_eq!(pair.window, returning);
@@ -20736,16 +20771,16 @@ mod block_device_open_tests {
                     }
                 }
                 Err(StoreError::InvalidOptions { reason }) => {
-                    let observed_reason = if slots[0].1 != slots[1].1 {
-                        "guarded inspection requires settled raw span selectors"
+                    let observed_reason = if slots[1] == wrong_parent {
+                        "raw span selector predecessor disagrees with descriptor"
                     } else if descriptor == ordinary {
-                        "settled ingest reclaim requires a marked checkpoint"
+                        "ingest reclaim requires a marked checkpoint"
                     } else if descriptor == damaged {
                         "invalid selected raw span descriptor"
                     } else if damage_inventory {
                         "selected raw checkpoint digest differs"
                     } else {
-                        panic!("settled marked observation failed: {reason}");
+                        panic!("marked observation failed: {reason}");
                     };
                     assert_eq!(reason, observed_reason);
                 }
@@ -20763,6 +20798,14 @@ mod block_device_open_tests {
             assert_eq!(read(scratch.clone()), staged);
             assert_eq!(read(returning.clone()), log_before);
         }
+        // A physically short second selector read cannot be classified as
+        // an invalid mate, even with an intact first copy.
+        let short = tempfile::tempfile_in(dir.path()).unwrap();
+        short.write_all_at(&marked_slots[0].1, marked_slots[0].0).unwrap();
+        short.write_all_at(&[0], marked_slots[1].0).unwrap();
+        assert!(matches!(raw_span::observe_reclaim_span(&short, &member, id, limit), Err(StoreError::Io {
+            operation: "read raw span selector", ..
+        })));
         disk.write_all_at(&reclaim_before, scratch.start).unwrap();
 
         // Both mixed pairs are recoverable as I2, but they still need mate

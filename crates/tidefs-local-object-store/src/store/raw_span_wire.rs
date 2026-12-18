@@ -257,10 +257,10 @@ impl Chain {
         self.step_for(bytes, false)
     }
 
-    /// Interpret only the selected, marked inventory. The caller must
-    /// establish that both selector copies name this exact descriptor.
+    /// Authenticate a marked inventory. The caller must read both copies
+    /// and supply any decoded predecessor when constructing the chain.
     #[allow(dead_code)] // Ordinary native opens never call this.
-    pub(crate) fn step_settled_reclaim(
+    pub(crate) fn step_reclaim(
         &mut self,
         bytes: &[u8; DESCRIPTOR_LEN],
     ) -> Result<Step, &'static str> {
@@ -298,8 +298,8 @@ impl Chain {
         if reclaim && !marked_only {
             return Err(INGEST_RECLAIM_REQUIRES_GUARDED_STARTUP);
         }
-        if marked_only && (!reclaim || !first || self.split_predecessor.is_some() || checkpoint_len == 0) {
-            return Err("settled ingest reclaim requires a marked checkpoint");
+        if marked_only && (!reclaim || !first || checkpoint_len == 0) {
+            return Err("ingest reclaim requires a marked checkpoint");
         }
         if checkpoint_len != 0 {
             let metadata_end = inventory_end(at, checkpoint_len)

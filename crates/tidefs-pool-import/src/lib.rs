@@ -1532,7 +1532,7 @@ pub fn with_exported_ingest_inspection<T>(
     })
 }
 
-/// Observe one settled reclaimed member through the retained, read-only
+/// Observe one reclaimed member through the retained, read-only
 /// descriptor. The caller must exclude non-importing media writers. The
 /// callback verifies the typed composition before the claim is released.
 pub fn with_exported_ingest_reclaim<T>(
