@@ -10030,6 +10030,65 @@ control. The image test establishes no performance gain.
 | Private receipt-frontier fixture | `eab282f8785fcb51502b9a546bcfd527ce67b13e` |
 | 25 focused Linux tests | `167ef8cdcb6355ef1601fac93a82501e2d45bc679f088dbac06f4904940c3081` |
 
+#### Keep the receipt, intent, and append frontier in one choice
+
+An ordinary kernel-native overwrite can select a later intent head
+without changing the canonical receipt. The [native append path](../../kmod/src/ordinary/append.rs)
+appends data, entry, and head records, then chooses the new intent
+under the same receipt. The [userspace FUSE filesystem](../../crates/tidefs-local-filesystem/src/lib.rs)
+refuses this raw-singleton sync-write intent fast path and falls back
+to the full-root path. The userspace cold reader still has to honor a
+selected native intent. The append frontier needs its own final sequence
+and exclusive end; neither the canonical receipt nor the intent head
+names the last record in every publication.
+
+A second private fixture kept all three identities in a single 344-byte
+choice. It reused the full 216-byte receipt and intent choice and added
+an 8-byte tag, 88 bytes of frontier fields, and a 32-byte checksum
+bound to the Pool and member. It fits at the same three offsets in
+separate 4 KiB slots. The fixture used a distinct member marker. It did
+not change the production encoder, append path, or slot reader.
+
+The fixture staged two successive intents under one receipt, a covering
+receipt that retained the intent, and a clear that changed neither the
+covering receipt nor the frontier. For each transition, a witness alone
+or a torn first normal left the predecessor selected. A complete first
+normal selected the successor. The fixture rejected mismatched intent
+bounds and a conflicting successor whose checksum was valid but whose
+end did not advance. It used synthetic frontier digests and covering
+receipts. These tests checked choice encoding and selection, not replay
+of aligned batches or authority to repair a split state. All 17 focused
+Linux tests passed, including existing raw-intent, receipt wire, and
+selector tests.
+
+A separate real `tidefsctl` run wrote and synced a guard on a disposable
+64 MiB mounted raw Pool. A read-only cold import after killing the
+owner returned the guard and left the image unchanged. Replacing just
+the eight marker bytes on a copy made both read-only and writable cold
+imports refuse before mounting, with identical before and after image
+hashes. This confirms the existing userspace format fence. It is not
+a successful import of the proposed layout or a kernel-native test.
+
+Keep the new format private. The next writer and reader must derive the
+choice from the bytes they actually publish and replay, not reconstruct
+it from the newest record they find. Use a fresh, explicitly formatted
+singleton. Verify the selected span, ordered framing through the exact
+frontier, exact receipt birth, and any held intent before exposing the
+view or repairing slots. If a covering receipt retains an intent, do
+not clear it until the selected filesystem root authenticates its exact
+coverage. Test both sides of the first-normal boundary through the cold
+importer, including failure that leaves selector copies unchanged. Count
+the verification work before claiming parity. Span transitions, native
+handoff on the new layout, and matched performance remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source audit and fixture parent | `d1c93788f50c6aac0aa694784d31a0b2b69074ab` |
+| Private choice fixture | `843063ce9724f67d097641d99d3602b83ca3d206` |
+| 17 focused Linux tests | `3f9297fea77733a3577a1a8ea6f0c0f3eec47c95b487ed15538613a8ebf30ae2` |
+| CLI format-fence binary source | `b62d0238e5f1d72604bf96ae2c2b66102acc97bd` |
+| Mounted legacy control and CLI format refusals | `69b0fe3cec197de756587882860de109348874fc6540a6b3c26621cdbfaa8846` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

@@ -28554,9 +28554,12 @@ barriers before enabling this layout on a mounted Pool.
 
 The [receipt frontier image trial](design/foreground-storage-redesign.md#the-receipt-slots-can-carry-an-aligned-frontier)
 used the existing prepared activation barriers. It refused repair
-without exact replay and unchanged selector copies. The test encoding
-cannot coexist with an active filesystem intent. Preserve that authority
-and verify the mounted writer and cold importer before choosing a format.
+without exact replay and unchanged selector copies. That encoding
+replaced the filesystem intent. A
+[second image trial](design/foreground-storage-redesign.md#keep-the-receipt-intent-and-append-frontier-in-one-choice)
+kept the receipt, intent, and frontier in the same three slots. The
+existing CLI refused the new member marker without changing the image.
+The new-layout writer, native handoff, and cold replay are unqualified.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
