@@ -3472,6 +3472,18 @@ The logs and retained media remain in `4252-m2-nvme.ddovbh` and
 persisted selector states; neither test qualifies electrical power loss,
 guarded startup admission, a reclaim writer, or the prepared-ingest handoff.
 
+#### Proof delta on `4252b6835`
+
+Rocq 9.3 compiled and kernel-checked `RawReclaimInventory.v` and
+`CacheWatch.v`, the only changed proof sources since `b347e143b`.
+The archive hash and tree matched the QA package's source. The check
+covers the two models, not new cache-watch runtime testing, proof to
+implementation correspondence, or later pool-retention changes.
+
+The proof log and compiled inputs remain in `4252-proof-delta.MrJNBN`.
+Check list SHA-256:
+`bfc8af7cc25c0f7b672947c4b0f201f29dbce68adecbb770c97e023a5165ea02`.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
