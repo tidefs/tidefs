@@ -1,0 +1,35 @@
+(* Separate read completion from the Pool's exclusive mutation authority. *)
+From Stdlib Require Import Arith Bool.
+
+Inductive Status := Waiting | CheckedBytes | ClosedPeer | Unknown.
+Inductive Reply := NoReply | ExactBytes | ReadError.
+Definition may_lend head wanted bound clean pending_follower :=
+  negb (Nat.eqb head wanted) && bound && clean && negb pending_follower.
+Definition completion s := match s with
+  | Waiting => NoReply | CheckedBytes => ExactBytes
+  | ClosedPeer | Unknown => ReadError end.
+Definition fenced s := match s with Unknown => true | _ => false end.
+Definition live_lent_io s := match s with Waiting | Unknown => true | _ => false end.
+Definition pin_after_collect s := match s with Waiting => true | _ => false end.
+Definition reuse_allowed s := negb (fenced s || pin_after_collect s).
+
+Theorem no_read_bypass_for_the_edit_or_older_ordinary_request :
+  forall head wanted bound clean follower,
+    may_lend head wanted bound clean follower = true ->
+    wanted <> head /\ bound = true /\ clean = true /\ follower = false.
+Proof.
+  intros head wanted bound clean follower H.
+  unfold may_lend in H.
+  repeat rewrite andb_true_iff in H.
+  destruct H as [[[He Hb] Hc] Hf].
+  apply negb_true_iff, Nat.eqb_neq in He.
+  apply negb_true_iff in Hf. auto.
+Qed.
+
+Theorem only_checked_bytes_can_reply : forall s,
+  completion s = ExactBytes -> s = CheckedBytes.
+Proof. destruct s; cbv; intro H; try discriminate; reflexivity. Qed.
+
+Theorem uncertain_media_read_never_allows_reuse : forall s,
+  live_lent_io s = true -> reuse_allowed s = false.
+Proof. destruct s; cbv; intro H; try discriminate; reflexivity. Qed.
