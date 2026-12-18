@@ -294,6 +294,8 @@ pub struct MountedReadCacheCharges {
     pub dataset_limit: u64,
     /// Host RAM admission state.
     pub host_admission: &'static str,
+    /// Why whole-Pool host RAM admission was bypassed at import, when known.
+    pub host_bypass_reason: Option<&'static str>,
     /// Positive charge rows sorted by dataset identity.
     pub datasets: Vec<GovernorPartitionCharge>,
     /// Existing charge for the Pool's one buffered manifest, if admitted.
@@ -891,6 +893,7 @@ struct GovernorInner {
     buffered_manifest: Option<(BudgetPartitionKey, u64)>,
     /// Total bytes currently allocated across all categories.
     total_used: u64,
+    mounted_ram_bypass_reason: Option<&'static str>,
     #[cfg(target_os = "linux")]
     mounted_ram_slot: Option<crate::mounted_ram::Reservation>,
     #[cfg(target_os = "linux")]
@@ -947,6 +950,7 @@ impl Governor {
                 partitions: HashMap::new(),
                 buffered_manifest: None,
                 total_used: 0,
+                mounted_ram_bypass_reason: None,
                 #[cfg(target_os = "linux")]
                 mounted_ram_slot: None,
                 #[cfg(target_os = "linux")]
@@ -994,7 +998,8 @@ impl Governor {
                 governor.inner.lock().unwrap().unconfigured_ram_anchor = Some(anchor);
                 governor
             }
-            Ok(Admission::Full) => Self::mounted_read_cache_with_limit(0),
+            Ok(Admission::Disabled) => Self::bypass_mounted_ram("policy_disabled"),
+            Ok(Admission::Full) => Self::bypass_mounted_ram("slots_busy"),
             Ok(Admission::Reserved(slot)) => {
                 let governor = Self::mounted_read_cache();
                 governor.inner.lock().unwrap().mounted_ram_slot = Some(slot);
@@ -1005,9 +1010,16 @@ impl Governor {
                     "mounted read cache: {}: {error}; retention disabled",
                     anchor.join("tidefs/cache-ram").display()
                 ));
-                Self::mounted_read_cache_with_limit(0)
+                Self::bypass_mounted_ram("policy_error")
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn bypass_mounted_ram(reason: &'static str) -> Self {
+        let governor = Self::mounted_read_cache_with_limit(0);
+        governor.inner.lock().unwrap().mounted_ram_bypass_reason = Some(reason);
+        governor
     }
 
     /// Share a host slot with other small-cache consumers. A snapshot only
@@ -1612,12 +1624,21 @@ impl Governor {
         let limit = inner.category_configs[idx].cap;
         let dataset_limit = Self::partition_protected_limit_locked(&inner, idx);
         let host_admission = Self::mounted_read_cache_host_status_locked(&inner);
+        let host_bypass_reason = inner.mounted_ram_bypass_reason;
         let buffered_manifest = inner.buffered_manifest;
         drop(inner);
         Self::sort_partition_charges(&mut datasets);
         // Unlike the category counter, dataset rows exclude unpartitioned use.
         let used = datasets.iter().map(|row| row.used).sum();
-        MountedReadCacheCharges { used, limit, dataset_limit, host_admission, datasets, buffered_manifest }
+        MountedReadCacheCharges {
+            used,
+            limit,
+            dataset_limit,
+            host_admission,
+            host_bypass_reason,
+            datasets,
+            buffered_manifest,
+        }
     }
 
     fn partition_charges_locked(inner: &GovernorInner, idx: usize) -> Vec<GovernorPartitionCharge> {
