@@ -16,7 +16,7 @@ scratch = Path(sys.argv[1]).resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert sp.check_output(['stat', '-f', '-c', '%T', '/run']).strip() == b'tmpfs'
 assert Path('/run').stat().st_dev == Path('/run/tidefs').stat().st_dev
-assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock')
+assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock', 'native-order', 'native-loss', 'native-interrupt')
 mode = sys.argv[3]
 cli = scratch / 'trial'
 case = Path(tempfile.mkdtemp(prefix='host-batch-', dir=scratch))
@@ -79,6 +79,8 @@ class Pool:
         flags = ['--read-only'] if readonly else []
         self.log = self.root / (label + '.log')
         mode_env = {'TIDEFS_QA_HOST_WRITE_BATCH': str(provider_dir), 'TIDEFS_QA_HOST_WRITE_TRACE':'1'} if hosted else {}
+        if hosted and mode.startswith('native-'):
+            mode_env['TIDEFS_QA_NATIVE_CONTENT_FSYNC'] = '1'
         with self.log.open('xb') as out:
             self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
                                    '--mountpoint', self.mount, '--coherency', 'strict', *flags, '--devices', self.image],
@@ -160,7 +162,37 @@ try:
     old_count = len(trace_lines())
     if mode not in ('smoke', 'dependency-stock'):
         arm.touch(exist_ok=False)
-    with ThreadPoolExecutor(max_workers=2) as jobs:
+    if mode == 'native-interrupt':
+        (case / 'replacement').write_bytes(replacement)
+        # os.fsync transparently retries EINTR. Use the actual libc syscall
+        # from a separately signalled process and capture its first errno.
+        child = sp.Popen([sys.executable, '-c', '''
+import ctypes, os, signal, sys
+signal.signal(signal.SIGUSR1, lambda num, frame: None)
+libc = ctypes.CDLL(None, use_errno=True)
+fd = os.open(sys.argv[1], os.O_RDWR)
+with open(sys.argv[2], 'rb') as repl:
+    data = repl.read()
+assert os.pwrite(fd, data, 0) == len(data)
+assert libc.fsync(fd) == -1
+print(ctypes.get_errno(), flush=True)
+''', a.mount / 'data', case / 'replacement'], stdout=sp.PIPE,
+                         stderr=sp.PIPE)
+        try:
+            wait_for(lambda: arm.with_suffix('.entered').exists(), 'interrupt real member transfer')
+            child.send_signal(signal.SIGUSR1)
+            line, error = child.communicate(timeout=5)
+            assert (child.returncode, line.strip(), error) == (0, str(errno.EINTR).encode(), b'')
+            assert not arm.with_suffix('.release').exists() and slots(a.image) == old
+            assert a.overwrite(replacement) == errno.EIO
+            print(mode, 'kernel interrupt settled the original reply while member remained held', flush=True)
+        finally:
+            kill(child)
+            kill(provider)
+        a.verify_cold()
+        print(mode, 'exact predecessor, disjoint file and guard on cold reopen', flush=True)
+        sys.exit(0)
+    with ThreadPoolExecutor(max_workers=8 if mode == 'native-order' else 2) as jobs:
         first = jobs.submit(a.overwrite, replacement)
         try:
             if mode not in ('smoke', 'dependency-stock'):
@@ -257,8 +289,28 @@ try:
                 assert first.result(timeout=15) == 0 and second.result(timeout=15) == 0
                 assert a.submissions() >= a_submitted + 2
                 print(mode, 'no second provider transfer during the first hold despite a spare worker', flush=True)
-            elif mode in ('short', 'lost'):
-                if mode == 'lost':
+            elif mode == 'native-order':
+                assert not first.done() and slots(a.image) == old
+                # The cohort exceeds the receiver FIFO. Requests beyond its
+                # cap must survive in the kernel, not be dropped or failed.
+                started = [case / f'follower-{i}' for i in range(7)]
+                def follower(index):
+                    started[index].touch(exist_ok=False)
+                    if index == 0:
+                        return a.overwrite(replacement, 'other')
+                    return (a.mount / 'guard').read_bytes()
+                later = [jobs.submit(follower, i) for i in range(len(started))]
+                wait_for(lambda: all(mark.exists() for mark in started), 'native followers submitted')
+                time.sleep(0.35)
+                assert not first.done() and not any(job.done() for job in later)
+                assert slots(a.image) == old
+                arm.with_suffix('.release').touch()
+                assert first.result(timeout=15) == 0
+                assert later[0].result(timeout=15) == 0
+                assert all(job.result(timeout=15) == a.guard for job in later[1:])
+                print(mode, '7 ordinary followers drained without an early reply, lost request, or selector change', flush=True)
+            elif mode in ('short', 'lost', 'native-loss'):
+                if mode in ('lost', 'native-loss'):
                     assert not first.done()
                     kill(provider)
                 assert first.result(timeout=15) == errno.EIO
