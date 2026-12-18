@@ -4614,10 +4614,14 @@ impl PoolRuntime {
         if self.root.volume_reclaim_cursors.is_empty() || self.pending_payload.total() != 0 {
             return outcome;
         }
+        let mirror = self.pool.has_complete_raw_protection_mirror();
         if self.pool.has_single_raw_checkpoint_inventory()
-            || (self.root.file_reservations.total != 0 && self.pool.has_complete_raw_protection_mirror())
+            || (mirror && (scope == volume_retirement::ReleaseScope::Online
+                || self.root.file_reservations.total != 0))
         {
-            // Share the mounted batch, including its cursor and grant quote.
+            // Share the bounded mounted batch, even when the mirror has no
+            // file grant. Ordinary deletion leaves old births and reclaim
+            // rows that a later named-history turn cannot discharge here.
             // Once it has a bounded protection graph, refusal leaves the
             // plan pending. Do not retry with an unpriced serial deletion.
             if self.has_mounted_volume_reclaim_work() {

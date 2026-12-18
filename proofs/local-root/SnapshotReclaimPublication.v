@@ -193,3 +193,36 @@ Proof. apply exported_destroy_never_reclaims_a_surviving_key. Qed.
 Print Assumptions selecting_clone_deletion_keeps_the_admitted_lineage.
 Print Assumptions released_clone_cannot_reclaim_a_shared_key.
 End ExportedCloneDelete.
+
+Section BoundedOnlineRelease.
+Context {Key : Type}.
+
+(* Admit the same funded cursor path for a complete online mirror even
+   when nothing is reserved for a file. The owner supplies a complete
+   protection walk, exact per-member quote and selected cursor. *)
+Definition funded_online_release singleton complete_mirror online has_grant :=
+  singleton || (complete_mirror && (online || has_grant)).
+
+Lemma ungranted_mirror_adds_no_reopen_authority complete_mirror :
+  funded_online_release false complete_mirror false false = false.
+Proof. unfold funded_online_release. now destruct complete_mirror. Qed.
+
+Definition select_cursor (current proposed : nat)
+    bounded eligible funded settled :=
+  if bounded && eligible && funded && settled then proposed else current.
+
+Lemma unfunded_cursor_keeps_its_nomination current proposed bounded eligible settled :
+  select_cursor current proposed bounded eligible false settled = current.
+Proof. unfold select_cursor. now destruct bounded, eligible. Qed.
+
+Lemma funded_online_mirror_preserves_reader_and_root
+    bounded funded settled (nominated roots held : list Key) key :
+  In key roots \/ In key held ->
+  ~ (bounded && funded_online_release false true true false && funded && settled = true
+     /\ may_omit nominated (roots ++ held) key).
+Proof. intros Hin [_ [_ Habsent]]. apply Habsent. now apply in_or_app. Qed.
+End BoundedOnlineRelease.
+
+Print Assumptions ungranted_mirror_adds_no_reopen_authority.
+Print Assumptions unfunded_cursor_keeps_its_nomination.
+Print Assumptions funded_online_mirror_preserves_reader_and_root.
