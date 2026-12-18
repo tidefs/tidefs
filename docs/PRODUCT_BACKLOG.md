@@ -16893,8 +16893,20 @@ write-open returned `EROFS`. Each successful mount unmounted cleanly
 and all eight copies remained unchanged. The trial used base `16b8e00b7`
 plus the retained private patch. Mounted fixture check list SHA-256
 `095432d6a401441d7f0e4ce938fffb8eac1f774681c75fd0dec1260af9db41e3`.
-Next run the same cases through the exact Linux 7.3.8 native module.
-This does not exercise writable recovery, an installed package or a power cut.
+The exact Linux 7.3.8 module built on base `0688e1a8b` plus the same
+private overlay also passed the eight byte-identical images in nested KVM.
+Four mounts returned the first 4 KiB, including all three damaged unselected
+suffixes; one new normal and the witness selected both rows. All five mounts
+checked bytes through EOF, block count, nanosecond mtime and ctime, and
+`EROFS` on write-open. The two selected corruptions and the wrong-width
+witness all failed at kernel import with `EUCLEAN`, for the expected reasons.
+Both guest and host hashes confirmed that every image was unchanged. The
+retained CLI was the native import and mount harness, not a package built
+from this overlay. Native check-list SHA-256
+`e9133657db569e13830cd1a02d5b1746cc4db27305855307dae0d3690fa52b13`.
+Next separate the tested reader from the writable covering-root trial, then
+exercise covering-root selection and retirement cuts. These runs do not
+qualify writable recovery, an installed package or a physical power cut.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
