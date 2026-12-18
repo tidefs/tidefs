@@ -59409,12 +59409,20 @@ and `range_get_at_location_reports_short_payload_eof` expects a different I/O
 error label. Keep these full-suite failures open; the targeted receipt,
 raw checkpoint, mirror prepare and compact inventory tests passed.
 
-**Taken — snajpagent a013, validate indexed segment identity before reading the body.**
-On a directory-backed Store, an exact-location read must reject a mismatched
-record header before allocating or reading its payload. Keep raw Pool frame
-handling and the admitted segment bound intact. Cover this through the
-persisted Store read and correct the stale short-payload assertion without
-changing the distinction between corruption and a short transfer after admission.
+**Integrated — validate indexed segment identity before reading the body.**
+`430f00fc20` checks a directory-backed record against its indexed location
+before allocating or reading the payload. This leaves the segment bound,
+body checks and raw Pool framing intact. The persisted-segment regression
+(`cfca2563a0`) reproduced the previous payload checksum error for a stale
+location, then verified that the fixed reader refuses the header. The exact
+location still reports the damaged payload. The truncation test now expects
+the existing pre-read corruption result, not a short transfer after admission.
+
+On Linux, both focused tests and all 96 raw Store open tests passed. The full
+Store suite had 1,462 passes, two ignored tests, and five known baseline
+failures; the old truncation assertion is no longer one of them. Clippy
+completed with existing warnings. Rocq checked the identity and segment-bound
+requirements before body admission. No format, repair or native I/O change.
 
 **Not shipped — direct sector writes to the existing bounded mirror receipt slots.**
 The installed `0c1aba3dd` trial used aligned 512-byte writes for the witness
