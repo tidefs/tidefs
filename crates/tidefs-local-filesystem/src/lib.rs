@@ -3947,16 +3947,29 @@ impl SharedPoolDatasetOwner {
     fn pin_open_range(
         &self, inode: InodeId, handle: u64, generation: u64,
     ) -> Option<(Arc<OpenFileRead>, tidefs_local_object_store::pool::DetachedMemberRead)> {
+        self.pin_open_range_inner(inode, handle, generation, false)
+    }
+
+    fn pin_open_range_inner(&self, inode: InodeId, handle: u64, generation: u64, trace: bool)
+        -> Option<(Arc<OpenFileRead>, tidefs_local_object_store::pool::DetachedMemberRead)>
+    {
         if !self.supports_open_read() {
+            if trace { eprintln!("qa-native-read-view dataset"); }
             return None;
         }
         let views = self.open_file_reads.lock().unwrap();
-        let view = views[self.open_read_slots()].iter().flatten().find(|view| {
+        let Some(view) = views[self.open_read_slots()].iter().flatten().find(|view| {
             view.dataset == self.dataset && view.read.file.inode == inode
                 && view.bindings.contains(&Some((handle, generation)))
-        })?;
+        }) else {
+            if trace { eprintln!("qa-native-read-view no-binding"); }
+            return None;
+        };
         // Withdrawal serializes with admission, not with disk reads.
-        let reader = view.read.source.pin()?;
+        let Some(reader) = view.read.source.pin() else {
+            if trace { eprintln!("qa-native-read-view raw-pin-refused"); }
+            return None;
+        };
         Some((Arc::clone(&view.read), reader))
     }
 
@@ -3964,10 +3977,8 @@ impl SharedPoolDatasetOwner {
     fn post_pinned_open_read(&self, client: &tidefs_local_object_store::store::HostReadClient,
         inode: InodeId, binding: (u64, u64), offset: u64, len: u32,
     ) -> Result<Option<content::PostedOpenRead>> {
-        let Some((view, reader)) = self.pin_open_range(inode, binding.0, binding.1) else {
-            if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
-                eprintln!("qa-native-read-view no-pin");
-            }
+        let trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some();
+        let Some((view, reader)) = self.pin_open_range_inner(inode, binding.0, binding.1, trace) else {
             return Ok(None);
         };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
