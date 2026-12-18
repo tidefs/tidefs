@@ -7179,8 +7179,8 @@ Here terminal collection means draining a complete ticketed reply from that
 stream, not revoking a provider's writable descriptor. Withdrawal is driven
 by the harness, not a Linux FUSE interrupt. A mounted trial must bind it to
 the real request owner and show independent progress through the shared READ
-pipeline before this seam can justify a runtime change. Measure the selected
-range lookup and handoff against the inline path before choosing a carrier.
+pipeline before this seam can justify a runtime change. The [cost comparison](#price-the-checked-lz4-grain-handoff)
+keeps this socket out of the mounted path.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -7188,6 +7188,51 @@ range lookup and handoff against the inline path before choosing a carrier.
 | Linux test executable with `data-policy` | `dfaf85189faaf62b3505997baa942677f0f426febb5d7061a0f534ba4f48bf07` |
 | Selected-grain and withdrawal test | `a0df374e94cad6a5307c792ae81a064962fcc1a1e6c7ef01c77a5ecbffa37ba9` |
 | Withdrawal-check mutation | `8faaaed4900b952fa98817a1e016fbe893ef7ac26b1485c8d49d365c3f87ba31` |
+
+#### Price the checked LZ4 grain handoff
+
+Keep the copied socket as a custody test. In two offline Linux runs, its
+median was about six times the median for checked inline decode of the
+same 573-byte frame. Both paths checked the selected decoded digest and
+compared the exact 128 KiB result. The socket reused one child and one
+connection. The lookup arm reread and checked the pointer, directory,
+page, frame, and their receipts with a previously authenticated manifest.
+It did not decode. Both runs also passed the signed-range fault and recovery
+checks.
+
+Each arm took 768 warm samples per run, rotating the order of the three
+arms across batches. Timing excluded process startup, cold recovery, and
+manifest authentication. The guest reported 37.7% and 36.8% CPU steal over
+the timed windows. This prices the test carrier under those conditions;
+it does not measure isolated codec CPU time, mounted overlap, or capacity
+against OpenZFS.
+
+| Arm | Run 1 p50 / p95 (ms) | Run 2 p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Warm selected lookup | 0.159 / 4.703 | 0.155 / 4.931 |
+| Checked inline decode | 0.199 / 5.455 | 0.201 / 1.549 |
+| Checked socket exchange | 1.272 / 27.102 | 1.175 / 20.520 |
+
+In the [pinned mounted trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair),
+the adapter can post a clean READ but the detached path admits plain
+frames only. `NativeCleanRead` holds the work and reply without registering
+the original request unique for interrupt handling. The native interrupt
+callback handles the parked sync and successor write, not that READ. Test
+withdrawal first on an eligible plain mounted READ. Deliver one interrupt
+reply, retain the provider slot and placement pin until terminal collection
+or a proven fence, and show that an unrelated same-mount or peer-Pool
+request can use an available credit. This tests the real request owner
+without depending on a codec transport. For compressed reads, compare a
+worker that already holds verified input with the inline control before
+adding another interprocess handoff.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private mounted source audit | `81169acc580826160de4ab308ca2701cf6126b54` |
+| Private offline cost test | `1550baf7eb4b171352f1c7de46abe7bc5f07f355` |
+| Linux test executable with `data-policy` | `e902a27c90b4710f5dc1beef846b96280876fe7fcad5229f1c269fd3eda38532` |
+| Run 1 | `67000d6f1d1641076d5edc0541bc278233bbae860d43e4a84a9c19013239e542` |
+| Run 2 | `7ee54168854bce80c4dd07eedc62a688a78fe6aa0988bc1a114912b926f988f1` |
 
 #### Limit successor verification under an exclusive Pool owner
 
