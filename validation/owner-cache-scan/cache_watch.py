@@ -45,6 +45,10 @@ def watch(pool, interval=60):
 
 
 def sample(w, pool, expected):
+    return sample_row(w, pool, expected)['mounted_read_cache']['activity']
+
+
+def sample_row(w, pool, expected):
     assert select([w.stdout], [], [], 5)[0], 'status record timed out'
     line = w.stdout.readline(8192)
     assert line.endswith(b'\n'), (w.poll(), line)
@@ -57,11 +61,14 @@ def sample(w, pool, expected):
     assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), row
     assert cache['activity'] is not None, row
     assert row['mounted_getattr_cache']['sampling']['retired_activity_complete'], row
-    return cache['activity']
+    timing = row['cache_watch']
+    assert 0 < timing['poll_ns'] <= timing['elapsed_ns'], timing
+    return row
 
 
 def identity(pool):
     row = status(pool, activity_only=True)
+    assert 'cache_watch' not in row, row
     return row['pool_uuid'], row['mounted_read_cache']['import_id']
 
 

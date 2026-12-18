@@ -93,6 +93,14 @@ def run(cli):
         {'import_id': 'first', 'activity': {'hits': n}} for n in (1, 4)
     ], rows
     assert all(r['pool_uuid'] == UUID and r['pool_name'] == POOL for r in rows), rows
+    first, resumed = (r['cache_watch'] for r in rows)
+    for timing in (first, resumed):
+        assert set(timing) == {'elapsed_ns', 'poll_ns'}, timing
+        assert all(type(value) is int for value in timing.values()), timing
+        assert 0 < timing['poll_ns'] <= timing['elapsed_ns'], timing
+    elapsed = resumed['elapsed_ns'] - first['elapsed_ns']
+    # Two skipped 60 ms polls; leave room for reply-time differences.
+    assert elapsed >= 150_000_000, (first, resumed)
 
     for rejected in (refusal(STATUS | {'retryable': False}), refusal(STATUS | {'operation': 'import'}),
                      refusal(STATUS | {'command': 'device'}), refusal(STATUS, exit_code=2),
@@ -101,7 +109,7 @@ def run(cli):
         assert not rows and 'fixture status refusal' in err, (rows, err)
     serve(cli, [busy], close_output=True)
     print(json.dumps(dict(busy_polls_skipped=4, samples=2, successor_refused=True,
-                          other_errors_refused=5, closed_pipe_while_busy=True)))
+                          other_errors_refused=5, closed_pipe_while_busy=True, observed_watch_gap_ns=elapsed)))
 
 
 if __name__ == '__main__':

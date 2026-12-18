@@ -13,7 +13,7 @@ import signal
 import socket
 import tempfile
 
-from cache_watch import PAYLOAD, advised, checked_pread, digest, identity, sample, scan, tide_mount, watch
+from cache_watch import PAYLOAD, advised, checked_pread, digest, identity, sample, sample_row, scan, tide_mount, watch
 
 INTERVAL = 1000
 
@@ -62,7 +62,8 @@ def run(cli, scratch):
             pool.mount('held-listener', '--read-only', '--options', 'noatime')
             key = identity(pool)
             with watch(pool, INTERVAL) as observer:
-                before = sample(observer, pool, key)
+                first = sample_row(observer, pool, key)
+                before = first['mounted_read_cache']['activity']
                 with ExitStack() as held:
                     with stopped(observer):
                         queued = held.enter_context(full_queue(pool))
@@ -75,10 +76,14 @@ def run(cli, scratch):
                 with advised(pool.file.open('rb', buffering=0)) as f:
                     for _ in range(8):
                         checked_pread(f, PAYLOAD)
+                resumed = sample_row(observer, pool, key)
+                elapsed = resumed['cache_watch']['elapsed_ns'] - first['cache_watch']['elapsed_ns']
+                assert elapsed >= 2_500_000_000, (elapsed, first, resumed)
+                after = resumed['mounted_read_cache']['activity']
                 for _ in range(8):
-                    after = sample(observer, pool, key)
                     if after['hits'] == before['hits'] + 7:
                         break
+                    after = sample(observer, pool, key)
                 assert after['hits'] == before['hits'] + 7 and after['fills'] == before['fills'] + 1, (before, after)
                 pool.export()
                 _, err = observer.communicate(timeout=10)
@@ -98,7 +103,8 @@ def run(cli, scratch):
                 assert pool.file.read_bytes() == PAYLOAD
             assert digest(pool.member) == sealed
             print(json.dumps(dict(queue_slots=queued, closed_pipe_queue_slots=closed_queued,
-                                  hits=7, fills=1, export_stopped_watch=True, sealed=sealed)))
+                                  hits=7, fills=1, export_stopped_watch=True, sealed=sealed,
+                                  observed_watch_gap_ns=elapsed)))
         finally:
             pool.close()
 

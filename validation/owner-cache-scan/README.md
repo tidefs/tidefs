@@ -2043,12 +2043,17 @@ errors and refusals for other operations still stop the watch. This
 socket test checks the client; the mounted check above exercises the
 real owner and import lifecycle.
 
+Both checks validate watch-only timing. The scripted replies insert two
+busy polls and check that elapsed time spans the gap. The mounted check
+also verifies that one-shot activity JSON has no `cache_watch` field.
+
 Run `cache_watch_queue.py TIDEFSCTL SCRATCH` in its own private runtime
 to check Linux connection queue pressure on a disposable FUSE owner.
 The fixture starts the watch, pauses the owner, and holds the listener
 queue full across two poll intervals. It checks that the watch emits
 no samples during that interval and resumes with the same import ID
-and exact counters after the owner accepts connections again. It also
+and exact counters after the owner accepts connections again. The next
+record's elapsed time includes the full queue interval. The test also
 checks that the watch stops on export and ends cleanly if the output
 reader closes while the queue is full. The fixture derives its bound
 from `net.core.somaxconn`. Set it to 16 inside a fresh network namespace

@@ -2019,8 +2019,16 @@ With `--watch-ms`, skip a typed retryable `owner_busy` reply for Pool
 status and wait for the next poll at the configured cadence. The gap
 produces no JSON line and does not change the pinned import ID. A later
 report still has to confirm the same Pool and import before it can
-produce a sample. Other errors, including connection failures, stop
-the watch. One-shot status still returns the refusal.
+produce a sample. On Linux, a full owner listener queue also produces
+a gap. Other connection failures stop the watch. One-shot status still
+returns refusals.
+
+Start one monotonic clock after discovery. A validated watch row records
+the time from that origin and the duration of its poll in `cache_watch`.
+Neither a skipped poll nor a partial cache observation resets the clock.
+Time each reply at the CLI before writing it. This bounds the poll but
+does not timestamp the owner's individual counter reads. One-shot JSON
+and the owner protocol do not carry the new fields.
 
 ### Show buffered manifest charges in cache-only status
 

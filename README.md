@@ -425,6 +425,14 @@ Skipped polls emit no JSON. Other refusals, connection failures, and
 import ID changes stop the watch with a diagnostic on stderr. Restart
 the watch after reimport; do not extend the old counter series.
 
+Each watch record includes `cache_watch.elapsed_ns`, the monotonic time
+since polling began, and `cache_watch.poll_ns`, the time spent fetching
+and validating that record. To estimate a rate, divide a counter delta
+by the difference in `elapsed_ns` (converted to seconds) between
+complete samples from the same watch. Elapsed time includes skipped
+polls. These are CLI timings, not owner timestamps. A slow poll makes
+the rate less precise. One-shot status omits both fields.
+
 To diagnose a rise in `refused_fills`, compare these counters over the
 same interval. `scan_bypasses` counts whole-file fills the owner skipped
 to protect hot files. If the Pool governor denies the extra space for
