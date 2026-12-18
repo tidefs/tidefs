@@ -25478,8 +25478,12 @@ rejected a damaged dependency after a successful WRITE reply and
 reopened on the exact predecessor. The [mounted root cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-on-the-same-mount-during-a-posted-root-append)
 proved exact reads on the same mount while the root `pwrite` was
 held. The opt-in trial retains the separate content seal. Use it as
-a control for the signed-pair path and matched performance tests. A
-[withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
+a control for the [mounted signed-pair cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#post-two-signed-overwrites-in-one-mounted-checkpoint).
+The LZ4 pair counted one prepare and one selector barrier without a
+separate content seal. Both Pools recovered exact bytes across three
+cuts. An untouched file could not use the plain READ path with LZ4
+on. Keep the LZ4 runtime private pending shared READ progress and
+matched performance. A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause
 remains open. Reduce scattered reclaim reads without weakening damage

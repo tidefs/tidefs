@@ -1149,6 +1149,52 @@ separate content seal still runs before the root append.
 | Mounted Linux cut log | `2a4db22e80e59e1dc38f2ff3b686def04cfcaba7dd4705d47c75b1d8f1288e62` |
 | Rocq compilation and assumption check | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
 
+## Post two signed overwrites in one mounted checkpoint
+
+On December 18, 2026, an opt-in Linux mount put two admitted 128 KiB
+LZ4 overwrites into a single posted prepare. One file's `fsync()` took
+both already admitted buffers. The Pool kept their pins and space claims
+until selection and used the existing FUSE completion poll. A clean
+refusal left both buffers for ordinary sync. Immediately after import,
+the quote declined in the cold trial. An ordinary sync replenished the
+receipt reservation before the successful trials. There is no pairing
+window or additional wait for a lone writer.
+
+The fixture held the first and only WRITE append for the pair after the
+prepare witness changed. Both normal selectors remained byte-for-byte
+unchanged and the caller had not received success. A different worker in
+the same host-wide WRITE service finished a second Pool's sync during
+the hold. There was no separate content seal in the release window. The
+Store counted one prepare `fdatasync()` and one selector `fdatasync()`;
+the final Pool sync recorded that they already covered it.
+
+| Cut | Mounted result | Cold result |
+| --- | --- | --- |
+| Release the append | Original `fsync()` succeeded; the other file was already clean; online scrub passed. | Exact pair successor and exact untouched file bytes; exact acknowledged peer. |
+| Kill the WRITE service | `EIO` on the held sync and on a subsequent write; normal selectors unchanged. | Exact pair predecessor and exact untouched file bytes; exact acknowledged peer. |
+| Replace the witness with its predecessor bytes | `EIO` on the held sync and on a subsequent write; normal selectors unchanged. | Exact pair predecessor and exact untouched file bytes; exact acknowledged peer. |
+
+A separate trial timed out on a same-mount direct read of an untouched
+file during the LZ4 hold. Open-read registration currently requires
+compression to be off for the entire filesystem, even if a particular
+chunk is stored plain. The earlier uncompressed read result does not
+cover this configuration. Keep the pair runtime private. Use exact
+receipt-bound chunk evidence and a bounded decode path for compressed
+reads; do not make a compressed frame eligible for the plain decoder.
+These process cuts do not cover a power cut, late status, snapshot
+retention under the mounted pair, or matched OpenZFS performance.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `95416e50ddcf2609c7c80e7c0ba2a5db78a28df3` |
+| Private Store counters | `238f25768390478320df2f80a39f5dbef01177be` |
+| Linux CLI | `a5e26faa40d2651d2d5a25d80efe320680944d53277a08c6800643bf8233736c` |
+| Linux WRITE service | `8603c759fb509b4089bb3434f470453b2d341d9abcb1bc71e6d34569ec0761aa` |
+| Linux READ service | `336aa3dcafdc038f2fcaf3a23991cee29cd5571780f1f6daa959ffb66aaa666a` |
+| Mounted fixture | `483cb8f447b673de75e634be502fde13b6d5c0086a120a326a974d6979ae6319` |
+| Release, kill, witness log | `6d5a06830abaa10696deae9234f2382a44e96153444611465454824c862236c5` |
+| Compressed mount read failure log | `91d1b301bb5a8cd97e1b0df4407509fba657518d403ce59f2843d9220344f316` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -1169,9 +1215,9 @@ with a late result. Do not equate exact indexed births with a fresh
 observation of media bytes.
 
 Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
-Keep the mounted root cut as a control while moving the signed pair
-into the posted prepare prefix. Check cancellation and late status
-on that path. The Pool owner retains exact readback, both durability
+Keep the uncompressed mounted root cut as a control. Check
+cancellation and late status on the mounted signed-pair path, and
+repeat the untouched-file read while the LZ4 pair is held. The Pool owner retains exact readback, both durability
 decisions, and the right to select.
 Keep dirty claims and the selected predecessor until rejoin; a missing
 or mismatched WRITE result fences the Pool without a retry.
