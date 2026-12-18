@@ -4,7 +4,8 @@ use crate::{DatasetFlags, LocalFileSystem, SyncGuarantee, persistence::stage_ini
 use std::{fs, io::Read, os::unix::fs::{FileExt, FileTypeExt}, path::PathBuf};
 use tidefs_local_object_store::{StoreOptions, pool::{AdmittedPoolMember, AdmittedPoolOpen,
     IngestInstalledPrepare, PoolProperties}, pool_label::POOL_LABEL_SIZE};
-use tidefs_pool_runtime::{DatasetRootRef, IngestDependencyIdentity, ROOT_DATASET_ID};
+use tidefs_pool_import::{with_exported_ingest_inspection, ImportError};
+use tidefs_pool_runtime::{DatasetRootRef, IngestDependencyIdentity, IngestFrozenClosure, IngestStreamTarget, ROOT_DATASET_ID};
 
 fn assigned(pool: &Pool, key: ObjectKey) -> IngestDependencyIdentity {
     let store = pool.raw_primary_store();
@@ -281,7 +282,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
         terminal.extend_from_slice(&value.to_le_bytes());
     }
     terminal.extend_from_slice(&(operands.len() as u16).to_le_bytes());
-    for operand in operands {
+    for &operand in &operands {
         terminal.extend_from_slice(&u64::from(grain).to_le_bytes());
         terminal.extend_from_slice(operand.key.as_bytes());
         write_identity(&mut terminal, operand);
@@ -345,6 +346,17 @@ fn inspect_signed_graphs(case: TerminalCase) {
         parent_inventory: inventory, hold, landing, metadata, window, root_birth: birth,
         receipt_birth: birth + 1, root: &prepared, receipt_plan: &plan,
     }, &wire).unwrap();
+    let locks = tmp.path().join("locks");
+    let coverage = || {
+        let result = with_exported_ingest_inspection(&path, &locks, head.pool, tmp.path(), &options, |pool| {
+            assert_eq!(fs::read_dir(&locks).unwrap().count(), 1);
+            LocalFileSystem::inspect_ingest_file_coverage(pool, key)
+                .map_err(|error| ImportError::Assembly { msg: error.to_string() })
+        });
+        assert_eq!(fs::read_dir(&locks).unwrap().count(), 0);
+        result
+    };
+    pool.export().unwrap();
     drop(pool);
 
     let image = || {
@@ -358,7 +370,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
         // nevertheless not the exact descendant of the frozen assignment.
         let Err(error) = PoolRuntime::open(inspect()) else { panic!("accepted a mismatched closure"); };
         assert!(error.to_string().contains("exact assigned pair"), "{error}");
-        let error = LocalFileSystem::inspect_ingest_file_coverage(inspect(), key).unwrap_err();
+        let error = coverage().unwrap_err();
         assert!(error.to_string().contains("exact assigned pair"), "{error}");
         assert_eq!(image(), before);
         return;
@@ -374,7 +386,7 @@ fn inspect_signed_graphs(case: TerminalCase) {
     } else {
         assert_eq!(checked.unwrap(), Some(()));
     }
-    let coverage = LocalFileSystem::inspect_ingest_file_coverage(inspect(), key);
+    let checked_coverage = coverage();
     let refusal = match case {
         TerminalCase::Exact => None,
         TerminalCase::WrongKey => Some("root authentication code"),
@@ -386,10 +398,41 @@ fn inspect_signed_graphs(case: TerminalCase) {
         TerminalCase::PartialClosure | TerminalCase::WrongHeadBirth | TerminalCase::ShortCharge => unreachable!(),
     };
     if let Some(reason) = refusal {
-        let error = coverage.unwrap_err();
+        let error = checked_coverage.unwrap_err();
         assert!(error.to_string().contains(reason), "expected {reason}, got {error}");
     } else {
-        assert_eq!(coverage.unwrap(), Some(()));
+        let verified = checked_coverage.unwrap().expect("installed signed coverage");
+        assert_eq!(verified.roots(), (base, successor));
+        assert_eq!(verified.target(), IngestStreamTarget {
+            inode: id.get(), inode_generation: inode.generation.get(), logical_len: inode.size,
+        });
+        assert_eq!(verified.closure(), IngestFrozenClosure {
+            predecessor_root_birth: frozen_birth, predecessor_receipt_birth: frozen_birth + 1,
+            predecessor_receipt_digest: selected.receipt_digest(), stream: 1, terminal: head,
+        });
+        // Independent preimage from the written fixture, not from the
+        // returned evidence. The existing operand wire emits len/births/digest.
+        let mut bytes = [&head.pool[..], &member[..], dataset.as_bytes()].concat();
+        for value in [head.topology, frozen_birth, frozen_birth + 1, 1, id.get(), inode.generation.get(), inode.size] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&selected.receipt_digest());
+        bytes.extend_from_slice(head.key.as_bytes());
+        write_identity(&mut bytes, head);
+        for root in [base, successor] {
+            bytes.extend_from_slice(&root.semantic_generation.to_le_bytes());
+            bytes.extend_from_slice(root.object_key.as_bytes());
+            bytes.extend_from_slice(&root.digest);
+        }
+        bytes.extend_from_slice(&2_u64.to_le_bytes());
+        for (index, operand) in operands.into_iter().enumerate() {
+            bytes.extend_from_slice(&(index as u64 * u64::from(grain)).to_le_bytes());
+            bytes.extend_from_slice(&u64::from(grain).to_le_bytes());
+            bytes.extend_from_slice(operand.key.as_bytes());
+            write_identity(&mut bytes, operand);
+        }
+        assert_eq!(verified.digest(), blake3::derive_key("tidefs:ingest:signed-coverage:v1", &bytes));
+        assert_eq!(coverage().unwrap(), Some(verified));
     }
     let error = LocalFileSystem::inspect_ingest_signed_graphs(inspect(), wrong).unwrap_err();
     assert!(error.to_string().contains("root authentication code"), "{error}");
