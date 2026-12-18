@@ -3484,6 +3484,24 @@ The proof log and compiled inputs remain in `4252-proof-delta.MrJNBN`.
 Check list SHA-256:
 `bfc8af7cc25c0f7b672947c4b0f201f29dbce68adecbb770c97e023a5165ea02`.
 
+#### Software and circuit correspondence on `4252b6835`
+
+The disconnected check on December 18, 2026 matched the source archive
+and tree to the QA package and used the locked Cargo vendor inputs.
+Coq 8.20.1 checked the package-closure models and verified that the
+emitted write, batch, receipt and software Join blocks match the Rust
+includes. Verus checked the production rotation-guard body and rejected
+both deliberate mutations. Kôika and clocked RTL replays consumed the
+vectors from the exact Rust source. The scheduled Join replay used
+file-backed receipts, with controls for quarantined allocator failures
+and takeover. The final circuit proof objects passed `coqchk`.
+
+The check list and log remain in `4252-correspondence.3xITKC`.
+Check list SHA-256:
+`1282c113128668955404bc0340b17f409e9cb8b633d02d4385f2b291de388bbb`.
+This does not prove complete Pool recovery refinement, physical media
+persistence, or on-board FPGA behavior.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging

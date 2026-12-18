@@ -39100,11 +39100,11 @@ reclaim writer, prepared-ingest handoff or physical power-cut result.
 This does not cover later pool retention, another runtime cache-watch
 trial, or full software/circuit correspondence.
 
-**Taken — session b851, software and circuit correspondence on `4252b6835`.**
-Bind the existing checked producer, rotation guard and file-backed
-circuit replay to the exact package source after the reclaim fence.
-This covers component correspondence, not FPGA hardware or complete
-Pool recovery refinement.
+**Software and circuit correspondence passed on `4252b6835`.** The
+[exact-package source check](../validation/offline-transfer/README.md#software-and-circuit-correspondence-on-4252b6835)
+matched the generated producer, verified the rotation guard and replayed
+file-backed receipts through the circuit model. This is component
+correspondence, not FPGA hardware or complete Pool recovery refinement.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
