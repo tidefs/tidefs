@@ -38729,10 +38729,11 @@ complete this pin's six-carrier same-host QA matrix. They checked exact
 reopen and retry, minority refusal, recall, and lost reply. Real independent
 failure domains, physical FPGA and release acceptance remain open.
 
-**Taken — session b851, installed shared-Pool card model on `5c68cd976`.**
-Run the stock Linux PCI proxy shared-Pool wide-DDR fixture with this QA
-install and its kernel. This is the two-function simulated card boot and
-cold readback, not quorum handback, new gateware, or physical FPGA evidence.
+**Installed shared-Pool card model passed on `5c68cd976` (simulation).**
+The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
+used the signed QA install and its kernel. Three boots verified both PCI
+functions and exact file and sibling-volume bytes after a cold reopen.
+This closes the simulation check, not quorum handback or physical M6.
 
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)

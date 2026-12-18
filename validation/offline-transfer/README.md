@@ -3351,3 +3351,32 @@ Together with the host rows above, these checks exercised all six software
 carriers locally and with same-host quorum backing on this installed revision.
 The physical M2 and M5 fault envelopes, on-board M6, equal-guarantee
 performance, and independent M7 build and installation are not qualified.
+
+#### Linux PCI proxy shared Pool on `5c68cd976`
+
+The stock `gateware/frame/linux/check.sh --shared-pool --wide-ddr --profile
+<verified-profile> <installed-kernel> builtin` passed December 18, 2026,
+12:05:48–12:10:26 UTC. It used the exact offline install above, Linux 7.3.8,
+QEMU 8.2.2 `x-pci-proxy-dev`, Verilator 5.020, and LiteX/LiteDRAM 2024.12.
+The fixture ran as an unprivileged user with KVM in private mount and
+network namespaces. The build tools were staged privately, not installed
+on the QA host.
+
+The wide-DDR model checked contention, function reset and reuse, and
+independent link drain. It refused selection of either incorrect dataset
+without activating the Pool. Across three Linux boots, both PCI functions
+passed configuration checks; the first boot synced virtio-blk without
+mounting virtiofs. The next two checked shared mapping, append and direct
+I/O, the published temporary file, the remount write, and exact sibling
+volume bytes after a cold shared-Pool reopen.
+
+| Record | SHA-256 |
+| --- | --- |
+| Run check list | `9be56aaa5065a63b716951f10d4692658d787b4d802872592095ca013fa0f8e9` |
+| Combined model and guest log | `9ae889888ad8b72aed18ef864482e0d5cc64d239dec15f274465b6a9cade1236` |
+| QA-disk evidence manifest | `1895abce527c8c1e3b8d4c0aebfa5524968b4e9b63663372ede23c7c1d949c57` |
+
+The archive retains commands, tool versions, logs, and tested-input hashes,
+not the guest media or compiled simulator. This is a local simulation, not
+physical PCIe, calibrated DDR, real link or reset behavior, or mixed-cluster
+FPGA acceptance.
