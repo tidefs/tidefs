@@ -11436,3 +11436,49 @@ the matched OpenZFS gate.
 | Two-lane capacity | `07afc65853030c28d2a1b51f60a83b210c374452ee1724c1ab0a3b6382d60213` |
 | Corrupt result and Linux retries | `817b5cee8f6dbdcc2ecd50208d0f360325241ab9b568e7e33b0868cf52cbd165` |
 | Worker exit and Linux retries | `88841df7a47be81b7b703e570359dc44027d5763349b2b21281c0405845920a8` |
+
+### Admit two independent buffered reads and keep retries on the service
+
+Two READ lanes let a second inode on the same fixed read-only mount
+return exact bytes while the first read was held inside a worker. A
+request from a separate Pool owner finished during the same hold.
+With one worker, neither request finished until release; the peer
+member saw no I/O before release. Both Pools reopened with exact live
+and snapshot bytes in both cases. The earlier single-slot adapter
+could serve the peer Pool with two workers, but not the second inode
+on the first mount.
+
+The prototype keeps two posted requests per fixed read-only mount.
+The native FUSE poll loop tracks their sockets separately from the
+Pool-owner wake and WRITE completion. Interrupting a request ends its
+kernel reply without freeing its slot for another job. The adapter
+keeps the pin while waiting for terminal worker status. The writable
+path still admits only one posted READ. The writable regression tests
+held back fsync and root selection during the owner wait and the READ
+hold, then checked exact live and snapshot bytes after reopening.
+
+Linux's 4 KiB retry also goes through the shared READ service. After
+one corrupt worker result, all 32 page retries returned verified bytes
+from the service. When the worker process exited, the first page retry
+could not reach the service and the application received `EIO`. Neither
+case completed a retry inline. The fault tests left the root selectors
+and witness unchanged. Both files and their prior snapshots read back
+exactly after reopening.
+
+These tests qualify the specified aligned requests on disposable fixed
+read-only singleton imports. They do not qualify writable buffered
+reads, every request shape, or performance. Keep the runtime private.
+The owner still verifies the worker's returned frames. Measure that
+cost and the service round trips against the matched OpenZFS path
+before increasing the number of slots or promoting the carrier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private 4 KiB routing change | `a1e3d63fc25aa5a3ad07be0eb0a7b684e33d34b9` |
+| Private two-slot runtime | `75c067ad5b1fd78fabfe7dfa6d9c0169206c0203` |
+| One-lane mounted control | `04cdd0528db61fac881163c997a3aae0b83f28328701187ea2b293c7300fd1e3` |
+| Two-lane mounted progress | `bd29039a4e088f4348d2e5355aac187d37ee8bd8c99f0ef93fe03c4079331fb7` |
+| Corrupt result and shared page retries | `1a2dc1a77a0bbd1dc1005c882804d75daa29ab48ce5bc62ee92cb65c13714611` |
+| Worker exit and application error | `b573bf4563067b1ced725fc6827e9018993b01e8b2e46e63669857e31bff197e` |
+| Writable owner-wake and ordered fsync repeat | `e5912d0c1a12bfb62bc335bc95362ed306e4290255dd2fd87ff2d1df1409e767` |
+| Slot custody model and Linux poll tests | `5b34eddaec60f8a26222273ae665155639d937735d96611a17a0bc26d088bf2b`, `273b614eef0de7f8a8ce117777cbe062dc378d417b7e6dcafa8cd8bfe7b1f2bb` |

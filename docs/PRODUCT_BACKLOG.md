@@ -22728,10 +22728,11 @@ frame verification and the independent placement payload digest, with
 no host workers configured. The [worker route comparison](design/foreground-storage-redesign.md#distinguish-shared-admission-from-shared-read-execution)
 found no clear gain from reusing checksum setup. The configured stock
 path ran on Pool-local threads. The [private buffered test](design/foreground-storage-redesign.md#route-aligned-buffered-misses-through-the-shared-read-service)
-shared aligned 128 KiB misses across Pool owners. Same-mount reads still
-serialized, and Linux retried failed worker requests as inline 4 KiB
-reads. Keep the runtime private until the shared path covers retries
-and qualifies same-mount progress and performance.
+shared aligned 128 KiB misses across Pool owners. A [two-slot follow-up](design/foreground-storage-redesign.md#admit-two-independent-buffered-reads-and-keep-retries-on-the-service)
+let a second inode on the same fixed read-only mount finish during a
+worker hold. It kept the 4 KiB retry on the shared service, including
+a service-loss test that returned application `EIO`. Keep the runtime
+private pending broader mounted coverage and matched performance.
 
 **Measured — live allocation edits can be local, but admission still clones the allocator.**
 The [mounted local-edit trial](design/foreground-storage-redesign.md#keep-a-narrow-live-allocation-edit-inside-its-tree)
