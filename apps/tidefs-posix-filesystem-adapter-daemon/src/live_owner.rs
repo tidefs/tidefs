@@ -4615,6 +4615,7 @@ fn pool_read_cache_status(
         "pool_uuid": manifest.pool_uuid,
         "cache_only": true,
         "mounted_cache_host_admission": charges.host_admission,
+        "mounted_cache_host_bypass_reason": charges.host_bypass_reason,
         "mounted_read_cache": cache,
     }).to_string())
 }
@@ -4789,8 +4790,9 @@ fn pool_status(
         if let Some(directory) = kernel_directory_cache {
             status["kernel_directory_cache"] = json!(directory);
         }
-        if let Some(budget) = &read_cache_budget {
-            status["mounted_cache_host_admission"] = json!(budget.mounted_read_cache_host_status());
+        if let Some(charges) = &data_charges {
+            status["mounted_cache_host_admission"] = json!(charges.host_admission);
+            status["mounted_cache_host_bypass_reason"] = json!(charges.host_bypass_reason);
         }
         if let Some((used, limit, dataset_limit, rows)) = cache_status(DataCache) {
             status["mounted_read_cache"] = read_cache_status_json(
@@ -4858,9 +4860,12 @@ fn pool_status(
             let _ = write!(text, "\n  kernel directory cache policy: host_fuse_mounts={} listing_retention_mounts={} plus_child_retention_mounts={}",
                 directory.host_fuse_mounts, directory.listing_retention_mounts, directory.plus_child_retention_mounts);
         }
-        if let Some(budget) = &read_cache_budget {
+        if let Some(charges) = &data_charges {
             use std::fmt::Write;
-            let _ = write!(text, "\n  mounted cache host admission: {}", budget.mounted_read_cache_host_status());
+            let _ = write!(text, "\n  mounted cache host admission: {}", charges.host_admission);
+            if let Some(reason) = charges.host_bypass_reason {
+                let _ = write!(text, "\n  mounted cache host bypass reason: {reason}");
+            }
         }
         for (name, category) in [("mounted read cache", DataCache), ("mounted inode cache", InodeState)] {
             let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };

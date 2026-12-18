@@ -16,6 +16,7 @@ use rustix::io::Errno;
 
 pub(super) enum Admission {
     Unconfigured(File),
+    Disabled,
     Full,
     Reserved(Reservation),
 }
@@ -298,6 +299,9 @@ pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
         Policy::Absent(anchor) => return Ok(Admission::Unconfigured(anchor)),
         Policy::Configured(policy, slots) => (policy, slots),
     };
+    if slots.is_empty() {
+        return Ok(Admission::Disabled);
+    }
     for slot in slots {
         match flock(&slot, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => return Ok(Admission::Reserved(Reservation { _slot: slot, _policy: policy })),
@@ -336,7 +340,7 @@ impl PeerReadReservation {
     pub fn status(&self) -> &'static str {
         match self.state {
             Admission::Reserved(_) => "reserved",
-            Admission::Full => "bypassed",
+            Admission::Disabled | Admission::Full => "bypassed",
             Admission::Unconfigured(_) => "not_configured",
         }
     }
@@ -347,7 +351,7 @@ impl PeerReadReservation {
 
     #[must_use]
     pub fn permits_retention(&self) -> bool {
-        !matches!(self.state, Admission::Full)
+        !matches!(self.state, Admission::Disabled | Admission::Full)
     }
 
     fn without_slot(state: Admission) -> Self {
@@ -360,7 +364,7 @@ impl PeerReadReservation {
             Policy::Configured(policy, slots) => (policy, slots),
         };
         let Some(first_slot) = slots.first() else {
-            return Ok(Self::without_slot(Admission::Full));
+            return Ok(Self::without_slot(Admission::Disabled));
         };
         // Anchor dataset claims on slot zero, not the replaceable count file.
         // Use a separate open description so this range lock does not keep a

@@ -3,6 +3,32 @@ From Stdlib Require Import Arith Bool List Lia.
 Require Import NodeWorkerSlots.
 Import ListNotations.
 
+(* Reporting explains the observed decision at import. It does not
+   reopen policy or attach a slot to an owner that bypassed admission. *)
+Inductive whole_pool_admission :=
+| PolicyAbsent | SlotReserved | PolicyDisabled | SlotsBusy | PolicyError.
+
+Definition bypass_reason decision :=
+  match decision with
+  | PolicyAbsent | SlotReserved => None
+  | PolicyDisabled | SlotsBusy | PolicyError => Some decision
+  end.
+
+Definition admitted_budget configured decision :=
+  match decision with PolicyAbsent | SlotReserved => configured | _ => 0 end.
+
+Theorem reported_bypass_has_zero_budget configured decision reason :
+  bypass_reason decision = Some reason ->
+  reason = decision /\ admitted_budget configured decision = 0.
+Proof. destruct decision; simpl; intros E; try discriminate; now inversion E. Qed.
+
+Theorem bypass_reasons_distinguish_import_decisions left right reason :
+  bypass_reason left = Some reason -> bypass_reason right = Some reason -> left = right.
+Proof. destruct left, right; simpl; congruence. Qed.
+
+Print Assumptions reported_bypass_has_zero_budget.
+Print Assumptions bypass_reasons_distinguish_import_decisions.
+
 (* One governor keeps its kernel slot until its last cache reference dies.
    A denied governor has a zero envelope. Pool and dataset admission are
    independent: their retained weights fit entirely within this envelope. *)

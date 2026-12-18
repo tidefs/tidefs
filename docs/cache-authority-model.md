@@ -1908,6 +1908,21 @@ reporting partial sums. Read-cache charges come from the governor and
 remain separate. Check `mounted_cache_host_admission` to see whether
 the cache can retain data.
 
+For Linux whole-Pool FUSE imports, full and `--cache-only --json` status
+also report `mounted_cache_host_bypass_reason`. The reason describes
+the import decision, not the current availability of host slots:
+
+- `policy_disabled`: The configured host slot count was zero.
+- `slots_busy`: No slot could be locked in the validated nonempty roster.
+- `policy_error`: The owner could not read, validate, or lock the policy or
+  its slots. Check the owner log for the underlying error.
+
+When no reason applies or is known, the field is `null`. Full text status
+shows a separate bypass-reason line when one is known. A slot becoming
+free does not change an existing owner's admission state. Query a new
+import to see a new decision. Activity-only status still omits admission
+and charge data.
+
 ### Interpret read-cache hit and miss counts
 
 `mounted_read_cache.activity.hits` and `misses` count owner-cache probes,
