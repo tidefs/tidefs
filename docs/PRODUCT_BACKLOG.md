@@ -34479,6 +34479,11 @@ matched 384 exact owner hits. Some 76–82% of summed traced read time fell
 outside the daemon receive-to-reply interval. The trace does not
 separate kernel work from host scheduling or qualify a speedup.
 
+**Taken — repeat the charged whole-file reply comparison with low CPU steal (session `1550dd71`).**
+Use the same frozen copy and loan builds on one fixed read-only Pool.
+Verify exact hits, charge and member bytes. Keep unchanged 4 KiB reads
+as a control for the 128 KiB path. No runtime change in this trial.
+
 **Keep the charged whole-file direct reply private.**
 The [mounted trial](../validation/owner-cache-scan/README.md#verify-the-direct-whole-file-reply-on-a-mount)
 removed the userspace copy and passed the charge-lifetime checks.
