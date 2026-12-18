@@ -1162,6 +1162,48 @@ rules out a portable dispatch for this probe, not other costs in the
 mounted reader. No runtime change landed.
 
 
+### Use one vectored transfer on ordinary raw reads
+
+On Linux, ordinary strict reads from a direct bound raw member now read
+an eligible 32–256 KiB indexed frame's header and tail with one bounded
+`preadv`. A short or failed transfer uses the existing split reader.
+A complete invalid frame returns its verification error without retrying.
+The prepublication buffer, non-raw Stores, recovery, reclaim and scrub
+retain their existing transport. Both placement-receipt observations,
+the compact checksum, trailer hashes, placement digest, manifest
+checksum and decoded chunk identity remain unchanged.
+
+The matched release comparison used `tidefs/tidefs@a5e27263ba` as the
+baseline and the complete runtime change at `tidefs/tidefs@e40dea3c9b`
+as the candidate. Each run used
+four trials on Linux `7.0.0-44-generic`; the second run reversed the
+trial order. Values are medians of the four trial results.
+
+| Order | Overlapping warm-read p95, baseline → candidate | Scan MiB/s, baseline → candidate | Idle warm-read p95, baseline → candidate |
+| --- | ---: | ---: | ---: |
+| Baseline first | 2.485 → 1.948 ms | 49.31 → 57.55 | 0.907 → 0.872 ms |
+| Candidate first | 2.015 → 1.887 ms | 57.38 → 58.27 | 0.862 → 0.830 ms |
+
+Across the four batches, the fixture checked 36,576 warm reads and
+6,096 cold reads, then verified 2,032 files after read-only reimport.
+Every warm read hit the owner. Every cold read bypassed admission. The
+cache retained 16,657,680 charged bytes without a fill or eviction, and
+no read used a worker. Guest-wide CPU steal peaked at 1.34%.
+
+Both builds also returned the same 40 whole, partial, EOF, dense and
+sparse mounted reads across writable and read-only imports. Focused raw
+Store tests checked 32, 128 and 256 KiB frames; damaged header, payload,
+footer and trailer bytes; truncated frames; invalid and missing receipts;
+and receipt rereads. An attempted full-process syscall trace timed out
+while tracing both sides of the disposable FUSE mount and contributes
+no evidence. The transport's one-`preadv` property follows from the
+bounded Linux implementation and focused tests, not that failed trace.
+
+This comparison uses guest-memory-backed file members. It demonstrates
+a repeatable mounted improvement for this workload, not physical-device
+latency or parity with OpenZFS.
+
+
 ### Reuse the decoded buffer for a complete one-chunk read
 
 Removing one allocation and copy did not improve the mounted scan in
