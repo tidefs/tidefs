@@ -4032,6 +4032,21 @@ Check list SHA-256:
 `b70a71d77c4840896b6d14b73686092f69f0362a8e66174884bf2294d82becbb`.
 These are VM cuts, not host and device power loss.
 
+### Frame and receipt correspondence on `c328be6ff`
+
+The disconnected run matched the installed package's source archive and
+imported only its 331-path locked Cargo vendor closure. Verus checked the
+rotation guard and rejected both deliberate mutants. Coq matched the
+production write, batch, receipt and software Join blocks. The clocked
+run passed 24 complete frame hashes and 29 LiteDRAM transactions. The
+scheduled Kôika replay matched the file-backed receipts, allocator faults
+and takeover histories. The final circuit proof objects passed `coqchk`.
+
+The logs are in `c328be6ff-correspondence.puN9wM`. Check list SHA-256:
+`77cae6458fd60785929625e97890b9a09a3e08ed59efcc5675afc7d585d9d87a`.
+This covers simulation and correspondence, not board behavior or complete
+Pool recovery.
+
 ### Changed recovery models on `c328be6ff`
 
 Rocq 9.3 compiled and kernel-checked the four changed modules:

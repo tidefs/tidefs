@@ -39488,9 +39488,10 @@ timing, and downstream imports. This does not establish runtime recovery.
 recovered the acknowledged replacement and flushed volume after a second
 cut during recovery. The corrupt reads returned `EIO`.
 
-**Taken — session b851, frame correspondence on `c328be6ff`.** Recheck the
-locked software/circuit history. The frame code is unchanged, but the
-file-backed RTL replay depends on changed Rust code. This is not a board run.
+**Frame and receipt correspondence passed on `c328be6ff`.** The
+[disconnected replay](../validation/offline-transfer/README.md#frame-and-receipt-correspondence-on-c328be6ff)
+rebuilt the changed Rust dependencies and matched the scheduled
+file-backed recovery histories. This is not a board run.
 
 **Taken — session b851, installed mounted mirror clone and rename on `c328be6ff`.**
 Run the existing 8,192-cycle Strict and Writeback regressions from the
