@@ -33,3 +33,21 @@ Proof. destruct s; cbv; intro H; try discriminate; reflexivity. Qed.
 Theorem uncertain_media_read_never_allows_reuse : forall s,
   live_lent_io s = true -> reuse_allowed s = false.
 Proof. destruct s; cbv; intro H; try discriminate; reflexivity. Qed.
+
+(* The mount owns the lending handle. A successful descriptor handoff also
+   gives the worker independent custody of that same import record. *)
+Definition import_record_busy lending delegated := lending || delegated.
+Definition may_export joined lending delegated :=
+  joined && negb (import_record_busy lending delegated).
+
+Theorem joining_and_retiring_do_not_authorize_export_with_a_live_worker :
+  forall lending, may_export true lending true = false.
+Proof. destruct lending; reflexivity. Qed.
+
+Theorem retaining_the_idle_lender_blocks_clean_export :
+  may_export true true false = false.
+Proof. reflexivity. Qed.
+
+Theorem a_joined_idle_mount_can_export_after_retiring_the_lender :
+  may_export true false false = true.
+Proof. reflexivity. Qed.
