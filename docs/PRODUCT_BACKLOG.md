@@ -34323,6 +34323,13 @@ matched 384 exact owner hits. Some 76–82% of summed traced read time fell
 outside the daemon receive-to-reply interval. The trace does not
 separate kernel work from host scheduling or qualify a speedup.
 
+**Taken — test a charged direct reply for fixed whole-file cache hits (session `1550dd71`).**
+Try one synchronous cached reply per local read-only mount. Keep the
+payload charged until the reply returns, and keep the cache lock out of
+reply I/O. Fence invalidation, reject overlapping cache fills without
+rejecting the read, and compare the uninstrumented mounted candidate
+with the copy path before adoption.
+
 **Attribute the warm cache-hit copy to the mounted FUSE reply.**
 The [reply-copy trace](../validation/owner-cache-scan/README.md#attribute-warm-hit-copies-to-the-fuse-reply)
 matched one copy into existing receive space for each of 13,275 warm
