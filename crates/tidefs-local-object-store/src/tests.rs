@@ -3429,11 +3429,49 @@ fn range_get_at_location_rejects_payload_offset_mismatch() {
 }
 
 #[test]
-fn range_get_at_location_reports_short_payload_eof() {
-    let root = temp_root("range-location-short-payload");
+fn indexed_segment_read_rejects_mismatched_identity_before_body() {
+    let root = temp_root("indexed-segment-mismatched-identity");
     {
         let mut store = LocalObjectStore::open_with_options(&root, options()).expect("open");
-        let key = ObjectKey::from_name(b"range-location-short-payload");
+        let key = ObjectKey::from_name(b"indexed-segment-live");
+        let stale_key = ObjectKey::from_name(b"indexed-segment-stale");
+        store.put(key, b"payload bytes").expect("put object");
+        store.sync_all().expect("sync object");
+        let location = store.location_of(key).expect("object location");
+        assert_eq!(store.get_at_location(location).unwrap(), b"payload bytes");
+        let path = crate::store::segment_path(store.segments_dir(), location.segment_id);
+        let mut segment = OpenOptions::new().write(true).open(path).unwrap();
+        segment
+            .seek(SeekFrom::Start(location.payload_offset))
+            .unwrap();
+        segment.write_all(b"X").unwrap();
+        segment.sync_all().unwrap();
+
+        let stale = ObjectLocation {
+            key: stale_key,
+            ..location
+        };
+        let result = store.get_at_location(stale);
+        assert!(
+            matches!(result, Err(StoreError::CorruptHeader {
+            segment_id, offset, reason: "header no longer matches the in-memory location index",
+        }) if segment_id == location.segment_id && offset == location.record_offset),
+            "{result:?}"
+        );
+        assert!(matches!(
+            store.get_at_location(location),
+            Err(StoreError::ChecksumMismatch { .. })
+        ));
+    }
+    cleanup(&root);
+}
+
+#[test]
+fn indexed_segment_read_rejects_record_beyond_truncated_segment() {
+    let root = temp_root("indexed-segment-truncated");
+    {
+        let mut store = LocalObjectStore::open_with_options(&root, options()).expect("open");
+        let key = ObjectKey::from_name(b"indexed-segment-truncated");
         store.put(key, b"payload bytes").expect("put object");
         store.sync_all().expect("sync object");
         let location = store.location_of(key).expect("object location");
@@ -3446,14 +3484,12 @@ fn range_get_at_location_reports_short_payload_eof() {
             .expect("truncate payload");
 
         let result = store.get_at_location(location);
-
-        assert!(matches!(
-            result,
-            Err(StoreError::Io {
-                operation: "read_exact payload",
-                ..
-            })
-        ));
+        assert!(
+            matches!(result, Err(StoreError::CorruptHeader {
+            segment_id, offset, reason: "record extends beyond the admitted data region",
+        }) if segment_id == location.segment_id && offset == location.record_offset),
+            "{result:?}"
+        );
     }
     cleanup(&root);
 }
