@@ -7141,7 +7141,7 @@ mod tests {
         writer.sync_all().unwrap();
         let record = locks.join(hex_uuid(&guid));
         assert!(matches!(with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options,
-            |_| panic!("active Pool admitted")), Err(ImportError::BadPoolState { .. })));
+            |_| -> Result<(), ImportError> { panic!("active Pool admitted") }), Err(ImportError::BadPoolState { .. })));
         assert!(!record.exists());
         writer.export().unwrap();
         drop(writer);
@@ -7154,7 +7154,7 @@ mod tests {
         };
         let before = digest();
         assert!(with_exported_ingest_inspection(&path, &locks, [0; 16], &metadata_dir, &options,
-            |_| panic!("wrong Pool admitted")).is_err());
+            |_| -> Result<(), ImportError> { panic!("wrong Pool admitted") }).is_err());
         assert!(!locks.join(hex_uuid(&[0; 16])).exists());
         let birth = with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
             assert!(pool.is_ingest_startup_inspection());
@@ -7178,15 +7178,29 @@ mod tests {
         assert!(!record.exists());
 
         let moved_claim = locks.join("original");
-        let error = with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
-            assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
-            fs::rename(&record, &moved_claim).unwrap();
-            fs::copy(&moved_claim, &record).unwrap();
-            Ok(())
-        }).unwrap_err();
-        assert!(error.to_string().contains("claim was replaced"), "{error}");
-        assert_eq!(fs::read(&record).unwrap(), fs::read(&moved_claim).unwrap());
-        fs::remove_file(&record).unwrap();
+        for refuse in [false, true] {
+            let error = with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
+                assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
+                fs::rename(&record, &moved_claim).unwrap();
+                fs::copy(&moved_claim, &record).unwrap();
+                if refuse {
+                    return Err(ImportError::Assembly { msg: "scripted inspection refusal".into() });
+                }
+                Ok(())
+            }).unwrap_err();
+            if refuse {
+                let ImportError::InspectionClaimRelease { inspection, release } = error else {
+                    panic!("lost one of the inspection or release errors: {error}");
+                };
+                assert!(inspection.to_string().contains("scripted inspection refusal"));
+                assert!(release.to_string().contains("claim was replaced"));
+            } else {
+                assert!(error.to_string().contains("claim was replaced"), "{error}");
+            }
+            assert_eq!(fs::read(&record).unwrap(), fs::read(&moved_claim).unwrap());
+            fs::remove_file(&record).unwrap();
+            fs::remove_file(&moved_claim).unwrap();
+        }
         with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options, |pool| {
             assert_eq!(pool.read_ingest_startup_root().unwrap().1, birth);
             Ok(())
@@ -7209,7 +7223,7 @@ mod tests {
             write_witness(&mut disk, &witness);
             let marked = digest();
             let error = with_exported_ingest_inspection(&path, &locks, guid, &metadata_dir, &options,
-                |_| panic!("member with a destroy witness was admitted")).unwrap_err();
+                |_| -> Result<(), ImportError> { panic!("member with a destroy witness was admitted") }).unwrap_err();
             assert!(error.to_string().contains("clear destroy witness"), "{error}");
             assert!(!record.exists());
             assert_eq!(digest(), marked);
