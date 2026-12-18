@@ -209,3 +209,28 @@ all 256 MiB of the volume, checks the synced FUSE file, and lists and
 scrubs the only retained volume snapshot. The member must be byte-identical
 across read-only import and export. This does not test mirrored pools,
 interrupted device writes, or performance.
+
+## Destroy an exported volume snapshot after history exhaustion
+
+Use the same mounted control as above. The runner creates a second snapshot
+with its own 4 KiB overwrite, restores the live block, and exhausts history
+before clean export. Give the candidate the explicit member path to destroy
+only that second snapshot. An unknown snapshot name must fail without
+changing the member.
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CANDIDATE" "$CONTROL" "$SCRATCH" "$profile" \
+    --exported-snapshot-destroy --precondition 2304
+done
+```
+
+Require `EXPORTED-DESTROY-SNAPSHOT-PASS`. The command must report logical
+deletion and nonzero reclaim candidates. The fresh read-only owner verifies
+all 256 MiB of the live volume, the FUSE file, and the surviving snapshot's
+inventory and scrub. The member must stay unchanged through read-only
+reopen. The runner checks the predecessor after a refused deletion, then
+fails. Logical deletion is not secure erasure or a promise of immediate
+physical reuse. This test is specific to one raw member.

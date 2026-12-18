@@ -68,6 +68,17 @@ def volume_image(disk, *, write=False):
         os.close(fd)
 
 
+def overwrite_first_block(disk, content):
+    fd = os.open(disk, os.O_RDWR | os.O_DIRECT)
+    try:
+        with mmap.mmap(-1, 4096) as page:
+            page[:] = content
+            assert os.pwrite(fd, page, 0) == len(page)
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def rotate_snapshots(cli, target, snapshot, rounds, devices=()):
     rotating = target + '@rotate'
     for step in range(rounds):
@@ -95,6 +106,7 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
     pool = 'offresize' + work.name.rsplit('.', 1)[-1].lower()
     target = f'{pool}/vol'
     snapshot = target + '@retained'
+    release = target + '@release'
     guard_bytes = b'keep through exported resize retirement'
 
     def ctl(cli, *args, **kw):
@@ -181,7 +193,13 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
             ctl(warm_cli, 'snapshot', 'create', snapshot)
             if snapshot_turnover == 'mounted':
                 failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
-            elif snapshot_turnover == 'exported':
+            elif snapshot_turnover in ('exported', 'exported-destroy'):
+                if snapshot_turnover == 'exported-destroy':
+                    with attach(warm_cli, 'release') as disk:
+                        overwrite_first_block(disk, b'R' * 4096)
+                    ctl(warm_cli, 'snapshot', 'create', release)
+                    with attach(warm_cli, 'restore') as disk:
+                        overwrite_first_block(disk, hashlib.shake_256(b'0').digest(4096))
                 exhausted = rotate_snapshots(control, target, snapshot, precondition)
                 assert exhausted is not None, 'control did not exhaust named history'
                 _, verb, _, stderr = exhausted
@@ -196,7 +214,24 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
                     print('precondition', step + 1, flush=True)
         print('exported', last, digest().hex(), flush=True)
 
-        if snapshot_turnover == 'exported':
+        if snapshot_turnover == 'exported-destroy':
+            devices = ('--devices', loop)
+            before = digest()
+            refusal = sp.run([candidate, 'snapshot', 'destroy', target + '@missing', *devices],
+                             text=True, capture_output=True, timeout=30)
+            assert refusal.returncode == 1 and 'dataset not found in catalog' in refusal.stderr, refusal
+            assert digest() == before, 'invalid exported snapshot deletion changed the member'
+            report = json.loads(ctl(candidate, 'snapshot', 'scrub', release, '--json', *devices))
+            assert report['pass'] and report['payloads'] > 0, report
+            result = sp.run([candidate, 'snapshot', 'destroy', release, *devices],
+                            text=True, capture_output=True, timeout=60)
+            failure = None if result.returncode == 0 else result
+            print('exported destroy', result.stdout, result.stderr, flush=True)
+            if failure is None:
+                assert 'logically destroyed' in result.stdout, result
+                receipt = result.stdout.split(' candidates=', 1)[1].split()[0]
+                assert int(receipt) > 0, result
+        elif snapshot_turnover == 'exported':
             devices = ('--devices', loop)
             before = digest()
             refusal = sp.run([candidate, 'snapshot', 'create', snapshot, *devices],
@@ -237,7 +272,10 @@ def case(candidate, control, work, profile, precondition, rounds, snapshot_turno
             assert (mounted / 'guard').read_bytes() == guard_bytes
             if snapshot_turnover:
                 inventory = json.loads(ctl(candidate, 'snapshot', 'list', pool, '--json'))
-                assert [row['path'] for row in inventory['volume_snapshots']] == ['vol@retained'], inventory
+                expected = ['vol@retained']
+                if snapshot_turnover == 'exported-destroy' and failure is not None:
+                    expected.append('vol@release')
+                assert sorted(row['path'] for row in inventory['volume_snapshots']) == sorted(expected), inventory
             report = json.loads(ctl(candidate, 'snapshot', 'scrub', snapshot, '--json'))
             assert report['pass'] and report['payloads'] > 0, report
         assert digest() == before, 'read-only reopen changed the member'
@@ -261,6 +299,8 @@ def main():
                            action='store_const', const='mounted')
     snapshots.add_argument('--exported-snapshots', dest='snapshot_turnover',
                            action='store_const', const='exported')
+    snapshots.add_argument('--exported-snapshot-destroy', dest='snapshot_turnover',
+                           action='store_const', const='exported-destroy')
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()

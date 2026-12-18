@@ -57440,17 +57440,39 @@ Integrated CLI / process-cut log SHA-256:
 `4cf68c885e31dabaea804822666320c45ef127aba1d2d652adfd95a841914fa4` /
 `55be48384128317be2ee310e1e8226532384316947bfb661746418b9b5c11804`.
 
-**Taken — session three, remove a retained volume snapshot after exported history exhaustion.**
-The explicit-device `snapshot destroy` command returns `ENOSPC` on the same
-exhausted raw singleton where `snapshot scrub` verified all 640 retained
-payloads. The snapshot is still selected after refusal. Under the exclusive
-claim, check the exact admitted snapshot and its bounded reclaim plan before
-using the existing named-history retirement. Replan deletion and check the
-recovered snapshot again before publication. Test the exported CLI against
-the failing member, exact live and retained data, and process loss around
-deletion selection. Mounted and mirrored destruction, volume creation, and
-admission and recovery reserves are outside this slice. Control log SHA-256
-`7bcd13a48b2924c9bfc137af5b10c207792ce9b0a144ee1b90b19f2d77241918`.
+**Verified — destroy an exported volume snapshot after history exhaustion.**
+The explicit-device `snapshot destroy` command used to return `ENOSPC`
+on an exhausted raw singleton even though scrub verified all 640
+retained payloads. The snapshot stayed selected. The recovered writer
+now checks the exact admitted snapshot and its reclaim plan before
+using bounded history retirement under the exclusive member claim.
+It plans again before selecting the deletion. Mounted and mirrored
+paths, the on-disk format, and the recovery reserve are unchanged.
+
+In the [fresh VM104 tests](../validation/named-ublk-geometry/README.md#destroy-an-exported-volume-snapshot-after-history-exhaustion),
+both mounted controls exhausted history on cycle 1,454. The candidate
+then deleted the snapshot that retained a separate 4 KiB overwrite.
+Each run handed off five reclaim objects with none pending. An unknown
+name left the member unchanged. Read-only reopen verified the complete
+256 MiB live volume, the FUSE file, and the surviving snapshot without
+writing the member. Reclaim handoff is not secure erasure or proof of
+immediately reusable space.
+
+On the integrated build, a process cut after retirement but before the
+deletion left the snapshot readable and allowed a retry. A cut after
+deletion selection but before reclaim left the name absent. Fresh
+read-only and writable imports agreed; live bytes remained exact.
+`SnapshotReclaimPublication` checks the abstract admission and selection
+rules, not Rust refinement or device I/O. No physical power-loss or
+performance claim.
+
+Control / Strict / Writeback log SHA-256:
+`7bcd13a48b2924c9bfc137af5b10c207792ce9b0a144ee1b90b19f2d77241918` /
+`08c1b185688bb24e502e0cc15b0ba1a09b6021dbca75fe8973bd09952b1221da` /
+`fd02bb2ec7554771e230edb41d3d2282f4be034449556128d1bc88acd717d219`.
+Integrated CLI / process-cut log SHA-256:
+`ae252c238cd35b0da1e6ba666101a2b97f269d221d801fc41e41fd8c65fda198` /
+`8bfc99cc5bc301c64ab80c4e6ef2664ffc67f3ec6e4708cd7e84c08690492e76`.
 
 **Ordinary named volume snapshot creation at the append limit.** On the
 installed `8d2fe3b20` control, 56 snapshots succeeded under pressure; the
