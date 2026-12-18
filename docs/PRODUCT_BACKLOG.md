@@ -44186,6 +44186,11 @@ pre-epoch check also passed. The [model](../proofs/local-root/MountedSignedTime.
 checks the signed round trip and out-of-range saturation. This does not
 qualify native VFS, guest, clustered, crash, or automatic-atime behavior.
 
+**Taken — snajpagent a013, restore the standalone Linux FUSE unit tests.**
+Compile and run the FUSE crate tests with and without libfuse. Restore
+coverage of the timestamp wire conversion, receive gate, and direct mount
+without changing the production carrier or enabling test hooks by default.
+
 **Open — xfstests formal verification:** inventory the pinned
 upstream corpus and the actual FUSE and native row selectors. Track applicable,
 conditional and foreign-filesystem rows without treating skips as passes. Map
