@@ -3238,3 +3238,30 @@ QA-disk evidence manifest SHA-256:
 `82221cbcb49562681e47fd1a3fb27416e16952402aaee4e1154bb8acec98d5f0`.
 This covers these installed host rows, not full M3 lifecycle, physical cuts,
 or performance at equal guarantees.
+
+#### Local replacement and rebuild on `5c68cd976`
+
+A fresh installation of the pinned QA bundle passed the paced foreground
+read and the blank, interrupted-prefix, and before/after-selector mirror
+rebuild rows. The rebuild checks reopened the exact data and retained
+snapshot and verified a fresh writable successor. A second disconnected
+install booted the packaged Linux 7.3.8 kernel and passed all six loop
+lifecycle cases with ublk exclusion enabled: survivor, predecessor and
+adjacent-range controls, and interrupted rebuild resume. Two further boots
+passed the full six-case matrix.
+
+Earlier runs exhausted the QA memory cap before completing the matrix.
+The successful run enabled discard on the disposable lab filesystem and
+ran the six named cases and each matrix repetition in separate VM boots.
+Between cases in the full matrix, a test-only change removed the two
+fixture images after the original assertions and a verified loop detach.
+It changed no TideFS code, inputs to the assertions, or recovery ordering.
+
+| Record | SHA-256 |
+| --- | --- |
+| Mirror rebuild check list | `8f7a4f6ec35e6fb4816b786c2e845feaa9c92c72342eaf23941dfa5abb96385d` |
+| Packaged loop lifecycle check list | `12193466d055a5e5d16cc83ee1549ce15196fbf17933c5f80afc6290b5d1606b` |
+| QA-disk lifecycle evidence manifest | `29f2f82bbc8507ebf9f861a7b8758511f0056277f05804aad68d608e033ce4dc` |
+
+These were local virtual-media checks. They do not measure performance at
+equal guarantees or qualify physical or clustered replacement.
