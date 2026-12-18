@@ -27293,7 +27293,7 @@ mod tests {
         let options = StoreOptions::default();
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let key = ObjectKey::from_name(b"strict-single-raw-receipt");
-        let payload = b"authenticated single-member payload";
+        let payload = &[0x96; 128 * 1024];
         let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, payload).unwrap();
         pool.sync_all().unwrap();
         drop(pool);
@@ -27306,7 +27306,8 @@ mod tests {
             Some((payload.to_vec(), receipt.clone()))
         );
         assert_eq!(
-            pool.get_with_current_receipt_and_stored_checksum(IoClass::Data, key).unwrap(),
+            pool.get_with_current_receipt_and_stored_checksum(IoClass::Data, key)
+                .unwrap(),
             Some((payload.to_vec(), receipt, Some(crate::checksum64(payload)))),
         );
         let receipt_key = placement_receipt_object_key(key);

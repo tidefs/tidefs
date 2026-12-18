@@ -1832,6 +1832,20 @@ Proof. reflexivity. Qed.
 Print Assumptions short_vectored_frame_uses_split.
 Print Assumptions invalid_complete_vectored_frame_does_not_retry.
 
+(* The identical checked header and tail enter the same frame verifier.
+   Both transports must still pass the two receipt observations. *)
+Definition ordinary_frame_read {A : Type} (before after : bool)
+    (vector : option (option A)) (split : option A) : option A :=
+  if before && after then vectored_frame_or_split vector split else None.
+
+Theorem complete_transport_preserves_ordinary_receipt_gate
+    {A : Type} before after (verified : option A) :
+  ordinary_frame_read before after (Some verified) verified =
+  ordinary_frame_read before after None verified.
+Proof. now destruct before, after. Qed.
+Print Assumptions complete_transport_preserves_ordinary_receipt_gate.
+
+
 (* The verifier attests the checksum of these exact, untransformed bytes.
    Carrying it forward does not change the manifest comparison. *)
 Theorem verified_frame_checksum_preserves_manifest_gate
