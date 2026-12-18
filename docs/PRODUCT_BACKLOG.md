@@ -39220,10 +39220,10 @@ verified local virtiofs and vhost-user-blk host readback, reset and guest
 replacement, including the ARM64 virtiofs control. This is not a
 clustered or physical acceptance result.
 
-**Taken — session b851, installed native handoffs on `1ca86f8a9`.**
-Use both new modules from the signed QA install. Check the FUSE-to-native
-file path and native-to-ublk exact replay after the first native flush;
-also verify held rename descriptors and both FUSE readback cut points.
+**Installed native handoffs passed on `1ca86f8a9`.** Both rebuilt modules
+passed the [local handoff tests](../validation/offline-transfer/README.md#installed-native-handoffs-on-1ca86f8a9).
+Cold recovery checked the selected file and hard link, the complete
+volume after an acknowledged native flush, and both rename cut points.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

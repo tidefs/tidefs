@@ -3764,6 +3764,26 @@ Check list SHA-256:
 `da62666caf0f4dad11f80c1557dd108bafe2402a6cf75eed9295ca9da2099202`.
 These are local guest cases, not clustered or physical power-cut tests.
 
+### Installed native handoffs on `1ca86f8a9`
+
+A fresh disconnected install used the stock CLI, Linux 7.3.8 and both
+rebuilt native modules. A FUSE-created filesystem reopened through native
+VFS. After a cut before the native backup descriptor write, a read-only
+reopen selected generation 99, and FUSE verified the exact file and hard
+link. In the block case, the VM stopped after the first acknowledged
+native flush with a height change pending. Cold recovery replayed the
+intent and two ublk reads verified all 2,048 blocks.
+
+The native rename case verified held inode identities across replacement.
+Cuts before the backup and primary descriptor writes selected generations
+104 and 105 respectively. Cold read-only FUSE verified the namespace,
+identities and bytes in each case. These are local VM tests, not physical
+power-loss or independent-node tests.
+
+The six consoles and logs remain in `1ca-native-handoffs.AhLwmb`.
+Check list SHA-256:
+`c425b13fbaf25bac0bd90094e88243551df78e59243662107b0d7b86473d89d6`.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
