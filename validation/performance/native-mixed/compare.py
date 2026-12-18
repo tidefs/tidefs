@@ -269,6 +269,14 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                     assert len(sync_phases) == repeats and all(len(row) == 8 and row[3] > 0 for row in sync_phases)
                     assert all(sum(split) <= older[4] * 1000 + 999
                                for older, split in zip(phases, sync_phases)), (phases, sync_phases)
+                    checkpoints = [row.split()[1:] for row in rows if row.startswith('qa-native-checkpoint-ns ')]
+                    if checkpoints:
+                        checkpoint_phases = [(r[0], list(map(int, r[1:]))) for r in checkpoints]
+                        assert len(checkpoint_phases) == repeats
+                        assert all(len(times) == 5 and times[4] > 0 and sum(times) <= envelope[3]
+                                   for (_, times), envelope in zip(checkpoint_phases, sync_phases))
+                        print('CHECKPOINT', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
+                            samples=checkpoint_phases)), flush=True)
                     print('SYNC', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
                         phases_ns=sync_phases)), flush=True)
                 print('ATTR', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
