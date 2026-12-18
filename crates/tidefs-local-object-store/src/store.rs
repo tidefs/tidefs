@@ -9719,7 +9719,19 @@ impl LocalObjectStore {
             Ok(true) => (),
         }
         let pending = slot.take().expect("checked checkpoint prepare");
-        let result = self.finish_raw_checkpoint_prepare(tail, pending.witness, || 0);
+        let calls = CheckpointCallScope::new();
+        let mut tick = calls.as_ref().map(|_| std::time::Instant::now());
+        let result = self.finish_raw_checkpoint_prepare(tail, pending.witness, || {
+            tick.as_mut().map_or(0, |tick| {
+                let elapsed = tick.elapsed().as_nanos();
+                *tick = std::time::Instant::now();
+                elapsed
+            })
+        });
+        if let (Ok([pre, barrier, post]), Some(calls)) = (&result, &calls) {
+            // Helper-only timings: the shared WRITE append already completed.
+            calls.emit("posted-prepare", [0, 0, *pre, *barrier, *post]);
+        }
         if result.is_err() {
             self.fence_raw_checkpoint_predecessor();
         }
