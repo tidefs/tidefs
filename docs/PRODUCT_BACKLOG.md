@@ -39162,6 +39162,11 @@ verified the stopped selectors, recovered the acknowledged prefix and
 checked the retained objects, rollback and export. This was concurrent
 overwrite, not the near-full discard interim-pair cut or power loss.
 
+**Taken — session b851, installed native rename identity on `d3db7e519`.**
+Exercise held source and destination descriptors through native rename,
+then run the two selector cut orders and verify the exact namespace,
+inode identity and bytes through cold FUSE. This is a local M3 check.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
