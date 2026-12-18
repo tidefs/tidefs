@@ -39147,6 +39147,13 @@ matched offline rebuilds. Mirrors still need installed recovery evidence.
 including the resize model's clustered consumer. This does not verify
 production I/O.
 
+**Taken — session b851, installed mounted mirror refill on `d3db7e519`.**
+Use the disconnected package for three near-full mounted discard and
+refill rounds on a disposable two-member loop mirror. Retain the FUSE
+reservation and volume snapshot, restart the owner at each discard and
+verify both members remain unchanged on read-only reopen. No exported
+resize, inter-member VM cut or physical power-loss claim.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
