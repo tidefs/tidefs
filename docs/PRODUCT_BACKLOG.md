@@ -60339,14 +60339,30 @@ Writeback `bb4eaee443d46654e57c2d253be5bea05a797550825007012258478199f147f6`.
 The checked resize and retirement models cover the entrance and selection
 rules, not the Rust or member I/O.
 
-**Taken — session three, live resize history on a complete raw mirror.**
-Repeat the mounted 256 MiB map-boundary resize with two raw members,
-synced data, a FUSE guard, and a retained volume snapshot. If the mounted
-owner outruns bounded named history retirement, make a valid resize offer
-the existing verified checkpoint before exhaustion. Refused resize must
-not write either member, and cold read-only import must preserve both
-members exactly. This does not claim mirror rebuild, raw singleton refill,
-FUSE write admission, physical power loss, or performance.
+**Shipped — retire named history before live resize on a complete raw mirror.**
+On VM104 the control refused after 6,447 resizes in both profiles. Validated,
+quiescent mounted administration now offers the existing paired checkpoint
+when bounded history retirement is due and no pending write or file grant
+holds space. Each resize is planned again after the turn. No selector,
+reserve, or ordinary write admission changed.
+
+The [mounted resize gate](../validation/named-ublk-geometry/README.md#repeat-live-resize-with-retained-data)
+completed 12,000 resizes in Strict and Writeback on two 64 MiB Linux loop
+members. The last acknowledged size, whole ublk image, FUSE guard, and
+retained snapshot verified on a fresh read-only owner after `SIGKILL`.
+Both members were unchanged by read-only import. The Strict singleton
+also completed 12,000 resizes. The model checks eligibility and preserves
+the singleton gate; it does not prove Rust or media I/O. This does not
+qualify near-full mixed refill, physical power loss, or performance.
+
+VM104 CLI SHA-256 `c2ebab8dd82c60cdff7d71a76f04bdad016936dd1b91f6eff3b8ae22d562f2d2`.
+Mirror control Strict / Writeback logs:
+`4dce776dee04a3eff8c4d481d1ab855f99a20801f2f4e95f3e65edb314bebfad` /
+`4b14877b59161337dcc14ab119649a041980e1fc32191cbe1ad22ab99fe6cf1a`.
+Candidate Strict / Writeback / singleton logs:
+`a52c40ced6de072651d5ef73d98961fdddd0c5c4d4f850d201e35192c5e0e328` /
+`edac438e4c4f7acefdcd7292b834d0632b2e08422ce626c7230d3f2051fa3648` /
+`e4aeabcc710228e9ec4df42d69d004c81b658078f68f8a06bd4255dc7b270a44`.
 
 **Shipped — repeated near-full mounted discard on a complete raw mirror.**
 On VM104, Strict and Writeback filled to 243,269,632 bytes and refilled to

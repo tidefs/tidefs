@@ -201,12 +201,18 @@ done
 
 The runner syncs 40 MiB over ublk and alternately grows and shrinks the
 volume across the 256 MiB map boundary 12,000 times through the live
-owner. A same-size resize must refuse without writing the member. The
-owner is killed, then a fresh read-only FUSE owner and new ublk device
-check the last acknowledged size and the whole volume, including sparse
-zeroes. `--retained` adds a synced FUSE file and a volume snapshot;
-the fresh owner also reads the file and scrubs the snapshot. The member
-must be unchanged by the read-only import. Look for `RESIZE-REPEAT-PASS`.
+owner. A same-size resize must refuse. At the history threshold, every
+resize still advances the resize generation exactly once. Add `--mirror`
+to use two separate 64 MiB loop members. The runner checks byte-identical
+members for the fresh refusal; on a mirror at the history threshold it
+checks the error and resize generation because independent idle maintenance
+can change the member hashes.
+
+The runner kills the owner, then uses a fresh read-only FUSE owner and new
+ublk device to check the last acknowledged size and whole volume, including
+sparse zeroes. `--retained` adds a synced FUSE file and volume snapshot;
+the fresh owner reads the file and scrubs the snapshot. Read-only import
+must leave each member unchanged. Look for `RESIZE-REPEAT-PASS`.
 An early resize failure still runs the cold checks, then exits nonzero.
 This does not test physical power loss or qualify performance.
 
