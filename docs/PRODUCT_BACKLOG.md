@@ -34674,10 +34674,11 @@ for the skipped poll, and still stops on other connection errors.
 The [mounted check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)
 reproduced the old exit and verified recovery and pipe closure twice.
 
-**Taken — show elapsed time on live cache watch samples (session `1550dd71`).**
-Give successful NDJSON samples a monotonic elapsed time and a poll
-duration for rate calculations across busy gaps. Keep import identity,
-one-shot JSON, and owner accounting unchanged.
+**Time live cache watch samples across busy gaps.**
+Watch records report elapsed time and poll duration from the CLI's
+monotonic clock. The [mounted check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)
+held the listener queue full in two runs. Resumed samples included the
+gap and kept the import ID. One-shot status omits these fields.
 
 **The cache watch skips retryable busy polls.**
 The [socket regression check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)

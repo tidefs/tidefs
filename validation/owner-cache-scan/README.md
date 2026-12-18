@@ -2046,6 +2046,11 @@ real owner and import lifecycle.
 Both checks validate watch-only timing. The scripted replies insert two
 busy polls and check that elapsed time spans the gap. The mounted check
 also verifies that one-shot activity JSON has no `cache_watch` field.
+On Linux the previous CLI failed this timing check because its watch
+rows lacked the field. The updated CLI reported a 0.782 s gap in the
+scripted test and resumed after 3.055 s and 3.049 s in two runs of the
+mounted queue fixture. Each mounted queue run counted seven owner hits
+and one fill after recovery, with unchanged member bytes.
 
 Run `cache_watch_queue.py TIDEFSCTL SCRATCH` in its own private runtime
 to check Linux connection queue pressure on a disposable FUSE owner.
