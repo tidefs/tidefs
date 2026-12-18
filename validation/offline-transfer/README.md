@@ -3998,6 +3998,43 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Disconnected QA install and cold erasure admission on `a060acde5`
+
+The stock build used commit `a060acde568215593a5610cd513f0b89ed141df0`,
+tree `292a2269fb171290b975458161d03ffdadb9769d`, and the default closure
+and two native modules for Linux 7.3.8. The disconnected receiver imported
+all 42 paths and refused unsigned and wrong-revision bundles. The QA key
+is not an approved release signing key. The kernel and both module
+outputs, derivations, and bytes match `cd4ca134b`; both modules passed
+Nix's offline rebuild check. Only the CLI changed among the four payloads.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Git archive | `0eda7424f4d64fbfa70c57bd83c82385cf689d583b9f32e874b459d5e5477884` |
+| Signed manifest | `f9cd4ef48774d7d0df7af2948ff3e24fa9816e369dda5bdc91a58c9170835fb1` |
+| Transfer stream | `1208907f6ca3b84ed76c8c62a47ac5e77dc34d0c81ba99779cf65018b7a005c7` |
+| Installed CLI | `1f6a987f7bb8b7b68cde986a269b8cdc8b802c9da4647e258fb3f28fc627f6a5` |
+| Package checks (`exact-a060acde5-stock.bOBsDt`) | `8b383976c1efaa76b1e2aa19879cbcfef0dcfa10cfff91f63a82c3b9bd5fcd23` |
+| Proof checks (`a060acde5-proof-delta.7eLr1a`) | `363f2f20f2e03c6465e4f4ec708e2a4b40fe2078eaeb66c3a908cf27286df8b4` |
+| Installed `cd4ca134b` control (`a060acde5-cold-ec-control.Jd1EX5`) | `8cc7c8b22fc553d2d0915d4d62ee86eba053440d0758cc1228f184329a7a74e3` |
+| Installed `a060acde5` candidate (`a060acde5-cold-ec.tIYL8F`) | `4e0e4847347574665bee283f942683acb066554eff836ce886f2a1272064e3ed` |
+
+Rocq 9.3 compiled and checked the changed `EcReadIntegrityErasure` module
+from the same archive with 17 closed theorem reports. Both installers
+then used the same archived [cold FUSE fixture](../mounted-ec-body-read/README.md#damage-already-present-at-import)
+on Linux `7.0.0-44-generic`. Each arm used fresh raw 2+1 members, separate
+Strict and Writeback cases, and all three members present. The candidate
+opened read-only with one already-damaged body and returned the exact
+128 KiB file; scrub reported damage without repair. The control refused
+that import before mounting. Both packages refused writable import with
+one damaged body and read-only import with two damaged bodies, or one
+plus damage to its trailer, a receipt, or the content manifest. All
+cases checked whole member hashes. Restoring the original bytes allowed
+clean import, exact reads, and clean scrub.
+
+This is not missing-member admission, a physical cut, a performance
+comparison, an independent rebuild, or an approved release signature.
+
 ### Disconnected QA install on `cd4ca134b`
 
 The stock build used revision `cd4ca134bc5ef3221c99e958e1cb26cb7275f748`,

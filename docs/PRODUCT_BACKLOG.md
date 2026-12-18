@@ -46788,11 +46788,12 @@ damage. Writable import and the extra damage cases in the
 refused without changing members. Missing-member import, power loss, and
 performance parity remain unqualified.
 
-**Taken — session b851, installed cold raw erasure admission on `a060acde5`.**
-Confirm the stock disconnected package can import a complete raw 2+1
-Pool with one file body already damaged. Run the existing Strict and
-Writeback FUSE cases, including exact reads, scrub, writable refusal,
-and refusal of missing trusted data without modifying the member bytes.
+**Installed cold raw erasure admission passed on `a060acde5`.**
+The [offline-installed comparison](../validation/offline-transfer/README.md#disconnected-qa-install-and-cold-erasure-admission-on-a060acde5)
+ran the same fixture in Strict and Writeback. The new package returned
+the exact file and scrub reported the damaged body; the previous package
+refused the read-only import. Both refused writable import and cases
+with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
 **Taken — session three, exact read-only import of raw 2+1 with one absent member.**
