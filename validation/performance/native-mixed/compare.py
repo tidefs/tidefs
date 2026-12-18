@@ -126,6 +126,7 @@ class Pool:
                 if arm == 'sync-breakdown':
                     env['TIDEFS_QA_NATIVE_SYNC_BREAKDOWN'] = '1'
                     env['TIDEFS_QA_NATIVE_QUEUE_PUBLICATION'] = '1'
+                    env['TIDEFS_QA_NATIVE_RAW_CALLS'] = '1'
             ro = ['--read-only'] if readonly else []
             with self.log.open('ab') as log:
                 self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
@@ -286,6 +287,13 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                             tag, _, payload = line.partition(' ')
                             if tag == 'qa-native-reclaim-ns':
                                 current = {'reclaim': list(map(int, payload.split()))}
+                            elif tag == 'qa-native-raw-calls':
+                                role, *fields = payload.split()
+                                assert current and role not in current, (line, current)
+                                current[role] = list(map(int, fields))
+                            elif tag == 'qa-native-raw-final':
+                                assert current and tag not in current, (line, current)
+                                current[tag] = payload.split()
                             elif tag in ('qa-native-shared-ns', 'qa-native-shared-seal-ns', 'qa-native-pool-ns', 'qa-native-checkpoint-choice'):
                                 assert current and tag not in current, (line, current)
                                 current[tag] = payload.split()
@@ -302,6 +310,12 @@ with tempfile.TemporaryDirectory(prefix='qa-mixed-', dir=scratch) as root:
                                 stages = list(map(int, r['qa-native-shared-ns']))
                                 seal = list(map(int, r['qa-native-shared-seal-ns']))
                                 assert sum(stages) <= pool_phase[1] and sum(seal[1:]) <= stages[2], r
+                                prepare, select = (r[phase] for phase in ('prepare', 'prepared-select'))
+                                assert len(prepare) == len(select) == 11 and prepare[2] == select[2] == 1, r
+                                assert sum(prepare[3:6]) <= sum(prepare[6:]) <= seal[2], r
+                                assert sum(select[3:6]) <= sum(select[6:]) <= stages[4], r
+                                final, final_ns = r['qa-native-raw-final']
+                                assert final in ('full', 'covered') and int(final_ns) <= stages[4], r
                             else:
                                 assert route == 'protected', r
                         print('DETAIL', json.dumps(dict(pool=pool.path.name, pools=count, round=round_id,
