@@ -26,7 +26,7 @@ END = re.compile(r'^len \d+ error (-?\d+)$')
 PROBES = {'FUSE_OPEN': 'dispatch_open_entry', 'FUSE_RELEASE': 'dispatch_release'}
 
 
-def attribute(raw, calls, held, channels=None, scheduler=False):
+def attribute(raw, calls, held, channels=None, scheduler=False, defer_close=False):
     sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
@@ -103,8 +103,13 @@ def attribute(raw, calls, held, channels=None, scheduler=False):
                 last = max(last, end)
         synchronous_ns[kind] = total
     assert operations['FUSE_READ'] == 0 and operations['FUSE_OPEN'] == len(closes)
+    if defer_close:
+        assert operations['FUSE_FLUSH'] == 0, operations
     assert matched['open:FUSE_OPEN'] == len(closes), matched
     assert len(releases) == len(closes), (len(releases), len(closes), operations)
+    if defer_close:
+        last_read = max(stop for kind, _, stop in calls if kind == 'pread')
+        assert all(sent >= last_read - 999 for sent, _ in releases), releases
     after_close = 0
     for (sent, key), (start, stop) in zip(sorted(releases), closes, strict=True):
         assert start - 999 <= sent <= stop + 999, (sent, start, stop, key)
@@ -132,6 +137,8 @@ def attribute(raw, calls, held, channels=None, scheduler=False):
 def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, completions, timelines):
     intervals = defaultdict(lambda: defaultdict(list))
     unmatched = Counter()
+    open_release_overlaps = 0
+    receives = {}
     for tid, done in completions.items():
         for stamp, key in done:
             if key[0] not in connections or key not in sends:
@@ -147,6 +154,7 @@ def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, com
             assert [k for t, k in done if reply <= t <= stamp] == [key], (opcode, key)
             (received, size, entered), = [r for r in reads[tid] if max(prior + 1, sent) <= r[0] <= reply]
             assert size == lengths[key], (opcode, key, received, size)
+            receives[key] = tid, received
             start, = stage.in_window(probes[tid, PROBES[opcode]], received, reply)
             stop, = stage.in_window(probes[tid, PROBES[opcode] + '_return'], start, reply)
             marks = [sent, received, start, stop, reply, stamp]
@@ -164,10 +172,25 @@ def owner_delivery(sends, ends, connections, lengths, reads, writes, probes, com
     for opcode in PROBES:
         expected = sum(key[0] in connections and op == opcode for key, (_, op, _) in sends.items())
         assert len(intervals[opcode]['request']) == expected, (opcode, expected, intervals[opcode])
+    if receives:
+        release_work = defaultdict(list)
+        for key, (tid, received) in receives.items():
+            if sends[key][1] == 'FUSE_RELEASE':
+                release_work[tid].append((received, ends[key][0]))
+        for key, (tid, received) in receives.items():
+            sent, opcode, _ = sends[key]
+            if opcode != 'FUSE_OPEN':
+                continue
+            overlap = sum(max(0, min(received, end) - max(sent, start)) for start, end in release_work[tid])
+            assert overlap <= received - sent, (key, overlap)
+            intervals[opcode]['same_thread_release_overlap'].append(overlap)
+            open_release_overlaps += overlap > 0
     result = {op: {key: summary(values) for key, values in phases.items() if values}
               for op, phases in intervals.items()}
     for op, count in unmatched.items():
         result[op]['unmatched_receive_count'] = count
+    if receives:
+        result['FUSE_OPEN']['same_thread_release_overlap_count'] = open_release_overlaps
     return result
 
 
@@ -257,7 +280,7 @@ def probe_command(control, command):
         os.close(fd)
 
 
-def calls_for(paths, bodies, order, fds=()):
+def calls_for(paths, bodies, order, fds=(), defer_close=False):
     calls = []
 
     def timed(kind, operation, *args):
@@ -266,17 +289,17 @@ def calls_for(paths, bodies, order, fds=()):
         calls.append((kind, start, monotonic_ns()))
         return result
 
-    for i in order:
-        fd = fds[i] if fds else timed('open', os.open, paths[i], os.O_RDONLY)
-        try:
-            assert timed('pread', os.pread, fd, WIDTH, 0) == bodies[i], i
-        finally:
-            if not fds:
-                timed('close', os.close, fd)
+    with ExitStack() as batch:
+        for i in order:
+            with ExitStack() as one:
+                fd = fds[i] if fds else timed('open', os.open, paths[i], os.O_RDONLY)
+                if not fds:
+                    (batch if defer_close else one).callback(timed, 'close', os.close, fd)
+                assert timed('pread', os.pread, fd, WIDTH, 0) == bodies[i], i
     return calls
 
 
-def measure(pool, bodies, trial, offsets, scheduler):
+def measure(pool, bodies, trial, offsets, scheduler, close_drain):
     paths = [pool.mnt / f'entry-{i}' for i in range(len(bodies))]
     order = list(range(len(paths)))
     random.Random(trial).shuffle(order)
@@ -284,8 +307,10 @@ def measure(pool, bodies, trial, offsets, scheduler):
         # Include background request sends; match the mount connection using
         # the caller's synchronous requests instead of using process identity alone.
         (trace / 'events/fuse/fuse_request_send/filter').write_text('0\n')
-        for held in ((False, True) if trial % 2 == 0 else (True, False)):
-            for traced in ((False, True) if (trial + held) % 2 == 0 else (True, False)):
+        modes = ('immediate', 'deferred') if close_drain else ('immediate', 'held')
+        for mode_index, mode in enumerate(modes if trial % 2 == 0 else modes[::-1]):
+            held, defer_close = mode == 'held', mode == 'deferred'
+            for traced in ((False, True) if mode_index == 0 else (True, False)):
                 # Prime the exact pages and names for both measured arms.
                 calls_for(paths, bodies, order)
                 calls_for(paths, bodies, order)
@@ -298,7 +323,7 @@ def measure(pool, bodies, trial, offsets, scheduler):
                     initial = sample(pool)
                     with capture(trace) if traced else nullcontext():
                         before_steal, before_cpu = cpu_steal()['cpu']
-                        calls = calls_for(paths, bodies, order, fds)
+                        calls = calls_for(paths, bodies, order, fds, defer_close)
                         after_steal, after_cpu = cpu_steal()['cpu']
                         if traced and not held:
                             # Collect completions outside the timed batch.
@@ -308,12 +333,14 @@ def measure(pool, bodies, trial, offsets, scheduler):
                            guest_steal_ticks=after_steal - before_steal, guest_cpu_ticks=after_cpu - before_cpu,
                            application={kind: summary(stop - start for k, start, stop in calls if k == kind)
                                         for kind in sorted(set(k for k, _, _ in calls))})
+                if close_drain:
+                    row['close_drain'] = mode
                 if traced:
-                    row.update(attribute((trace / 'trace').read_text(), calls, held, channels, scheduler))
+                    row.update(attribute((trace / 'trace').read_text(), calls, held, channels, scheduler, defer_close))
                 print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds, delivery, scheduler):
+def run(cli, scratch, rounds, delivery, scheduler, close_drain):
     scan.require_private_runtime()
     offsets = file_offsets(cli) if delivery else None
     scan.configure('one')
@@ -326,7 +353,7 @@ def run(cli, scratch, rounds, delivery, scheduler):
                 seed(mounted, bodies)
             with tide_remount(pool, 'fixed-stages'):
                 for trial in range(rounds):
-                    measure(pool, bodies, trial, offsets, scheduler)
+                    measure(pool, bodies, trial, offsets, scheduler, close_drain)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 verify(mounted, bodies)
         finally:
@@ -341,8 +368,12 @@ if __name__ == '__main__':
     parser.add_argument('--rounds', choices=(1, 6), default=6, type=int)
     parser.add_argument('--delivery', action='store_true', help='join FUSE receives and replies to owner handler probes')
     parser.add_argument('--scheduler', action='store_true', help='split pre-receive time by dispatcher state')
+    parser.add_argument('--close-drain', action='store_true', help='compare immediate and batch-end closes')
     args = parser.parse_args()
     assert __debug__ and os.sysconf('SC_PAGE_SIZE') == 4096
     if args.scheduler and not args.delivery:
         parser.error('--scheduler requires --delivery')
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.delivery, args.scheduler)
+    if args.close_drain and not args.scheduler:
+        parser.error('--close-drain requires --scheduler')
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.delivery, args.scheduler,
+        args.close_drain)
