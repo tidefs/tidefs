@@ -39418,6 +39418,11 @@ refused the marked states without changing the members. The unmarked
 and restored controls reopened exactly. This does not cover typed ingest
 or receipt repair.
 
+**Taken — session b851, installed local native handoffs on `727428d27`.**
+Check the changed native module binaries through FUSE/VFS handoff,
+pending native volume growth and cold ublk, and native rename with held
+inodes and selector cuts. This does not cover clustered handoff.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
