@@ -3998,6 +3998,18 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Changed recovery models on `c328be6ff`
+
+Rocq 9.3 compiled and kernel-checked the four changed modules:
+`RawReclaimInventory`, `RetainedSnapshotScrub`, `VolumeResizePublication`
+and `CacheWatch`, plus the transitive consumers `SnapshotScope`,
+`ClusteredVolumeGeometry` and `ClusteredVolumeSnapshot`. The checker used
+the exact archived source and reported 141 obligations closed under the
+global context. This is a model check, not runtime or media evidence.
+
+The inputs and logs are in `c328be6ff-proof-delta.yRD8a3`. Check list
+SHA-256: `14c011e79091ac69dd07286c62a5fba5bf961d554415b4a6adc7a2e90f770a5d`.
+
 ### Installed local native handoffs on `727428d27`
 
 The installed kernel, CLI and both changed native modules passed the
