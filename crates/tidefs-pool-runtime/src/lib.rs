@@ -847,7 +847,8 @@ impl PoolRuntime {
         if !runtime.pool.is_read_only() && !runtime.pool.is_offline_rebake() {
             runtime.last_volume_reclaim =
                 runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT, volume_retirement::ReleaseScope::WritableReopen);
-            if may_resume_named_retirement && has_file_grants && runtime.volume_claim_checkpoint_eligible()
+            if may_resume_named_retirement && has_file_grants
+                && (runtime.volume_claim_checkpoint_eligible() || runtime.pool.has_complete_raw_protection_mirror())
                 && !runtime.root.volume_reclaim_cursors.iter().any(|cursor| cursor.next_index < cursor.candidate_count)
             {
                 volume_retirement::retire_named_on_writable_reopen(&mut runtime)?;
@@ -2149,6 +2150,11 @@ impl PoolRuntime {
             return self.finish_root_publication(next, len, true);
         }
         before_unscoped();
+        if inventory_owns_mirror_predecessor && !publication.standalone
+            && self.pool.has_complete_raw_protection_mirror()
+        {
+            return self.publish_funded_root(next, dependencies, Some(protected), None, true);
+        }
         // A mounted mirror can drain before the first grant. Even with
         // no peers, fund the selector on both members before staging.
         if (protected != 0 && self.can_protect_coupled_raw_root())
@@ -4311,7 +4317,10 @@ impl PoolRuntime {
     /// A quiesced mounted turn can prune authenticated named history before
     /// the first inventory or a later discard exhausts its staging room.
     pub fn funded_mounted_named_turn_due(&self) -> Result<bool> {
-        Ok(self.mounted_volume_grant_checkpoint_eligible()
+        let mirror = self.root.file_reservations.total != 0
+            && self.may_drain_mounted_volume() && self.pending_payload.total() == 0
+            && self.pool.has_complete_raw_protection_mirror();
+        Ok((mirror || self.mounted_volume_grant_checkpoint_eligible())
             && self.pool.raw_funded_named_turn_due(volume_retirement::MAX_ROOT_BIRTHS,
                 self.volume_write_file_floor()?, self.named_volume_retirement_pending))
     }
@@ -4896,7 +4905,7 @@ impl PoolRuntime {
         entries: &[(ObjectKey, &[u8])],
         protected_data: Option<u64>,
     ) -> Result<()> {
-        self.publish_funded_root(next, entries, protected_data, None)
+        self.publish_funded_root(next, entries, protected_data, None, false)
     }
 
     fn publish_funded_root(
@@ -4905,6 +4914,7 @@ impl PoolRuntime {
         entries: &[(ObjectKey, &[u8])],
         protected_data: Option<u64>,
         secure_external: Option<&mut dyn FnMut(&Pool) -> tidefs_local_object_store::Result<()>>,
+        mounted_mirror_retirement: bool,
     ) -> Result<()> {
         // With fixed-width member rows, preparing dependencies changes
         // the frontiers, not the size of the canonical encoding.
@@ -4921,6 +4931,11 @@ impl PoolRuntime {
                 "external dependency requires protected root admission",
             ))?;
             self.pool.put_canonical_root_with_external_dependency(entries, len, protected, &mut started, secure, encode)
+        } else if mounted_mirror_retirement {
+            let protected = protected_data.ok_or(PoolRuntimeError::CorruptRoot(
+                "mounted mirror retirement requires protected root admission",
+            ))?;
+            self.pool.put_canonical_root_with_mounted_mirror_dependencies(entries, len, protected, &mut started, encode)
         } else {
             self.pool.put_canonical_root_with_dependencies(entries, len, protected_data, &mut started, encode)
         };

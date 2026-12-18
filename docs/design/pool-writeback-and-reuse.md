@@ -871,6 +871,54 @@ the same mirror. A slow member can still dominate and parallel clients
 still share one owner. If this leaves the sustained mixed path behind
 OpenZFS, address the cost of the whole publication, not another queue row.
 
+**Near-full discard/refill trial.** On the two-member VM 104 fixture, an
+anchored reopen inventory refilled 243,531,776 bytes after the first full
+discard. The second discard stopped after syncing 262,144 bytes. At that
+frontier, neither half had an exact staging placement under the unchanged
+16 MiB discard-copy bound; even an optimistic quote was short by 419,942
+bytes. Captured refill turns with 1 MiB of payload appended 1,083,448 to
+1,083,708 bytes each, including four unnecessary predecessor handoff records
+and their seal work. Try keeping those exact predecessors in the two
+inventories, as on the existing small mounted mirror publication, before
+changing the first-fill admission, copy limit or reserves. The semantic
+owner must opt in explicitly; the Pool may honor it only on the already
+eligible, strictly verified direct-pair root prepare after the separate
+dependency barrier. Reserve the ordinary fallback first. A reclaim row not
+written must not become an omitted birth. No special file or block adapter
+path. Require the exact three-cycle mounted gate on Strict and Writeback,
+unchanged first-fill threshold, ordinary singleton control, and recovery
+across the existing root and inventory selection boundaries. Measure the
+whole write-plus-sync cost before making a performance claim.
+
+Unrestricted carry raised the first fill from 243,269,632 to 243,531,776
+bytes, but both profiles refused the first discard FLUSH. Cold readback,
+file-grant conversion and retained-snapshot scrub still passed. Do not
+enable the change on the initial window. On a separately selected
+wide tail, test the carry without changing either grant or the small shared
+publisher. A wide tail is eligibility to try this publisher, not authority
+to omit old births or a promise of future staging. Reject it if the saved
+bytes go to another data request and leave the next discard stranded again.
+
+**Resume the retaining turn after owner loss.** The wide-tail trial passed
+three ordinary rounds in both mounted profiles. A cut after the first
+interim inventory also passed. A cut after both interim inventories, or
+after the first tail inventory, preserved acknowledged bytes and the file
+grant, but the next discard stranded live data after only 512 or 256 KiB
+of synced release. The first turn had already retired the old canonical
+history; repeating that scan cannot finish the second turn.
+
+On exclusive writable reopen, recognize an empty selected prefix at the
+first data address on one or both members. Permit only a settled empty
+wide tail on the other member if it does not have a prefix. These are
+scheduling observations, not omission authority. Require a verified exact
+current canonical receipt and root on both members, and keep every live
+record, pin and unresolved peer witness when planning the remaining turn.
+Do not replace an already settled tail. Plan every unfinished half before
+installing either; an unqualified or non-fitting prefix grants no extra
+credit. Reuse the same Store predecessor and selector checks; there is no
+new on-disk tag or semantic owner. Test all three interrupted boundaries
+and both uncut profiles without changing the existing acceptance workload.
+
 **When order can save space.** Keep the any-order budget above while
 writers can arrive or choose who goes first. Consider a sealed set of
 independent rows instead. The owner controls the order, prices cannot

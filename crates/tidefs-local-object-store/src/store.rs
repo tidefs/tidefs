@@ -93,6 +93,7 @@ pub(crate) struct RawCheckpointFloor {
     pub(crate) data: u64,
     pub(crate) allow_first_inventory_debit: bool,
     pub(crate) discard_rescue: bool,
+    pub(crate) serial_discard_rescue: bool,
 }
 
 /// Verified from the exact current Pool receipt and indexed payload under
@@ -146,14 +147,16 @@ pub(crate) struct RawCheckpointAttempt {
 #[derive(Clone, Copy)]
 pub enum RawRepack {
     Idle,
+    ReopenPrefix,
+    TightenReopenTail,
     FinishLargeRelease,
 }
 
 impl RawRepack {
     fn minimum_gain(self) -> u64 {
         match self {
-            Self::Idle => raw_span::TARGET,
-            Self::FinishLargeRelease => raw_span::ALIGN,
+            Self::Idle | Self::ReopenPrefix => raw_span::TARGET,
+            Self::FinishLargeRelease | Self::TightenReopenTail => raw_span::ALIGN,
         }
     }
 }
@@ -11323,6 +11326,24 @@ impl LocalObjectStore {
         self.raw_span.is_some_and(|active| active.epoch() == 0 && active.held_workspace().is_none())
     }
 
+    pub(crate) fn raw_has_wide_selected_tail(&self) -> bool {
+        self.raw_span.is_some_and(|active| active.epoch() != 0 && !active.needs_repair()
+            && active.end == self.capacity_bytes() && active.held_workspace().is_none()
+            && active.end - active.start > self.capacity_bytes() / 2)
+    }
+
+    pub(crate) fn raw_is_empty_reopen_prefix(&self) -> bool {
+        self.raw_checkpoint_authority_ready() && self.raw_span.is_some_and(|active| {
+            active.start == raw_span::DATA_START && active.end < self.capacity_bytes()
+                && active.has_empty_checkpoint(self.current_offset) && active.held_workspace().is_none()
+        })
+    }
+
+    pub(crate) fn raw_is_empty_reopen_tail(&self) -> bool {
+        self.raw_checkpoint_authority_ready() && self.raw_has_wide_selected_tail()
+            && self.raw_span.is_some_and(|active| active.has_empty_checkpoint(self.current_offset))
+    }
+
     pub(crate) fn raw_birth_checkpoint_epoch(&self) -> Option<u64> {
         let active = self.raw_span?;
         (self.raw_checkpoint_authority_ready() && !self.raw_read_pins_active()
@@ -11338,7 +11359,11 @@ impl LocalObjectStore {
             && self
                 .pool_member_append_capacity()
                 .is_some_and(|(capacity, left)| {
-                    active.has_empty_checkpoint(self.current_offset)
+                    // An untouched narrow window can still need its second
+                    // consolidation turn. Don't repack a wide empty window
+                    // just because its cursor has not moved yet.
+                    (active.has_empty_checkpoint(self.current_offset)
+                        && self.raw_idle_window_is_fragmented())
                         || (left <= capacity / 2
                             && (!self.retired_raw_births.read().unwrap().is_empty()
                                 || data_append_credit(capacity, left) <= demand))
@@ -11370,7 +11395,7 @@ impl LocalObjectStore {
         let key = blake3::derive_key("TideFS missing mirror grant window v1", &demand.to_le_bytes());
         let Some(attempt) = self.begin_raw_grant_checkpoint(key, demand) else { return Ok(false) };
         let Some(plan) = self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false, discard_rescue: false }), &[], None, true)? else {
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: demand, allow_first_inventory_debit: false, discard_rescue: false, serial_discard_rescue: false }), &[], None, true)? else {
             return Ok(false);
         };
         Ok(self.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 != 0)
@@ -11544,7 +11569,7 @@ impl LocalObjectStore {
             return Ok(None);
         }
         self.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
-            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: held_and_retry, allow_first_inventory_debit: false, discard_rescue: false }), prepares, None, false)
+            self.raw_mirror_omissions.clone(), &BTreeMap::new(), Some(RawCheckpointFloor { data: held_and_retry, allow_first_inventory_debit: false, discard_rescue: false, serial_discard_rescue: false }), prepares, None, false)
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -11593,7 +11618,7 @@ impl LocalObjectStore {
         self.plan_raw_checkpoint_projection(protected_exact_locations, online, latest,
             unreachable, verified_ceiling, retire_store_usage, mirror_omissions,
             verified_rebuild_receipts, grant_demand.map(|data| RawCheckpointFloor {
-                data, allow_first_inventory_debit: false, discard_rescue: false,
+                data, allow_first_inventory_debit: false, discard_rescue: false, serial_discard_rescue: false,
             }), &[], None, false)
     }
 
@@ -11842,14 +11867,26 @@ impl LocalObjectStore {
                 None
             };
             let pack = raw_span::Active::checkpoint_metadata_bytes(payload_len).and_then(|bytes| {
-                let rescue = grant_demand.is_some_and(|floor| floor.discard_rescue) && retired_live_pair
-                    && active.epoch() != 0 && hold.is_none();
+                let rescue = grant_demand.is_some_and(|floor| floor.discard_rescue
+                    && (active.epoch() != 0 || floor.serial_discard_rescue))
+                    && retired_live_pair && hold.is_none();
                 let fallback = if rescue {
                     required.zip(minimum.checked_add(1))
                         .map(|(width, growth)| (width.max(growth), retained.clone()))
                 } else {
                     None
                 };
+                match repack {
+                    Some(RawRepack::ReopenPrefix) => {
+                        let width = consolidation_floor?.max(required?).max(minimum.checked_add(1)?);
+                        return raw_span::plan_reopen_prefix(&staging, retained, bytes, limit, width);
+                    }
+                    Some(RawRepack::TightenReopenTail) => {
+                        let width = consolidation_floor?.max(required?).max(minimum.checked_add(1)?);
+                        return raw_span::plan_reopen_tail(&staging, retained, bytes, limit, width);
+                    }
+                    _ => {}
+                }
                 let ordinary = raw_span::plan_relocation(
                     limit, &staging, retained, bytes, minimum, direct, empty || repack.is_some(),
                     pressure_floor, required.is_some(),
@@ -11885,19 +11922,22 @@ impl LocalObjectStore {
                         copies.push((original, *record));
                     }
                 }
-                placement = raw_span::Active::checkpoint_window(
-                    limit,
-                    payload_len,
-                    descriptor,
-                    retained_locations(&projected)?,
-                ).map(|window| (descriptor, window));
+                let anchor = matches!(repack, Some(RawRepack::ReopenPrefix | RawRepack::TightenReopenTail));
+                let retained = retained_locations(&projected)?;
+                placement = if anchor {
+                    raw_span::Active::choose_checkpoint_window(limit, payload_len, descriptor, retained, Some(window))
+                } else {
+                    raw_span::Active::checkpoint_window(limit, payload_len, descriptor, retained)
+                }.map(|window| (descriptor, window));
             }
         }
         let Some((descriptor, window)) = placement else {
             return Ok(None);
         };
         let successor = window.end - window.start;
-        if consolidation_floor.is_some_and(|width| successor < width)
+        if (matches!(repack, Some(RawRepack::ReopenPrefix)) && window.start != raw_span::DATA_START)
+            || (matches!(repack, Some(RawRepack::TightenReopenTail)) && window.end != limit)
+            || consolidation_floor.is_some_and(|width| successor < width)
             || required.is_some_and(|width| successor < width || (!first_debit && successor <= minimum))
         {
             return Ok(None);

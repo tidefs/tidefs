@@ -474,13 +474,24 @@ impl Active {
         limit: u64,
         payload_len: u64,
         descriptor: u64,
-        mut retained: Vec<Range<u64>>,
+        retained: Vec<Range<u64>>,
     ) -> Option<Range<u64>> {
-        // Metadata and copied records are staged in predecessor-free
-        // space. The new append window is merely named, never written
-        // until both copies verify. Old bytes in it cannot match its epoch.
+        Self::choose_checkpoint_window(limit, payload_len, descriptor, retained, None)
+    }
+
+    pub(super) fn choose_checkpoint_window(
+        limit: u64, payload_len: u64, descriptor: u64, mut retained: Vec<Range<u64>>,
+        requested: Option<Range<u64>>,
+    ) -> Option<Range<u64>> {
+        // The window is named, not used before both selectors verify. A
+        // planned anchor must still avoid all retained records and metadata.
         retained.push(descriptor..inventory_end(descriptor, payload_len)?);
-        largest_gap(&free_gaps(limit, retained))
+        let gaps = free_gaps(limit, retained);
+        if let Some(window) = requested {
+            return (valid_window(window.start, window.end, limit)
+                && gaps.iter().any(|gap| gap.start <= window.start && window.end <= gap.end)).then_some(window);
+        }
+        largest_gap(&gaps)
     }
 
     pub(super) fn checkpoint_transition(
@@ -845,52 +856,97 @@ pub(super) fn plan_contiguous_discard_rescue(
 
 /// The descriptor needs a contiguous interval; each copied record needs only
 /// its own predecessor-free interval outside the proposed successor window.
+fn stage_scattered_relocation(
+    staging: &[Range<u64>], rows: &[(Range<u64>, bool)], metadata: u64, window: Range<u64>,
+) -> Option<(usize, RelocationPlan)> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let first = rows.partition_point(|(range, _)| range.end <= window.start);
+    let mut sources = Vec::new();
+    let mut bytes = 0u64;
+    for (range, movable) in rows[first..].iter().take_while(|(range, _)| range.start < window.end) {
+        let length = range.end - range.start;
+        bytes = bytes.checked_add(length)?;
+        if !movable || bytes > TARGET { return None; }
+        sources.push((length, range.start));
+    }
+    let mut lanes = Vec::new();
+    for gap in staging {
+        for (start, end) in [(gap.start, gap.end.min(window.start)), (gap.start.max(window.end), gap.end)] {
+            if start < end { lanes.push((end - start, start)); }
+        }
+    }
+    if lanes.iter().map(|(len, _)| len).sum::<u64>() < metadata.checked_add(bytes)? { return None; }
+    lanes.sort_unstable_by(|a, b| b.cmp(a));
+    sources.sort_unstable_by(|a, b| b.cmp(a));
+    let eligible = &lanes[..lanes.partition_point(|&(len, _)| len >= metadata)];
+    // If the wide lanes are needed for whole frames, try consuming the
+    // smallest remaining lane that can hold the descriptor and inventory.
+    let fallback = eligible.get(4..).and_then(|rest| rest.last());
+    for &(len, descriptor) in eligible.iter().take(4).chain(fallback) {
+        let mut free: BTreeSet<_> = lanes.iter().copied().collect();
+        free.remove(&(len, descriptor));
+        free.insert((len - metadata, descriptor + metadata));
+        // Largest records first; carve each whole record from the
+        // smallest remaining interval that fits it. Never touch a pin.
+        let mut placed = BTreeMap::new();
+        for &(size, source) in &sources {
+            let Some(slot) = free.range((size, 0)..).next().copied() else { break; };
+            free.remove(&slot);
+            free.insert((slot.0 - size, slot.1 + size));
+            placed.insert(source, slot.1);
+        }
+        if placed.len() == sources.len() {
+            return Some((sources.len(), RelocationPlan { window, descriptor, copies: CopyPlacement::Scattered(placed) }));
+        }
+    }
+    None
+}
+
+/// Clear the prefix without first filling it with the copied survivors.
+/// Keep only the funded minimum window here; the next selection reuses
+/// this empty prefix and preserves its stop until the new tail is durable.
+pub(super) fn plan_reopen_prefix(
+    staging: &[Range<u64>], mut retained: Vec<(Range<u64>, bool)>, metadata: u64, limit: u64, width: u64,
+) -> Option<RelocationPlan> {
+    let end = DATA_START.checked_add(width.checked_next_multiple_of(ALIGN)?)?;
+    if !valid_window(DATA_START, end, limit) { return None; }
+    retained.sort_unstable_by_key(|(range, _)| range.start);
+    stage_scattered_relocation(staging, &retained, metadata, DATA_START..end).map(|(_, plan)| plan)
+}
+
+pub(super) fn plan_reopen_tail(
+    staging: &[Range<u64>], mut retained: Vec<(Range<u64>, bool)>, metadata: u64, limit: u64, width: u64,
+) -> Option<RelocationPlan> {
+    retained.sort_unstable_by_key(|(range, _)| range.start);
+    furthest_scattered_window(staging, &retained, metadata, width, limit - DATA_START,
+        |bytes| limit - bytes..limit).map(|(_, plan)| plan)
+}
+
+fn furthest_scattered_window(
+    staging: &[Range<u64>], rows: &[(Range<u64>, bool)], metadata: u64, width: u64, cap: u64,
+    at: impl Fn(u64) -> Range<u64>,
+) -> Option<(usize, RelocationPlan)> {
+    let mut lo = width.checked_next_multiple_of(ALIGN)? / ALIGN;
+    let mut hi = cap / ALIGN;
+    if lo > hi { return None; }
+    let mut found = stage_scattered_relocation(staging, rows, metadata, at(lo * ALIGN))?;
+    // Seek larger headroom with a bounded heuristic. Recheck every exact
+    // candidate; a miss does not establish that no such placement exists.
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if let Some(plan) = stage_scattered_relocation(staging, rows, metadata, at(mid * ALIGN)) {
+            lo = mid;
+            found = plan;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Some(found)
+}
+
 fn scattered_checkpoint_window(
     staging: &[Range<u64>], rows: &[(Range<u64>, bool)], metadata: u64, limit: u64, width: u64,
 ) -> Option<RelocationPlan> {
-    use std::collections::{BTreeMap, BTreeSet};
-    let try_window = |window: Range<u64>| {
-        let first = rows.partition_point(|(range, _)| range.end <= window.start);
-        let mut sources = Vec::new();
-        let mut bytes = 0u64;
-        for (range, movable) in rows[first..].iter().take_while(|(range, _)| range.start < window.end) {
-            let length = range.end - range.start;
-            bytes = bytes.checked_add(length)?;
-            if !movable || bytes > TARGET { return None; }
-            sources.push((length, range.start));
-        }
-        let mut lanes = Vec::new();
-        for gap in staging {
-            for (start, end) in [(gap.start, gap.end.min(window.start)), (gap.start.max(window.end), gap.end)] {
-                if start < end { lanes.push((end - start, start)); }
-            }
-        }
-        if lanes.iter().map(|(len, _)| len).sum::<u64>() < metadata.checked_add(bytes)? { return None; }
-        lanes.sort_unstable_by(|a, b| b.cmp(a));
-        sources.sort_unstable_by(|a, b| b.cmp(a));
-        let eligible = &lanes[..lanes.partition_point(|&(len, _)| len >= metadata)];
-        // If the wide lanes are needed for whole frames, try consuming the
-        // smallest remaining lane that can hold the descriptor and inventory.
-        let fallback = eligible.get(4..).and_then(|rest| rest.last());
-        for &(len, descriptor) in eligible.iter().take(4).chain(fallback) {
-            let mut free: BTreeSet<_> = lanes.iter().copied().collect();
-            free.remove(&(len, descriptor));
-            free.insert((len - metadata, descriptor + metadata));
-            // Largest records first; carve each whole record from the
-            // smallest remaining interval that fits it. Never touch a pin.
-            let mut placed = BTreeMap::new();
-            for &(size, source) in &sources {
-                let Some(slot) = free.range((size, 0)..).next().copied() else { break; };
-                free.remove(&slot);
-                free.insert((slot.0 - size, slot.1 + size));
-                placed.insert(source, slot.1);
-            }
-            if placed.len() == sources.len() {
-                return Some((sources.len(), RelocationPlan { window, descriptor, copies: CopyPlacement::Scattered(placed) }));
-            }
-        }
-        None
-    };
     let width = width.checked_next_multiple_of(ALIGN)?;
     let mut best = None;
     let mut rank = (0, std::cmp::Reverse(usize::MAX));
@@ -903,17 +959,9 @@ fn scattered_checkpoint_window(
     }));
     for (anchor, right) in anchors {
         let cap = if right { anchor - DATA_START } else { limit - anchor };
-        if cap < width { continue; }
         let at = |n| if right { anchor - n..anchor } else { anchor..anchor + n };
-        let Some(mut found) = try_window(at(width)) else { continue; };
-        // A feasible floor suffices. Probe larger windows for headroom;
-        // failure of this bounded packing heuristic is never capacity credit.
-        let (mut lo, mut hi) = (width / ALIGN, cap / ALIGN);
-        while lo < hi {
-            let mid = lo + (hi - lo).div_ceil(2);
-            if let Some(plan) = try_window(at(mid * ALIGN)) { lo = mid; found = plan; } else { hi = mid - 1; }
-        }
-        let current = (lo, std::cmp::Reverse(found.0));
+        let Some(found) = furthest_scattered_window(staging, rows, metadata, width, cap, at) else { continue; };
+        let current = ((found.1.window.end - found.1.window.start) / ALIGN, std::cmp::Reverse(found.0));
         if current > rank { rank = current; best = Some(found.1); }
     }
     best

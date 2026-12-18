@@ -296,6 +296,22 @@ pub(super) fn retire_exported_named_history_overflow(runtime: &mut PoolRuntime) 
 /// inventory can strand released bytes even with few root births. Only
 /// after its retirement settles may a small repack use the freed ranges.
 pub(super) fn retire_named_on_writable_reopen(runtime: &mut PoolRuntime) -> Result<()> {
+    if runtime.pool.has_complete_raw_protection_mirror() {
+        let file_floor = runtime.volume_write_file_floor()?;
+        let root = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
+        if runtime.pool.resume_raw_mirror_reopen_tail(root, file_floor)? {
+            return Ok(());
+        }
+        if runtime.pool.has_fragmented_raw_mirror_inventory() {
+            match select(runtime, false, RawNamedHistoryPressure::FundedMirrorReopen { file_floor },
+                MAX_EXCLUSIVE_ROOT_BIRTHS, None, None, &[], &mut |_, _| false,
+            ) {
+                Ok(_) | Err(VolumeRetirementScanError::Deferred) => {},
+                Err(VolumeRetirementScanError::Untrusted(error)) => return Err(error),
+            }
+        }
+        return Ok(());
+    }
     let fragmented = runtime.pool.has_fragmented_raw_idle_window();
     let overflow = runtime.pool.raw_singleton_has_named_history_overflow(MAX_ROOT_BIRTHS, MAX_EXCLUSIVE_ROOT_BIRTHS);
     if !(fragmented || overflow) {

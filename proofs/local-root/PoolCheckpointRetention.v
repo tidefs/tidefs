@@ -508,3 +508,58 @@ Theorem mirror_file_checkpoint_preserves_outstanding_credit due :
 Proof. now destruct due. Qed.
 
 Print Assumptions mirror_file_checkpoint_preserves_outstanding_credit.
+
+Module FundedMirrorTurn.
+(* Each member may select a new physical inventory without changing the
+   canonical root. Before installing either projection, require that both
+   plans preserve the full floor and the next-publication workspace. A
+   mixed selection keeps the root readable but cannot fund a new write. *)
+Definition funded floor workspace left right :=
+  Nat.leb (floor + workspace) left && Nat.leb (floor + workspace) right.
+
+Theorem no_peer_budget_transfer floor workspace left right :
+  funded floor workspace left right = true ->
+  floor + workspace <= left /\ floor + workspace <= right.
+Proof. unfold funded. now rewrite andb_true_iff, !Nat.leb_le. Qed.
+
+Definition may_retry funded_plans left_selected right_selected :=
+  funded_plans && left_selected && right_selected.
+
+Theorem split_turn_cannot_fund_new_write planned left right :
+  left = false \/ right = false -> may_retry planned left right = false.
+Proof. intros [H | H]; unfold may_retry; rewrite H; destruct planned, left, right; reflexivity. Qed.
+
+Print Assumptions no_peer_budget_transfer.
+Print Assumptions split_turn_cannot_fund_new_write.
+(* An abandoned fill quote cannot suppress a later discard after selection.
+   Each failed discard quote is still tied to an already selected root. *)
+Definition distinct_discard_turn last candidate := negb (Nat.eqb last candidate).
+Theorem same_selected_root_does_not_repeat_turn selected :
+  distinct_discard_turn selected selected = false.
+Proof. unfold distinct_discard_turn. now rewrite Nat.eqb_refl. Qed.
+Print Assumptions same_selected_root_does_not_repeat_turn.
+End FundedMirrorTurn.
+
+Module SeparateMirrorSeal.
+Definition retains_after_seal requested complete label_current parent_current sealed verified :=
+  requested && complete && label_current && parent_current && sealed && verified.
+
+Theorem no_handoff_requires_verified_current_pair requested complete label_current parent_current sealed verified :
+  retains_after_seal requested complete label_current parent_current sealed verified = true ->
+  requested = true /\ complete = true /\ label_current = true /\ parent_current = true /\
+  sealed = true /\ verified = true.
+Proof. unfold retains_after_seal. repeat rewrite andb_true_iff. intuition. Qed.
+
+(* The separate seal and publication can add births; neither retires a
+   prior birth. Exact omission belongs to later inventory selection. *)
+Theorem old_birth_kept_during_mirror_append (old staged : list nat) birth :
+  In birth old -> In birth (old ++ staged).
+Proof. intros H. apply in_or_app. now left. Qed.
+Definition carries_on_selected_tail requested selected_tail := requested && selected_tail.
+Theorem serial_tail_cannot_request_inventory_handoff requested :
+  carries_on_selected_tail requested false = false.
+Proof. now destruct requested. Qed.
+Print Assumptions serial_tail_cannot_request_inventory_handoff.
+Print Assumptions no_handoff_requires_verified_current_pair.
+Print Assumptions old_birth_kept_during_mirror_append.
+End SeparateMirrorSeal.

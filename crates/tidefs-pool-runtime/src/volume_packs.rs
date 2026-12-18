@@ -449,7 +449,7 @@ impl PoolVolume {
             println!("NAMED-PACK-SUCCESSOR {}:{pack}", reference.object_key);
             runtime.fail_next_root_sync_for_test(std::io::Error::other("injected pack publication completion failure"));
         }
-        let published = runtime.publish_funded_root(next, &entries, Some(credit), Some(&mut secure));
+        let published = runtime.publish_funded_root(next, &entries, Some(credit), Some(&mut secure), false);
         #[cfg(feature = "root-sync-fault")]
         if inject_uncertain {
             runtime.next_root_sync_failure = None;

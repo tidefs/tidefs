@@ -462,3 +462,83 @@ Proof.
 Qed.
 
 Print Assumptions rescue_preserves_budget_and_promises.
+
+(* The first mirror rescue spends the same predecessor-free copy budget
+   as a later rescue. A different member's staging room is not credit. *)
+Definition funded_discard_rescue serial complete_mirror selected_discard omitted :=
+  selected_discard && omitted && (negb serial || complete_mirror).
+
+Theorem first_discard_rescue_requires_mirror_authority mirror discard omitted :
+  funded_discard_rescue true mirror discard omitted = true ->
+  mirror = true /\ discard = true /\ omitted = true.
+Proof. unfold funded_discard_rescue. destruct mirror, discard, omitted; simpl; intuition. Qed.
+
+Print Assumptions first_discard_rescue_requires_mirror_authority.
+
+(* A recovered mirror can attempt a small-survivor move after a fresh
+   projection; enlargement is not authority to borrow a peer's staging. *)
+Definition funded_reopen_repack surviving bound old gain width reserve stop grant work :=
+  (surviving <=? bound) && (old + gain <=? width) &&
+  (reserve + stop + grant + work <=? width).
+
+Theorem reopened_repack_carries_floor surviving bound old gain width reserve stop grant work :
+  funded_reopen_repack surviving bound old gain width reserve stop grant work = true ->
+  surviving <= bound /\ old + gain <= width /\ grant + work <= width - reserve - stop.
+Proof.
+  unfold funded_reopen_repack. repeat rewrite Bool.andb_true_iff.
+  repeat rewrite Nat.leb_le. lia.
+Qed.
+
+Print Assumptions reopened_repack_carries_floor.
+
+(* Tail selection is only a preference over already valid placements.
+   Destinations carved from the clipped staging set cannot occupy the tail. *)
+Theorem packed_prefix_disjoint_from_new_tail staged_first staged_end copy tail x :
+  staged_first <= x -> x < staged_first + copy ->
+  staged_first + copy <= staged_end -> staged_end <= tail ->
+  ~ tail <= x.
+Proof. lia. Qed.
+Print Assumptions packed_prefix_disjoint_from_new_tail.
+
+Definition finish_reopen allowed left right gain := allowed && left && right && (0 <? gain).
+
+Theorem finish_reopen_requires_both_selected allowed left right gain :
+  finish_reopen allowed left right gain = true ->
+  left = true /\ right = true /\ 0 < gain.
+Proof.
+  unfold finish_reopen. repeat rewrite Bool.andb_true_iff.
+  rewrite Nat.ltb_lt. intuition.
+Qed.
+Print Assumptions finish_reopen_requires_both_selected.
+
+(* The intermediate append window is empty. Its stop remains part of
+   the predecessor until the retaining selection is independently durable. *)
+Theorem interim_stop_outside_followup_copy start stop staged_first staged_end len x :
+  start < stop -> stop <= staged_first -> staged_first + len <= staged_end ->
+  staged_first <= x -> x < staged_first + len -> ~ (start <= x < stop).
+Proof. lia. Qed.
+Print Assumptions interim_stop_outside_followup_copy.
+
+Module ResumeRetainingTurn.
+Inductive window := PrefixEmpty | TailEmpty | Other.
+Definition settled x := match x with Other => false | _ => true end.
+Definition prefix x := match x with PrefixEmpty => true | _ => false end.
+Definition eligible a b := settled a && settled b && (prefix a || prefix b).
+Definition complete x := match x with PrefixEmpty => TailEmpty | p => p end.
+
+Theorem complete_preserves_selected_tail a b :
+  eligible a b = true -> b = TailEmpty -> complete b = b.
+Proof. now intros _ ->. Qed.
+
+Theorem replay_finishes_without_history a b :
+  eligible a b = true -> complete a = TailEmpty /\ complete b = TailEmpty.
+Proof. now destruct a, b. Qed.
+
+Theorem no_second_turn_once_both_tails_selected a b :
+  eligible a b = true -> eligible (complete a) (complete b) = false.
+Proof. now destruct a, b. Qed.
+
+Print Assumptions complete_preserves_selected_tail.
+Print Assumptions replay_finishes_without_history.
+Print Assumptions no_second_turn_once_both_tails_selected.
+End ResumeRetainingTurn.

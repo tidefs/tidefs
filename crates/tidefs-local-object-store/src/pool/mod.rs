@@ -5433,6 +5433,7 @@ pub enum RawNamedHistoryPressure {
     CompleteRoster,
     SingletonIdleNamedVolume,
     FundedNamedTurn { file_floor: u64, selected_discard: bool },
+    FundedMirrorReopen { file_floor: u64 },
 }
 
 /// An authenticated canonical retirement scan, tied to the Pool that supplied it.
@@ -5441,6 +5442,7 @@ pub struct RawNamedRetirement<'pool> {
     canonical: crate::store::RawPoolCheckpointProjection,
     append_demand: Option<RawCheckpointFloor>,
     birth_pressure: bool,
+    repack: Option<RawRepack>,
     older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
 }
 
@@ -5470,10 +5472,14 @@ impl RawNamedRetirement<'_> {
                 self.append_demand, self.birth_pressure,
             )
         } else {
+            if self.repack.is_some() {
+                verify_pack_ranges(self.pool)?;
+            }
             // The mirror does not remove older births of the mutable legacy
             // file queue. It may retire independently verified immutable keys.
             self.pool.select_raw_mirror_named_retirement(
                 self.canonical, self.older_replacements, self.birth_pressure, named, prepares, files, permits_file_payload,
+                self.append_demand, self.repack,
             ).map_err(Into::into)
         }
     }
@@ -9074,6 +9080,7 @@ impl Pool {
             old_receipt.as_ref(),
             receipt,
             durability,
+            false,
         )
     }
 
@@ -9087,6 +9094,7 @@ impl Pool {
         old_receipt: Option<&PlacementReceipt>,
         mut receipt: PlacementReceipt,
         durability: ReceiptPublicationDurability,
+        mirror_inventory_owner: bool,
     ) -> Result<(StoredObject, PlacementReceipt)> {
         receipt.generation = self.allocate_placement_receipt_generation()?;
         receipt.payload_digest = digest32(payload);
@@ -9095,7 +9103,7 @@ impl Pool {
         // canonical root/receipt pair. A replacement append leaves all births
         // intact; only verified inventory selection can omit an unheld one.
         // Other objects and topologies still use exact queue handoffs.
-        let inventory_owns_retirement = durability.is_immediate()
+        let singleton_inventory_owns = durability.is_immediate()
             && class == IoClass::Data
             && key == Self::canonical_root_key()
             && self.has_single_raw_checkpoint_inventory();
@@ -9112,8 +9120,11 @@ impl Pool {
                 old_receipt.expect("mirror batch requires an existing checkpoint"),
             )?;
         }
+        let mirror_inventory_owns = mirror_inventory_owner && mirror_prepare
+            && old_receipt.is_some_and(|receipt| receipt.epoch == self.placement_epoch)
+            && self.devices.iter().all(|member| member.store().raw_has_wide_selected_tail());
         let pending_obsolete_placements = match old_receipt {
-            Some(old_receipt) if !inventory_owns_retirement => {
+            Some(old_receipt) if !(singleton_inventory_owns || mirror_inventory_owns) => {
                 self.persist_pending_obsolete_placements(old_receipt, receipt.generation)?
             }
             _ => Vec::new(),
@@ -12396,9 +12407,27 @@ impl Pool {
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<bool> {
         let first_birth = self.put_canonical_root_after_dependencies(
-            entries, len, protected_data, None, CanonicalWriteStart::RootAppend(root_write_started), None, encode,
+            entries, len, protected_data, None, CanonicalWriteStart::RootAppend(root_write_started), None, false, encode,
         )?;
         self.canonical_root_barrier_complete(first_birth)
+    }
+
+    /// The active mounted retirement owner may leave the predecessor in
+    /// both inventories after a separate immutable dependency seal. The
+    /// ordinary handoff still fits if the exact paired root prepare declines.
+    pub fn put_canonical_root_with_mounted_mirror_dependencies(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: u64,
+        root_write_started: &mut bool,
+        encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
+    ) -> Result<bool> {
+        self.put_canonical_root_after_dependencies(
+            entries, len, Some(protected_data), None,
+            CanonicalWriteStart::RootAppend(root_write_started), None, true, encode,
+        )?;
+        Ok(false)
     }
 
     /// Fund the ordinary protected root and raw dependencies before admitting
@@ -12415,7 +12444,7 @@ impl Pool {
     ) -> Result<bool> {
         let first_birth = self.put_canonical_root_after_dependencies(
             entries, len, Some(protected_data), None,
-            CanonicalWriteStart::RootAppend(root_write_started), Some(secure), encode,
+            CanonicalWriteStart::RootAppend(root_write_started), Some(secure), false, encode,
         )?;
         self.canonical_root_barrier_complete(first_birth)
     }
@@ -12442,6 +12471,7 @@ impl Pool {
         verified_predecessor: Option<PlacementReceipt>,
         mut write_start: CanonicalWriteStart<'_>,
         secure_external: Option<&mut dyn FnMut(&Pool) -> Result<()>>,
+        mirror_inventory_owner: bool,
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<Option<u64>> {
         if protected_data.is_some()
@@ -12521,6 +12551,7 @@ impl Pool {
             plan.predecessor.as_ref(),
             placement,
             ReceiptPublicationDurability::Immediate { reuse_evacuation_flush: false },
+            mirror_inventory_owner,
         )?;
         Ok(first_birth)
     }
@@ -12603,7 +12634,7 @@ impl Pool {
         let mut started = false;
         let result = self.put_canonical_root_after_dependencies(
             &[], len, Some(protected_data), Some(predecessor),
-            CanonicalWriteStart::SerialMember(&mut started), None, encode,
+            CanonicalWriteStart::SerialMember(&mut started), None, false, encode,
         ).and_then(|first_birth| {
             Ok(CanonicalRootReplacement::Selected {
                 pool_barrier_complete: self.canonical_root_barrier_complete(first_birth)?,
@@ -19925,6 +19956,11 @@ impl Pool {
         self.has_single_raw_checkpoint_inventory() && self.devices[0].store().raw_idle_window_is_fragmented()
     }
 
+    pub fn has_fragmented_raw_mirror_inventory(&self) -> bool {
+        self.has_complete_raw_protection_mirror()
+            && self.devices.iter().all(|member| member.store().raw_idle_window_is_fragmented())
+    }
+
     pub fn raw_idle_consolidation_due(&self, repack: RawRepack) -> bool {
         self.has_single_raw_checkpoint_inventory() && self.raw_checkpoint_roster_ready()
             && self.pending_deletions.is_empty() && self.devices[0].store().raw_idle_consolidation_due(repack)
@@ -19978,6 +20014,7 @@ impl Pool {
             | RawNamedHistoryPressure::FundedNamedTurn { .. }
                 if self.has_single_raw_checkpoint_inventory() => 1,
             RawNamedHistoryPressure::MountedMirror | RawNamedHistoryPressure::CompleteRoster
+            | RawNamedHistoryPressure::FundedNamedTurn { .. } | RawNamedHistoryPressure::FundedMirrorReopen { .. }
                 if self.has_complete_raw_protection_mirror() => 2,
             _ => return None,
         };
@@ -20001,19 +20038,24 @@ impl Pool {
                     last.inventory != attempt.inventory || last.births < births
                 }),
             RawNamedHistoryPressure::FundedNamedTurn { file_floor, selected_discard } => {
+                let mirror = members == 2;
                 let born = (2..=limit).contains(&births)
                     && self.raw_birth_checkpoint_attempt.is_none_or(|last| {
-                        last.inventory != attempt.inventory || births >= last.births.saturating_add(RAW_BIRTH_CHECKPOINT_RETRY)
+                        last.inventory != attempt.inventory || births >= last.births.saturating_add(
+                            if mirror { 1 } else { RAW_BIRTH_CHECKPOINT_RETRY },
+                        )
                     });
-                let store = self.devices[0].store();
-                let first = store.raw_has_serial_inventory_predecessor();
+                let first = self.devices.iter().any(|member| member.store().raw_has_serial_inventory_predecessor());
                 let lead = if first { 2 * 1024 * 1024 } else { 1024 * 1024 };
-                born && (first || selected_discard)
+                born && (selected_discard || (!mirror && first))
                     && self.pending_deletions.is_empty() && self.properties.low_watermark_bytes == 0
                     && self.persisted_label_epoch == Some(self.placement_epoch)
                     && self.raw_data_append_credit().ok().flatten()
                         .is_some_and(|credit| credit <= file_floor.saturating_add(lead))
             }
+            RawNamedHistoryPressure::FundedMirrorReopen { .. } => (2..=limit).contains(&births)
+                && self.has_fragmented_raw_mirror_inventory() && self.properties.low_watermark_bytes == 0
+                && self.persisted_label_epoch == Some(self.placement_epoch),
             _ => attempt.due(limit, self.raw_birth_checkpoint_attempt),
         };
         due.then_some(attempt)
@@ -20555,12 +20597,20 @@ impl Pool {
                 data: demand,
                 allow_first_inventory_debit: false,
                 discard_rescue: matches!(pressure, RawNamedHistoryPressure::BoundedDiscard),
+                serial_discard_rescue: false,
             })
-        } else if let RawNamedHistoryPressure::FundedNamedTurn { file_floor, .. } = pressure {
+        } else if let RawNamedHistoryPressure::FundedNamedTurn { file_floor, .. }
+            | RawNamedHistoryPressure::FundedMirrorReopen { file_floor } = pressure
+        {
+            let selected_discard = matches!(pressure, RawNamedHistoryPressure::FundedNamedTurn { selected_discard: true, .. });
             if birth_attempt.is_none() { return Ok(None); }
-            let Some(turn) = file_floor.checked_add(MAX_SHARED_PREPARE_BYTES) else { return Ok(None); };
-            let Some(data) = self.raw_member_checkpoint_demand(0, turn)? else { return Ok(None); };
-            Some(RawCheckpointFloor { data, allow_first_inventory_debit: true, discard_rescue: false })
+            let Some(data) = self.raw_funded_named_member_demand(file_floor, singleton)? else { return Ok(None); };
+            Some(RawCheckpointFloor {
+                data,
+                allow_first_inventory_debit: singleton,
+                discard_rescue: !singleton && selected_discard,
+                serial_discard_rescue: !singleton && selected_discard,
+            })
         } else {
             if !self.has_raw_online_checkpoint_work() && birth_attempt.is_none() { return Ok(None); }
             None
@@ -20606,6 +20656,7 @@ impl Pool {
         Ok(Some(RawNamedRetirement {
             pool: self, canonical: projection, older_replacements, append_demand,
             birth_pressure: birth_attempt.is_some(),
+            repack: matches!(pressure, RawNamedHistoryPressure::FundedMirrorReopen { .. }).then_some(RawRepack::ReopenPrefix),
         }))
     }
 
@@ -21139,6 +21190,75 @@ impl Pool {
         Ok(Some(bytes))
     }
 
+    /// Keep a witness while its peer could still advertise that receipt.
+    fn unresolved_raw_mirror_omissions(&self, index: usize) -> BTreeMap<ObjectKey, [u8; 32]> {
+        let peer = self.devices[1 - index].store();
+        self.devices[index].store().raw_mirror_omissions().iter()
+            .filter(|&(&key, _)| peer.location_of(placement_receipt_object_key(key)).is_some())
+            .map(|(&key, &digest)| (key, digest)).collect()
+    }
+
+    /// Reopen is the only caller that can resume an empty prefix. An
+    /// already selected tail is not rewritten just to match its peer.
+    pub fn resume_raw_mirror_reopen_tail(&mut self, root: [u8; 32], file_floor: u64) -> Result<bool> {
+        if !self.has_complete_raw_protection_mirror() || !self.raw_checkpoint_roster_ready()
+            || self.mutation_requires_reopen() || self.properties.low_watermark_bytes != 0
+            || self.persisted_label_epoch != Some(self.placement_epoch)
+            || self.replacement_evidence.is_some() || self.missing_member_rebuild_active
+        {
+            return Ok(false);
+        }
+        let prefix = self.raw_mirror_empty_reopen_prefixes();
+        if !prefix.iter().any(|&pending| pending)
+            || self.devices.iter().zip(prefix).any(|(member, pending)| {
+                !pending && !member.store().raw_is_empty_reopen_tail()
+            })
+        {
+            return Ok(false);
+        }
+        if self.check_raw_mirror_named_projection(root)?.is_none() {
+            return Ok(false);
+        }
+        let Some(data) = self.raw_funded_named_member_demand(file_floor, false)? else { return Ok(false); };
+        let floor = RawCheckpointFloor {
+            data, allow_first_inventory_debit: false, discard_rescue: false, serial_discard_rescue: false,
+        };
+        self.tighten_raw_mirror_reopen_tail(floor, prefix).map(|installed| installed != 0)
+    }
+
+    fn raw_mirror_empty_reopen_prefixes(&self) -> [bool; 2] {
+        std::array::from_fn(|index| self.devices[index].store().raw_is_empty_reopen_prefix())
+    }
+
+    fn raw_funded_named_member_demand(&self, file_floor: u64, singleton: bool) -> Result<Option<u64>> {
+        let Some(turn) = file_floor.checked_add(MAX_SHARED_PREPARE_BYTES) else { return Ok(None); };
+        let Some(left) = self.raw_member_checkpoint_demand(0, turn)? else { return Ok(None); };
+        if singleton { return Ok(Some(left)); }
+        Ok(self.raw_member_checkpoint_demand(1, turn)?.map(|right| left.max(right)))
+    }
+
+    /// Every unfinished prefix must have an exact containing plan before
+    /// either selector moves. Other selected windows are left untouched.
+    fn tighten_raw_mirror_reopen_tail(&mut self, floor: RawCheckpointFloor, prefix: [bool; 2]) -> Result<u64> {
+        let mut plans = Vec::with_capacity(2);
+        for (idx, pending) in prefix.into_iter().enumerate() {
+            if !pending { continue; }
+            let omissions = self.unresolved_raw_mirror_omissions(idx);
+            let store = self.devices[idx].store_mut();
+            let Some(plan) = store.plan_raw_checkpoint_projection(&[], true, &[], &[], None, false,
+                omissions, &BTreeMap::new(), Some(floor), &[], Some(RawRepack::TightenReopenTail), true)? else {
+                return Ok(0);
+            };
+            plans.push((idx, plan));
+        }
+        let mut bytes = 0u64;
+        for (idx, plan) in plans {
+            let (installed, _) = self.devices[idx].store_mut().install_raw_checkpoint(plan, &mut Vec::new(), None)?;
+            bytes += installed;
+        }
+        Ok(bytes)
+    }
+
     fn select_raw_mirror_named_retirement(
         &mut self,
         mut canonical: crate::store::RawPoolCheckpointProjection,
@@ -21148,6 +21268,8 @@ impl Pool {
         prepares: Option<NamedReclaimPrepares<'_>>,
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+        funded_floor: Option<RawCheckpointFloor>,
+        repack: Option<RawRepack>,
     ) -> Result<(u64, Vec<ObjectKey>)> {
         let admissible = |key| key != canonical.root && !crate::is_pool_placement_scan_internal_key(key)
             && !crate::store::is_pool_pending_deletion_key(key);
@@ -21172,17 +21294,7 @@ impl Pool {
         let mut rebuilt_copies = [BTreeMap::new(), BTreeMap::new()];
         // Quote both due inventories before writing either. A member can have
         // a different physical frontier after a cut or a prior idle slice.
-        let mut omissions = [BTreeMap::new(), BTreeMap::new()];
-        for (idx, inventory) in omissions.iter_mut().enumerate() {
-            // Keep witnesses only while the peer could advertise their
-            // receipt. A recreated object cannot reuse its old generation.
-            let peer = self.devices[1 - idx].store();
-            for (&key, &digest) in self.devices[idx].store().raw_mirror_omissions() {
-                if peer.location_of(placement_receipt_object_key(key)).is_some() {
-                    inventory.insert(key, digest);
-                }
-            }
-        }
+        let mut omissions = [self.unresolved_raw_mirror_omissions(0), self.unresolved_raw_mirror_omissions(1)];
         let mut verified_omissions = [false; 2];
         let mut shared_name = false;
         for &key in named.union(&files) {
@@ -21300,8 +21412,9 @@ impl Pool {
                 store.begin_raw_online_checkpoint(None)
             };
             let Some(attempt) = attempt else { continue; };
-            let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
-                &candidates, store.location_of(ceiling), false, omissions, &rebuilt_copies[idx], None)? else { continue; };
+            let Some(plan) = store.plan_raw_checkpoint_projection(&[], true, std::slice::from_ref(&canonical),
+                &candidates, store.location_of(ceiling), false, omissions, &rebuilt_copies[idx], funded_floor,
+                &[], repack, false)? else { continue; };
             if !named.iter().all(|key| already_retired.contains(key)
                 || plan.omitted_keys().binary_search(key).is_ok())
             {
@@ -21312,18 +21425,25 @@ impl Pool {
         // A later root can reuse an immutable page. Strict reads need both
         // copies, so even a quiet or pinned peer must not be left behind.
         // A cut between installations still requires omission witnesses.
-        if (shared_name || birth_pressure) && plans.len() != 2 {
+        if (shared_name || birth_pressure || funded_floor.is_some()) && plans.len() != 2 {
             return Ok((0, Vec::new()));
         }
         let mut bytes = 0u64;
+        let mut installed_members = 0;
         for (idx, attempt, plan) in plans {
             let retired: Vec<_> = plan.omitted_keys().iter().copied()
                 .filter(|key| files.contains(key)).collect();
             let (installed, _) = self.devices[idx].store_mut()
                 .install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?;
             if installed != 0 {
+                installed_members += 1;
                 file_absence[idx].extend(retired);
                 bytes = bytes.saturating_add(installed);
+            }
+        }
+        if matches!(repack, Some(RawRepack::ReopenPrefix)) && installed_members == 2 {
+            if let Some(floor) = funded_floor {
+                bytes = bytes.saturating_add(self.tighten_raw_mirror_reopen_tail(floor, [true; 2])?);
             }
         }
         Ok((bytes, file_absence[0].intersection(&file_absence[1]).copied().collect()))
@@ -21369,7 +21489,8 @@ impl Pool {
             request.update(&[u8::from(canonical.is_some()), u8::from(latest.is_some()), u8::from(demand.is_some())]);
             if let Some(bytes) = demand {
                 request.update(&bytes.data.to_le_bytes());
-                request.update(&[u8::from(bytes.allow_first_inventory_debit), u8::from(bytes.discard_rescue)]);
+                request.update(&[u8::from(bytes.allow_first_inventory_debit), u8::from(bytes.discard_rescue),
+                    u8::from(bytes.serial_discard_rescue)]);
             }
             if let Some(key) = latest {
                 request.update(key.as_bytes());
