@@ -9672,6 +9672,49 @@ checks that an incomplete selector read cannot authorize descriptor access
 or cause fencing without mismatch evidence. It does not model the kernel or
 media.
 
+#### A short replay read misses the first mounted inventory
+
+A private build fetched a nonempty append suffix of up to 64 KiB in one
+read. The owner first verified the exact selected inventory, receipt
+selectors, and zero stop. The existing parser then read framing from
+the buffer. It still compared the replayed index, history, retirements,
+and frontier with the live state. An incomplete speculative read fell
+back to the existing scanner. Serial spans and unselected prepares
+kept their existing paths.
+
+The focused Linux Store test used one 722-byte suffix with live and
+retired records. Replacing the first header with zeros made verification
+reject the shortened replay and fence the writer. Both selectors and the
+frontier stayed unchanged. After the test restored the header, read-only
+reopen recovered the retained objects and kept the retired object absent.
+The 50 existing raw checkpoint tests also passed.
+
+The ordinary Strict FUSE workload never entered the new path. In each
+400-overwrite run on a 64 MiB disposable regular-file member, the writer
+selected three serial seals and then one inventory. The census recorded
+three sealed spans plus an 8,185,860-byte active span at that first
+inventory, with no preceding inventory to bound the walk. The active
+span width is not a count of physical bytes read. Both configurations
+recovered the last acknowledged overwrite and guard after owner loss.
+Keep the runtime private; the mounted test shows no performance gain.
+
+Qualify the first inventory separately from steady-state inventory
+replacement. An earlier inventory would move cost onto writes that do
+not yet need space. A successor format should instead bound the durable
+work required at that boundary, including the verified source of retained
+rows and deletes. Compare maximum predecessor records and read
+submissions, total write and barrier work, and mounted `fsync` latency.
+Test a cut before and after the first selector, and verify exact cold
+recovery. A smaller syscall count for an already bounded suffix does not
+meet that gate.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `f430dbd2b6790808427558729a68ac9141cbb86e` |
+| Linux focused tests | `d2aee7e75bc9bf1e6a2601f78e6d27e2fd1b893c4557fcdfba5121840d289f63` |
+| Mounted control and enabled logs | `e8d089dcade46e89180994b8802722148c1f3da604270064411e7e04bb8df991`, `bf8d1bac6b4b3f7b760ecdb30a4225084c2870fd7a95ec511fd22358b8bfda26` |
+| Mounted checkpoint census | `d76fde4ab227af44d6715b15c2af3c72bf5f133c86bc1722c78bd292d191fe6d` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

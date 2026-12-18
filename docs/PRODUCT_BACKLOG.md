@@ -28449,6 +28449,12 @@ the expanded window. No runtime changed. This does not qualify fallback,
 nonempty-window admission, or metadata and CPU bounds. Trace report SHA-256:
 `335689d58594618800471f453084cc00164e650e796706b11056a6c65a1b55ca`.
 
+A [short-suffix trial](design/foreground-storage-redesign.md#a-short-replay-read-misses-the-first-mounted-inventory)
+verified exact replay in a focused test, but never ran on the ordinary
+mounted workload. The first inventory had to account for three sealed
+spans and a 7.8 MiB active span, without a prior inventory. Keep the
+prototype private and bound that first transition separately.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the
