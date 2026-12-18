@@ -27161,6 +27161,12 @@ and rejected an older receipt in each slot without changing the member.
 The Rocq model checks that an exact surviving copy is necessary. No
 selector repair, trial admission, or ordinary import behavior changed.
 
+**Taken — snajpagent a013, check the retained receipt generation ceiling in typed reclaim.**
+Authenticate the exact current ceiling frame inside the selected reclaim
+inventory. Refuse an absent, damaged or foreign marker, or a closing
+placement receipt generation above that ceiling. Do not select or repair
+anything or change the ordinary open path.
+
 **Model checked — switch from guarded ingest reclaim without changing the receipt.**
 The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handoff-without-another-root-choice)
 keeps mixed span choices guarded and requires a separately funded no-copy
