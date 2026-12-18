@@ -35242,6 +35242,12 @@ second decode. The [mounted comparison](../validation/owner-cache-scan/README.md
 preserved named-user permissions and xattr bytes but did not show a
 repeatable latency gain. Leave the engine interface unchanged.
 
+**Taken — defer warm reopen closes to test `RELEASE` interference (session `1550dd71`).**
+Use the same files and page retention on one fixed read-only owner.
+Alternate closing every file immediately and closing at the end of a
+batch. Join any earlier `RELEASE` overlapping `OPEN` on the same thread.
+Keep correctness and no-owner-payload checks. No runtime policy change.
+
 **Measure when the dispatcher starts the FUSE receive.**
 In both [warm reopen runs](../validation/owner-cache-scan/README.md#split-time-at-receive-entry),
 88–89% of pre-receive `OPEN` time elapsed before the dispatcher entered
