@@ -351,18 +351,39 @@ the native FUSE callback still joins inline.
 | Kernel-checked abstract model | `d4a953bf0e07b35ff8396039e1c4272ff17cf6642c5d9c649f2361f633edc23d` |
 | Linux held-write, abandonment, and worker-loss log | `13c3111f432b96b1d1fce3a8621342f760559b4185e7b3396f0b4e271b271b47` |
 
+## Park the native file-sync reply
+
+A private native Linux mount ran full `fsync()` through the suspended
+Pool turn. The receiver kept the original reply and polled the shared
+WRITE worker. It deferred ordinary requests in receive order, preserving
+requests without replies such as `FORGET`. The prototype retains at most
+four received frames and leaves excess requests in the kernel. A full
+queue also delays new interrupts until the receiver can read again.
+
+The mounted trial held the real content append. Seven later callers
+waited during the hold and completed after release. The three selector
+slots stayed unchanged during the hold, and a cold reopen returned the
+exact replacement, peer data, and guard file. In separate trials, a
+kernel interrupt returned `EINTR` before release, and worker loss
+returned `EIO`. Both reopens returned the exact predecessor. The stock
+control used the inline path and recovered the replacement.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and mounted fixture | `1472366949325a5ef2adb12babe138e6582a8c46`, `3442c5efacb287e41e1df0577717eed588b2ea18` |
+| Held completion and followers | `08f3b9b03edbcd281a55f3c200d5a8b3a55a38a4beacdf5ad02d9512ad3b761a` |
+| Kernel interrupt | `1598d1ae45360697798add3e4abd15bbb901d2a77c12281eb45951b86b8ac294` |
+| Worker loss | `b9e71a757da620e7632cf28f88a4ba53bba518e78b611f723e50cc78308dc814` |
+| Inline control | `3b6ace498f172e90f831f853f1a10e671e01a841bbc7d21a3c11d55370b05071` |
+
 ## Next gate
 
-Carry the original native file-sync reply with the pending materialization.
-The receiver must not call a blocking owner entry while it owes a
-completion. Keep close and conflicting requests behind the pending turn. A concurrent read needs
-a pinned committed view. Independent writers may prepare outside the
-candidate but cannot install there or overtake selection. Reuse the
-[native reply park](HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
-for readiness and cancellation. Hold the **content** append again and
-require real independent same-mount work before release, ordered sync
-replies, and exact recovery. Then measure the combined carrier against
-stock TideFS and matched OpenZFS.
+Make independent same-mount work complete while the actual content
+append is held. A read needs an exact committed view and must not wait
+on the tentative index. A writer may prepare outside the candidate but
+must not install there or overtake selection. Test both against a
+conflicting request that must wait. Then measure the combined carrier
+against stock TideFS and matched OpenZFS.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
