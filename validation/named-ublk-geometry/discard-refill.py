@@ -7,6 +7,7 @@ restart = '--restart-after-discard' in sys.argv[4:]
 file_grant = '--with-file-grant' in sys.argv[4:]
 retained = '--with-retained-snapshot' in sys.argv[4:]
 rounds = 3 if '--three-rounds' in sys.argv[4:] else 1
+mirror = '--mirror' in sys.argv[4:]
 grant_bytes = (4 << 20) if file_grant else 0
 coherency = [arg.split('=', 1)[1] for arg in sys.argv[4:] if arg.startswith('--coherency=')]
 coherency_flags = ['--coherency', *coherency] if coherency else []
@@ -18,8 +19,9 @@ snapshot = pool + '/vol@before-discard'
 blkdiscard = 0x1277
 
 def run(*args, **kw): return sp.run(args, check=True, timeout=30, **kw)
-img=w/'member'; img.touch(exist_ok=False); os.truncate(img,cap)
-loop=run('losetup','--show','--find',img,text=True,capture_output=True).stdout.strip()
+images = [w / 'member', w / 'member-2'] if mirror else [w / 'member']
+loops = []
+redundancy = ['--redundancy', 'replicated=2'] if mirror else []
 owner=client=None
 m=w/'mnt'; m.mkdir()
 grant = m / 'file-grant'
@@ -30,7 +32,7 @@ def start(label, readonly=False):
     logfile=w/(label+'.log'); attachlog=w/(label+'-attach.log')
     flags=['--read-only'] if readonly else []
     with logfile.open('xb') as f:
-        owner=sp.Popen([cli,'pool','import',pool,'--foreground','--mountpoint',m,*coherency_flags,'--devices',loop,*flags] if mounted else [cli,'block','attach',pool+'/vol','--devices',loop,*flags], stdout=f,stderr=sp.STDOUT,stdin=sp.DEVNULL)
+        owner=sp.Popen([cli,'pool','import',pool,'--foreground','--mountpoint',m,*coherency_flags,'--devices',*loops,*flags] if mounted else [cli,'block','attach',pool+'/vol','--devices',*loops,*flags], stdout=f,stderr=sp.STDOUT,stdin=sp.DEVNULL)
     if mounted:
         end=time.monotonic()+15
         while time.monotonic()<end:
@@ -53,7 +55,9 @@ def stop(crash=False):
     if owner.poll() is None:
         if crash: owner.kill()
         elif mounted:
-            run(cli,'volume','detach',pool+'/vol'); run(cli,'pool','export',pool)
+            run(cli,'volume','detach',pool+'/vol')
+            run('udevadm','settle','--timeout=10')
+            run(cli,'pool','export',pool)
         else: owner.terminate()
     status = owner.wait(15)
     if not crash:
@@ -64,9 +68,12 @@ def stop(crash=False):
     if mounted and sp.run(['findmnt','-rn','-M',m],stdout=sp.DEVNULL).returncode==0: run('umount','-l',m)
     owner=None
 
-def member_digest():
-    with img.open('rb') as member:
-        return hashlib.file_digest(member, 'sha256').hexdigest()
+def member_digests():
+    digests = []
+    for img in images:
+        with img.open('rb') as member:
+            digests.append(hashlib.file_digest(member, 'sha256').hexdigest())
+    return digests
 
 
 def diskseq(dev):
@@ -97,9 +104,13 @@ def fill(fd, buf, tag, ceiling):
     return offset
 
 try:
-    run('udevadm','settle')
-    run(cli,'pool','create',pool,'--no-mount','--zero','--devices',loop)
-    run(cli,'volume','create',pool+'/vol','--size',str(cap),'--devices',loop)
+    for img in images:
+        img.touch(exist_ok=False)
+        os.truncate(img, cap)
+        loops.append(run('losetup', '--show', '--find', img, text=True, capture_output=True).stdout.strip())
+    run('udevadm','settle','--timeout=10')
+    run(cli,'pool','create',pool,'--no-mount','--zero',*redundancy,'--devices',*loops)
+    run(cli,'volume','create',pool+'/vol','--size',str(cap),'--devices',*loops)
     dev = start('live')
     seq = diskseq(dev)
     if file_grant:
@@ -125,7 +136,7 @@ try:
                 os.close(fd)
                 fd = -1
                 stop()
-                run(cli,'snapshot','create',snapshot,'--devices',loop)
+                run(cli,'snapshot','create',snapshot,'--devices',*loops)
                 dev = start('live-retained')
                 seq = diskseq(dev)
                 fd = os.open(dev,os.O_RDWR|os.O_DIRECT)
@@ -187,7 +198,7 @@ try:
             if fd >= 0:
                 os.close(fd)
         stop(crash=True)
-        before_readonly = member_digest() if file_grant else None
+        before_readonly = member_digests() if file_grant else None
         cold = start('cold', readonly=mounted)
         assert_recovered(dev, seq, cold, 'cold')
         fd=os.open(cold,os.O_RDONLY|os.O_DIRECT)
@@ -205,7 +216,7 @@ try:
             print('retained snapshot scrub passed', report['payloads'], flush=True)
     stop()
     if file_grant:
-        assert member_digest() == before_readonly, 'read-only reopen changed the raw member'
+        assert member_digests() == before_readonly, 'read-only reopen changed a raw member'
     assert not (Path('/sys/class/block') / cold.name).exists()
     print('cold exact', first, second, flush=True)
     # Do not let an early space-admission regression pass trivially.
@@ -216,7 +227,13 @@ try:
         for cleared, before, after in outcomes), (first, outcomes)
     print('NAMED-UBLK-DISCARD-REFILL-PASS')
 finally:
-    stop(crash=True)
-    run('losetup','-d',loop)
-    assert not run('losetup', '-j', img, capture_output=True).stdout
-    img.unlink()
+    try:
+        stop(crash=True)
+    finally:
+        for loop, img in zip(loops, images):
+            run('losetup', '-d', loop)
+            deadline = time.monotonic() + 10
+            while run('losetup', '-j', img, capture_output=True).stdout:
+                assert time.monotonic() < deadline, f'loop still attached: {img}'
+                time.sleep(.025)
+            img.unlink()

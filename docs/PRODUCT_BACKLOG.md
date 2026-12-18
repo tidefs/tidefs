@@ -60114,13 +60114,15 @@ The checked resize and retirement models cover the entrance and selection
 rules, not the Rust or member I/O.
 
 **Taken — session three, near-full mounted discard on a complete raw mirror.**
-On VM104 the prior CLI filled 243,269,632 bytes on a two-member Strict
-mirror, then refused a discard FLUSH after only 1,310,720 bytes of synced
-discard. Cold recovery preserved that exact prefix, a retained snapshot
-and a converted FUSE reservation. Find the first clean refusal in the
-shared Pool path. Validate complete discard and refill across owner loss
-in Strict and Writeback without spending held file grants or weakening
-mirror selection. This is separate from singleton mixed file refill.
+On VM104 both mounted coherency profiles filled 243,269,632 bytes on a
+complete two-member raw mirror, then refused a discard FLUSH after only
+1,310,720 bytes of synced discard. Cold recovery preserved that exact
+prefix, a retained snapshot and a converted FUSE reservation. The
+[three-round acceptance case](../validation/named-ublk-geometry/README.md#repeat-near-full-discard-after-recovery)
+now reproduces this failure with `--mirror`. Validate complete discard
+and refill across owner loss in both profiles without spending held file
+grants or weakening mirror selection. This is separate from singleton
+mixed file refill.
 
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named

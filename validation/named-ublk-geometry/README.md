@@ -109,8 +109,17 @@ hit `ENOSPC` in round two after syncing only 1,835,008 bytes of discard.
 The cold check passed even in that failed case. See the
 [product backlog](../../docs/PRODUCT_BACKLOG.md#local-block-volume-and-shared-transaction-owner).
 
+Pass `--mirror` with the same options to run the acceptance test on a
+complete two-member raw mirror. The case uses two disposable 256 MiB
+loop members and checks that read-only reopen leaves both unchanged.
+At baseline `9a66587831`, both profiles filled to 243,269,632 bytes but
+synced only 1,310,720 bytes of discard before FLUSH returned `ENOSPC`.
+The final read-only verification and snapshot scrub still passed. The
+mirror case is expected to fail until the Pool can reclaim and refill
+through all three rounds; it does not relax the singleton acceptance.
+
 These are process-recovery tests, not physical power-cut or performance
-qualification. They do not cover mirrors or mapped zeroout.
+qualification. They do not cover mapped zeroout.
 
 ## Repeat live resize with retained data
 
