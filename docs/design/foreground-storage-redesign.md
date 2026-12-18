@@ -11376,7 +11376,7 @@ GUIDs and label indices match the durable `2+1` roster. Require converged
 generation authority and no retirement, replacement, rebuild, or reopen
 fence. The mounted owner opts in only for the chunk body under its current
 manifest. Manifest and redirect-target reads, writable mounts, write
-predecessor capture, import and recovery validation, and all publication
+predecessor capture, writable recovery, and all publication
 and repair remain on their existing paths. Do not retry a generic strict
 error through `Pool::get`.
 
@@ -11420,6 +11420,13 @@ reopen behavior independently. Compare the healthy direct-read path with its
 parent and matched OpenZFS RAIDZ1, and publish the damaged-body results
 separately. The existing healthy comparisons miss the OpenZFS target; no
 Ceph, multi-rack, or supercomputer parity follows from this design.
+
+Cold read-only import can use the same chunk verifier for the exact
+current canonical filesystem on those complete raw members, with no pending
+intent work. Verify the signed transaction, its metadata and content manifests
+before exposing the mount. Retained-root, scrub and publication verification
+must not infer full protection from that result. A failed check refuses the
+selected root rather than selecting an older one.
 
 #### Fund the whole repair before promising restoration
 

@@ -15,7 +15,7 @@ import tempfile
 import time
 
 
-def run(cli, row, control, profile):
+def run(cli, row, control, profile, cold):
     point = row / 'mount'
     point.mkdir()
     name = 'qaecbody' + secrets.token_hex(4)
@@ -37,7 +37,7 @@ def run(cli, row, control, profile):
         return sp.run(['findmnt', '-rn', '-M', point], timeout=5,
                       stdout=sp.DEVNULL).returncode == 0
 
-    def start(phase, ro=False):
+    def start(phase, ro=False, refuse=False):
         nonlocal owner
         with (row / f'{phase}.log').open('xb') as log:
             owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
@@ -46,8 +46,16 @@ def run(cli, row, control, profile):
                              stdout=log, stderr=sp.STDOUT)
         until = time.monotonic() + 30
         while time.monotonic() < until:
-            assert owner.poll() is None, (row / f'{phase}.log').read_text()
+            status = owner.poll()
+            if status is not None:
+                detail = (row / f'{phase}.log').read_text()
+                assert refuse and status != 0 and not mounted(), detail
+                assert 'open store:' in detail and any(cause in detail for cause in (
+                    'erasure', 'checksum mismatch', 'integrity trailer', 'placement receipt',
+                )), detail
+                return
             if mounted():
+                assert not refuse, (row / f'{phase}.log').read_text()
                 return
             time.sleep(.025)
         raise AssertionError((row / f'{phase}.log').read_text())
@@ -107,6 +115,19 @@ def run(cli, row, control, profile):
         assert len(rows) == 1, rows
         return rows[0]
 
+    def manifest_byte():
+        rows = []
+        for image, dev in zip(images, members):
+            with image.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                for magic in (b'VFSCMAN1', b'VFSCMAN2'):
+                    pos = media.find(magic)
+                    if (pos >= 96 and media[pos - 96:pos - 88] == b'VLOSREC1'
+                        and struct.unpack_from('<QI', media, pos + 28) == (len(payload), len(payload))):
+                        assert media.find(magic, pos + 1) == -1, image
+                        rows.append((dev, pos, media[pos]))
+        assert len(rows) == 1, rows
+        return rows[0]
+
     def receipt_byte():
         # The fixture has exactly one full file chunk. Distinguish its three
         # identical copies from smaller metadata/manifest receipts.
@@ -148,6 +169,42 @@ def run(cli, row, control, profile):
         check()
         assert hashes() == before
 
+    def check_cold(first, second, trailer, receipt, pristine):
+        manifest = manifest_byte()
+        start('healthy', ro=True)
+        unchanged(exact)
+        unchanged(lambda: scrub(True))
+        stop()
+        assert hashes() == pristine
+        change(first, 0, 1)
+        damaged = hashes()
+        start('cold-one', ro=True, refuse=control)
+        if not control:
+            unchanged(exact)
+            unchanged(lambda: scrub(False))
+            stop()
+        assert hashes() == damaged
+        print('COLD-ONE-REFUSED' if control else 'COLD-ONE-EXACT-SCRUB-DAMAGE', flush=True)
+
+        start('writable-one', refuse=True)
+        print('WRITABLE-ONE-REFUSED', flush=True)
+        assert hashes() == damaged
+        for name_of_fault, fault in (('TWO', second), ('TRAILER', trailer),
+                                     ('RECEIPT', receipt), ('MANIFEST', manifest)):
+            change(fault, 0, 1)
+            unchanged(lambda: start('cold-' + name_of_fault.lower(), ro=True, refuse=True))
+            change(fault, 1, 0)
+            assert hashes() == damaged
+            print(f'COLD-{name_of_fault}-REFUSED', flush=True)
+        change(first, 1, 0)
+
+        start('restored', ro=True)
+        unchanged(exact)
+        unchanged(lambda: scrub(True))
+        stop()
+        assert hashes() == pristine
+        print('RESTORED-COLD-EXACT', flush=True)
+
     try:
         for image in images:
             with image.open('xb') as backing:
@@ -171,6 +228,9 @@ def run(cli, row, control, profile):
         assert first[0] != second[0], (first, second)
         receipt = receipt_byte()
         pristine = hashes()
+        if cold:
+            check_cold(first, second, trailer, receipt, pristine)
+            return
         start('readonly', ro=True)
         unchanged(exact)
         unchanged(lambda: scrub(True))
@@ -224,9 +284,10 @@ def main():
     parser.add_argument('work', type=Path)
     parser.add_argument('profile', choices=('strict', 'writeback'))
     parser.add_argument('--control', action='store_true')
+    parser.add_argument('--cold', action='store_true', help='damage the body before read-only import')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='mounted-ec-body-', dir=args.work) as temp:
-        run(args.cli.resolve(strict=True), Path(temp), args.control, args.profile)
+        run(args.cli.resolve(strict=True), Path(temp), args.control, args.profile, args.cold)
 
 
 if __name__ == '__main__':

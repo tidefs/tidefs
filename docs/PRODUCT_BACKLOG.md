@@ -46763,8 +46763,7 @@ The selected manifest and both observations of all three placement receipt
 copies must agree. Parity reconstructs only a checksum-failed body; the
 rebuilt shard must verify the original indexed record and the selected
 receipt. Scrub still reports damage and does not repair it. The read path
-leaves members unchanged; publication, writable mounts, and import
-validation stay strict.
+leaves members unchanged; publication and writable mounts stay strict.
 
 On VM104, the control returned `EIO` for one damaged shard. The candidate
 read all 128 KiB exactly in Strict and Writeback. Both refused two damaged
@@ -46774,12 +46773,16 @@ restoration. The [fixture and comparison](../validation/mounted-ec-body-read/REA
 record all four arms and the separate healthy OpenZFS comparison. That
 comparison still misses the write and first-read targets.
 
-**Taken — session three, cold read-only import with one damaged file body on a complete raw 2+1 Pool.**
-Use the mounted file-body recovery fixture to locate the first cold refusal.
-Admit only the exact selected filesystem when all three members and strict
-receipt authority are intact and one exact file shard can be reconstructed.
-Preserve stricter writable recovery, metadata, bad-receipt and scrub boundaries.
-This does not cover missing-member import, replacement, or repair.
+**Landed — cold read-only import with one damaged file body on a complete raw 2+1 Pool.**
+After authenticating the selected canonical transaction and strictly checking
+its metadata, admission can use the mounted body verifier on regular file
+chunks. No intent replay, repair, or fallback to an older root participates.
+On VM104 the control refused before mounting; Strict and Writeback both
+mounted and returned exact bytes with the candidate. Scrub still reported
+damage. Writable import and the extra damage cases in the
+[cold fixture](../validation/mounted-ec-body-read/README.md#damage-already-present-at-import)
+refused without changing members. Missing-member import, power loss, and
+performance parity remain unqualified.
 
 | Origin | Carry-forward work |
 | --- | --- |

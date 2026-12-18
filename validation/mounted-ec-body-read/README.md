@@ -62,3 +62,32 @@ performance. TideFS still misses the write and first-read targets.
 | Writeback control | `46c8af50eb855959835970cf42700c01e73f853205d4c3a0f71d851ca1cebe98` |
 | Writeback candidate | `c8ec0f2c12e65e81e7bf1e2e820747d247e9646b57cfe3fb6bb58e6e9b855f4f` |
 | Healthy comparison log | `c7186435ccc3397478a3bc1be96de3d8537d8426ffca9da05301e920b1b21f88` |
+
+## Damage already present at import
+
+Add `--cold` to damage the body **before** the new read-only owner starts.
+With all three raw members present and intact metadata and receipts, import
+must mount the selected filesystem, read the exact file, and report damage
+without repair in live scrub. Add `--control` with the previous CLI to
+require refusal before mounting. Both builds must refuse a writable import
+with one damaged body, and a read-only import with two damaged bodies or a
+damaged body plus a corrupt trailer, receipt, or content manifest. The test
+hashes all three members across these operations and reopens after restoring
+the original bytes. Missing-member admission and physical power loss are
+not tested here.
+
+VM104 passed both profiles. In nine healthy 2 MiB buffered comparisons
+using the same alternating workload as above, median export plus read-only
+reopen was 120.39 ms on the control, 120.58 ms on the candidate, and 104.05 ms
+on OpenZFS RAIDZ1. This includes export and mount polling, not just validation.
+First reads measured 166.91, 171.33, and 752.32 MiB/s respectively; durable
+writes measured 10.34, 8.84, and 251.57 MiB/s. This does not qualify performance.
+
+| Cold fixture artifact | SHA-256 |
+| --- | --- |
+| Candidate CLI | `7733d13484503d137b4aaa1bb5664333cd3cf3cbccf43a759c5b4f654c7777a2` |
+| Strict control | `b5fd409e3c2b7fc4b5b82ee93f6e714501e796882745f2e5dd250b7617b597c5` |
+| Strict candidate | `416baf720a15dfe4faff4bd85114967c14c1ed03c641d9210375851bb3bc9aa4` |
+| Writeback control | `5c653c47d324dbdae574c0d47fc30ae5a69284f13e634b33049af6ae856ff962` |
+| Writeback candidate | `9dc1c4e4bc14ac8d5371f75e95530087b816d0c42dc154be4f2860ed6a15dad3` |
+| Healthy comparison log | `1aa6c836efac2fe8ef1de3f4680946054d7f79f2689eebc2ccc47234d8222d0b` |
