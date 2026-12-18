@@ -2537,6 +2537,40 @@ struct HostedMaterialization {
     new_blocks: u64,
 }
 
+// Disposable QA: take timestamps in the owner turn, then print once after
+// a successful dirty inode sync. No clock reads when the trace is disabled.
+#[derive(Default)]
+struct InodeSyncTiming {
+    last: Option<Instant>,
+    phases: [u128; 8],
+}
+
+#[derive(Clone, Copy)]
+enum InodeSyncPhase {
+    Ingress,
+    Intents,
+    Prepare,
+    Publish,
+    Install,
+    Tail,
+    Settle,
+    Barrier,
+}
+
+impl InodeSyncTiming {
+    fn start(enabled: bool) -> Self {
+        Self { last: enabled.then(Instant::now), ..Self::default() }
+    }
+
+    fn mark(&mut self, phase: InodeSyncPhase) {
+        if let Some(last) = self.last.as_mut() {
+            let now = Instant::now();
+            self.phases[phase as usize] = now.duration_since(*last).as_nanos();
+            *last = now;
+        }
+    }
+}
+
 struct PreparedMountedCommit {
     checkpoint: Option<PreparedMountedCheckpoint>,
     had_intent_log_entries: bool,
@@ -3656,7 +3690,8 @@ impl ParkedContentTurn {
         let result = turn.finish_hosted_materialization(work, receipts).inspect_err(|_| turn.arm_mutation_reopen_fence());
         let installed = resume.map(|_| Instant::now());
         // Keep ordinary admission closed through both installation and selection.
-        let result = result.and_then(|()| turn.sync_inode(inode));
+        let mut timing = InodeSyncTiming::start(std::env::var_os("TIDEFS_QA_NATIVE_SYNC_BREAKDOWN").is_some());
+        let result = result.and_then(|()| turn.sync_inode_timed(inode, &mut timing));
         let selected = resume.map(|_| Instant::now());
         self.shared.release_content_turn(&mut turn);
         self.inode = None;
@@ -3664,6 +3699,10 @@ impl ParkedContentTurn {
             self.shared.open_file_reads.lock().unwrap().fill(None);
         } else {
             SharedPoolOwnerGuard { owner: turn, open_reads: &self.shared.open_file_reads }.serve_raw_file_checkpoint();
+        }
+        if result.is_ok() && timing.phases[InodeSyncPhase::Barrier as usize] != 0 {
+            let [ingress, intents, prepare, publish, install, tail, settle, barrier] = timing.phases;
+            eprintln!("qa-native-sync-ns {ingress} {intents} {prepare} {publish} {install} {tail} {settle} {barrier}");
         }
         if let (Some((prepare, posted)), Some(resume), Some(collected), Some(installed), Some(selected)) =
             (self.timing, resume, collected, installed, selected)
@@ -20747,6 +20786,10 @@ impl PoolDatasetOwner {
     /// content-object flush for just this inode's dirty data. If the
     /// inode has no dirty content, the call is a no-op (idempotent).
     pub fn sync_inode(&mut self, inode_id: InodeId) -> Result<()> {
+        self.sync_inode_timed(inode_id, &mut InodeSyncTiming::default())
+    }
+
+    fn sync_inode_timed(&mut self, inode_id: InodeId, timing: &mut InodeSyncTiming) -> Result<()> {
         self.ensure_mutation_allowed("synchronize mounted inode")?;
         // A file handle can outlive a rollback that removed its inode from
         // the selected root. Clean state is not evidence that the handle's
@@ -20758,6 +20801,7 @@ impl PoolDatasetOwner {
         }
         check_crash_hook(CrashInjectionPoint::OpFsyncBeforeFlush);
         self.flush_write_buffer(inode_id)?;
+        timing.mark(InodeSyncPhase::Ingress);
         let started = Instant::now();
 
         // A prior committed-root barrier already covers a clean inode. Do not
@@ -20800,8 +20844,10 @@ impl PoolDatasetOwner {
         // data survive a crash consistently.
         let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
             .then(|| self.store.local_file_sync_start());
-        self.do_commit()?;
+        timing.mark(InodeSyncPhase::Intents);
+        self.do_commit_timed(persistence::CheckpointPurpose::Ordinary, timing)?;
         let result = self.finish_inode_sync_barrier(prior);
+        timing.mark(InodeSyncPhase::Barrier);
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -21039,12 +21085,20 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_purpose(&mut self, purpose: persistence::CheckpointPurpose) -> Result<()> {
+        self.do_commit_timed(purpose, &mut InodeSyncTiming::default())
+    }
+
+    fn do_commit_timed(&mut self, purpose: persistence::CheckpointPurpose, timing: &mut InodeSyncTiming) -> Result<()> {
         let mut attempt = self.begin_mounted_commit();
         let protect_snapshot_append = purpose == persistence::CheckpointPurpose::SnapshotCreate;
-        let result = self
-            .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
-            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared, purpose));
-        self.settle_mounted_commit(attempt, result)
+        let result = self.prepare_mounted_commit(&mut attempt, protect_snapshot_append)
+            .and_then(|prepared| {
+                timing.mark(InodeSyncPhase::Prepare);
+                self.complete_mounted_commit(&mut attempt, prepared, purpose, timing)
+            });
+        let result = self.settle_mounted_commit(attempt, result);
+        timing.mark(InodeSyncPhase::Settle);
+        result
     }
 
     fn begin_mounted_commit(&self) -> MountedCommitAttempt {
@@ -21307,6 +21361,7 @@ impl PoolDatasetOwner {
         attempt: &mut MountedCommitAttempt,
         prepared: PreparedMountedCommit,
         purpose: persistence::CheckpointPurpose,
+        timing: &mut InodeSyncTiming,
     ) -> Result<()> {
         let PreparedMountedCommit {
             checkpoint,
@@ -21348,9 +21403,13 @@ impl PoolDatasetOwner {
                 purpose,
             );
             drop(staged);
+            timing.mark(InodeSyncPhase::Publish);
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
+            timing.mark(InodeSyncPhase::Install);
         }
-        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
+        let result = self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append);
+        timing.mark(InodeSyncPhase::Tail);
+        result
     }
 
     fn complete_mounted_selection(
