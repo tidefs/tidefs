@@ -39308,6 +39308,12 @@ minority operations returned `EIO`; an unresolved write kept its grant
 and a successor was refused. The [test record](../validation/offline-transfer/README.md#installed-same-host-native-block-on-1ca86f8a9)
 does not cover independent failure domains or the FPGA.
 
+**Taken — session b851, disconnected stock install on `6d39d4b8f`.**
+Pin the integrated ingest recovery and complete-mirror snapshot release
+changes. Build the exact workspace offline, check both module derivations,
+and install into an empty disconnected receiver. This is separate from the
+owners' runtime fixtures and does not qualify release signing.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
