@@ -39356,6 +39356,11 @@ member stayed unchanged; the unmarked and restored controls reopened
 exactly. See the [fixture result](../validation/offline-transfer/README.md#installed-native-vfs-reclaim-fence-on-6d39d4b8f).
 The separate signed ingest image was not used.
 
+**Taken — session b851, installed local native handoffs on `6d39d4b8f`.**
+Check the new userspace package against the rebuilt-identical native VFS
+and block modules: FUSE import, first native volume flush, held rename
+and its two selector cut points. This does not cover clustered handoff.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
