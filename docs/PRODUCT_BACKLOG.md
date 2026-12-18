@@ -34318,11 +34318,12 @@ when polling the idle Pool. Activity-only replies were smaller, but
 the test did not isolate a same-Pool cache-lock cost. Leave sampling
 and admission unchanged.
 
-**Taken — keep the cache watch running through a busy status poll (session `1550dd71`).**
-Skip a typed retryable Pool status refusal at the ordinary poll cadence.
-Publish no counter sample for the gap and preserve the Pool, import,
-and terminal-error checks. Scope: the cache-activity watch client and its
-status fixtures, not the live owner scheduler or cache policy.
+**The cache watch skips retryable busy polls.**
+The [socket regression check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)
+reproduced the old exit on a retryable status refusal. The watch now
+skips the refused sample at its usual cadence, keeps its import ID,
+and stops on a successor import or a closed output pipe. One-shot
+status still reports the refusal.
 
 **Watch one live cache import from a single CLI process.**
 `pool status POOL --cache-activity-only --json --watch-ms N` emits

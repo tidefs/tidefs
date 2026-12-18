@@ -1808,6 +1808,14 @@ errors and refusals for other operations still stop the watch. This
 socket test checks the client; the mounted check above exercises the
 real owner and import lifecycle.
 
+On Linux `7.0.0-44-generic`, `tidefs/tidefs@9e632b9c9e` exited after the
+first retryable refusal. The candidate at `tidefs/tidefs@bbc8123c05`
+skipped four busy polls, emitted two samples for the original import,
+and refused the successor. Five other refusals stopped the watch.
+Closing the output pipe during a busy poll ended the watch without a
+JSON write. The mounted check recorded seven owner hits and one fill,
+validated export and reimport behavior, and preserved the sealed image.
+
 On Linux `7.0.0-44-generic`, compare the watch with repeated
 `--cache-activity-only --json` CLI invocations and with no polling.
 Use one release binary, the same two read-only Pools with 1,024 warm
