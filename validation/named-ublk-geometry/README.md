@@ -241,6 +241,30 @@ scrub. Read-only reopen must not change the member. Look for
 then exits nonzero. This tests offline resize and cold reopen on a complete
 raw singleton, not a physical power cut, mirrors or performance.
 
+### Recover an exhausted exported raw mirror
+
+Use two disposable 64 MiB Linux loop members and the same environment.
+Here `CONTROL` must predate the [live resize retirement fix](#repeat-live-resize-with-retained-data)
+and reproduce history exhaustion. The exported resize uses `CANDIDATE`:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -u \
+    validation/named-ublk-geometry/resize-repeat.py "$CONTROL" "$SCRATCH" \
+    "$profile" --mirror --retained --exported-cli "$CANDIDATE"
+done
+```
+
+The control writes the retained data, repeats live resize until `ENOSPC`,
+and cleanly exports the Pool. The offline CLI must refuse a same-size
+resize and a request that supplies only one member; neither refusal may
+change either member. A valid `--devices` resize must then advance the
+resize generation once. A fresh read-only owner verifies the selected
+size, whole ublk image, FUSE file, and retained snapshot without changing
+either member. Look for `EXPORTED-MIRROR-RESIZE-PASS`. Failure of the valid
+request still runs the cold checks at the last acknowledged size. This
+is not a degraded write, a physical power cut, or a performance test.
+
 ## Repeat mounted volume snapshot turnover
 
 Use the same loop, FUSE, ublk, and private mount namespace as above. Pass

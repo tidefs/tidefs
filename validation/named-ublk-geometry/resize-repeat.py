@@ -84,7 +84,7 @@ def scratch_member(path):
         path.unlink()
 
 
-def case(cli, work, profile, retained, mirror, members, loops):
+def case(cli, work, profile, retained, mirror, members, loops, exported_cli):
     pool = 'resize' + work.name.rsplit('.', 1)[-1].lower()
     target = f'{pool}/vol'
     snapshot = target + '@retained'
@@ -109,7 +109,7 @@ def case(cli, work, profile, retained, mirror, members, loops):
         raise AssertionError('live status remained busy')
 
     @contextmanager
-    def owner(label, *, cold=False):
+    def owner(label, *, cold=False, export=False):
         mnt = work / label
         mnt.mkdir()
         log = work / (label + '.log')
@@ -121,7 +121,7 @@ def case(cli, work, profile, retained, mirror, members, loops):
         try:
             wait_for(child, log, mnt.is_mount)
             yield mnt
-            if cold:
+            if cold or export:
                 ctl('pool', 'export', pool)
                 assert child.wait(timeout=15) == 0, log.read_text()
             else:
@@ -163,7 +163,7 @@ def case(cli, work, profile, retained, mirror, members, loops):
     refusal = None
     last = LOW
     last_resize_generation = None
-    with owner('live') as mounted:
+    with owner('live', export=exported_cli is not None) as mounted:
         if retained:
             guard = mounted / 'guard'
             with guard.open('xb') as f:
@@ -209,6 +209,34 @@ def case(cli, work, profile, retained, mirror, members, loops):
             if (step + 1) % 1000 == 0:
                 print(step + 1, status()['physical_capacity'], flush=True)
         print('after', status()['physical_capacity'], flush=True)
+    if exported_cli is not None:
+        assert refusal is not None and 'no space left on device' in refusal[1], refusal
+        assert refusal[0] > 1024, refusal
+        print('EXPORTED-HISTORY-EXHAUSTED', refusal[0], flush=True)
+        before = digest()
+        for size, devices, reasons in (
+            (last, loops, ('already matches',)),
+            (HIGH if last == LOW else LOW, loops[:1],
+             ('missing', 'complete requested exported pool')),
+        ):
+            cmd = [exported_cli, 'volume', 'resize', target, '--json', '--size', str(size),
+                   '--devices', *devices]
+            report = json.loads(run(*cmd, expected=1))
+            assert not report['ok'] and any(reason in report['error'].lower() for reason in reasons), report
+            assert digest() == before, ('refusal changed exported mirror', report)
+
+        size = HIGH if last == LOW else LOW
+        p = sp.run([exported_cli, 'volume', 'resize', target, '--json', '--size', str(size),
+                    '--devices', *loops], text=True, capture_output=True, timeout=90)
+        if p.returncode != 0:
+            refusal = ('exported resize', p.stdout, p.stderr)
+            print('stopped', refusal, flush=True)
+        else:
+            report = json.loads(p.stdout)
+            assert report['ok'] and report['size'] == size, report
+            assert report['resize_generation'] == last_resize_generation + 1, report
+            last, refusal = size, None
+            print('EXPORTED-RESIZE-SELECTED', last, flush=True)
     before = digest()
     with owner('cold', cold=True) as mounted:
         with attach('cold') as disk:
@@ -231,7 +259,11 @@ def main():
     parser.add_argument('profile', choices=('strict', 'writeback'))
     parser.add_argument('--retained', action='store_true')
     parser.add_argument('--mirror', action='store_true')
+    parser.add_argument('--exported-cli', type=Path,
+                        help='resize offline after the mounted control has exhausted mirror history')
     args = parser.parse_args()
+    if args.exported_cli and not (args.mirror and args.retained):
+        parser.error('--exported-cli requires --mirror and --retained')
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert Path('/dev/ublk-control').is_char_device() and Path('/dev/fuse').is_char_device()
     os.umask(0o077)
@@ -244,10 +276,11 @@ def main():
             members = [work / f'member-{n}' for n in range(2 if args.mirror else 1)]
             loops = [cleanup.enter_context(scratch_member(member)) for member in members]
             case(args.cli.resolve(strict=True), work, args.profile, args.retained,
-                 args.mirror, members, loops)
+                 args.mirror, members, loops,
+                 args.exported_cli.resolve(strict=True) if args.exported_cli else None)
     finally:
         run('umount', '/run/tidefs')
-    print('RESIZE-REPEAT-PASS', flush=True)
+    print('EXPORTED-MIRROR-RESIZE-PASS' if args.exported_cli else 'RESIZE-REPEAT-PASS', flush=True)
 
 
 if __name__ == '__main__':

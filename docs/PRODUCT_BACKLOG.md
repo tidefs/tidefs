@@ -60369,14 +60369,32 @@ Writeback `bb4eaee443d46654e57c2d253be5bea05a797550825007012258478199f147f6`.
 The checked resize and retirement models cover the entrance and selection
 rules, not the Rust or member I/O.
 
-**Taken — session three, exported resize after raw mirror history exhaustion.**
-Use an exhausted, cleanly exported two-member raw mirror created by the
-pre-fix mounted resize owner. Check recovery and the next explicit-device
-resize with both members claimed and both read-only preflight refusals
-(same requested size, missing member) byte-identical. Reuse bounded named
-history verification and paired selection, not a new layout, reduced reserve,
-or a degraded mutation. This does not claim mirror rebuild, mounted write
-admission, physical power loss, or performance.
+**Shipped — recover an exhausted exported raw mirror before resize.**
+`volume resize --devices` can recover bounded named history left by an
+older mounted owner. After read-only admission and validation of the
+recovered target, the claimed complete mirror can use the existing paired
+checkpoint for 1,025–16,384 root or receipt births. The normal resize then
+plans again. The mounted scan limit, format, reserve, and other exported
+commands are unchanged.
+
+The [exported mirror gate](../validation/named-ublk-geometry/README.md#recover-an-exhausted-exported-raw-mirror)
+seeded two 64 MiB Linux loop members with a 40 MiB ublk image, FUSE file,
+and retained snapshot. After roughly 6,447 mounted resizes and clean
+export, the unchanged offline path refused the valid resize with `ENOSPC`.
+The candidate selected the next size in Strict and Writeback; both arms
+refused a same-size and missing-member request without changing either
+member. Fresh read-only import verified the last acknowledged size, whole
+ublk image, FUSE file, and snapshot without changing either member. The
+checked model covers complete-roster and history bounds, not Rust or
+media I/O. This is not a physical power cut or a performance result.
+
+VM104 CLI SHA-256 `95c6711095d6567abb63692655734617155ab8d058f85aec11b05d763ce9faf2`.
+Control Strict / Writeback logs:
+`5d226048950c660a18263712340a0e4f69d17cdbdc460da110a35fe871c50409` /
+`5d34cd4f815e8be2e4359c8ad494bcd695928688ff14f4c7eca12e0af38bcead`.
+Candidate Strict / Writeback logs:
+`8bd1fd477f444ee32b2aec54d045eac698b37aed672a919ba69ccff8732de0d0` /
+`ca7f7213d8e844b298f66f4817d6b3c7ba872cf337b043f41bcdc8ae00d34ec2`.
 
 **Shipped — retire named history before live resize on a complete raw mirror.**
 On VM104 the control refused after 6,447 resizes in both profiles. Validated,
