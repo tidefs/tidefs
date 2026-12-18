@@ -38753,11 +38753,12 @@ verified 42 closure paths and both native modules. The kernel-checked proof
 delta and the install are separate results; neither transfers the full
 carrier matrix from `5c68cd976`.
 
-**Taken — session b851, installed timestamp and named snapshot boundary on `64150fa37`.**
-Use the exact signed QA package for the signed-time FUSE fixture and the
-exported-volume snapshot-destruction fixture in Strict and Writeback.
-Use `5c68cd976` only as the mounted history-exhaustion control. This is
-an integrated package check for existing fixtures, not a feature change.
+**Installed timestamp and named snapshot boundary verified on `64150fa37`.**
+The [installed checks](../validation/offline-transfer/README.md#installed-timestamp-and-snapshot-deletion-on-64150fa37)
+verified the signed timestamp boundary through FUSE reopen. Strict and
+Writeback both deleted the selected exported snapshot after the mounted
+control exhausted history, then checked the exact volume, guard file and
+surviving snapshot. These rows do not qualify the full newer matrix.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

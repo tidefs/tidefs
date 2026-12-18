@@ -3424,3 +3424,34 @@ key, not approved release signing or a second operator's rebuild.
 The complete signed bundle is in QA guest scratch; the QA-disk copy contains
 metadata and logs, not the transfer archive. Installation alone does not
 qualify the software matrix or the physical and performance gates.
+
+#### Installed timestamp and snapshot deletion on `64150fa37`
+
+The QA bundle's installed CLI ran the signed-timestamp FUSE fixture and
+both exported snapshot deletion profiles on Linux 7.0.0-44 in private
+mount and network namespaces on December 18, 2026. The timestamp fixture
+verified the minimum signed nanosecond and its neighbors on files and
+directories, live and after read-only reopen.
+
+For both Strict and Writeback, the installed `5c68cd976` control filled the
+history of a fresh raw loop member. The control reported `ENOSPC` on the
+1,454th cycle. The installed `64150fa37` candidate refused deletion of an
+unknown name without changing the member, then logically deleted only
+`vol@release` and reported handing off five reclaim candidates. The fresh
+read-only FUSE and ublk attachments verified the guard file, all 256 MiB
+of live volume data and holes, the surviving snapshot inventory and scrub,
+and an unchanged raw-member hash across read-only reopen.
+
+The first job's deadline interrupted Writeback after the timestamp and
+Strict checks had passed. Writeback passed on a new member with the same
+binaries and unchanged fixture assertions. Only the test's own loop was
+retired after the timeout.
+
+| Record | SHA-256 |
+| --- | --- |
+| Timestamp and Strict QA-disk archive (includes interrupted Writeback) | `8be9a278ac072a3ffe8832cbcf4f635bdf57e5f26329704110914da659594df9` |
+| Writeback retry check list | `7b7ae15f9fb350e80dcef9d5017c880d77971a2d06bcf982462c43f9b3337f7f` |
+| Writeback QA-disk archive | `9e1d60a3e3d627c12109ddabec3ae126e5e41149913f967c7ea511c0ac54754d` |
+
+These are installed local checks, not physical persistence, secure erasure,
+performance, or the full local and clustered carrier matrix on this pin.
