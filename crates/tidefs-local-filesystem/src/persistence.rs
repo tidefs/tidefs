@@ -760,7 +760,7 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
 
 /// A signed draft can only use the ordered combined publisher. No
 /// fallthrough can stage metadata referring to unplaced content.
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) fn try_select_ordered_filesystem_checkpoint(
     runtime: &mut PoolRuntime, state: &FileSystemState, identity: TransactionIdentity,
     auth: RootAuthenticationKey, queue: &Mutex<BPlusTreeReclaimQueue>,
@@ -1823,7 +1823,8 @@ impl<'a> OrderedContentDraft<'a> {
         Ok(Self { manifest, manifest_bytes, body, index })
     }
 
-    pub(crate) fn layout(&self) -> ContentLayout { ContentLayout::Chunked(self.manifest.clone()) }
+    #[cfg(all(test, target_os = "linux"))]
+    fn layout(&self) -> ContentLayout { ContentLayout::Chunked(self.manifest.clone()) }
 
     fn entries(&self, keyspace: FilesystemObjectKeyspace) -> [(ObjectKey, &[u8]); 2] {
         let m = &self.manifest;
@@ -2296,6 +2297,187 @@ mod mounted_reclaim_test;
 #[cfg(test)]
 mod prior_manifest_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ordered_pair_projects_admitted_overwrites_and_recovers_signed_root() {
+        use crate::{LocalFileSystem, RecoveryPolicy, SpaceDelta};
+        use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+        use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, ROOT_DATASET_ID};
+
+        let dir = tempfile::tempdir().unwrap();
+        let devices = [dir.path().join("member.img")];
+        std::fs::File::create(&devices[0]).unwrap().set_len(64 << 20).unwrap();
+        let auth = RootAuthenticationKey::demo_key();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), &devices, "tidefs", PoolRedundancyPolicy::default(),
+                StoreOptions::default(), auth, policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        let grain = content_chunk_size() as usize;
+        let paths = ["/left", "/right"];
+        let previous = [vec![0x31; grain * 2], vec![0x72; grain * 2]];
+        let replacement = [vec![0x91; grain], vec![0xb2; grain]];
+        for (path, old) in paths.into_iter().zip(&previous) {
+            fs.create_file(path, 0o640).unwrap();
+            fs.write_file(path, 0, old).unwrap();
+            fs.sync_all().unwrap();
+        }
+        fs.create_snapshot("previous").unwrap();
+        fs.sync_all().unwrap();
+        let selected = fs.selected_committed_root_summary().unwrap();
+        let keyspace = FilesystemObjectKeyspace::new(ROOT_DATASET_ID);
+        let records = [0, 1].map(|i| fs.write_file(paths[i], grain as u64, &replacement[i]).unwrap());
+        let inodes = records.each_ref().map(|r| r.inode_id);
+        let keys = [0, 1].map(|i| {
+            let r = &records[i];
+            (keyspace.content_chunk(r.inode_id, r.data_version, 1), keyspace.content(r.inode_id, r.data_version))
+        });
+        let quote_keys = [keys[0].0, keys[0].1, keys[1].0, keys[1].1];
+        let claim_sizes = |fs: &LocalFileSystem| inodes.map(|id| fs.filesystem.buffered_space[&id].claim.reserved_bytes());
+        let claims = claim_sizes(&fs);
+        assert!(claims.iter().all(|&bytes| bytes > 0));
+        let stale = fs.store.pool().quote_overwrite_prefix(quote_keys).unwrap();
+        let guard = ObjectKey::from_name(b"unrelated dependency beneath same filesystem root");
+        fs.store.pool_mut().put(DeviceIoClass::Data, guard, b"guard").unwrap();
+        fs.store.pool_mut().sync_all().unwrap();
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+        let before = fs.store.pool().raw_member_next_records();
+        let quote = fs.store.pool().quote_overwrite_prefix(quote_keys).unwrap();
+        let policy = ContentCompressionPolicy { algorithm: ContentCompressionAlgorithm::Lz4, level: 0, min_savings_bytes: 32 };
+        let encoded = [0, 1].map(|i| encode_content_chunk(&records[i], 1, &replacement[i], &policy).unwrap());
+        let (files, extents, allocator, accounting, obsolete_data, signed, metadata, pending) = {
+            let pool = fs.store.pool();
+            let (prior, mut obsolete) = load_authenticated_runtime_manifest(&fs.store, ROOT_DATASET_ID, auth).unwrap();
+            let authority = MountedContentReadAuthority::for_dataset(pool, ROOT_DATASET_ID);
+            let files = [0, 1].map(|i| {
+                let base = &fs.filesystem.buffered_write_base_records[&inodes[i]];
+                let old = authority.read_layout(inodes[i], base).unwrap();
+                assert_eq!(decode_content_chunk_exact(&encoded[i], grain as u32).unwrap().bytes, replacement[i]);
+                OrderedContentDraft::new(&records[i], grain as u64, &old, &encoded[i], quote.generations()[i][0]).unwrap()
+            });
+            let mut allocator = fs.filesystem.extent_allocator.prepare_inode_edits(inodes.map(InodeId::get));
+            let birth = fs.filesystem.commit_group.current_commit_group().0;
+            let mut extents = BTreeMap::new();
+            for i in 0..2 {
+                let id = inodes[i];
+                let buffered = &fs.filesystem.write_buffers[&id];
+                let [(offset, bytes)] = buffered.segments().collect::<Vec<_>>().try_into().unwrap();
+                assert_eq!((offset, bytes), (grain as u64, replacement[i].as_slice()));
+                assert_eq!(allocator.finalize_data_extent(id.get(), offset, grain as u64,
+                    *blake3::hash(bytes).as_bytes(), birth).unwrap(), 1);
+                extents.insert(id, tidefs_extent_map::ExtentMap::from_committed_entries(
+                    &allocator.lookup_extents(id.get(), 0, u64::MAX)).unwrap());
+            }
+            let mut accounting = fs.prepare_checkpoint_accounting(SpaceDelta::ZERO).unwrap();
+            accounting.track_physical_free((2 * grain) as u64);
+            let projection = OrderedTransactionDraft { files: &files, extents: &extents, accounting: &accounting, obsolete_data: &[] };
+            let tx = next_mounted_commit_transaction_id(fs.filesystem.state.generation.max(selected.transaction_id + 1), &selected).unwrap();
+            let (prepared, metadata) = stage_state_with_ordered_pair(pool, &fs.filesystem.state,
+                TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, true, Some(&projection)).unwrap();
+            let mut candidate = fs.filesystem.reclaim_queue.lock().unwrap().clone();
+            let mut obsolete_data = Vec::new();
+            for i in 0..2 {
+                let base = &fs.filesystem.buffered_write_base_records[&inodes[i]];
+                let old = authority.read_layout(inodes[i], base).unwrap();
+                let new = files[i].layout();
+                for key in crate::obsolete_extent_keys_after_receipted_full_replace(inodes[i], &old, &new) {
+                    let key = keyspace.scope(key);
+                    obsolete_data.push(key);
+                    candidate.insert(crate::ReclaimQueueEntry::new(crate::ReclaimObjectKey(*key.as_bytes()),
+                        -1, crate::ReclaimQueueFamily::Extent));
+                }
+            }
+            obsolete.retain(|key| !prepared.page_keys.contains(key));
+            obsolete.extend(superseded_transaction_metadata(&prior.manifest, prepared.successor_keys.as_ref().unwrap()));
+            obsolete.push(fs.store.dataset_root(ROOT_DATASET_ID).unwrap().object_key);
+            for key in obsolete {
+                candidate.insert(crate::ReclaimQueueEntry::new(crate::ReclaimObjectKey(*key.as_bytes()),
+                    -1, crate::ReclaimQueueFamily::FilesystemMetadata));
+            }
+            let pending = crate::reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &candidate).unwrap();
+            (files, extents, allocator, accounting, obsolete_data, encode_root_commit(&prepared.signed), metadata, pending)
+        };
+        let update = DatasetRootUpdate { dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: fs.filesystem.state.generation, bytes: &signed, unwritten_bytes: accounting.counters().reserved_bytes };
+        let reclaim = match &pending {
+            Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) =>
+                Some(FilesystemReclaimQueueUpdate { dataset_id: ROOT_DATASET_ID, index, pages }),
+            _ => panic!("expected a paged reclaim update"),
+        };
+        let [[a, b], [c, d]] = files.each_ref().map(|f| f.entries(keyspace));
+        let pair = [a, b, c, d];
+        assert_eq!(fs.store.pool().raw_member_next_records(), before);
+        let tx = next_mounted_commit_transaction_id(fs.filesystem.state.generation.max(selected.transaction_id + 1), &selected).unwrap();
+        let identity = || TransactionIdentity::VacantRingSuccessor(tx);
+        let projection = OrderedTransactionDraft { files: &files, extents: &extents, accounting: &accounting, obsolete_data: &obsolete_data };
+        let prior_queue = fs.filesystem.reclaim_queue.lock().unwrap().encode();
+        assert!(try_select_ordered_filesystem_checkpoint(&mut fs.store, &fs.filesystem.state, identity(), auth,
+            &fs.filesystem.reclaim_queue, &projection, &stale).unwrap().is_none());
+        assert_eq!(fs.filesystem.reclaim_queue.lock().unwrap().encode(), prior_queue);
+        assert_eq!(fs.store.pool().raw_member_next_records(), before);
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+        assert_eq!(claim_sizes(&fs), claims);
+        let mut oversized = metadata.clone();
+        oversized.push((ObjectKey::from_name(b"one extra full-cap dependency"),
+            vec![0x4c; tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES as usize]));
+        assert!(!fs.store.try_publish_ordered_filesystem_overwrite_checkpoint(&update, reclaim, &oversized,
+            &quote, &pair).unwrap());
+        assert_eq!(fs.store.pool().raw_member_next_records(), before);
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), selected);
+        assert_eq!(claim_sizes(&fs), claims);
+        for (i, id) in inodes.iter().enumerate() {
+            let [(offset, bytes)] = fs.filesystem.write_buffers[id].segments().collect::<Vec<_>>().try_into().unwrap();
+            assert_eq!((offset, bytes), (grain as u64, replacement[i].as_slice()));
+            assert!(fs.lookup_extents(id.get(), grain as u64, grain as u64).iter().all(|row| row.is_pending_data()));
+        }
+        let expected_extents = inodes.map(|id| allocator.lookup_extents(id.get(), 0, u64::MAX));
+        let expected_counters = *accounting.counters();
+        let expected_reclaim = reclaim.map(|r| r.index.to_vec());
+        let prior_sync = fs.store.local_file_sync_start();
+        let publication = try_select_ordered_filesystem_checkpoint(&mut fs.store, &fs.filesystem.state, identity(), auth,
+            &fs.filesystem.reclaim_queue, &projection, &quote).unwrap().expect("ordered shared checkpoint selected");
+        assert_eq!(encode_root_commit(&publication.root), signed);
+        assert_ne!(fs.filesystem.reclaim_queue.lock().unwrap().encode(), prior_queue);
+        assert_eq!(claim_sizes(&fs), claims, "selection alone did not drop either claim");
+        for (i, row) in pair.iter().enumerate() {
+            let (bytes, receipt) = fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, row.0).unwrap().unwrap();
+            assert_eq!(bytes, row.1);
+            assert_eq!(receipt.generation, quote.generations()[i / 2][i % 2]);
+        }
+        fs.filesystem.commit_group.begin_sync();
+        std::sync::Arc::make_mut(&mut fs.filesystem.extent_allocator).install_inode_edits(allocator, inodes.map(InodeId::get));
+        fs.filesystem.state.extent_maps.lock().unwrap().extend(extents);
+        fs.filesystem.state.space_accounting = accounting;
+        fs.install_selected_filesystem_root(publication, &inodes).unwrap();
+        for id in inodes {
+            fs.filesystem.write_buffers.remove(&id).unwrap();
+            fs.filesystem.buffered_write_base_records.remove(&id).unwrap();
+            fs.filesystem.buffered_space.remove(&id).unwrap();
+            fs.filesystem.writeback_range_tracker.lock().unwrap().clear_range(id, grain as u64, grain as u64);
+        }
+        fs.finish_mounted_commit(false, false).unwrap();
+        fs.store.finish_local_file_sync(Some(prior_sync)).unwrap();
+        // Force a cold check without a best-effort filesystem re-publication.
+        fs.arm_mutation_reopen_fence();
+        drop(fs);
+        let mut fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(fs.store.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), signed);
+        let (recovered, _) = crate::recovery::load_canonical_committed_state_for_dataset(&fs.store, ROOT_DATASET_ID, auth).unwrap();
+        assert_eq!(*recovered.space_accounting.counters(), expected_counters);
+        assert_eq!(fs.store.filesystem_reclaim_index(ROOT_DATASET_ID).unwrap(), expected_reclaim);
+        for i in 0..2 {
+            assert_eq!(fs.lookup_extents(inodes[i].get(), 0, u64::MAX), expected_extents[i]);
+            let wanted = [&previous[i][..grain], &replacement[i]].concat();
+            assert_eq!(fs.read_file(paths[i]).unwrap(), wanted);
+            assert_eq!(fs.extract_snapshot_file_from_open_pool("previous", paths[i]).unwrap(), previous[i]);
+        }
+        assert_eq!(fs.store.pool().get(DeviceIoClass::Data, guard).unwrap().as_deref(), Some(&b"guard"[..]));
+    }
 
     #[test]
     fn combined_checkpoint_consumes_a_checked_wave_only_for_its_predecessor() {

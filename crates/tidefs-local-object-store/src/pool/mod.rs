@@ -41515,6 +41515,140 @@ mod tests {
     }
 
     #[test]
+    fn ordered_overwrite_prefix_refuses_stale_and_unfunded_quotes_before_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let guard = ObjectKey::from_name(b"unrelated append under the same root");
+        let mut keys = [b"left data".as_slice(), b"left manifest", b"right data", b"right manifest"]
+            .map(ObjectKey::from_name);
+        // Request order is not Pool map order. Both manifests use their own
+        // quoted leaf generations and mount-side validation can check them.
+        keys.sort_unstable_by(|a, b| b.cmp(a));
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"prior").unwrap();
+        pool.sync_all().unwrap();
+        let stale = pool.quote_overwrite_prefix(keys).unwrap();
+        pool.put(IoClass::Data, guard, b"guard").unwrap();
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_canonical_selection(), Some(stale.selected));
+        let quote = pool.quote_overwrite_prefix(keys).unwrap();
+        assert!(quote.first_generation > stale.first_generation);
+        assert!(quote.next_record > stale.next_record);
+        let [[left, left_manifest], [right, right_manifest]] = quote.generations();
+        let x = left.to_le_bytes();
+        let y = right.to_le_bytes();
+        let extra = ObjectKey::from_name(b"ordered overwrite transaction closure");
+        let entries = [(keys[0], &b"left"[..]), (keys[1], &x[..]),
+            (keys[2], &b"right"[..]), (keys[3], &y[..]), (extra, &b"transaction"[..])];
+        let mut started = false;
+        let decline = |pool: &mut Pool, q, entries: &[(ObjectKey, &[u8])], protected, started: &mut bool| {
+            assert!(!pool.try_publish_ordered_overwrite_checkpoint(q, entries, 16, protected, started,
+                |_| panic!("a clean decline must not encode a root")).unwrap());
+            assert!(!*started);
+        };
+        decline(&mut pool, &stale, &entries, 0, &mut started);
+        let mut reordered = entries;
+        reordered.swap(0, 2);
+        decline(&mut pool, &quote, &reordered, 0, &mut started);
+        let mut repeated = entries;
+        repeated[4] = repeated[0];
+        decline(&mut pool, &quote, &repeated, 0, &mut started);
+        let mut occupied = entries;
+        occupied[4] = (guard, b"guard");
+        decline(&mut pool, &quote, &occupied, 0, &mut started);
+        let big = vec![0x75; MAX_SHARED_PREPARE_BYTES as usize];
+        let mut oversized = entries;
+        oversized[4].1 = &big;
+        decline(&mut pool, &quote, &oversized, 0, &mut started);
+        decline(&mut pool, &quote, &entries, u64::MAX, &mut started);
+        assert!(pool.quote_overwrite_prefix([keys[0]; 4]).is_none());
+        assert_eq!(pool.raw_canonical_selection(), Some(quote.selected));
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(quote.next_record));
+        assert_eq!(pool.next_placement_receipt_generation, quote.first_generation);
+        assert!(pool.ordered_prefix_vacancy_hint(entries.iter().map(|(key, _)| *key)));
+
+        let mut root_bytes = left_manifest.to_le_bytes().to_vec();
+        root_bytes.extend_from_slice(&right_manifest.to_le_bytes());
+        assert!(pool.try_publish_ordered_overwrite_checkpoint(&quote, &entries, root_bytes.len(), 0,
+            &mut started, |frontiers| {
+                assert_eq!(frontiers.values().copied().collect::<Vec<_>>(), [quote.next_record + 10]);
+                root_bytes.clone()
+            }).unwrap());
+        assert!(started);
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(quote.next_record + 12));
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        for (i, (key, bytes)) in entries.into_iter().chain([(root, root_bytes.as_slice())]).enumerate() {
+            let (persisted, receipt) = pool.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap();
+            assert_eq!(persisted, bytes);
+            assert_eq!(receipt.generation, quote.first_generation + i as u64);
+        }
+        assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"guard"[..]));
+    }
+
+    #[test]
+    fn ordered_overwrite_prefix_expires_after_reopen_of_the_same_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let keys = [b"body one".as_slice(), b"manifest one", b"body two", b"manifest two"]
+            .map(ObjectKey::from_name);
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"prior").unwrap();
+        pool.sync_all().unwrap();
+        let quote = pool.quote_overwrite_prefix(keys).unwrap();
+        drop(pool);
+        let mut pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.raw_canonical_selection(), Some(quote.selected));
+        assert!(!Arc::ptr_eq(&pool.raw_store_mutation_allowed, &quote.owner));
+        let frontier = pool.raw_member_next_records();
+        let generation = pool.next_placement_receipt_generation;
+        let ceiling = pool.reserved_placement_receipt_generation_through;
+        let entries = keys.map(|key| (key, &b"draft"[..]));
+        let mut started = false;
+        assert!(!pool.try_publish_ordered_overwrite_checkpoint(&quote, &entries, 4, 0,
+            &mut started, |_| panic!("a preceding owner cannot encode a new checkpoint")
+        ).unwrap());
+        assert!(!started);
+        assert_eq!(pool.raw_canonical_selection(), Some(quote.selected));
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(pool.next_placement_receipt_generation, generation);
+        assert_eq!(pool.reserved_placement_receipt_generation_through, ceiling);
+    }
+
+    #[test]
+    fn ordered_overwrite_prefix_readback_failure_fences_and_keeps_selected_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = single_regular_file_pool_config(dir.path());
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, prior) = pool.put_with_receipt(IoClass::Data, root, b"prior").unwrap();
+        pool.sync_all().unwrap();
+        let keys = [b"payload one".as_slice(), b"map one", b"payload two", b"map two"].map(ObjectKey::from_name);
+        let quote = pool.quote_overwrite_prefix(keys).unwrap();
+        let entries = keys.map(|key| (key, &b"candidate"[..]));
+        pool.fail_placement_receipt_verification_once = true;
+        let mut started = false;
+        assert_invalid_options_reason_contains(
+            pool.try_publish_ordered_overwrite_checkpoint(&quote, &entries, 4, 0, &mut started, |_| b"next".to_vec()),
+            "test fault: placement receipt verification failed",
+        );
+        assert!(started && pool.mutation_requires_reopen());
+        assert!(pool.try_publish_ordered_overwrite_checkpoint(&quote, &entries, 4, 0, &mut false,
+            |_| panic!("fenced attempt must not encode another root")).is_err());
+        drop(pool);
+        let pool = Pool::open(config, properties, &options).unwrap();
+        assert_eq!(pool.get_with_current_receipt(IoClass::Data, root).unwrap(), Some((b"prior".to_vec(), prior)));
+    }
+
+    #[test]
     fn single_raw_checkpoint_shared_prefix_uses_exact_births_and_reopens() {
         let dir = tempfile::tempdir().unwrap();
         let config = single_regular_file_pool_config(dir.path());
