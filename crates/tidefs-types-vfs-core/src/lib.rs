@@ -51,8 +51,16 @@ pub const fn compose_posix_time_ns(sec: i64, nsec: u32) -> i64 {
     } else {
         nsec as i64
     };
-    sec.saturating_mul(POSIX_NANOS_PER_SECOND)
-        .saturating_add(clamped_nsec)
+    // A negative second can underflow i64 on its own even though adding
+    // the nonnegative remainder brings the full timestamp into range.
+    let ns = sec as i128 * POSIX_NANOS_PER_SECOND as i128 + clamped_nsec as i128;
+    if ns < i64::MIN as i128 {
+        i64::MIN
+    } else if ns > i64::MAX as i128 {
+        i64::MAX
+    } else {
+        ns as i64
+    }
 }
 
 /// POSIX wall-clock timestamp in nanoseconds since the UNIX epoch.
@@ -7774,6 +7782,19 @@ mod tests {
             compose_posix_time_ns(-315_619_199, 123_456_789),
             -315_619_198_876_543_211
         );
+    }
+
+    #[test]
+    fn posix_time_round_trips_at_signed_limits() {
+        for ns in [i64::MIN, i64::MIN + 1, -9_223_372_036_000_000_001, i64::MAX] {
+            let (sec, nsec) = split_posix_time_ns(ns);
+            assert_eq!(compose_posix_time_ns(sec, nsec), ns);
+        }
+        let (low_sec, low_nsec) = split_posix_time_ns(i64::MIN);
+        assert_eq!(compose_posix_time_ns(low_sec, low_nsec - 1), i64::MIN);
+        assert_eq!(compose_posix_time_ns(i64::MIN, u32::MAX), i64::MIN);
+        assert_eq!(compose_posix_time_ns(i64::MAX, 0), i64::MAX);
+        assert_eq!(compose_posix_time_ns(-1, u32::MAX), -1);
     }
 
     #[test]

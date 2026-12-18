@@ -4,7 +4,7 @@ use std::{
     mem::size_of,
     os::unix::prelude::OsStrExt,
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 use crate::getattr::kind_to_mode;
@@ -269,30 +269,10 @@ impl<'a> Response<'a> {
     }
 }
 
-fn split_signed_ns(ns: i64) -> (i64, u32) {
-    let mut sec = ns / 1_000_000_000;
-    let mut nsec = ns % 1_000_000_000;
-    if nsec < 0 {
-        sec -= 1;
-        nsec += 1_000_000_000;
-    }
-    (sec, nsec as u32)
+pub(crate) fn time_from_system_time(system_time: &SystemTime) -> (i64, u32) {
+    tidefs_types_vfs_core::split_posix_time_ns(crate::setattr::system_time_to_ns(*system_time))
 }
 
-pub(crate) fn time_from_system_time(system_time: &SystemTime) -> (i64, u32) {
-    let ns = match system_time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos().try_into().unwrap_or(i64::MAX),
-        Err(before_epoch_error) => {
-            let duration_ns: i64 = before_epoch_error
-                .duration()
-                .as_nanos()
-                .try_into()
-                .unwrap_or(i64::MAX);
-            -duration_ns
-        }
-    };
-    split_signed_ns(ns)
-}
 /// Returns a fuse_attr from FileAttr, delegating attribute-field assembly
 /// to the canonical `tidefs-posix-filesystem-adapter-reply::LookupEntryAttr`.
 pub(crate) fn fuse_attr_from_attr(attr: &crate::FileAttr) -> abi::fuse_attr {
@@ -547,6 +527,7 @@ impl DirEntPlusList {
 #[cfg(test)]
 mod test {
     use std::num::NonZeroI32;
+    use std::time::UNIX_EPOCH;
 
     use super::super::test::ioslice_to_vec;
     use super::*;

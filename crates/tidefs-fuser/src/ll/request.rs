@@ -282,13 +282,10 @@ mod op {
     use super::{
         abi::consts::*, abi::*, FileHandle, INodeNo, Lock, LockOwner, Operation, RequestId,
     };
+    #[cfg(target_os = "macos")]
+    use std::time::Duration;
     use std::{
-        convert::TryInto,
-        ffi::OsStr,
-        fmt::Display,
-        num::NonZeroU32,
-        path::Path,
-        time::{Duration, SystemTime},
+        convert::TryInto, ffi::OsStr, fmt::Display, num::NonZeroU32, path::Path, time::SystemTime,
     };
     use zerocopy::AsBytes;
 
@@ -1763,13 +1760,7 @@ mod op {
     }
     /// Review debt TFR-016: Document
     fn system_time_from_time(secs: i64, nsecs: u32) -> SystemTime {
-        let nsec = nsecs.min(999_999_999) as i64;
-        let ns = secs.saturating_mul(1_000_000_000).saturating_add(nsec);
-        if ns >= 0 {
-            SystemTime::UNIX_EPOCH + Duration::from_nanos(ns as u64)
-        } else {
-            SystemTime::UNIX_EPOCH - Duration::from_nanos(ns.unsigned_abs())
-        }
+        crate::setattr::ns_to_system_time(tidefs_types_vfs_core::compose_posix_time_ns(secs, nsecs))
     }
     pub(crate) fn parse<'a>(
         header: &'a fuse_in_header,

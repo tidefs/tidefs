@@ -50,6 +50,7 @@ use crate::workers_writeback::WritebackCacheStats;
 use crate::workload_observer::WorkloadObserver;
 use crate::write_dispatch::DaemonWriteDispatch;
 use crate::writeback_reclaim::WritebackInodeCache;
+use fuser::setattr::{ns_to_system_time as time_from_ns, system_time_to_ns};
 use fuser::{
     AbortHandle, FileAttr, FileType, Filesystem, KernelConfig, ReplyAttr, ReplyBmap, ReplyCreate,
     ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty, ReplyEntry, ReplyIoctl, ReplyLock,
@@ -2032,24 +2033,6 @@ fn file_type_for_node_kind(kind: NodeKind) -> FileType {
         NodeKind::Fifo => FileType::NamedPipe,
         NodeKind::Socket => FileType::Socket,
         NodeKind::Whiteout => FileType::RegularFile,
-    }
-}
-
-fn system_time_to_ns(time: SystemTime) -> i64 {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos().try_into().unwrap_or(i64::MAX),
-        Err(err) => {
-            let duration_ns: i64 = err.duration().as_nanos().try_into().unwrap_or(i64::MAX);
-            -duration_ns
-        }
-    }
-}
-
-fn time_from_ns(ns: i64) -> SystemTime {
-    if ns >= 0 {
-        UNIX_EPOCH + Duration::from_nanos(ns as u64)
-    } else {
-        UNIX_EPOCH - Duration::from_nanos(ns.unsigned_abs())
     }
 }
 

@@ -229,10 +229,10 @@ pub fn plan_setattr(
 pub fn system_time_to_ns(t: SystemTime) -> i64 {
     match t.duration_since(UNIX_EPOCH) {
         Ok(duration) => duration.as_nanos().try_into().unwrap_or(i64::MAX),
-        Err(err) => {
-            let duration_ns: i64 = err.duration().as_nanos().try_into().unwrap_or(i64::MAX);
-            -duration_ns
-        }
+        // A Duration's maximum (u64 seconds) fits in i128 nanoseconds.
+        Err(err) => (-(err.duration().as_nanos() as i128))
+            .try_into()
+            .unwrap_or(i64::MIN),
     }
 }
 
@@ -1155,6 +1155,13 @@ mod tests {
         let st = ns_to_system_time(ns);
         let back = system_time_to_ns(st);
         assert_eq!(back, ns);
+    }
+
+    #[test]
+    fn system_time_to_ns_preserves_signed_minimum() {
+        assert_eq!(system_time_to_ns(ns_to_system_time(i64::MIN)), i64::MIN);
+        let earlier = UNIX_EPOCH - Duration::from_nanos(i64::MIN.unsigned_abs() + 1);
+        assert_eq!(system_time_to_ns(earlier), i64::MIN);
     }
 
     #[test]
