@@ -100,6 +100,7 @@ pub enum PoolRuntimeError {
     InvalidFilesystem(&'static str),
     InvalidVolume(&'static str),
     InvalidSnapshot(&'static str),
+    DatasetRenameIdentityChanged { entry: &'static str },
     UnsupportedDatasetProperties(&'static str),
     StaleVolumeHandle(DatasetId),
     InvalidPayloadClaim,
@@ -148,6 +149,9 @@ impl fmt::Display for PoolRuntimeError {
             Self::InvalidFilesystem(reason) => write!(f, "invalid filesystem: {reason}"),
             Self::InvalidVolume(reason) => write!(f, "invalid volume: {reason}"),
             Self::InvalidSnapshot(reason) => write!(f, "invalid snapshot: {reason}"),
+            Self::DatasetRenameIdentityChanged { entry } => {
+                write!(f, "rename {entry} identity changed during writable recovery")
+            }
             Self::UnsupportedDatasetProperties(reason) => {
                 write!(f, "unsupported dataset properties: {reason}")
             }
@@ -2765,18 +2769,58 @@ impl PoolRuntime {
     /// Stable dataset identities and typed semantic roots remain unchanged.
     pub fn rename_dataset(&mut self, old_path: &str, new_path: &str) -> Result<DatasetId> {
         self.ensure_publishable()?;
+        let (next, identities) = self.plan_dataset_rename(old_path, new_path)?;
+        self.publish_administrative_root(next)?;
+        Ok(identities.source)
+    }
+
+    /// Check the full candidate catalog without publishing it.
+    pub fn check_dataset_rename(&self, old_path: &str, new_path: &str) -> Result<DatasetRenameAdmission> {
+        let (next, admission) = self.plan_dataset_rename(old_path, new_path)?;
+        self.validate_root_candidate(&next)?;
+        Ok(admission)
+    }
+
+    /// Rename after read-only admission under a fixed-roster exported claim.
+    pub fn rename_admitted_dataset(
+        &mut self,
+        old_path: &str,
+        new_path: &str,
+        admitted: DatasetRenameAdmission,
+    ) -> Result<DatasetId> {
+        self.ensure_publishable()?;
+        let (mut next, current) = self.plan_dataset_rename(old_path, new_path)?;
+        admitted.require_exact(current)?;
+        if self.root.catalog.dataset_type(old_path)? == DatasetType::Volume
+            && self.exported_named_history_overflow()
+        {
+            self.validate_root_candidate(&next)?;
+            drop(next);
+            self.checkpoint_exported_named_history()?;
+            let (settled, current) = self.plan_dataset_rename(old_path, new_path)?;
+            admitted.require_exact(current)?;
+            next = settled;
+        }
+        self.publish_administrative_root(next)?;
+        Ok(admitted.source)
+    }
+
+    fn plan_dataset_rename(
+        &self,
+        old_path: &str,
+        new_path: &str,
+    ) -> Result<(CanonicalPoolRoot, DatasetRenameAdmission)> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before dataset rename",
             ));
         }
-        let dataset_id = self.root.catalog.lookup(old_path)?;
+        let source = self.root.catalog.lookup(old_path)?;
         self.ensure_volume_export_lineage_inactive(old_path, "renaming its dataset or an ancestor")?;
         let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).rename(old_path, new_path)?;
+        let parent = Arc::make_mut(&mut next.catalog).rename(old_path, new_path)?;
         next.generation = next_generation(next.generation)?;
-        self.publish_administrative_root(next)?;
-        Ok(dataset_id)
+        Ok((next, DatasetRenameAdmission { source, parent }))
     }
 
     /// Validate the requested capacity and any mapped shrink tail without
@@ -5065,6 +5109,25 @@ pub struct VolumeSnapshotRestoreResult {
     pub generation: u64,
     pub resize_generation: u64,
     pub snapshot_generation: u64,
+}
+
+/// Stable catalog identities from a read-only rename preflight.
+#[derive(Clone, Copy)]
+pub struct DatasetRenameAdmission {
+    source: DatasetId,
+    parent: Option<DatasetId>,
+}
+
+impl DatasetRenameAdmission {
+    fn require_exact(self, current: Self) -> Result<()> {
+        if self.source != current.source {
+            return Err(PoolRuntimeError::DatasetRenameIdentityChanged { entry: "source" });
+        }
+        if self.parent != current.parent {
+            return Err(PoolRuntimeError::DatasetRenameIdentityChanged { entry: "destination parent" });
+        }
+        Ok(())
+    }
 }
 
 /// Catalog identities admitted by read-only preparation of an offline clone.

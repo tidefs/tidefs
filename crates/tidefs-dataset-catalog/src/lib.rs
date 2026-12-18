@@ -1099,8 +1099,9 @@ impl DatasetCatalog {
     /// - [`CatalogError::ParentNotFound`] if the parent of `new_path`
     ///   does not exist.
     /// - [`CatalogError::ParentNotFilesystem`] if that parent is not a filesystem.
-    pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), CatalogError> {
-        let affected = self.validated_rename_entries(old_path, new_path)?;
+    /// Returns the identity of the destination parent, if nested.
+    pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<Option<DatasetId>, CatalogError> {
+        let (affected, parent) = self.validated_rename_entries(old_path, new_path)?;
 
         for (key, _) in &affected {
             self.tree.delete(key);
@@ -1123,20 +1124,14 @@ impl DatasetCatalog {
             self.tree.insert(new_key, entry);
         }
 
-        Ok(())
-    }
-
-    /// Check every catalog path affected by a rename without changing the catalog.
-    /// This does not reserve the destination; `rename` checks it again.
-    pub fn validate_rename(&self, old_path: &str, new_path: &str) -> Result<(), CatalogError> {
-        self.validated_rename_entries(old_path, new_path).map(drop)
+        Ok(parent)
     }
 
     fn validated_rename_entries(
         &self,
         old_path: &str,
         new_path: &str,
-    ) -> Result<Vec<(String, CatalogEntry)>, CatalogError> {
+    ) -> Result<(Vec<(String, CatalogEntry)>, Option<DatasetId>), CatalogError> {
         validate_path(old_path)?;
         validate_path(new_path)?;
 
@@ -1152,12 +1147,15 @@ impl DatasetCatalog {
             return Err(CatalogError::AlreadyExists);
         }
 
-        if let Some(parent) = parent_path(new_path) {
+        let parent = if let Some(parent) = parent_path(new_path) {
             let entry = self.tree.get(&parent).ok_or(CatalogError::ParentNotFound)?;
             if entry.dataset_type != DatasetType::Filesystem {
                 return Err(CatalogError::ParentNotFilesystem);
             }
-        }
+            Some(entry.dataset_id)
+        } else {
+            None
+        };
 
         // Cycle check: if new_path is a descendant of old_path, that's a cycle
         if is_ancestor_of(old_path, new_path) {
@@ -1200,7 +1198,7 @@ impl DatasetCatalog {
             }
         }
 
-        Ok(affected)
+        Ok((affected, parent))
     }
 
     // ------------------------------------------------------------------

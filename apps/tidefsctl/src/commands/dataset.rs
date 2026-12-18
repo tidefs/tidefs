@@ -2126,35 +2126,6 @@ fn finish_offline_dataset_edit<T>(
     }
 }
 
-fn rename_destination_parent_id(
-    catalog: &DatasetCatalog,
-    destination: &str,
-) -> Result<Option<DatasetId>, CatalogError> {
-    destination.rsplit_once('/').map(|(parent, _)| catalog.lookup(parent)).transpose()
-}
-
-fn inspect_offline_rename(
-    runtime: &PoolRuntime,
-    source: &str,
-    destination: &str,
-) -> Result<Option<DatasetId>, String> {
-    let catalog = runtime.dataset_catalog();
-    catalog.validate_rename(source, destination).map_err(|error| error.to_string())?;
-    rename_destination_parent_id(catalog, destination).map_err(|error| error.to_string())
-}
-
-fn rename_admitted_dataset(
-    runtime: &mut PoolRuntime,
-    source: &str,
-    destination: &str,
-    parent: Option<DatasetId>,
-) -> Result<DatasetId, String> {
-    if rename_destination_parent_id(runtime.dataset_catalog(), destination) != Ok(parent) {
-        return Err("rename destination parent identity changed during writable recovery".into());
-    }
-    runtime.rename_dataset(source, destination).map_err(|error| error.to_string())
-}
-
 fn rename_offline_dataset(
     source: &DatasetTarget,
     destination: &str,
@@ -2164,8 +2135,9 @@ fn rename_offline_dataset(
 ) -> Result<DatasetId, String> {
     edit_offline_dataset(
         source, object_type, "rename", devices, false, live_args,
-        |runtime| inspect_offline_rename(runtime, &source.dataset, destination),
-        |runtime, parent| rename_admitted_dataset(runtime, &source.dataset, destination, parent),
+        |runtime| runtime.check_dataset_rename(&source.dataset, destination).map_err(|error| error.to_string()),
+        |runtime, admitted| runtime.rename_admitted_dataset(&source.dataset, destination, admitted)
+            .map_err(|error| error.to_string()),
         |id| format!(
             "{} '{}/{}' ({id}) to '{}/{}': rename committed",
             object_type.label(), source.pool, source.dataset, source.pool, destination,
@@ -3352,8 +3324,7 @@ mod dataset_lifecycle_command_tests {
         runtime.create_volume("data", source_id, 1 << 20, Vec::new(),
             DatasetFlags::default_create(), SyncGuarantee::Local).unwrap();
         let destination = "parent/moved";
-        let admitted = inspect_offline_rename(&runtime, "data", destination).unwrap();
-        assert_eq!(admitted, Some(original_parent));
+        let admitted = runtime.check_dataset_rename("data", destination).unwrap();
 
         // Present the writer callback with a newer durable catalog while
         // keeping the source identity and requested destination unchanged.
@@ -3362,16 +3333,16 @@ mod dataset_lifecycle_command_tests {
         drop(runtime);
         let mut runtime = open();
         let generation = runtime.generation();
-        assert_eq!(inspect_offline_rename(&runtime, "data", destination).unwrap(), Some(replacement_parent));
-        assert_eq!(rename_admitted_dataset(&mut runtime, "data", destination, admitted).unwrap_err(),
+        assert_eq!(runtime.dataset_catalog().lookup("parent"), Ok(replacement_parent));
+        assert_eq!(runtime.rename_admitted_dataset("data", destination, admitted).unwrap_err().to_string(),
             "rename destination parent identity changed during writable recovery");
         drop(runtime);
         let mut runtime = open();
         assert_eq!(runtime.generation(), generation);
         assert_eq!(runtime.dataset_catalog().lookup("data"), Ok(source_id));
         assert!(!runtime.dataset_catalog().contains(destination));
-        let admitted = inspect_offline_rename(&runtime, "data", destination).unwrap();
-        rename_admitted_dataset(&mut runtime, "data", destination, admitted).unwrap();
+        let admitted = runtime.check_dataset_rename("data", destination).unwrap();
+        runtime.rename_admitted_dataset("data", destination, admitted).unwrap();
         drop(runtime);
         assert_eq!(open().dataset_catalog().lookup(destination), Ok(source_id));
     }

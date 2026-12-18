@@ -661,3 +661,64 @@ Qed.
 Print Assumptions unverified_create_key_cannot_retire.
 Print Assumptions filesystem_create_refuses_provisional_birth.
 Print Assumptions initial_filesystem_selection_joins_name_and_signed_birth.
+
+(* The old and new names identify one stable dataset and its selected
+   dependencies. The parent ID covers the destination, if it is nested.
+   An exported history turn changes inventory, not this catalog view.
+   The existing catalog publisher must select all affected names together. *)
+Definition exact_rename source parent recovered_source recovered_parent :=
+  (source =? recovered_source) && same_create_parent parent recovered_parent.
+
+Theorem exact_rename_requires_both_identities source parent recovered_source recovered_parent :
+  exact_rename source parent recovered_source recovered_parent = true ->
+  source = recovered_source /\ parent = recovered_parent.
+Proof.
+  unfold exact_rename. rewrite andb_true_iff, Nat.eqb_eq.
+  intros [Hs Hp]. split; [exact Hs|].
+  destruct parent, recovered_parent; simpl in Hp; try discriminate; auto.
+  now apply Nat.eqb_eq in Hp; subst.
+Qed.
+
+Definition may_retire_for_rename claim due valid source parent recovered_source recovered_parent :=
+  claim && due && valid && exact_rename source parent recovered_source recovered_parent.
+
+Theorem rename_retirement_requires_claim_and_exact_plan
+    claim due valid source parent recovered_source recovered_parent :
+  may_retire_for_rename claim due valid source parent recovered_source recovered_parent = true ->
+  claim = true /\ due = true /\ valid = true /\
+  source = recovered_source /\ parent = recovered_parent.
+Proof.
+  unfold may_retire_for_rename. repeat rewrite andb_true_iff.
+  intros [[[Hc Hd] Hv] Hr]. now apply exact_rename_requires_both_identities in Hr.
+Qed.
+
+(* Each view holds the same stable volume ID, typed root, and dependent
+   snapshot IDs. The two names here stand for the full atomic catalog view.
+   A failed or interrupted turn cannot expose the successor view. *)
+Definition select_rename credit protected root validated settled selected
+    source parent recovered_source recovered_parent old_name new_name (payload : nat) :=
+  let phase := step credit protected 0 0 root
+     (validated && settled && exact_rename source parent recovered_source recovered_parent)
+     selected in
+  (visible phase old_name new_name, source, payload).
+
+Theorem rename_before_selection_keeps_old_view
+    credit protected root valid settled source parent recovered_source recovered_parent old_name new_name payload :
+  select_rename credit protected root valid settled false source parent recovered_source recovered_parent
+     old_name new_name payload = (old_name, source, payload).
+Proof. unfold select_rename. now rewrite prepared_plan_leaves_predecessor. Qed.
+
+Theorem rename_selected_keeps_stable_identity_and_dependencies
+    credit protected root source parent old_name new_name payload :
+  admission credit protected 0 0 root = true ->
+  select_rename credit protected root true true true source parent source parent
+     old_name new_name payload = (new_name, source, payload).
+Proof.
+  intro H. unfold select_rename, exact_rename, step. rewrite H, Nat.eqb_refl.
+  destruct parent; cbn; now try rewrite Nat.eqb_refl.
+Qed.
+
+Print Assumptions exact_rename_requires_both_identities.
+Print Assumptions rename_retirement_requires_claim_and_exact_plan.
+Print Assumptions rename_before_selection_keeps_old_view.
+Print Assumptions rename_selected_keeps_stable_identity_and_dependencies.
