@@ -39479,6 +39479,12 @@ matched the prior package. This is not a release signature.
 covered reclaim receipt authority, clone and rename admission, cache-watch
 timing, and downstream imports. This does not establish runtime recovery.
 
+**Taken — session b851, M2 NVMe and frame correspondence on `c328be6ff`.**
+Run the two-cut file and volume rehearsal from the combined install. Then
+recheck the locked software/circuit history: unchanged frame code does
+not cover the changed Rust dependencies of its file-backed RTL replay.
+This covers VM storage and simulated logic, not the physical cuts or card.
+
 **Installed native block recovered a lost reply on `727428d27`.** The
 [three-voter VM case](../validation/offline-transfer/README.md#installed-native-block-reply-loss-on-727428d27)
 reconciled the committed write after the leader cut without resubmitting
