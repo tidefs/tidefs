@@ -39285,11 +39285,12 @@ fences without changing the member. This is not an electrical cut.
 checked the rotation guard, emitted software blocks and clocked replay
 against the exact locked source. This does not qualify the FPGA board.
 
-**Taken — session b851, installed missing-member recovery on `1ca86f8a9`.**
-Cut the existing VM fixture before first candidate write and after a
-synced copy prefix. Verify exact binding, cold live and retained data,
-and refusal of a wrong candidate. This is not a foreground-read or
-near-full performance test.
+**Installed missing-member recovery passed on `1ca86f8a9`.** Both
+[VM cuts](../validation/offline-transfer/README.md#installed-missing-member-recovery-on-1ca86f8a9)
+kept the original replacement pending and the degraded mount readable.
+The wrong candidate left every member unchanged. The original candidate
+finished with the same GUID; a separate cold boot checked both live
+files and the retained snapshot. Physical power loss remains untested.
 
 **Installed same-host native block passed on `1ca86f8a9`.** After all
 three voter VMs restarted, ublk recovered two native writes and the

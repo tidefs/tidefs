@@ -3844,6 +3844,24 @@ The three cases exited zero. Logs and exact inputs are in
 This does not test a commit-before-reply cut on independently powered
 nodes or physically fence an old owner.
 
+### Installed missing-member recovery on `1ca86f8a9`
+
+A fresh disconnected install used the stock CLI and Linux 7.3.8 under
+KVM. The unchanged missing-member fixture cut one VM before the first
+candidate write and another after its 16th candidate `fsync`, both
+before rebuild replied. Each fresh recovery boot checked the live data
+on a degraded read-only mount while the replacement was pending. A retry
+on the wrong target refused without changing any disk bytes. The original
+target finished with the same persisted replacement GUID. After a
+writable successor synced new data, a separate read-only boot verified
+the completed status, both live files and the retained snapshot.
+
+The eight boot consoles and both pairs of stopped member images remain
+in `1ca-missing-member.Jn9vXg`. Check list SHA-256:
+`20dd434fe2d4b940fc1f87fb432b706ca8cc8fcd7cb5976eec966fc2f4c4a339`.
+This does not test foreground progress during rebuild, near-full
+admission, or loss of physical power.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
