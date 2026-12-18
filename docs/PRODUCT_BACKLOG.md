@@ -22760,6 +22760,13 @@ reduced that classification step without a consistent full-run gain.
 Keep the runtime private. Concurrent reader progress and bounded
 publication and replay remain separate gates.
 
+**Measured — placement digest workers did not close the overwrite gap.**
+The [mounted trial](design/foreground-storage-redesign.md#placement-digest-workers-did-not-qualify-for-ordinary-overwrites)
+used the process-local checksum lane for 1 MiB writes and stayed inline
+when the host worker budget refused admission. Clean reopen matched,
+but the rotated comparison did not show a repeatable gain. The Pool
+still waits for the digests before append. Keep this trial private.
+
 **Verified — a retained direct read revalidates after a mounted write.**
 The [mounted reply trial](design/foreground-storage-redesign.md#revalidate-a-retained-direct-read-after-a-write)
 completed a write and sync after the read's member lease ended but before

@@ -5965,6 +5965,46 @@ progress or improves measured latency.
 | Diagnostic source diff from `e058220011` | `a16b404b4fbf95f9028567221512317c8525008285214f44d4d2a95a64f4aaa6` |
 | Paired samples | `431d68fa4b8de1a59d32eb3dc6ef9c0119007ac9d32632ef061351fff8e248e7` |
 
+#### Placement digest workers did not qualify for ordinary overwrites
+
+A private build used the existing checksum worker lane to prepare
+placement digests for a batch of fresh, immutable objects on the
+ordinary raw singleton write path. The Pool waited for the ordered
+results before append and still assigned receipts, verified readback,
+and selected the root. The lane executes inside the owner process.
+The configured Linux host slots cap worker admission across processes;
+they do not form a shared WRITE executor.
+
+Six mounted 1 MiB overwrites each sent nine objects to the workers.
+All six 128 KiB overwrites stayed inline. A separate 1 MiB test held
+one of two configured host slots: the other slot could not admit the
+minimum worker width, so all four batches completed inline. All four
+batches in the released control used workers. Exact live, guard, and
+snapshot bytes survived clean export and read-only reopen in both arms.
+
+The untraced comparison used an 8 MiB seeded file, 128 KiB chunk or
+record size, and one `fsync` per overwrite. Each cell has 30 samples
+across three rotated runs on fresh disposable file members.
+
+| Overwrite size | Inline median / p95 | Worker-enabled median / p95 | OpenZFS median / p95 |
+| --- | ---: | ---: | ---: |
+| 128 KiB | 131.03 / 223.47 ms | 85.28 / 292.90 ms | 9.99 / 283.92 ms |
+| 1 MiB | 187.53 / 464.16 ms | 90.75 / 375.69 ms | 25.51 / 157.77 ms |
+
+The 128 KiB comparison varied even though neither arm posted work.
+At 1 MiB, the workers lost the first round and won the next two.
+OpenZFS had the lower median in each round. Guest CPU steal ranged
+from 32.9% to 47.1%, so the pooled medians cannot establish a repeatable
+gain. Keep the candidate private. This trial checks clean reopen and
+budget refusal, not worker loss, owner loss, or bounded replay.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private digest preparation tip | `f7df3e37b770ed549e02c5b7dd55cd88ab7f1eed` |
+| Mounted routing | `886ff508acf936792bc5a3db54e5443164902e71dfd75f0ef1eb86869e46febe` |
+| Untraced rotated runs | `75a6c0a5858a887526c099fa3cfed4ca852bdcf2aca7e8957aac45a5b6c8acdf` |
+| Mounted worker refusal and release | `2a6023266c1198914bc0274c9cc37ad09c41f2660b38e4f4e93376cf2375c31b` |
+
 #### Keep one-leaf digest preparation off the normal write path
 
 The trial moved two digest calculations out of the Pool owner turn for
