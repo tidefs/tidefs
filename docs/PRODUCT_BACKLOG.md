@@ -38678,6 +38678,13 @@ recovered exact filesystem and block state with the packaged kernel and
 modules; the mixed-I/O FUSE row also recovered exact bytes after its cut.
 The local replacement/rebuild and guest rows still need this pin.
 
+**Taken — session b851, installed M3 replacement and rebuild on `5c68cd976`.**
+Run the existing local mirror rebuild and packaged guest loop-device
+replacement rows, with exact reads after replacement and across the
+interrupted stages. This extends the installed local lifecycle checks on
+the fixed pin; it does not change policy, test clustered replacement, or
+claim a physical-media result.
+
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
 includes the local-FUSE regular-file poll change and verifies all 42 paths
