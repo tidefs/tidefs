@@ -128,7 +128,7 @@ def scratch_member(member, size):
 
 def case(candidate, control, work, profile, precondition, rounds, mode, mirror):
     members = [work / name for name in ('member', 'mate')[:2 if mirror else 1]]
-    member_size = (16 if mode in ('mounted-rollback', 'mounted-clones', 'mounted-rename') else 64) << 20
+    member_size = (16 if mode in ('mounted-rollback', 'mounted-clones', 'mounted-rename', 'mounted-volumes') else 64) << 20
     with ExitStack() as cleanup:
         loops = [cleanup.enter_context(scratch_member(member, member_size)) for member in members]
         keep = exercise(candidate, control, work, profile, precondition, rounds, mode, members, loops)
@@ -221,6 +221,10 @@ def exercise(candidate, control, work, profile, precondition, rounds, mode, memb
 
     if mode == 'mounted-clones':
         clone_turnover(candidate, pool, target, loops, owner, attach, digest, rounds)
+        return False
+
+    if mode == 'mounted-volumes':
+        volume_turnover(candidate, pool, target, loops, owner, attach, digest, rounds)
         return False
 
     if mode == 'mounted-rename':
@@ -622,6 +626,86 @@ def rename_turnover(cli, pool, target, loops, owner, attach, digest, rounds):
     assert failure is None, failure
 
 
+def volume_turnover(cli, pool, target, loops, owner, attach, digest, rounds):
+    size = 16 << 20
+    data = 1 << 20
+    guard = b'keep FUSE guard through ordinary volume turnover'
+    snapshot = target + '@retained'
+    extra = f'{pool}/temporary'
+    redundancy = ('--redundancy', 'replicated=2') if len(loops) == 2 else ()
+    run(cli, 'pool', 'create', pool, '--no-mount', '--zero', *redundancy, '--devices', *loops)
+    run(cli, 'volume', 'create', target, '--size', str(size), '--devices', *loops)
+
+    def inventory():
+        rows = json.loads(run(cli, 'snapshot', 'list', pool, '--json'))['volume_snapshots']
+        assert [row['path'] for row in rows] == ['vol@retained'], rows
+        return rows
+
+    def volume_names():
+        return sorted(row['path'] for row in json.loads(
+            run(cli, 'volume', 'list', '--pool', pool, '--json'))['items'])
+
+    present, failure = False, None
+    seeded = hashlib.shake_256(b'ordinary volume turnover temporary bytes').digest(4096)
+    with owner(cli, 'warm') as mounted:
+        with (mounted / 'guard').open('xb') as f:
+            f.write(guard)
+            f.flush()
+            os.fsync(f.fileno())
+        directory = os.open(mounted, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        with attach(cli, 'seed') as disk:
+            volume_image(disk, write=True, size=size, data=data)
+        run(cli, 'snapshot', 'create', snapshot)
+        retained = inventory()
+        for step in range(1, rounds + 1):
+            created = sp.run([cli, 'volume', 'create', extra, '--size', str(size)],
+                             text=True, capture_output=True, timeout=30)
+            if created.returncode:
+                failure = (step, 'create', created.stdout, created.stderr)
+                break
+            present = True
+            if step == 1:
+                with attach(cli, 'temporary-busy', extra) as disk:
+                    assert int(run('blockdev', '--getsize64', disk)) == size
+                    overwrite_first_block(disk, seeded)
+                    refused = sp.run([cli, 'volume', 'destroy', extra], text=True,
+                                     capture_output=True, timeout=30)
+                    assert refused.returncode and not refused.stdout and 'export' in refused.stderr.lower(), refused
+            destroyed = sp.run([cli, 'volume', 'destroy', extra], text=True,
+                               capture_output=True, timeout=30)
+            if destroyed.returncode:
+                failure = (step, 'destroy', destroyed.stdout, destroyed.stderr)
+                break
+            present = False
+            if step <= 2 or step % 512 == 0:
+                assert volume_names() == ['vol']
+                assert inventory() == retained
+                print('VOLUME-TURNS', step, flush=True)
+        if failure is not None:
+            print('stopped', failure, flush=True)
+
+    before = digest()
+    with owner(cli, 'cold', read_only=True) as mounted:
+        assert volume_names() == (['temporary', 'vol'] if present else ['vol'])
+        with attach(cli, 'cold') as disk:
+            volume_image(disk, size=size, data=data)
+        if present:
+            with attach(cli, 'cold-temporary', extra) as disk, open(disk, 'rb', buffering=0) as f:
+                head = seeded if failure[0] == 1 else b'\0' * 4096
+                assert f.read(4096) == head
+        assert (mounted / 'guard').read_bytes() == guard
+        assert inventory() == retained
+        report = json.loads(run(cli, 'snapshot', 'scrub', snapshot, '--json'))
+        assert report['pass'] and report['payloads'] > 0, report
+    assert digest() == before, 'read-only reopen changed a member'
+    print('COLD-EXACT', present, *before, flush=True)
+    assert failure is None, failure
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
@@ -631,6 +715,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--mounted-snapshots', dest='mode',
                            action='store_const', const='mounted')
+    modes.add_argument('--mounted-volumes', dest='mode',
+                       action='store_const', const='mounted-volumes')
     modes.add_argument('--mounted-rename', dest='mode',
                        action='store_const', const='mounted-rename')
     modes.add_argument('--mounted-clones', dest='mode',
@@ -655,7 +741,7 @@ def main():
     args = parser.parse_args()
     if args.mode in ('mounted-rollback', 'mounted-clones'):
         args.mirror = True
-    if args.mirror and args.mode not in ('mounted', 'mounted-rollback', 'mounted-clones', 'mounted-rename'):
+    if args.mirror and args.mode not in ('mounted', 'mounted-rollback', 'mounted-clones', 'mounted-rename', 'mounted-volumes'):
         parser.error('--mirror is only available for mounted administration tests')
     if not __debug__ or args.rounds < 1:
         parser.error('run without -O and with at least one round')
@@ -675,6 +761,8 @@ def main():
         print('EXPORTED-HISTORY-READY', work / 'member', flush=True)
     elif args.mode == 'exported-volume-create':
         print('EXPORTED-VOLUME-CREATE-PASS', flush=True)
+    elif args.mode == 'mounted-volumes':
+        print('MOUNTED-VOLUME-PASS', flush=True)
     elif args.mode == 'mounted-rename':
         print('MOUNTED-RENAME-PASS', flush=True)
     elif args.mode == 'mounted-rollback':

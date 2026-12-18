@@ -362,6 +362,27 @@ synced FUSE file, and the original snapshot identity and scrub. Neither
 member may change during read-only reopen. Omit `--mirror` to run the
 same check on a raw singleton.
 
+## Repeat mounted volume creation and removal on a mirror
+
+Use two disposable 16 MiB loop members and pass the same CLI in both
+positions so it owns the whole run:
+
+```sh
+for profile in strict writeback; do
+  unshare --mount --propagation private python3 -I -B -u \
+    validation/named-ublk-geometry/offline-resize-repeat.py \
+    "$CLI" "$CLI" "$SCRATCH" "$profile" --mounted-volumes --mirror --rounds 8192
+done
+```
+
+The fixture recreates one ordinary volume name. It syncs a write to the
+first temporary volume and confirms that deletion is refused while the
+export is busy. A fresh read-only owner checks the catalog, the full
+sibling volume, its retained snapshot identity and scrub, and the synced
+FUSE file. Neither member may change during read-only reopen. Require
+`MOUNTED-VOLUME-PASS` after all 8,192 cycles. This is a clean cold reopen
+check, not a physical power-loss or throughput test.
+
 ## Recover exported volume snapshot turnover
 
 Run with a mounted control without the named snapshot history fix and the
