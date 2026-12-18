@@ -58083,6 +58083,13 @@ The exact landed package also passed the ordinary ublk prefix gate with two
 VM cuts and the busy-export gate with both carriers live. These results do
 not cover other layouts or establish durable-write performance parity.
 
+**Taken — session three, mounted volume clone turnover on complete raw mirrors.**
+Exercise repeated clone creation and deletion from one retained volume
+snapshot with the FUSE owner mounted. Check exact lineage, writable clone
+isolation and cold source recovery. Own only the quiescent raw mirror
+history boundary; keep exported commands and mounted write admission
+unchanged.
+
 **Landed — mounted volume rollback reuses bounded history on complete raw mirrors.**
 After the serving owner verifies the retained volume, it may retire obsolete
 named history on a quiescent complete mirror. The rollback then rechecks the
