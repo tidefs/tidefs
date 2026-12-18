@@ -35242,11 +35242,13 @@ second decode. The [mounted comparison](../validation/owner-cache-scan/README.md
 preserved named-user permissions and xattr bytes but did not show a
 repeatable latency gain. Leave the engine interface unchanged.
 
-**Taken — attribute dispatcher time before warm FUSE receive (session `1550dd71`).**
-Join Linux scheduler events to the measured dispatcher thread for each
-validated `OPEN` and `RELEASE`. Measure warm read-only reopens with the
-idle burner paused on the test host, record remaining CPU steal, and
-keep the held-descriptor and no-tracing checks. No runtime change.
+**Measure dispatcher state before warm FUSE receive.**
+In both [low-steal runs](../validation/owner-cache-scan/README.md#attribute-pre-receive-time-to-dispatcher-state),
+the dispatcher spent 72–80% of pre-receive `OPEN` time in Linux's
+running state and 9–10% runnable. For `RELEASE`, it spent 71–75%
+blocked. Keep the per-open checks. The next comparison needs to
+distinguish device receive work from time the dispatcher spends on
+earlier requests. This trace changed no runtime policy.
 
 **Measure delivery of warm FUSE opens and releases.**
 The [owner trace](../validation/owner-cache-scan/README.md#split-owner-receive-handler-and-reply-time)

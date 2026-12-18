@@ -2201,6 +2201,39 @@ predict throughput on a dedicated host. Runtime behavior did not change.
 | First run | `1cd8aa27e65154210de267f2691e7563a22a285bf99f141e14db9755ce7053ba` |
 | Repeat | `dfb2fe134f1202268931ffd908b08904c8545659314b99fea6d6cf0f1ecf0308` |
 
+#### Attribute pre-receive time to dispatcher state
+
+Add `--scheduler` to `--delivery` to split the pre-receive interval
+using `sched_switch` and `sched_wakeup` on the matched dispatcher thread.
+The fixture reports each interval as running, runnable, blocked, or
+unknown. It does not infer a state before the first matching event.
+
+In two six-round runs on the same guest and release binary, we paused
+the test host's idle CPU burner and restored it afterward. The guest
+recorded zero steal ticks during the traced reopen batches. Each run
+checked 768 reads and verified 32 files after read-only reimport. The
+fixture matched 192 opens and 192 releases per run. Held-descriptor reads
+sent no FUSE requests, and warm reopens changed no payload counters.
+
+| Request | Time before receive, share of request | Running | Runnable | Blocked | Unknown |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `OPEN`, first | 65.8% | 79.9% | 9.7% | 5.6% | 4.8% |
+| `OPEN`, repeat | 66.1% | 71.9% | 9.3% | 13.6% | 5.2% |
+| `RELEASE`, first | 67.4% | 13.0% | 15.7% | 71.3% | 0.0% |
+| `RELEASE`, repeat | 71.3% | 12.0% | 13.5% | 74.5% | 0.0% |
+
+The four state columns divide time before receive, not total request
+time. The guest marked the dispatcher running for most of that interval
+on `OPEN`. That does not tell us whether the dispatcher was in the
+receive syscall or still handling earlier work. Most `RELEASE` time
+before receive was blocked; the scheduler trace does not name the wait.
+We changed no runtime behavior.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `5a016129cd67de8f5da4f124e40dee6cee5a25b6a98da53d6b6876c4f5a66df6` |
+| Repeat | `75cee5aa9327dfbf06ae7f37d0659b30da52b08d340eee7bb2fd948257a92654` |
+
 ### Compare the open and release handle-table changes
 
 Run `python3 -B validation/owner-cache-scan/open_close_paired.py CONTROL CANDIDATE SCRATCH`
