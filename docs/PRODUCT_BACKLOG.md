@@ -28552,6 +28552,12 @@ checked the predecessor framing at a split selector. Keep the fixture
 private. Qualify the exact active frontier under the current receipt
 barriers before enabling this layout on a mounted Pool.
 
+The [receipt frontier image trial](design/foreground-storage-redesign.md#the-receipt-slots-can-carry-an-aligned-frontier)
+used the existing prepared activation barriers. It refused repair
+without exact replay and unchanged selector copies. The test encoding
+cannot coexist with an active filesystem intent. Preserve that authority
+and verify the mounted writer and cold importer before choosing a format.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the

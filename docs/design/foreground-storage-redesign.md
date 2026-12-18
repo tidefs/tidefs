@@ -9984,6 +9984,52 @@ trial outside the runtime.
 | Nine Linux file-image tests | `c83cac624c529b8ae3ccc3e00b664f0c5b283158b9a66d24c5aaf4805c2a85e8` |
 | Rocq 9.3.0 compile and check | `968111482556dfa95775aeb66ec9b67bff1ee1ff3e15aa1eaeed60118bc0337c` |
 
+#### The receipt slots can carry an aligned frontier
+
+A private Linux file-image test carried an aligned frontier in the
+existing member-bound receipt slots. It used the real witness and
+prepared activation code: write the batch and witness, sync once,
+verify, write both normal copies, and sync once more. This adds no slot
+or barrier to that prepared path in the fixture. The test did not mount
+a Pool or exercise the general receipt activation path.
+
+The tagged test choice fits in the current 216-byte encoding. It binds
+the Pool and member identities, span generation and digest, aligned
+end, framing digest, and exact receipt birth. The fixture takes the
+last sequence from that receipt birth. It uses a fixed span and its
+own framing reader. It does not derive the frontier from the real
+Pool's active span or authenticate an actual Pool root receipt.
+
+In the staged images, the witness alone left the previous receipt
+selected while either old normal copy survived. A complete first normal
+copy selected the new receipt. The reader refused selected short
+framing, a wrong span, and a wrong receipt digest, including when both
+normal copies were damaged and only the witness survived. Repair
+required verified replay and a fresh comparison of all three slot
+bytes. A change to the old normal copy after verification refused
+repair without rewriting any slot. All 25 focused image, receipt
+wire, and selector tests passed. These were staged file states, not
+power cuts or a mounted durability result.
+
+The test encoding and a filesystem intent cannot coexist: they occupy
+the same area of the choice. Keep the fixture private. A real format
+needs a distinct member-format marker that old imports reject, and a
+choice that preserves active intent authority alongside the append
+frontier or a carrier where that intent path never applies. Do not
+silently turn off native intent publication to make the experiment
+fit. Bind an exact final sequence independently if an acknowledging
+publication can select a prefix that ends after its canonical receipt.
+Before a format decision, exercise the actual mounted writer and cold
+importer, including span changes, both selector cuts, exact receipt
+placement and readback, and all acknowledgment paths in scope. Count
+complete verification work as well as barriers against the legacy
+control. The image test establishes no performance gain.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private receipt-frontier fixture | `eab282f8785fcb51502b9a546bcfd527ce67b13e` |
+| 25 focused Linux tests | `167ef8cdcb6355ef1601fac93a82501e2d45bc679f088dbac06f4904940c3081` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
