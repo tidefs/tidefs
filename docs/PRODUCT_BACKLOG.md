@@ -26887,12 +26887,16 @@ requires fresh coverage under both claims, exact settled selectors,
 whole-stream retirement and remaining funded work. The current inspection
 pair is not selectable; no custody path or writer was enabled.
 
-**Taken — snajpagent a013, bind the closed stream and retained assignment ranges to the prepared composition.**
-Review and integrate candidate `handoff/ingest-closure-unverified` (`tidefs/tidefs@c70442de6`)
-if the rebased file and loop carrier tests, proof, and Clippy check pass.
-Keep the prepared pair inspection-only; do not enable startup selection,
-writer admission, or raw reclaim. The separate reclaim projection handoff
-is outside this claim.
+**Prepared ingest inspection checks the complete closure and retained ranges.**
+The reader checks the exact terminal body and receipt births, digest, whole
+logical length, and the bounds of the hold, landing, and inventory ranges.
+Thirteen cases passed on Linux file-backed members and again on separate
+loop-backed members. A partial closure, wrong terminal birth, and a short
+retained range were refused without changing member bytes. The exact case
+still selected the predecessor. Clippy completed and Rocq checked the
+exact-head and range property in `RecoveredIngestDrain.v`. The prepared pair
+remains inspection-only: it grants no writer admission, acknowledgment, or
+physical reuse. The separate reclaim projection handoff remains open.
 
 **Design — retire an entire frozen ingest head with its completion.**
 The [singleton candidate](design/recovered-ingest-drain.md#retire-the-frozen-head-in-the-completion-root)
