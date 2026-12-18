@@ -285,7 +285,10 @@ refused. After clean export, a fresh read-only owner verifies the exact
 ublk volume, the synced FUSE file, and an inventory containing only the
 retained volume snapshot, which must pass scrub. Read-only import and
 export must not change the member. Look for `MOUNTED-SNAPSHOT-PASS`.
-The control still checks the cold state if an operation returns early.
+Add `--mirror` to use two disposable 64 MiB Linux loop members. In
+this mode the runner checks that neither member changes during read-only
+import and export. If turnover stops early, the runner still checks cold
+state: after a refused destroy the temporary snapshot must still be listed.
 This covers mounted turnover and cold reopen, not physical power loss or
 an OpenZFS comparison.
 

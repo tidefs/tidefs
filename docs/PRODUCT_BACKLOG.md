@@ -57915,8 +57915,21 @@ Repeat create/destroy of a named volume snapshot on both mounted profiles
 with two 64 MiB Linux loop members, synced ublk data, a FUSE guard, and a
 second retained snapshot. Compare the control and the live paired history
 checkpoint already used by resize; verify the exact snapshot list and
-cold data. This does not claim near-full mixed file refill, a guest cut,
-physical power loss, or performance.
+cold data. On VM104 the pre-checkpoint build returned `ENOSPC` on the
+destroy in cycle 1,051. With the live resize checkpoint enabled, Strict
+still returned `ENOSPC` on the create in cycle 2,598. Both failures left
+the entire 256 MiB ublk image, FUSE guard, and exact snapshot list intact
+on a fresh read-only owner. Neither read-only reopen changed either
+member. Continue at the bounded mirror history turn; this is not a
+completed fix or a near-full mixed file refill result.
+
+[Reproduction](../validation/named-ublk-geometry/README.md#repeat-mounted-volume-snapshot-turnover)
+uses `--mirror --rounds 4096`. Control / Strict CLI SHA-256:
+`b25bb9c7cbcdacc2fd89a8188407dd83ed2c045eb43c4c4a2f9495fb23a9255c` /
+`95c6711095d6567abb63692655734617155ab8d058f85aec11b05d763ce9faf2`.
+Control / Strict log SHA-256:
+`d24321f231a72fd065fadf32a4708edc8f8c98a72133801b67d7cf4f0fd22198` /
+`76aad7ad345ba13aa522e507d63d7e248cea1e0438cb380c7d8c59c7351c16af`.
 
 **Verified — mounted volume snapshots reuse bounded named history.**
 The shared FUSE owner validates volume snapshot creation before the same

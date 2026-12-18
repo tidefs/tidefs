@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Exercise administrative turnover and verify a fresh raw singleton attachment."""
+"""Exercise administrative turnover and verify a fresh raw attachment."""
 
 import argparse
 import hashlib
@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess as sp
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 
 LOW = 256 << 20
@@ -110,11 +110,32 @@ def rotate_snapshots(cli, target, snapshot, rounds, devices=()):
     return None
 
 
-def case(candidate, control, work, profile, precondition, rounds, mode):
-    member = work / 'member'
+@contextmanager
+def scratch_member(member):
     with member.open('xb') as f:
         f.truncate(64 << 20)
     loop = run('losetup', '--find', '--show', member).strip()
+    try:
+        run('udevadm', 'settle', '--timeout=10')
+        assert run('losetup', '-n', '-O', 'BACK-FILE', loop).strip() == str(member)
+        yield loop
+    finally:
+        assert run('losetup', '-n', '-O', 'BACK-FILE', loop).strip() == str(member)
+        run('losetup', '-d', loop)
+        assert not run('losetup', '-j', member).strip()
+
+
+def case(candidate, control, work, profile, precondition, rounds, mode, mirror):
+    members = [work / name for name in ('member', 'mate')[:2 if mirror else 1]]
+    with ExitStack() as cleanup:
+        loops = [cleanup.enter_context(scratch_member(member)) for member in members]
+        keep = exercise(candidate, control, work, profile, precondition, rounds, mode, members, loops)
+    if not keep:
+        for member in members:
+            member.unlink()
+
+
+def exercise(candidate, control, work, profile, precondition, rounds, mode, members, loops):
     pool = 'offresize' + work.name.rsplit('.', 1)[-1].lower()
     target = f'{pool}/vol'
     snapshot = target + '@retained'
@@ -131,8 +152,10 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
         return run(cli, *args, **kw)
 
     def digest():
-        with member.open('rb') as f:
-            return hashlib.file_digest(f, 'sha256').digest()
+        def digest_member(member):
+            with member.open('rb') as f:
+                return hashlib.file_digest(f, 'sha256').hexdigest()
+        return tuple(digest_member(member) for member in members)
 
     def status(cli):
         for _ in range(80):
@@ -152,7 +175,7 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
         log = work / (label + '.log')
         flags = ['--read-only'] if read_only else []
         with log.open('xb') as out:
-            child = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--devices', loop,
+            child = sp.Popen([cli, 'pool', 'import', pool, '--foreground', '--devices', *loops,
                               '--mountpoint', mnt, '--coherency', profile, *flags],
                              stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
         try:
@@ -190,166 +213,162 @@ def case(candidate, control, work, profile, precondition, rounds, mode):
         finally:
             stop(child)
 
-    try:
-        run('udevadm', 'settle', '--timeout=10')
-        assert run('losetup', '-n', '-O', 'BACK-FILE', loop).strip() == str(member)
-        ctl(control, 'pool', 'create', pool, '--no-mount', '--zero', '--devices', loop)
-        ctl(control, 'volume', 'create', target, '--size', str(LOW), '--devices', loop)
+    redundancy = ('--redundancy', 'replicated=2') if len(loops) == 2 else ()
+    ctl(control, 'pool', 'create', pool, '--no-mount', '--zero', *redundancy, '--devices', *loops)
+    ctl(control, 'volume', 'create', target, '--size', str(LOW), '--devices', *loops)
+    if prepare_destroy:
+        ctl(control, 'volume', 'create', extra, '--size', str(extra_size), '--devices', *loops)
+    last = LOW
+    warm_cli = candidate if mode == 'mounted' else control
+    with owner(warm_cli, 'warm') as mounted:
+        guard = mounted / 'guard'
+        with guard.open('xb') as f:
+            f.write(guard_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        directory = os.open(mounted, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+        with attach(warm_cli, 'warm') as disk:
+            volume_image(disk, write=True)
         if prepare_destroy:
-            ctl(control, 'volume', 'create', extra, '--size', str(extra_size), '--devices', loop)
-        last = LOW
-        warm_cli = candidate if mode == 'mounted' else control
-        with owner(warm_cli, 'warm') as mounted:
-            guard = mounted / 'guard'
-            with guard.open('xb') as f:
-                f.write(guard_bytes)
-                f.flush()
-                os.fsync(f.fileno())
-            directory = os.open(mounted, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-            with attach(warm_cli, 'warm') as disk:
-                volume_image(disk, write=True)
-            if prepare_destroy:
-                with attach(warm_cli, 'extra', extra) as disk:
-                    overwrite_first_block(disk, hashlib.shake_256(b'doomed volume exact bytes').digest(4096))
-            ctl(warm_cli, 'snapshot', 'create', snapshot)
-            if prepare_clone:
-                ctl(warm_cli, 'snapshot', 'clone', 'create', extra, snapshot)
-                with attach(warm_cli, 'clone-first-page', extra) as disk:
-                    overwrite_first_block(disk, hashlib.shake_256(b'only the clone changed').digest(4096))
-            if mode == 'mounted':
-                failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
-            elif mode in ('exported', 'exported-destroy', 'exported-volume-create',
-                          'prepare-exported-history', 'prepare-exported-volume-destroy',
-                          'prepare-exported-clone-delete'):
-                if mode == 'exported-destroy':
-                    with attach(warm_cli, 'release') as disk:
-                        overwrite_first_block(disk, b'R' * 4096)
-                    ctl(warm_cli, 'snapshot', 'create', release)
-                    with attach(warm_cli, 'restore') as disk:
-                        overwrite_first_block(disk, hashlib.shake_256(b'0').digest(4096))
-                exhausted = rotate_snapshots(control, target, snapshot, precondition)
-                assert exhausted is not None, 'control did not exhaust named history'
-                _, verb, _, stderr = exhausted
-                assert (verb == 'create' or prepare_clone) and 'no space left on device' in stderr, exhausted
-            for step in range(0 if mode else precondition):
-                size = HIGH if step % 2 == 0 else LOW
-                report = json.loads(ctl(control, 'volume', 'resize', target,
-                                        '--size', str(size), '--json'))
-                assert report['ok'] and report['size'] == size, report
-                last = size
-                if (step + 1) % 1000 == 0:
-                    print('precondition', step + 1, flush=True)
-        print('exported', last, digest().hex(), flush=True)
+            with attach(warm_cli, 'extra', extra) as disk:
+                overwrite_first_block(disk, hashlib.shake_256(b'doomed volume exact bytes').digest(4096))
+        ctl(warm_cli, 'snapshot', 'create', snapshot)
+        if prepare_clone:
+            ctl(warm_cli, 'snapshot', 'clone', 'create', extra, snapshot)
+            with attach(warm_cli, 'clone-first-page', extra) as disk:
+                overwrite_first_block(disk, hashlib.shake_256(b'only the clone changed').digest(4096))
+        if mode == 'mounted':
+            failure = rotate_snapshots(warm_cli, target, snapshot, rounds)
+        elif mode in ('exported', 'exported-destroy', 'exported-volume-create',
+                      'prepare-exported-history', 'prepare-exported-volume-destroy',
+                      'prepare-exported-clone-delete'):
+            if mode == 'exported-destroy':
+                with attach(warm_cli, 'release') as disk:
+                    overwrite_first_block(disk, b'R' * 4096)
+                ctl(warm_cli, 'snapshot', 'create', release)
+                with attach(warm_cli, 'restore') as disk:
+                    overwrite_first_block(disk, hashlib.shake_256(b'0').digest(4096))
+            exhausted = rotate_snapshots(control, target, snapshot, precondition)
+            assert exhausted is not None, 'control did not exhaust named history'
+            _, verb, _, stderr = exhausted
+            assert (verb == 'create' or prepare_clone) and 'no space left on device' in stderr, exhausted
+        for step in range(0 if mode else precondition):
+            size = HIGH if step % 2 == 0 else LOW
+            report = json.loads(ctl(control, 'volume', 'resize', target,
+                                    '--size', str(size), '--json'))
+            assert report['ok'] and report['size'] == size, report
+            last = size
+            if (step + 1) % 1000 == 0:
+                print('precondition', step + 1, flush=True)
+    print('exported', last, *digest(), flush=True)
 
-        if mode in ('prepare-exported-history', 'prepare-exported-volume-destroy', 'prepare-exported-clone-delete'):
-            return  # Keep the exported member; finally still releases the loop.
+    if mode in ('prepare-exported-history', 'prepare-exported-volume-destroy', 'prepare-exported-clone-delete'):
+        return True  # Preserve the exported member but release the loop.
 
-        if mode == 'exported-volume-create':
-            devices = ('--devices', loop)
-            before = digest()
-            for path, size, reason in (
-                (extra, 4097, 'aligned to 4096'),
-                (target, extra_size, 'already exists'),
-                (f'{pool}/absent/extra', extra_size, 'does not exist'),
-                (f'{target}/extra', extra_size, 'not a filesystem'),
-            ):
-                refusal = sp.run([candidate, 'volume', 'create', path, '--size', str(size), *devices, '--json'],
-                                 text=True, capture_output=True, timeout=30)
-                assert refusal.returncode == 1, refusal
-                report = json.loads(refusal.stdout)
-                assert not report['ok'] and reason in report['error'], report
-                assert digest() == before, f'invalid exported create changed the member: {reason}'
-            result = sp.run([candidate, 'volume', 'create', extra, '--size', str(extra_size), *devices, '--json'],
-                            text=True, capture_output=True, timeout=60)
-            failure = None if result.returncode == 0 else result
-            report = json.loads(result.stdout)
-            print('exported volume create', report, flush=True)
-            if failure is None:
-                assert report['ok'] and report['size'] == extra_size and report['block_size'] == 4096, report
-                assert report['name'] == 'extra' and report['id'], report
-        elif mode == 'exported-destroy':
-            devices = ('--devices', loop)
-            before = digest()
-            refusal = sp.run([candidate, 'snapshot', 'destroy', target + '@missing', *devices],
-                             text=True, capture_output=True, timeout=30)
-            assert refusal.returncode == 1 and 'dataset not found in catalog' in refusal.stderr, refusal
-            assert digest() == before, 'invalid exported snapshot deletion changed the member'
-            report = json.loads(ctl(candidate, 'snapshot', 'scrub', release, '--json', *devices))
-            assert report['pass'] and report['payloads'] > 0, report
-            result = sp.run([candidate, 'snapshot', 'destroy', release, *devices],
-                            text=True, capture_output=True, timeout=60)
-            failure = None if result.returncode == 0 else result
-            print('exported destroy', result.stdout, result.stderr, flush=True)
-            if failure is None:
-                assert 'logically destroyed' in result.stdout, result
-                receipt = result.stdout.split(' candidates=', 1)[1].split()[0]
-                assert int(receipt) > 0, result
-        elif mode == 'exported':
-            devices = ('--devices', loop)
-            before = digest()
-            refusal = sp.run([candidate, 'snapshot', 'create', snapshot, *devices],
-                             text=True, capture_output=True, timeout=30)
-            assert refusal.returncode == 1 and 'already exists' in refusal.stderr, refusal
-            assert digest() == before, 'invalid exported snapshot creation changed the member'
-            failure = rotate_snapshots(candidate, target, snapshot, rounds, devices)
-        elif not mode:
-            before = digest()
-            refused = sp.run([candidate, 'volume', 'resize', target, '--size', str(last),
-                              '--devices', loop, '--json'], text=True, capture_output=True, timeout=30)
-            assert refused.returncode == 1, refused
-            report = json.loads(refused.stdout)
-            assert not report['ok'] and 'already matches' in report['error'], report
-            assert digest() == before, 'invalid resize changed the member'
-
-            failure = None
-            started = time.monotonic()
-            for step in range(rounds):
-                size = HIGH if last == LOW else LOW
-                p = sp.run([candidate, 'volume', 'resize', target, '--size', str(size),
-                            '--devices', loop, '--json'], text=True, capture_output=True, timeout=60)
-                if p.returncode != 0:
-                    failure = (step, p.stdout, p.stderr)
-                    print('stopped', failure, flush=True)
-                    break
-                report = json.loads(p.stdout)
-                assert report['ok'] and report['size'] == size, report
-                last = size
-                if (step + 1) % 128 == 0:
-                    print('offline', step + 1, round(time.monotonic() - started, 2), flush=True)
-
+    if mode == 'exported-volume-create':
+        devices = ('--devices', *loops)
         before = digest()
-        with owner(candidate, 'cold', read_only=True) as mounted:
-            with attach(candidate, 'cold') as disk:
-                assert int(run('blockdev', '--getsize64', disk)) == last
-                volume_image(disk)
-            if mode == 'exported-volume-create':
-                report = json.loads(ctl(candidate, 'volume', 'list', '--pool', pool, '--json'))
-                names = ['extra', 'vol'] if failure is None else ['vol']
-                assert sorted(row['path'] for row in report['items']) == names, report
-                if failure is None:
-                    with attach(candidate, 'extra', extra) as disk:
-                        check_empty_volume(disk, extra_size)
-            assert (mounted / 'guard').read_bytes() == guard_bytes
-            if mode:
-                inventory = json.loads(ctl(candidate, 'snapshot', 'list', pool, '--json'))
-                expected = ['vol@retained']
-                if mode == 'exported-destroy' and failure is not None:
-                    expected.append('vol@release')
-                assert sorted(row['path'] for row in inventory['volume_snapshots']) == sorted(expected), inventory
-            report = json.loads(ctl(candidate, 'snapshot', 'scrub', snapshot, '--json'))
-            assert report['pass'] and report['payloads'] > 0, report
-        assert digest() == before, 'read-only reopen changed the member'
-        print('COLD-EXACT', last, before.hex(), flush=True)
-        assert failure is None, failure
-    finally:
-        assert run('losetup', '-n', '-O', 'BACK-FILE', loop).strip() == str(member)
-        run('losetup', '-d', loop)
-        assert not run('losetup', '-j', member).strip()
-    member.unlink()
+        for path, size, reason in (
+            (extra, 4097, 'aligned to 4096'),
+            (target, extra_size, 'already exists'),
+            (f'{pool}/absent/extra', extra_size, 'does not exist'),
+            (f'{target}/extra', extra_size, 'not a filesystem'),
+        ):
+            refusal = sp.run([candidate, 'volume', 'create', path, '--size', str(size), *devices, '--json'],
+                             text=True, capture_output=True, timeout=30)
+            assert refusal.returncode == 1, refusal
+            report = json.loads(refusal.stdout)
+            assert not report['ok'] and reason in report['error'], report
+            assert digest() == before, f'invalid exported create changed the member: {reason}'
+        result = sp.run([candidate, 'volume', 'create', extra, '--size', str(extra_size), *devices, '--json'],
+                        text=True, capture_output=True, timeout=60)
+        failure = None if result.returncode == 0 else result
+        report = json.loads(result.stdout)
+        print('exported volume create', report, flush=True)
+        if failure is None:
+            assert report['ok'] and report['size'] == extra_size and report['block_size'] == 4096, report
+            assert report['name'] == 'extra' and report['id'], report
+    elif mode == 'exported-destroy':
+        devices = ('--devices', *loops)
+        before = digest()
+        refusal = sp.run([candidate, 'snapshot', 'destroy', target + '@missing', *devices],
+                         text=True, capture_output=True, timeout=30)
+        assert refusal.returncode == 1 and 'dataset not found in catalog' in refusal.stderr, refusal
+        assert digest() == before, 'invalid exported snapshot deletion changed the member'
+        report = json.loads(ctl(candidate, 'snapshot', 'scrub', release, '--json', *devices))
+        assert report['pass'] and report['payloads'] > 0, report
+        result = sp.run([candidate, 'snapshot', 'destroy', release, *devices],
+                        text=True, capture_output=True, timeout=60)
+        failure = None if result.returncode == 0 else result
+        print('exported destroy', result.stdout, result.stderr, flush=True)
+        if failure is None:
+            assert 'logically destroyed' in result.stdout, result
+            receipt = result.stdout.split(' candidates=', 1)[1].split()[0]
+            assert int(receipt) > 0, result
+    elif mode == 'exported':
+        devices = ('--devices', *loops)
+        before = digest()
+        refusal = sp.run([candidate, 'snapshot', 'create', snapshot, *devices],
+                         text=True, capture_output=True, timeout=30)
+        assert refusal.returncode == 1 and 'already exists' in refusal.stderr, refusal
+        assert digest() == before, 'invalid exported snapshot creation changed the member'
+        failure = rotate_snapshots(candidate, target, snapshot, rounds, devices)
+    elif not mode:
+        before = digest()
+        refused = sp.run([candidate, 'volume', 'resize', target, '--size', str(last),
+                          '--devices', *loops, '--json'], text=True, capture_output=True, timeout=30)
+        assert refused.returncode == 1, refused
+        report = json.loads(refused.stdout)
+        assert not report['ok'] and 'already matches' in report['error'], report
+        assert digest() == before, 'invalid resize changed the member'
+
+        failure = None
+        started = time.monotonic()
+        for step in range(rounds):
+            size = HIGH if last == LOW else LOW
+            p = sp.run([candidate, 'volume', 'resize', target, '--size', str(size),
+                        '--devices', *loops, '--json'], text=True, capture_output=True, timeout=60)
+            if p.returncode != 0:
+                failure = (step, p.stdout, p.stderr)
+                print('stopped', failure, flush=True)
+                break
+            report = json.loads(p.stdout)
+            assert report['ok'] and report['size'] == size, report
+            last = size
+            if (step + 1) % 128 == 0:
+                print('offline', step + 1, round(time.monotonic() - started, 2), flush=True)
+
+    before = digest()
+    with owner(candidate, 'cold', read_only=True) as mounted:
+        with attach(candidate, 'cold') as disk:
+            assert int(run('blockdev', '--getsize64', disk)) == last
+            volume_image(disk)
+        if mode == 'exported-volume-create':
+            report = json.loads(ctl(candidate, 'volume', 'list', '--pool', pool, '--json'))
+            names = ['extra', 'vol'] if failure is None else ['vol']
+            assert sorted(row['path'] for row in report['items']) == names, report
+            if failure is None:
+                with attach(candidate, 'extra', extra) as disk:
+                    check_empty_volume(disk, extra_size)
+        assert (mounted / 'guard').read_bytes() == guard_bytes
+        if mode:
+            inventory = json.loads(ctl(candidate, 'snapshot', 'list', pool, '--json'))
+            expected = ['vol@retained']
+            if mode == 'exported-destroy' and failure is not None:
+                expected.append('vol@release')
+            if mode == 'mounted' and failure is not None and failure[1] == 'destroy':
+                expected.append('vol@rotate')
+            assert sorted(row['path'] for row in inventory['volume_snapshots']) == sorted(expected), inventory
+        report = json.loads(ctl(candidate, 'snapshot', 'scrub', snapshot, '--json'))
+        assert report['pass'] and report['payloads'] > 0, report
+    assert digest() == before, 'read-only reopen changed the member'
+    print('COLD-EXACT', last, *before, flush=True)
+    assert failure is None, failure
+    return False
 
 
 def main():
@@ -373,9 +392,12 @@ def main():
                        action='store_const', const='prepare-exported-volume-destroy')
     modes.add_argument('--prepare-exported-clone-delete', dest='mode',
                        action='store_const', const='prepare-exported-clone-delete')
+    parser.add_argument('--mirror', action='store_true')
     parser.add_argument('--precondition', type=int, default=9000)
     parser.add_argument('--rounds', type=int, default=1024)
     args = parser.parse_args()
+    if args.mirror and args.mode != 'mounted':
+        parser.error('--mirror requires --mounted-snapshots')
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert Path('/dev/ublk-control').is_char_device() and Path('/dev/fuse').is_char_device()
     os.umask(0o077)
@@ -385,7 +407,7 @@ def main():
     run('mount', '-t', 'tmpfs', '-o', 'size=8m,mode=700', 'tmpfs', '/run/tidefs')
     try:
         case(args.candidate.resolve(strict=True), args.control.resolve(strict=True), work,
-             args.profile, args.precondition, args.rounds, args.mode)
+             args.profile, args.precondition, args.rounds, args.mode, args.mirror)
     finally:
         run('umount', '/run/tidefs')
     if args.mode in ('prepare-exported-history', 'prepare-exported-volume-destroy', 'prepare-exported-clone-delete'):
