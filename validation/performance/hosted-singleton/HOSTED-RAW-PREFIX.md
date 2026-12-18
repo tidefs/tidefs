@@ -376,14 +376,45 @@ control used the inline path and recovered the replacement.
 | Worker loss | `b9e71a757da620e7632cf28f88a4ba53bba518e78b611f723e50cc78308dc814` |
 | Inline control | `3b6ace498f172e90f831f853f1a10e671e01a841bbc7d21a3c11d55370b05071` |
 
+## Read a clean peer file during the content append
+
+On a disposable native Linux mount, the shared READ service returned
+64 KiB from an already-open clean file while the shared WRITE service
+still held the member append. The READ worker fetched the manifest and
+payload with their receipts. A read of the edited file did not reach
+that service and waited for the original `fsync()`. The three selector
+slots stayed unchanged during the hold. After release, scrub reported
+six clean blocks, and cold reopen matched both files and the guard.
+
+The trial admits one aligned `O_DIRECT` read from a read-only handle on a
+writable `noatime` mount. It uses a pinned clean view and requires an
+empty deferred queue. An unavailable pin or ineligible request waits in
+the ordinary queue. This trial does not qualify buffered reads or
+independent write preparation.
+
+Killing the READ worker during its first member read returned `EIO` to
+the reader while the append was still held. The original write could
+then finish. When the READ worker instead outlived its deadline, the
+reader received `EIO` and the Pool fenced reuse. The original write
+also returned `EIO`; cold reopen returned the predecessor. An earlier
+repetition did not reach the READ worker during the hold. The progress
+result is for an admitted clean view, not an unconditional guarantee.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and mounted fixture | `e9e5d428d53cbaaa84aee42f8a66a6b6daef1001`, `a98a32d4c0e4a2906241be777cb256215745756f` |
+| Kernel-checked abstract model | `5da893d4f654efbce46ef42472d5abf6913b5ddb` |
+| Held append, peer read, and scrub | `c9750ec4c2ff11e4f87461438d02949c15bceed9d70ea053e344064d6b64a016` |
+| READ worker loss | `e4a419212fb9c37cc4efe6d1af73403ce5d4a4c2456ceb556261fac046d18a0c` |
+| READ deadline with worker still alive | `ac9a493cce9699f7fd4af3a72e3cd6dd323dcd6e7cf8b22f7a6835151cea60ef` |
+
 ## Next gate
 
-Make independent same-mount work complete while the actual content
-append is held. A read needs an exact committed view and must not wait
-on the tentative index. A writer may prepare outside the candidate but
-must not install there or overtake selection. Test both against a
-conflicting request that must wait. Then measure the combined carrier
-against stock TideFS and matched OpenZFS.
+Qualify independent write preparation while the content append is held.
+The successor may prepare bytes but cannot install them or select a
+root before the original sync. Measure clean-view refusals and broaden
+read admission without exposing the tentative index. Then measure the
+combined carrier against stock TideFS and matched OpenZFS.
 
 | Item | Revision or SHA-256 |
 | --- | --- |

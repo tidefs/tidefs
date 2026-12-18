@@ -25430,8 +25430,11 @@ overwrite. The [owner-only hold test](../validation/performance/hosted-singleton
 released the mutex while excluding ordinary Pool borrows. The private
 [native file-sync trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#park-the-native-file-sync-reply)
 parked the original FUSE reply and tested ordered completion, interrupt,
-and worker loss. It deferred ordinary followers. Independent same-mount
-I/O progress remains unproven.
+and worker loss. A [follow-up trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-clean-peer-file-during-the-content-append)
+completed a same-mount clean direct read through the shared READ service
+while the content append was held. Conflicting reads waited. Broader
+read admission, independent write preparation, and matched performance
+remain unproven for this path.
 
 **Measured — a positioned FUSE WRITE waits on a shared worker.**
 The [mounted ingress trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md#route-a-positioned-fuse-write-before-dirty-admission)
