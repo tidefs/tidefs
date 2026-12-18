@@ -3954,6 +3954,22 @@ in `727428-loop-lifecycle.z4TR7R`. Check list SHA-256:
 `8704e6ff142ab8426ba68f84ef9aa05365b9085adcbe0f84c217e0304788a07a`.
 This covers Linux loop ranges in a guest, not physical media or quorum.
 
+### Installed same-host native block on `727428d27`
+
+The changed installed block module wrote two blocks, then all three
+voters were cut and reopened. Named ublk recovered both writes and the
+zero hole, synced a third write, and returned its grant. A fresh native
+attachment recovered the exact data and committed its own grant return.
+The two separate minority cases returned `EIO`. The reader returned its
+grant only with restored quorum, drain and fence evidence. The uncertain
+writer retained its grant, and a fresh writer was refused after quorum
+returned.
+
+The 26 logs are in `727428-cluster-native-block.3pG1c4`. Check list
+SHA-256: `a1d119d54ca941af9a751efee642e3f313bf0fdd5a0f72c57ad4323d76d6e6c0`.
+The voters used separate kernels and journal media on one authorized
+host, not independent power, storage and fencing domains.
+
 ### Installed local native handoffs on `727428d27`
 
 The installed kernel, CLI and both changed native modules passed the

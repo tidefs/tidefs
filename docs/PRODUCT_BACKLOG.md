@@ -39454,11 +39454,11 @@ refused overlaps without writes, accepted adjacent ranges, and resumed an
 interrupted rebuild using the same identity. Cold file and ublk readback
 remained exact. This does not cover physical media or quorum.
 
-**Taken — session b851, installed same-host native block on `727428d27`.**
-Use the changed installed native module for the existing three-voter
-handoff and minority read/write rows. Check cold ublk/native readback,
-retained uncertain grants and fenced successor behavior. Excludes
-credential renewal, RDMA and independent physical fencing.
+**Installed same-host native block passed on `727428d27`.** The
+[three-voter VM rehearsal](../validation/offline-transfer/README.md#installed-same-host-native-block-on-727428d27)
+verified exact native/ublk handback after voter restart and `EIO` for
+both minority cases. The uncertain write retained its grant. This is not
+independent-node fencing.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
