@@ -38645,6 +38645,12 @@ the prior durable bytes and the failed block write left a hole.
 
 ### M7: have the candidate workflow produce the offline bundle
 
+**Taken — session b851, disconnected package on `5c68cd976`.** Build the
+exact selected revision with the vectored raw-read change and verify its
+signed QA bundle in a fresh store. Keep this revision pinned for the next
+recovery and installed-carrier checks. This does not claim a new read-path
+implementation, a new performance comparison, or a release signature.
+
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
 includes the local-FUSE regular-file poll change and verifies all 42 paths
