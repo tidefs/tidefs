@@ -39156,6 +39156,13 @@ three near-full refills survived owner loss with the FUSE reservation and
 volume snapshot retained, exact cold reads and no read-only media changes.
 This does not cover inter-member VM cuts or physical power loss.
 
+**Taken — session b851, installed mounted mirror inventory cut on `d3db7e519`.**
+Run the 64 MiB mounted FUSE/ublk fixture before and after the first
+inventory selector sync. Inspect both stopped members and require exact
+cold recovery of the acknowledged prefix, retained objects and rollback.
+This is the concurrent overwrite fixture, not the near-full discard
+interim-pair cut or electrical power loss.
+
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)
 used the signed QA install and its kernel. Three boots verified both PCI
