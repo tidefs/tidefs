@@ -28537,6 +28537,12 @@ rejected incomplete selected framing and priced sector alignment against
 framing prefix before choosing two write streams. Exact sector-safe
 recovery and matched mounted performance remain open.
 
+The [aligned batch image trial](design/foreground-storage-redesign.md#a-single-aligned-append-preserves-the-prior-batch)
+kept the predecessor intact after a short successor write. It also
+checked the predecessor framing at a split selector. Keep the fixture
+private. Qualify the exact active frontier under the current receipt
+barriers before enabling this layout on a mounted Pool.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the

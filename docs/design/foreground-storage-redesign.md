@@ -9918,6 +9918,72 @@ establishes a latency win, or changes the foreground worker routing.
 | Private mounted write census source | `b62d0238e5f1d72604bf96ae2c2b66102acc97bd` |
 | Mounted write census and exact reopen | `4205467bf612a2c9ca421ab51b76b91fd0b1c1616e98530b2da525bb6b2a0334` |
 
+#### A single aligned append preserves the prior batch
+
+A private Linux file-image trial wrote a 96-byte envelope, complete
+record framing, stored bodies, and padding in one positioned append.
+The next append began in a fresh 4 KiB sector. The reader used a bounded
+probe at each batch start and read the rest of the framing when it did
+not fit in the probe. It verified the envelope and framing against the
+selector and read the final receipt body separately. Each ordinary PUT
+body still needed its own integrity check when fetched.
+
+Nine tests passed. A short successor write stopped inside its payload
+and left the acknowledged region byte-for-byte unchanged. Reopen chose
+the old state before selection, chose the new state after a complete
+first selector, and rejected a complete selector over an incomplete
+receipt. The trial used staged states on a regular file. It did not
+simulate collateral device damage, run the Pool importer, or test a
+power cut. Its receipt used production record framing with a fixture
+body, not an actual Pool root receipt.
+
+While the selector copies disagree, checking the predecessor selector's
+digest alone does not establish that the successor extends the old
+records. The reader also checks the observed framing digest and record
+frontier at the exact old batch boundary. A fixture replaced an old
+guard, recomputed its batch and successor digests, and retained the
+correct parent selector reference. The reader refused that split pair.
+With only the new selector available, no old selector remained for
+that comparison. The writer must preserve the predecessor and must
+not repair either copy from an invalid split pair.
+
+[AlignedReplayAppend.v](../../proofs/local-root/AlignedReplayAppend.v)
+checks the disjoint sector geometry and the split-prefix rule. The
+proof assumes writes stay within their reserved sectors and comparisons
+receive exact verified evidence. It does not assert sector atomicity or
+verify the implementation.
+
+| Framing scan on the mounted census input | Read submissions | Requested bytes |
+| --- | ---: | ---: |
+| Current scanner, observed | 10,621 | 2,094,848 |
+| Aligned batches, 4 KiB probe plus framing spill, estimated | 825 | 3,091,456 |
+
+The estimate covers the 562 counted appends from the sector census.
+They account for 9,349 of the 9,354 records seen by the current scanner.
+The remaining records, selectors, receipt bodies, and any reads for
+publication or relocation are not included. The estimate trades more
+requested bytes for fewer submissions. It is not a measured latency
+or device-traffic result.
+
+The fixture used a separate selector to commit the aligned frontier.
+Do not add another ordinary sync to carry it. First test whether the
+existing member-bound receipt publication can select the exact batch
+end, sequence, and framing digest under its current barriers. Its
+canonical receipt birth currently names the receipt sequence and
+digest, not a physical append frontier. The existing filesystem intent
+selector has a physical bound and a prefix digest, but that contract
+applies to intent records. Do not reuse it for other record kinds
+without verifying its meaning and all readers. A candidate must keep
+exact live and cold recovery under the existing selector and receipt
+protocol before measuring matched mounted latency and work. Keep this
+trial outside the runtime.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private aligned file-image trial | `2c513f0c76809fc114c7aad9615660ec134bf095` |
+| Nine Linux file-image tests | `c83cac624c529b8ae3ccc3e00b664f0c5b283158b9a66d24c5aaf4805c2a85e8` |
+| Rocq 9.3.0 compile and check | `968111482556dfa95775aeb66ec9b67bff1ee1ff3e15aa1eaeed60118bc0337c` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
