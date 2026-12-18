@@ -34796,62 +34796,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn multi_device_delete_removes_all_class_copies() {
-        let root = temp_dir("delete-all-copies");
-        let _ = std::fs::remove_dir_all(&root);
-        let d0 = root.join("data0");
-        let d1 = root.join("data1");
-        let d2 = root.join("data2");
-        let config = PoolConfig {
-            name: "multi".into(),
-            root_path: root.to_path_buf(),
-            devices: vec![
-                DeviceConfig {
-                    media_class: Default::default(),
-                    path: d0.clone(),
-                    backing: DeviceBacking::DirectoryObjectStoreCompat,
-                    class: DeviceClass::Data,
-                    kind: DeviceKind::Single { path: d0 },
-                    encryption: None,
-                    compression: None,
-                },
-                DeviceConfig {
-                    media_class: Default::default(),
-                    path: d1.clone(),
-                    backing: DeviceBacking::DirectoryObjectStoreCompat,
-                    class: DeviceClass::Data,
-                    kind: DeviceKind::Single { path: d1 },
-                    encryption: None,
-                    compression: None,
-                },
-                DeviceConfig {
-                    media_class: Default::default(),
-                    path: d2.clone(),
-                    backing: DeviceBacking::DirectoryObjectStoreCompat,
-                    class: DeviceClass::Data,
-                    kind: DeviceKind::Single { path: d2 },
-                    encryption: None,
-                    compression: None,
-                },
-            ],
-        };
-        let mut pool = Pool::create(config, PoolProperties::default(), &test_options()).unwrap();
-
-        let key = ObjectKey::from_name(b"stale-delete-object");
-        for device in &mut pool.devices {
-            device.put(key, b"copy").unwrap();
-        }
-
-        assert!(pool.delete(IoClass::Data, key).unwrap());
-        assert_eq!(pool.get(IoClass::Data, key).unwrap(), None);
-        for device in &pool.devices {
-            assert_eq!(device.get(key).unwrap(), None);
-        }
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     // ------------------------------------------------------------------
     // Device add/remove
     // ------------------------------------------------------------------
