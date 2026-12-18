@@ -3502,6 +3502,23 @@ Check list SHA-256:
 This does not prove complete Pool recovery refinement, physical media
 persistence, or on-board FPGA behavior.
 
+#### Installed local owner loss on `4252b6835`
+
+A fresh disconnected install used the stock CLI and Linux 7.3.8 kernel
+with built-in ublk. The `--owner-loss` row stopped and then killed the
+owner with a request pending. FUSE `fsync` returned `ECONNABORTED` and
+the blocked ublk write returned `EIO`. Fresh attachments recovered the
+previously synced bytes, and the write's target remained a hole.
+
+The `--ordinary-ublk-queue-loss stop-check` row held the named detach
+worker and injected a fatal queue poll. The old descriptor was fenced
+and close reported failure while it was still open. A separate boot
+verified the live sibling file and the entire named volume byte for byte.
+The three consoles and run logs remain in `4252-host-owner-loss.3enMQD`.
+Check list SHA-256:
+`7a28c681e1f2f4e7ef55730b3fc57a9cdb63a3a28bce33439048e16f805c216e`.
+Neither row covers a committed mutation with a lost reply or cluster fencing.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
