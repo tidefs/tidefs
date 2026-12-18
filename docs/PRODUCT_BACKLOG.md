@@ -38686,6 +38686,12 @@ passed five mirror rebuild rows, six packaged loop-device cases, and two
 repetitions of the full loop matrix. Clustered replacement and physical
 media are outside this result.
 
+**Taken — session b851, installed local guest reset on `5c68cd976`.**
+Use this signed QA package for local virtiofs and vhost-user-blk guest
+sync, restart, and fenced handoff. Run the existing mounted guest rows
+with the packaged x86 kernel where supported. This does not claim layered
+cluster recovery or a new guest adapter implementation.
+
 **Disconnected QA installation passed on `702e2b5a1`.** The [signed
 bundle](../validation/offline-transfer/README.md#offline-verified-702e2b5a1)
 includes the local-FUSE regular-file poll change and verifies all 42 paths
