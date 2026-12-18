@@ -589,6 +589,35 @@ struct ImmutableObjectRef {
     digest: [u8; 32],
 }
 
+/// Result of starting a bounded filesystem checkpoint through shared WRITE.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub enum HostedFilesystemCheckpointStart {
+    Unchanged,
+    Posted(PostedFilesystemCheckpoint),
+}
+
+/// The runtime and Pool candidates are installed in that order of authority:
+/// the Pool first selects its durable root, then the runtime adopts it.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+#[must_use = "dropping a posted filesystem checkpoint fences its Pool"]
+pub struct PostedFilesystemCheckpoint {
+    owner: Arc<PendingPayload>,
+    predecessor_generation: u64,
+    predecessor_selection: Option<RawCanonicalSelection>,
+    next: CanonicalPoolRoot,
+    len: usize,
+    pending: Option<tidefs_local_object_store::pool::PostedSharedCheckpoint>,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedFilesystemCheckpoint {
+    pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, Instant) {
+        self.pending.as_ref().expect("pending Pool checkpoint").completion()
+    }
+}
+
 /// One checksum-protected pool composition.
 #[derive(Clone, Debug)]
 struct CanonicalPoolRoot {
@@ -2290,37 +2319,88 @@ impl PoolRuntime {
         self.try_publish_combined_filesystem_checkpoint_impl(update, reclaim, transaction, Some((quote, pair)))
     }
 
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn start_hosted_filesystem_checkpoint(
+        &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<HostedFilesystemCheckpointStart> {
+        use tidefs_local_object_store::pool::SharedCheckpointStart;
+        let Some((mut next, entries, len, _, preview)) = self.plan_combined_filesystem_checkpoint(
+            update, reclaim, transaction, None,
+        )? else { return Ok(HostedFilesystemCheckpointStart::Unchanged); };
+        self.ensure_external_mutation_authority("start hosted filesystem checkpoint")?;
+        let mut started = false;
+        match self.pool.start_hosted_shared_checkpoint(&entries, len, preview, &mut started,
+            &mut || {}, |frontiers| {
+                next.member_next_records = frontiers;
+                encode_pool_root(&next)
+            })
+        {
+            Ok(SharedCheckpointStart::Unchanged) => Ok(HostedFilesystemCheckpointStart::Unchanged),
+            Ok(SharedCheckpointStart::Posted(pending)) => Ok(HostedFilesystemCheckpointStart::Posted(
+                PostedFilesystemCheckpoint {
+                    owner: Arc::clone(&self.pending_payload),
+                    predecessor_generation: self.root.generation,
+                    predecessor_selection: self.raw_canonical_selection,
+                    next, len, pending: Some(pending),
+                }
+            )),
+            Ok(SharedCheckpointStart::Selected) => unreachable!("hosted checkpoint only posts"),
+            Err(error) if started => {
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn try_finish_hosted_filesystem_checkpoint(
+        &mut self, slot: &mut Option<PostedFilesystemCheckpoint>,
+    ) -> Result<bool> {
+        let pending = slot.as_mut().ok_or(PoolRuntimeError::InvalidFilesystem("no posted filesystem checkpoint"))?;
+        if !Arc::ptr_eq(&pending.owner, &self.pending_payload) {
+            return Err(PoolRuntimeError::InvalidFilesystem("posted filesystem checkpoint belongs to another runtime"));
+        }
+        if self.root.generation != pending.predecessor_generation
+            || self.raw_canonical_selection != pending.predecessor_selection
+            || self.publication_requires_reopen()
+        {
+            drop(slot.take());
+            self.publication_requires_reopen = true;
+            return Err(PoolRuntimeError::InvalidFilesystem("posted filesystem checkpoint lost its predecessor"));
+        }
+        self.ensure_external_mutation_authority("finish hosted filesystem checkpoint").inspect_err(|_| {
+            drop(slot.take());
+            self.publication_requires_reopen = true;
+        })?;
+        let pending = slot.as_mut().expect("checked filesystem checkpoint");
+        match self.pool.try_finish_hosted_shared_checkpoint(&mut pending.pending, &mut || {}) {
+            Ok(false) => Ok(false),
+            Ok(true) => {
+                let PostedFilesystemCheckpoint { next, len, .. } = slot.take().expect("selected filesystem checkpoint");
+                self.finish_root_publication(next, len, true)?;
+                Ok(true)
+            }
+            Err(error) => {
+                drop(slot.take());
+                self.publication_requires_reopen = true;
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+        }
+    }
+
     fn try_publish_combined_filesystem_checkpoint_impl(
         &mut self, update: &DatasetRootUpdate<'_>, reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
         ordered: Option<(&tidefs_local_object_store::pool::OverwritePrefixQuote, &[(ObjectKey, &[u8]); 4])>,
     ) -> Result<bool> {
-        if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
-            || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
-            || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
-            || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
-        {
-            return Ok(false);
-        }
         let start = std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some().then(Instant::now);
-        let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
-            std::slice::from_ref(update), reclaim,
-        )?;
-        if let Some((_, pair)) = ordered {
-            entries.splice(0..0, pair.iter().copied());
-        }
-        entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
-        self.validate_root_publication(&next)?;
-        next.member_next_records = self.pool.raw_member_next_records();
-        let len = encode_pool_root(&next).len();
-        let protected = self.held_independent_file_payload(self.root.file_reservations.total)?;
-        let preview = self.protect_root_growth(protected, len)?;
-        if !self
-            .pool
-            .can_append_combined_raw_checkpoint(&entries, len, preview)?
-        {
-            return Ok(false);
-        }
+        let Some((mut next, entries, len, protected, preview)) = self.plan_combined_filesystem_checkpoint(
+            update, reclaim, transaction, ordered.map(|(_, pair)| pair),
+        )? else { return Ok(false); };
         // The filesystem quote funds these exact dependencies and the
         // checkpoint without spending any held Data credit. Keep this owner
         // through shared preparation; a clean refusal still uses the
@@ -2364,6 +2444,38 @@ impl PoolRuntime {
             eprintln!("qa-native-pool-ns protected {} {} 0", (planned - start).as_nanos(), planned.elapsed().as_nanos());
         }
         Ok(true)
+    }
+
+    fn plan_combined_filesystem_checkpoint<'a>(
+        &self, update: &DatasetRootUpdate<'a>, reclaim: Option<FilesystemReclaimQueueUpdate<'a>>,
+        transaction: &'a [(ObjectKey, Vec<u8>)], ordered_pair: Option<&[(ObjectKey, &'a [u8]); 4]>,
+    ) -> Result<Option<(CanonicalPoolRoot, Vec<(ObjectKey, &'a [u8])>, usize, u64, u64)>> {
+        if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
+            || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
+            || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
+            || update.unwritten_bytes != self.filesystem_reserved_bytes(update.dataset_id)
+        {
+            return Ok(None);
+        }
+        let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
+            std::slice::from_ref(update), reclaim,
+        )?;
+        if let Some(pair) = ordered_pair {
+            entries.splice(0..0, pair.iter().copied());
+        }
+        entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        self.validate_root_publication(&next)?;
+        next.member_next_records = self.pool.raw_member_next_records();
+        let len = encode_pool_root(&next).len();
+        let protected = self.held_independent_file_payload(self.root.file_reservations.total)?;
+        let preview = self.protect_root_growth(protected, len)?;
+        if !self
+            .pool
+            .can_append_combined_raw_checkpoint(&entries, len, preview)?
+        {
+            return Ok(None);
+        }
+        Ok(Some((next, entries, len, protected, preview)))
     }
 
     /// If combined publication declined before staging, price the fallback

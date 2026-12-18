@@ -2591,6 +2591,29 @@ struct PreparedMountedCheckpoint {
     checkpoint_retirement: bool,
 }
 
+enum MountedCommitCompletion {
+    Complete,
+    #[cfg(target_os = "linux")]
+    Posted(PostedMountedCommit),
+}
+
+#[cfg(target_os = "linux")]
+struct PostedMountedCommit {
+    publication: persistence::PostedMountedPublication,
+    accounting: SpaceAccounting,
+    had_intent_log_entries: bool,
+    protect_snapshot_append: bool,
+}
+
+#[cfg(target_os = "linux")]
+struct PostedInodeSync {
+    commit: PostedMountedCommit,
+    attempt: MountedCommitAttempt,
+    prior: Option<LocalFileSyncStart>,
+    started: Instant,
+    timing: InodeSyncTiming,
+}
+
 /// Membership through a set of exact, immutable, canonical roots. Never
 /// caches a candidate's mutable placement or pending deletion authority.
 #[derive(Debug)]
@@ -3656,6 +3679,7 @@ pub struct ParkedContentTurn {
     inode: Option<InodeId>,
     work: Option<HostedMaterializationBatch>,
     pending: Option<tidefs_local_object_store::pool::PostedDependencyBatch>,
+    checkpoint: Option<PostedInodeSync>,
 }
 
 #[cfg(target_os = "linux")]
@@ -3663,7 +3687,11 @@ impl ParkedContentTurn {
     /// A socket notification means a result can be collected, not that any
     /// contents are verified or durable.
     pub fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, Instant) {
-        self.pending.as_ref().expect("posted content turn").completion()
+        if let Some(checkpoint) = &self.checkpoint {
+            checkpoint.commit.publication.completion()
+        } else {
+            self.pending.as_ref().expect("posted content turn").completion()
+        }
     }
 
     /// Collect the worker result, verify its bytes, install the layout and
@@ -3672,9 +3700,18 @@ impl ParkedContentTurn {
     pub fn try_finish(&mut self) -> Result<bool> {
         let resume = self.timing.map(|_| Instant::now());
         let inode = self.inode.expect("content turn already settled");
-        let mut turn = self.shared.lock_owner();
+        let shared = self.shared.clone();
+        let mut turn = shared.lock_owner();
         debug_assert!(turn.content_turn_parked);
         debug_assert_eq!(turn.mounted_dataset_id(), self.shared.dataset);
+        if self.checkpoint.is_some() {
+            let result = turn.try_finish_posted_inode_sync(inode, &mut self.checkpoint);
+            if !matches!(result, Ok(false)) {
+                drop(self.checkpoint.take());
+                self.settle(turn, result.is_ok());
+            }
+            return result;
+        }
         let verified = turn.ensure_mutation_allowed("resume posted content append").and_then(|()| {
             turn.store.pool_mut().pool_store_mut().try_finish_hosted_dependencies(&mut self.pending)
                 .map_err(FileSystemError::from)
@@ -3685,9 +3722,7 @@ impl ParkedContentTurn {
             Err(error) => {
                 drop(self.pending.take());
                 drop(self.work.take());
-                turn.arm_mutation_reopen_fence();
-                self.shared.release_content_turn(&mut turn);
-                self.inode = None;
+                self.settle(turn, false);
                 return Err(error);
             }
         };
@@ -3697,15 +3732,20 @@ impl ParkedContentTurn {
         let installed = resume.map(|_| Instant::now());
         // Keep ordinary admission closed through both installation and selection.
         let mut timing = InodeSyncTiming::start(std::env::var_os("TIDEFS_QA_NATIVE_SYNC_BREAKDOWN").is_some());
-        let result = result.and_then(|()| turn.sync_inode_timed(inode, &mut timing));
-        let selected = resume.map(|_| Instant::now());
-        self.shared.release_content_turn(&mut turn);
-        self.inode = None;
-        if result.is_err() {
-            self.shared.open_file_reads.lock().unwrap().fill(None);
-        } else {
-            SharedPoolOwnerGuard { owner: turn, open_reads: &self.shared.open_file_reads }.serve_raw_file_checkpoint();
+        let result = result.and_then(|()| {
+            if std::env::var_os("TIDEFS_QA_NATIVE_POST_ROOT").is_some() {
+                turn.start_posted_inode_sync(inode, &mut timing).map(|pending| {
+                    self.checkpoint = pending;
+                })
+            } else {
+                turn.sync_inode_timed(inode, &mut timing)
+            }
+        });
+        if self.checkpoint.is_some() {
+            return Ok(false); // The next reactor poll observes the root append's socket.
         }
+        let selected = resume.map(|_| Instant::now());
+        self.settle(turn, result.is_ok());
         if result.is_ok() && timing.phases[InodeSyncPhase::Barrier as usize] != 0 {
             let [ingress, intents, prepare, publish, install, tail, settle, barrier] = timing.phases;
             eprintln!("qa-native-sync-ns {ingress} {intents} {prepare} {publish} {install} {tail} {settle} {barrier}");
@@ -3723,6 +3763,19 @@ impl ParkedContentTurn {
         }
         result.map(|()| true)
     }
+
+    fn settle(&mut self, mut turn: PoolOwnerTurn<'_>, succeeded: bool) {
+        if !succeeded {
+            turn.arm_mutation_reopen_fence();
+            self.shared.open_file_reads.lock().unwrap().fill(None);
+        }
+        self.shared.release_content_turn(&mut turn);
+        self.inode = None;
+        if succeeded {
+            SharedPoolOwnerGuard { owner: turn, open_reads: &self.shared.open_file_reads }.serve_raw_file_checkpoint();
+        }
+    }
+
 }
 
 #[cfg(target_os = "linux")]
@@ -3731,7 +3784,9 @@ impl Drop for ParkedContentTurn {
         if self.inode.is_some() {
             let mut turn = self.shared.lock_owner();
             drop(self.pending.take());
+            drop(self.checkpoint.take());
             turn.arm_mutation_reopen_fence();
+            self.shared.open_file_reads.lock().unwrap().fill(None);
             self.shared.release_content_turn(&mut turn);
         }
     }
@@ -3866,7 +3921,7 @@ impl SharedPoolDatasetOwner {
         }
         owner.content_turn_parked = true;
         Ok(Some(ParkedContentTurn { shared: self.clone(), timing: prepare.map(|start| (start, Instant::now())),
-            inode: Some(inode), work: Some(work), pending: Some(pending) }))
+            inode: Some(inode), work: Some(work), pending: Some(pending), checkpoint: None }))
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
@@ -20846,6 +20901,14 @@ impl PoolDatasetOwner {
     }
 
     fn sync_inode_timed(&mut self, inode_id: InodeId, timing: &mut InodeSyncTiming) -> Result<()> {
+        let Some((started, prior)) = self.prepare_inode_sync(inode_id, timing)? else { return Ok(()); };
+        self.do_commit_timed(persistence::CheckpointPurpose::Ordinary, timing)?;
+        self.complete_inode_sync(inode_id, started, prior, timing)
+    }
+
+    fn prepare_inode_sync(&mut self, inode_id: InodeId, timing: &mut InodeSyncTiming)
+        -> Result<Option<(Instant, Option<LocalFileSyncStart>)>>
+    {
         self.ensure_mutation_allowed("synchronize mounted inode")?;
         // A file handle can outlive a rollback that removed its inode from
         // the selected root. Clean state is not evidence that the handle's
@@ -20873,7 +20936,7 @@ impl PoolDatasetOwner {
                 LocalAckReceiptTarget::inode(inode_id.get()),
                 None,
             );
-            return Ok(());
+            return Ok(None);
         }
 
         // Flush pending write intents to durable storage first.
@@ -20897,14 +20960,15 @@ impl PoolDatasetOwner {
             // ReplayEngine::replay_intent_log) provides an additional safety net.
         }
 
-        // Full metadata + data commit_group commit (matches `fsync_file`).
-        // `do_commit` persists all dirty inode records, namespace,
-        // extent maps, and content manifests so that the inode and its
-        // data survive a crash consistently.
         let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
             .then(|| self.store.local_file_sync_start());
         timing.mark(InodeSyncPhase::Intents);
-        self.do_commit_timed(persistence::CheckpointPurpose::Ordinary, timing)?;
+        Ok(Some((started, prior)))
+    }
+
+    fn complete_inode_sync(&mut self, inode_id: InodeId, started: Instant, prior: Option<LocalFileSyncStart>,
+        timing: &mut InodeSyncTiming,
+    ) -> Result<()> {
         let result = self.finish_inode_sync_barrier(prior);
         timing.mark(InodeSyncPhase::Barrier);
         self.filesystem
@@ -20920,6 +20984,61 @@ impl PoolDatasetOwner {
             );
         }
         result
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_posted_inode_sync(&mut self, inode: InodeId, timing: &mut InodeSyncTiming) -> Result<Option<PostedInodeSync>> {
+        let Some((started, prior)) = self.prepare_inode_sync(inode, timing)? else { return Ok(None); };
+        let mut attempt = self.begin_mounted_commit();
+        let purpose = persistence::CheckpointPurpose::Ordinary;
+        let prepared = self.prepare_mounted_commit(&mut attempt, false).and_then(|prepared| {
+            timing.mark(InodeSyncPhase::Prepare);
+            self.complete_mounted_commit(&mut attempt, prepared, purpose, timing, true)
+        });
+        match prepared {
+            Ok(MountedCommitCompletion::Posted(commit)) => {
+                if std::env::var_os("TIDEFS_QA_NATIVE_QUEUE_PUBLICATION").is_some() {
+                    eprintln!("qa-native-checkpoint-choice posted-root");
+                }
+                Ok(Some(PostedInodeSync { commit, attempt, prior, started,
+                    timing: std::mem::replace(timing, InodeSyncTiming::default()) }))
+            }
+            result => {
+                self.settle_mounted_commit(attempt, result.map(|_| ()))?;
+                timing.mark(InodeSyncPhase::Settle);
+                self.complete_inode_sync(inode, started, prior, timing)?;
+                Ok(None)
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_finish_posted_inode_sync(&mut self, inode: InodeId, slot: &mut Option<PostedInodeSync>) -> Result<bool> {
+        let parked = slot.as_mut().expect("posted inode sync");
+        self.ensure_mutation_allowed("resume posted inode checkpoint")?;
+        let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
+        let result = parked.commit.publication.try_finish(&mut self.store);
+        drop(staged);
+        if matches!(result, Ok(false)) {
+            return Ok(false);
+        }
+        let PostedInodeSync { commit, mut attempt, prior, started, mut timing } = slot.take().expect("posted inode sync");
+        let outcome = result.and_then(|_| {
+            let previous = std::mem::replace(&mut self.filesystem.state.space_accounting, commit.accounting);
+            let publication = commit.publication.install(&self.filesystem.reclaim_queue);
+            self.complete_mounted_selection(&mut attempt, previous, Ok(publication))?;
+            timing.mark(InodeSyncPhase::Install);
+            self.finish_mounted_commit(commit.had_intent_log_entries, commit.protect_snapshot_append)?;
+            timing.mark(InodeSyncPhase::Tail);
+            Ok(())
+        });
+        if outcome.is_err() {
+            self.arm_mutation_reopen_fence();
+        }
+        self.settle_mounted_commit(attempt, outcome)?;
+        timing.mark(InodeSyncPhase::Settle);
+        self.complete_inode_sync(inode, started, prior, &mut timing)?;
+        Ok(true)
     }
 
     fn finish_inode_sync_barrier(&mut self, prior: Option<LocalFileSyncStart>) -> Result<()> {
@@ -21153,7 +21272,7 @@ impl PoolDatasetOwner {
         let result = self.prepare_mounted_commit(&mut attempt, protect_snapshot_append)
             .and_then(|prepared| {
                 timing.mark(InodeSyncPhase::Prepare);
-                self.complete_mounted_commit(&mut attempt, prepared, purpose, timing)
+                self.complete_mounted_commit(&mut attempt, prepared, purpose, timing, false).map(|_| ())
             });
         let result = self.settle_mounted_commit(attempt, result);
         timing.mark(InodeSyncPhase::Settle);
@@ -21421,7 +21540,8 @@ impl PoolDatasetOwner {
         prepared: PreparedMountedCommit,
         purpose: persistence::CheckpointPurpose,
         timing: &mut InodeSyncTiming,
-    ) -> Result<()> {
+        postable: bool,
+    ) -> Result<MountedCommitCompletion> {
         let PreparedMountedCommit {
             checkpoint,
             had_intent_log_entries,
@@ -21446,11 +21566,12 @@ impl PoolDatasetOwner {
             // Only our own checkpoint can spend this row. Keep peer claims
             // visible while the exclusive owner prices the actual closure.
             let staged = self.filesystem.staged_checkpoint.as_mut().map(|row| row.replacing());
+            let postable = postable && intent_fold.is_none() && !had_intent_log_entries;
             let identity = intent_fold.map_or(
                 persistence::TransactionIdentity::VacantRingSuccessor(transaction_id),
                 |fold| persistence::TransactionIdentity::FoldedRingSuccessor(transaction_id, fold),
             );
-            let result = persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
+            let result = persistence::prepare_mounted_publication(
                 &mut self.store,
                 &self.filesystem.state,
                 identity,
@@ -21461,15 +21582,27 @@ impl PoolDatasetOwner {
                 retain_reclaim_evidence,
                 purpose,
                 &mut timing.checkpoint,
+                postable,
             );
             drop(staged);
             timing.mark(InodeSyncPhase::Publish);
+            let result = match result {
+                Ok(persistence::MountedPublication::Selected(publication)) => Ok(publication),
+                #[cfg(target_os = "linux")]
+                Ok(persistence::MountedPublication::Posted(publication)) => {
+                    let accounting = std::mem::replace(&mut self.filesystem.state.space_accounting, previous_accounting);
+                    return Ok(MountedCommitCompletion::Posted(PostedMountedCommit {
+                        publication, accounting, had_intent_log_entries, protect_snapshot_append,
+                    }));
+                }
+                Err(error) => Err(error),
+            };
             self.complete_mounted_selection(attempt, previous_accounting, result)?;
             timing.mark(InodeSyncPhase::Install);
         }
         let result = self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append);
         timing.mark(InodeSyncPhase::Tail);
-        result
+        result.map(|()| MountedCommitCompletion::Complete)
     }
 
     fn complete_mounted_selection(

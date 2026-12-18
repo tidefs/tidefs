@@ -549,21 +549,56 @@ struct CombinedFilesystemCheckpoint {
     protected_rollback: bool,
 }
 
+pub(crate) enum MountedPublication {
+    Selected(FilesystemStatePublication),
+    #[cfg(target_os = "linux")]
+    Posted(PostedMountedPublication),
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) struct PostedMountedPublication {
+    pending: Option<tidefs_pool_runtime::PostedFilesystemCheckpoint>,
+    publication: FilesystemStatePublication,
+    candidate: BPlusTreeReclaimQueue,
+}
+
+#[cfg(target_os = "linux")]
+impl PostedMountedPublication {
+    pub(crate) fn completion(&self) -> (std::os::fd::BorrowedFd<'_>, std::time::Instant) {
+        self.pending.as_ref().expect("pending mounted publication").completion()
+    }
+
+    pub(crate) fn try_finish(&mut self, runtime: &mut PoolRuntime) -> Result<bool> {
+        Ok(runtime.try_finish_hosted_filesystem_checkpoint(&mut self.pending)?)
+    }
+
+    pub(crate) fn install(self, queue: &Mutex<BPlusTreeReclaimQueue>) -> FilesystemStatePublication {
+        debug_assert!(self.pending.is_none());
+        *queue.lock().unwrap() = self.candidate;
+        self.publication
+    }
+}
+
 impl CombinedFilesystemCheckpoint {
+    #[cfg(all(test, target_os = "linux"))]
     fn select(
         self,
         runtime: &mut PoolRuntime,
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<FilesystemStatePublication> {
-        self.select_impl(runtime, queue, pending, None).map(|value| value.expect("ordinary publication cannot decline"))
+        match self.select_impl(runtime, queue, pending, None, false)? {
+            Some(MountedPublication::Selected(publication)) => Ok(publication),
+            _ => unreachable!("ordinary synchronous publication cannot defer"),
+        }
     }
 
     fn select_impl(
         self, runtime: &mut PoolRuntime, queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
         ordered: Option<(&tidefs_local_object_store::pool::OverwritePrefixQuote, &[(ObjectKey, &[u8]); 4])>,
-    ) -> Result<Option<FilesystemStatePublication>> {
+        _postable: bool,
+    ) -> Result<Option<MountedPublication>> {
         let dataset_id = self.keyspace.dataset_id();
         let update = DatasetRootUpdate {
             dataset_id,
@@ -583,6 +618,17 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
+        #[cfg(target_os = "linux")]
+        if _postable && ordered.is_none() && !self.protected_rollback {
+            use tidefs_pool_runtime::HostedFilesystemCheckpointStart;
+            if let HostedFilesystemCheckpointStart::Posted(pending) =
+                runtime.start_hosted_filesystem_checkpoint(&update, reclaim, &self.entries)?
+            {
+                return Ok(Some(MountedPublication::Posted(PostedMountedPublication {
+                    pending: Some(pending), publication: self.publication, candidate: self.candidate,
+                })));
+            }
+        }
         let route = if let Some((quote, pair)) = ordered {
             if !runtime.try_publish_ordered_filesystem_overwrite_checkpoint(&update, reclaim, &self.entries, quote, pair)? {
                 return Ok(None);
@@ -604,7 +650,7 @@ impl CombinedFilesystemCheckpoint {
             eprintln!("qa-native-checkpoint-choice {route}");
         }
         *queue = self.candidate;
-        Ok(Some(self.publication))
+        Ok(Some(MountedPublication::Selected(self.publication)))
     }
 }
 
@@ -737,6 +783,29 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     purpose: CheckpointPurpose,
     timing: &mut CheckpointTiming,
 ) -> Result<FilesystemStatePublication> {
+    match prepare_mounted_publication(runtime, state, identity, root_authentication_key,
+        expected_snapshot_predecessors, mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence,
+        purpose, timing, false)?
+    {
+        MountedPublication::Selected(publication) => Ok(publication),
+        #[cfg(target_os = "linux")]
+        MountedPublication::Posted(_) => unreachable!("synchronous mounted publication"),
+    }
+}
+
+pub(crate) fn prepare_mounted_publication(
+    runtime: &mut PoolRuntime,
+    state: &FileSystemState,
+    identity: TransactionIdentity,
+    root_authentication_key: RootAuthenticationKey,
+    expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
+    mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+    purpose: CheckpointPurpose,
+    timing: &mut CheckpointTiming,
+    postable: bool,
+) -> Result<MountedPublication> {
     timing.begin();
     match stage_filesystem_checkpoint(
         runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
@@ -744,16 +813,16 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         #[cfg(all(test, target_os = "linux"))]
         false,
     )? {
-        FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
+        FilesystemCheckpointOutcome::Published(publication) => Ok(MountedPublication::Selected(publication)),
         FilesystemCheckpointOutcome::Declined => unreachable!("ordinary stage cannot decline"),
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
             let pending = crate::reclaim_persistence::pending_checkpoint(
                 runtime, checkpoint.keyspace, &checkpoint.candidate,
             )?;
             timing.mark(3);
-            let result = checkpoint.select(runtime, &mut queue, pending);
+            let result = checkpoint.select_impl(runtime, &mut queue, pending, None, postable);
             timing.mark(4);
-            result
+            result.map(|value| value.expect("ordinary publication cannot decline"))
         }
     }
 }
@@ -775,7 +844,11 @@ pub(crate) fn try_select_ordered_filesystem_checkpoint(
         FilesystemCheckpointOutcome::Staged { checkpoint, mut queue } => {
             let pending = crate::reclaim_persistence::pending_checkpoint(runtime, checkpoint.keyspace, &checkpoint.candidate)?;
             let [[a, b], [c, d]] = projection.files.each_ref().map(|file| file.entries(checkpoint.keyspace));
-            checkpoint.select_impl(runtime, &mut queue, pending, Some((quote, &[a,b,c,d])))
+            checkpoint.select_impl(runtime, &mut queue, pending, Some((quote, &[a,b,c,d])), false)
+                .map(|value| value.map(|outcome| match outcome {
+                    MountedPublication::Selected(publication) => publication,
+                    MountedPublication::Posted(_) => unreachable!("synchronous ordered publication"),
+                }))
         }
     }
 }
@@ -1795,6 +1868,7 @@ pub(crate) struct OrderedContentDraft<'a> {
 }
 
 impl<'a> OrderedContentDraft<'a> {
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn new(record: &InodeRecord, offset: u64, old: &ContentLayout, body: &'a [u8], generation: u64) -> Result<Self> {
         let invalid = || FileSystemError::CorruptState { reason: "ordered overwrite does not match the retained layout" };
         let ContentLayout::Chunked(mut manifest) = old.clone() else { return Err(invalid()); };
