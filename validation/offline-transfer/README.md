@@ -3691,6 +3691,24 @@ The nine consoles, boot image and compressed media remain in
 `d2d86b15ec4ac5ad7f805504b79fcf7465316d94a13a738cc44d8a70aefd81de`.
 The fixture killed QEMU; it did not remove power from a real host or drive.
 
+### Installed missing-member rebuild on `d3db7e519`
+
+A fresh disconnected install used the stock CLI and Linux 7.3.8 under
+KVM. The unchanged missing-member fixture cut one VM before the first
+candidate write and a second after its 16th candidate `fsync`. Neither
+rebuild had replied. Both recovery guests verified the live bytes and
+reported the replacement pending on a degraded read-only mount. A retry
+on a different target refused without changing any disk bytes; retrying
+the original target completed with the same persisted replacement GUID.
+After a writable successor synced new data, a separate read-only boot
+verified completed status, both live files and the retained snapshot.
+
+The eight boot consoles and both pairs of stopped member images remain
+in `d3db-missing-member.BwEXgm`. Check list SHA-256:
+`19792324bcc566532f28a546c0a47e8f536ef074f9c6383685f70e1c8f3db414`.
+This does not test foreground progress during rebuild or loss of physical
+power.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
