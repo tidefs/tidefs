@@ -39389,6 +39389,12 @@ The old ublk descriptor stayed fenced after fatal queue failure, and a
 cold owner recovered the exact file and volume. Local only, not quorum
 fencing.
 
+**Taken — session b851, disconnected package and recovery models on `727428d27`.**
+Build the exact integrated source and install it into an empty disconnected
+store. Kernel-check the changed raw reclaim and retained-snapshot models
+with their consumers. This does not claim signed ingest runtime tests or
+mirror rollback and clone workloads.
+
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
 holder recovered the receipt from a surviving voter without resubmitting
