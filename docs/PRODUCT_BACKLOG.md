@@ -39162,10 +39162,10 @@ verified the stopped selectors, recovered the acknowledged prefix and
 checked the retained objects, rollback and export. This was concurrent
 overwrite, not the near-full discard interim-pair cut or power loss.
 
-**Taken — session b851, installed native rename identity on `d3db7e519`.**
-Exercise held source and destination descriptors through native rename,
-then run the two selector cut orders and verify the exact namespace,
-inode identity and bytes through cold FUSE. This is a local M3 check.
+**Installed native rename identity passed on `d3db7e519`.** The
+[three native VFS/FUSE runs](../validation/offline-transfer/README.md#installed-native-rename-identity-on-d3db7e519)
+checked held descriptors through replacement and recovered the exact
+namespace, inode identities and bytes at both descriptor cut points.
 
 **Installed shared-Pool card model passed on `5c68cd976` (simulation).**
 The [stock Linux PCI proxy run](../validation/offline-transfer/README.md#linux-pci-proxy-shared-pool-on-5c68cd976)

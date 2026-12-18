@@ -3655,6 +3655,26 @@ The four consoles and logs remain in `d3db-inventory-cut-exact.GMht0d`.
 Check list SHA-256:
 `214c2deb63030ae9fc752fcc2bb7a87e49c55207980620c2b08ae97f4e3e6ad9`.
 
+### Installed native rename identity on `d3db7e519`
+
+A fresh disconnected install used the stock CLI, Linux 7.3.8 and native
+VFS module. The live rename row checked vacant and occupied destinations,
+no-replace, exchange, same-inode no-op and the identities of both held
+inodes across replacement, including an unlinked displaced inode. After
+sync and a VM cut, cold FUSE verified the post-rename namespace and bytes.
+
+Two more cuts held the source and destination descriptors open. Cutting
+before the backup descriptor selected the predecessor at generation 104;
+cutting before the primary selected the replacement at generation 105.
+Both cuts had exactly five staged frames. Read-only FUSE verified the
+selected namespace, bytes, inode identities and link counts without
+changing the member. This is a local carrier check, not physical power
+loss or clustered rename validation.
+
+The three consoles and logs remain in `d3db-native-rename.hKUaBS`.
+Check list SHA-256:
+`cf33bca6a955fc2791ba2b0582b2b02aeff835deb5faa7a645373c107eb790cb`.
+
 ### Disconnected QA install on `64150fa37`
 
 The locked workspace built without network access after dependency staging
