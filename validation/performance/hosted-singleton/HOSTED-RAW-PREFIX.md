@@ -463,12 +463,66 @@ append, not for arbitrary foreground requests or cross-Pool fairness.
 | One WRITE worker | `14f2af63553988e13d6df367829b667a6d5005d1e8e65174aa62132a1857762b` |
 | Two WRITE workers | `5e834a915305ad767244425912e3aa4bb5421fda80d663110c93d845ac568290` |
 
+## Measure mixed demand without holding I/O
+
+The shared carrier did not beat the same binary with hosting disabled.
+The benchmark ran four rotated rounds for each configuration, with one
+and two simultaneously mounted Pools. Each Pool issued 32 full 128 KiB
+positioned overwrites with `fsync()` and eight 64 KiB reads of a separate
+clean file per overwrite. Both files were open before timing. The 32
+timed runs exported cleanly and reopened with exact data, clean peer and
+guard bytes.
+
+| Pools | Arm | Mixed time, s | Write + fsync p95, ms | Read p95, ms |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Stock TideFS | 5.45 | 268.76 | 96.42 |
+| 1 | Candidate, hosting off | 3.96 | 191.66 | 65.46 |
+| 1 | Candidate, shared READ and WRITE | 4.51 | 323.20 | 67.17 |
+| 1 | OpenZFS | 0.99 | 71.82 | 9.07 |
+| 2 | Stock TideFS | 5.19 | 187.87 | 71.60 |
+| 2 | Candidate, hosting off | 4.58 | 166.72 | 60.17 |
+| 2 | Candidate, shared READ and WRITE | 4.71 | 181.99 | 64.78 |
+| 2 | OpenZFS | 1.09 | 40.62 | 11.32 |
+
+Each cell is the median of four round values. The test matched the
+application workload and sync boundary on the same guest and disposable
+ext4 backing disk. TideFS used file members; OpenZFS used loops backed
+by the same kind of preallocated files. Both workloads opened the read
+side with `O_DIRECT`, but the test did not verify equivalent cache
+behavior. The guest recorded substantial CPU steal time. These timings
+are a rejection gate for this prototype, not a device-equivalent
+throughput claim or a precise estimate of the transport overhead.
+
+The routing runs used separate tracing and no timings from those runs
+enter the table. All 32 writes per Pool parked on native content appends.
+The READ service issued 112 member `pread()` calls with one Pool and
+100 with two. A complete hosted read needs four member calls, so at
+most 28 of 256 and 25 of 512 read requests could have completed on that
+path. No injected hold created an opportunity for these reads.
+
+The first run also caught a clean export failure: the idle READ client
+held the import-record lock after the FUSE session joined. The private
+fix makes the mount own the lending handle and drops it before export.
+A worker's received descriptor retains the same exclusion until the
+worker closes it. The fixed candidate passed clean export and exact
+reopen in the matrix.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Stock TideFS | `8bde69261e178bf5a70797c04f3da54938bcdae1` |
+| Private runtime with export fix | `9bab687eff313991686b72adc045fec1adcde32e` |
+| Private harness and custody model | `1c5e78edfc2b257febba0eb9484c5b3494c34ff8`, `7ec84838ff253e1ef4cdb7e2bc0be3a5d6f26714` |
+| Guest OpenZFS userland / kernel module | `2.2.2-0ubuntu9.5` / `2.4.1-1ubuntu5.1` |
+| Full run with two additional route-only arms | `8ba38cf5efebea8c1295066d86e6189f6256ea6da784d25c31fc795878cc0e46` |
+
 ## Next gate
 
-Measure eligibility and the cost of staging and verification under
-untraced mixed demand. Compare the combined carrier against stock
-TideFS and matched OpenZFS. Broader admission still needs evidence
-that does not rely on an injected hold.
+Keep the runtime private. Separate the cost of each ownership handoff
+from the cost of allocation and selector publication. Measure why
+otherwise clean reads miss admission, then test whether the same
+validated read view can outlive a single parked write. Repeat the
+mixed comparison with stable CPU availability and verified cache and
+member I/O behavior before drawing a deployment conclusion.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
