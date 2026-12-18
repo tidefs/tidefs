@@ -35242,19 +35242,18 @@ second decode. The [mounted comparison](../validation/owner-cache-scan/README.md
 preserved named-user permissions and xattr bytes but did not show a
 repeatable latency gain. Leave the engine interface unchanged.
 
-**Taken — defer warm reopen closes to test `RELEASE` interference (session `1550dd71`).**
-Use the same files and page retention on one fixed read-only owner.
-Alternate closing every file immediately and closing at the end of a
-batch. Join any earlier `RELEASE` overlapping `OPEN` on the same thread.
-Keep correctness and no-owner-payload checks. No runtime policy change.
+**Keep immediate closes in the warm reopen reference.**
+The [close-drain comparison](../validation/owner-cache-scan/README.md#defer-closes-to-test-release-overlap)
+removed the measured same-thread `RELEASE` overlap with `OPEN`. Median
+open latency rose in both runs. Do not treat overlap alone as a reason
+to reorder dispatch or retire handles later.
 
 **Measure when the dispatcher starts the FUSE receive.**
 In both [warm reopen runs](../validation/owner-cache-scan/README.md#split-time-at-receive-entry),
 88–89% of pre-receive `OPEN` time elapsed before the dispatcher entered
 the matching `read` syscall. For `RELEASE`, the matching `read` was
-already in progress. Test whether prior `RELEASE` work delays `OPEN`
-before optimizing the device read. Keep runtime policy and per-open
-checks unchanged.
+already in progress. The close-drain comparison above tested one source
+of earlier work. Keep runtime policy and per-open checks unchanged.
 
 **Measure dispatcher state before warm FUSE receive.**
 In both [low-steal runs](../validation/owner-cache-scan/README.md#attribute-pre-receive-time-to-dispatcher-state),

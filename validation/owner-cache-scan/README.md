@@ -2266,6 +2266,41 @@ the observed warm `OPEN` delay. No runtime behavior changed.
 | First run | `19a533b65ffdda682e60508bcacd2d12c7942e854ea5c6117a6ccb6c653a27a5` |
 | Repeat | `dcdb068837a93a016ae13dbbe6485df267dc4a2a2e7ce1f6f16b349a88ae10cb` |
 
+#### Defer closes to test release overlap
+
+Add `--close-drain` to `--delivery --scheduler` to compare immediate
+close after every read with closing all 32 descriptors after the last
+read. Both cases open each file afresh. The fixture alternates case
+order and runs each case with and without tracing. It checks that the
+deferred case sends no `RELEASE` during the open-and-read loop and
+completes every release by the end of the trace.
+
+In two six-round runs with the idle burner paused, neither case
+recorded guest CPU steal ticks during the measured batches. Each run
+checked 768 reads and verified 32 files after read-only reimport.
+Each traced case matched 192 opens and 192 releases, with no `READ`,
+`FLUSH`, or changes in owner payload counters. One traced immediate
+case included `LOOKUP` and `GETATTR` requests in the repeat.
+
+| Measure | Immediate, first / repeat | Deferred, first / repeat |
+| --- | ---: | ---: |
+| Opens overlapping a same-thread `RELEASE` | 183 / 154 | 0 / 0 |
+| Share of pre-receive `OPEN` time overlapping a same-thread `RELEASE` | 39.3% / 34.3% | 0% / 0% |
+| Untraced `open(2)` median round p50 | 81.1 / 82.2 µs | 100.6 / 104.3 µs |
+| Traced FUSE `OPEN` median round p50 | 49.3 / 49.8 µs | 66.0 / 57.0 µs |
+
+Overlap counts time between receive return and reply completion for a
+`RELEASE` on the same daemon thread. It does not show how quickly the
+thread could have served `OPEN` without the prior request. Deferring
+close also changes the spacing of opens and keeps more handles live.
+The change removed the observed overlap but did not make opens faster.
+Keep the immediate-close reference and the existing runtime.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `af3c839b36006b1884c3b6e35d5aee62e4f90ece89755f6f2653a431e21db5d2` |
+| Repeat | `15df9078bb2e8d43aff31b46750402da164e8ee71302b998880708aeb967f96a` |
+
 ### Compare the open and release handle-table changes
 
 Run `python3 -B validation/owner-cache-scan/open_close_paired.py CONTROL CANDIDATE SCRATCH`
