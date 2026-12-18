@@ -46787,6 +46787,13 @@ damage. Writable import and the extra damage cases in the
 refused without changing members. Missing-member import, power loss, and
 performance parity remain unqualified.
 
+**Taken — session b851, installed cold raw erasure admission on `a060acde5`.**
+Confirm the stock disconnected package can import a complete raw 2+1
+Pool with one file body already damaged. Run the existing Strict and
+Writeback FUSE cases, including exact reads, scrub, writable refusal,
+and refusal of missing trusted data without modifying the member bytes.
+This does not cover import with an absent member.
+
 **Taken — session three, exact read-only import of raw 2+1 with one absent member.**
 Exercise FUSE import after removing one member from a cleanly exported Pool.
 Verify that the durable roster identifies the absent index, the two present
