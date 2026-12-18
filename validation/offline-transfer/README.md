@@ -4018,6 +4018,20 @@ approved release key. This was not an independent-operator rebuild.
 The install logs are in `exact-c328be6ff-stock.d26uC6`. Check list
 SHA-256: `0be4339854eab2b5f847d2c97bbefa10aa1655631286a89f75408af8d412adcd`.
 
+### Installed two-cut NVMe rehearsal on `c328be6ff`
+
+The disconnected install booted the Linux 7.3.8 NVMe fixture, verified
+its scratch identity before member I/O, and cut the VM after the FUSE
+replacement and ublk flush had been acknowledged. A second cut interrupted
+recovery. Cold imports recovered the exact replacement and volume. Both
+corrupt-frame reads returned `EIO`, and writable volume admission refused
+the damaged member.
+
+The nine consoles, media and checks remain in `c328be6ff-m2-nvme.v9oGgS`.
+Check list SHA-256:
+`b70a71d77c4840896b6d14b73686092f69f0362a8e66174884bf2294d82becbb`.
+These are VM cuts, not host and device power loss.
+
 ### Changed recovery models on `c328be6ff`
 
 Rocq 9.3 compiled and kernel-checked the four changed modules:
