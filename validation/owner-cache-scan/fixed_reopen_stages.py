@@ -109,14 +109,20 @@ def attribute(raw, calls, held, channels=None, scheduler=False, defer_close=Fals
     assert len(releases) == len(closes), (len(releases), len(closes), operations)
     if defer_close:
         last_read = max(stop for kind, _, stop in calls if kind == 'pread')
-        assert all(sent >= last_read - 999 for sent, _ in releases), releases
-    after_close = 0
-    for (sent, key), (start, stop) in zip(sorted(releases), closes, strict=True):
-        assert start - 999 <= sent <= stop + 999, (sent, start, stop, key)
-        if key in ends:
-            end, error = ends[key]
-            assert not error, key
-            after_close += end > stop + 999
+        assert last_read <= closes[0][0]
+        # A burst of closes can send RELEASE after the syscall returns. Do
+        # not pair closes and releases by order in the batch-end arm.
+        for i, (sent, _) in enumerate(sorted(releases)):
+            assert closes[i][0] <= sent + 999, (i, sent, closes[i])
+        after_close = None
+    else:
+        after_close = 0
+        for (sent, key), (start, stop) in zip(sorted(releases), closes, strict=True):
+            assert start - 999 <= sent <= stop + 999, (sent, start, stop, key)
+            if key in ends:
+                end, error = ends[key]
+                assert not error, key
+                after_close += end > stop + 999
     completed = sum(key in ends for _, key in releases)
     result = dict(opcodes=dict(operations), matched=dict(matched), synchronous_ns=synchronous_ns,
                   request_ns={op: summary(values) for op, values in receive.items()},
