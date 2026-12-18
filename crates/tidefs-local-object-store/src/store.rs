@@ -2490,7 +2490,7 @@ impl LocalObjectStore {
             location.record_offset,
             device_end,
             header,
-            None,
+            StoredRecordRead::Unindexed,
         )?;
         let (payload, _) = validate_location_record(location, decoded)?;
         if payload.len() != 8 {
@@ -2831,7 +2831,7 @@ impl LocalObjectStore {
             data_start,
             marker_end,
             header,
-            None,
+            StoredRecordRead::Unindexed,
         )?;
         let record = decoded.header;
         if record.format_version != RECORD_FORMAT_VERSION
@@ -13889,9 +13889,9 @@ impl LocalObjectStore {
             location.record_offset,
             data_end,
             header,
-            None,
+            StoredRecordRead::IndexedSegment(location),
         )?;
-        validate_location_record(location, decoded)
+        Ok((decoded.payload, decoded.header.compression_algorithm))
     }
 
     fn read_bound_raw_record(
@@ -13966,7 +13966,7 @@ impl LocalObjectStore {
                 location.record_offset,
                 data_end,
                 header,
-                Some(location),
+                StoredRecordRead::RawTrailerDiagnostic(location),
             )
         })())
     }
@@ -15815,6 +15815,12 @@ fn checked_record_range(
         })
 }
 
+enum StoredRecordRead {
+    Unindexed,
+    IndexedSegment(ObjectLocation),
+    RawTrailerDiagnostic(ObjectLocation),
+}
+
 fn decode_stored_record_after_header(
     file: &mut impl Read,
     path: &Path,
@@ -15822,9 +15828,17 @@ fn decode_stored_record_after_header(
     record_offset: u64,
     data_end: u64,
     header_bytes: [u8; RECORD_HEADER_LEN],
-    raw_location: Option<ObjectLocation>,
+    read: StoredRecordRead,
 ) -> Result<DecodedStoredRecord> {
     let header = decode_header(&header_bytes, segment_id, record_offset)?;
+    let raw_location = match read {
+        StoredRecordRead::Unindexed => None,
+        StoredRecordRead::IndexedSegment(location) => {
+            validate_location_header(location, header)?;
+            None
+        }
+        StoredRecordRead::RawTrailerDiagnostic(location) => Some(location),
+    };
     let range = checked_record_range(header, segment_id, record_offset)?;
     if range.end_offset > data_end {
         return Err(StoreError::CorruptHeader {
