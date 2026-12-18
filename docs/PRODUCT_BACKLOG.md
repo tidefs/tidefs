@@ -27123,6 +27123,13 @@ keeps ordinary userspace and native open out of reclaim and orders guarded
 mate repair before allowing any trial append. No runtime change.
 
 
+**Taken — snajpagent a013, classify the span copies for verified ingest reclaim.**
+Under the read-only exported-member claim, distinguish two matching span
+copies, one invalid copy, and a directly linked predecessor mate. Require
+all three receipt copies and the exact typed completion and projection.
+Unread or contradictory choices must refuse. No repair, return of space,
+change to ordinary import, or receipt split handling.
+
 **Model checked — switch from guarded ingest reclaim without changing the receipt.**
 The [handoff design](design/recovered-ingest-drain.md#publish-an-ordinary-handoff-without-another-root-choice)
 keeps mixed span choices guarded and requires a separately funded no-copy
