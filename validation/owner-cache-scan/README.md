@@ -3086,6 +3086,34 @@ admission and displacement at the configured budget, not physical I/O
 or throughput. It does not evaluate a multi-entry policy or rank other
 filesystems.
 
+#### Two-entry donation trial
+
+The December 18, 2026 trial compared the shipped single-entry policy at
+`tidefs/tidefs@768fa7c883` with a prototype that could also take two cold
+whole-file entries from the same donor. Both builds used the same Pool image
+and cache limits. Each build ran twice per layout, with the build order
+reversed on the repeat. After detaching the other sibling, the test reread
+every seeded file once on the surviving donor.
+
+| Layout | Build | Requester misses / 17 reads | Donor misses on reread | Sibling grants / evictions |
+| --- | --- | ---: | ---: | ---: |
+| 96 KiB | Shipped or prototype | 2 | 1 | 1 / 1 |
+| 64 KiB | Shipped | 17 | 0 | 0 / 0 |
+| 64 KiB | Prototype | 2 | 2 | 1 / 2 |
+
+Each row held in both trials. The 64 KiB prototype grant transferred
+94,396 bytes and evicted 131,072 bytes. All 152 requester reads and all
+855 files checked after read-only reimport matched. The member digest
+stayed unchanged through that last import.
+
+Total elapsed time inside the 17 requester `pread` calls (excluding page
+discard) went from 163 to 126 ms in one narrow comparison and from 94 to
+240 ms in the other. The wide control went from 197 to 282 ms and from
+113 to 257 ms even though its cache counters didn't change. The trial
+therefore shows fewer owner misses in the narrow layout, but doesn't
+establish a latency win or identify the cause of the slower control.
+The prototype has not changed the shipped policy.
+
 ### Scan past warm files of different sizes
 
 Keep the current policy. An experimental byte allowance protected all

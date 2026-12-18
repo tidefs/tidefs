@@ -34394,8 +34394,11 @@ the tables. The broader mixed-size case remains outside this rule.
 **Taken — test bounded cold sibling pairs (session `1550dd71`).**
 After the existing single-entry probes fail, try two individually
 undersized cold whole-file entries from one sibling. Keep the existing
-budget, donor floor, and window policy. Compare the mounted responder
-and donor reuse before deciding whether to keep the runtime change.
+budget, donor floor, and window policy. The
+[mounted trial](../validation/owner-cache-scan/README.md#two-entry-donation-trial)
+measured 15 fewer requester misses and two additional donor misses per
+narrow trial. Keep the candidate off `master` until matched builds can
+separate scheduler noise from a slowdown in the single-entry control.
 
 **Measure sibling refill granularity at the Pool limit.**
 The [mounted comparison](../validation/owner-cache-scan/README.md#check-sibling-donor-width)
