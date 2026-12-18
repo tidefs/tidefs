@@ -16804,13 +16804,12 @@ Guest b851 evidence: signed archive SHA-256
 `m3-native-selected-append-postfault.LgiU7T` failed fixture checkset
 `598e5461be428a6c728967fb35f9efbf146141e0b78599d80540769e094a99fa`.
 
-**Taken — session b851, installed local ublk serving-queue loss on `64150fa37`.**
-Use the unchanged queue-loss fixture with the signed receiver's kernel and
-CLI. Test direct I/O through an open descriptor both with and without a
-named detach in progress; require no false success, slot cleanup only
-once the descriptor closes, and cold recovery of all acknowledged volume
-bytes and the unrelated FUSE guard. This is local M3, not clustered election
-or a physical power cut.
+**Verified in QA — installed local ublk serving-queue loss on `64150fa37`.**
+The [signed receiver](../validation/offline-transfer/README.md#installed-ublk-serving-queue-loss-on-64150fa37)
+fenced the open descriptor and reported failure without releasing the Pool
+in both schedules. A cold owner reopened all 8 MiB and the synced FUSE
+file in each case. This is local M3, not clustered election or a physical
+power cut.
 
 **Taken — session b851, use the common recovery prefix for local EOF growth.**
 Specify and check bounded, contiguous appends to one ordinary local file

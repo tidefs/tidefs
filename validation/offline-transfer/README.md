@@ -3496,3 +3496,21 @@ Fixture checks SHA-256:
 `69e65afd6fa9b4fc50eccd52f024570ba584aac191b37a4b862a5dad92fd4b54`.
 QA-disk archive SHA-256:
 `545860cfd212b5ea2928e8a7945d627b6ba226c54b1900e0ddcb08da79a877ab`.
+
+#### Installed ublk serving-queue loss on `64150fa37`
+
+The unchanged `--ordinary-ublk-queue-loss check` and `stop-check` runs
+passed four KVM boots with the signed QA package's Linux 7.3.8 and CLI.
+Each arm first wrote a direct ublk block and a synced FUSE guard. A data
+queue poll failed with `EIO` while the block descriptor stayed open. In
+the second arm, a real named detach was already in progress. The stale
+descriptor refused I/O, export reported the carrier failure, and the Pool
+remained active. The failed slot disappeared after the descriptor closed.
+Each cold reopen checked all 8 MiB, including holes, and the FUSE guard
+before clean detach and export. This does not test a cluster owner move
+or cut physical power.
+
+Fixture checks SHA-256:
+`dad8a5bacebc68e4c14cc51278420e10df41c6b69ecdaa18a2c54800b3006285`.
+QA-disk archive SHA-256:
+`222693d25bd4c2a8b645c321588a77cbdc8f3f467f48b34fe229a44e058b4a53`.
