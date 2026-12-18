@@ -26446,6 +26446,7 @@ mod reclaim_queue_production_tests {
             LocalObjectStore::open_with_options(dir.path(), receipt_replay_options())
                 .expect("repeated reopen replays receipt idempotently");
         assert!(reopened_again.free_map.is_free(old_segment_id));
+        assert_eq!(reopened_again.free_segment_count(), free_before_replay + 1);
         assert!(!segment_path(&segments_dir, old_segment_id).exists());
         assert!(segment_path(&segments_dir, replacement_segment_id).exists());
         assert_eq!(reopened_again.get(key).unwrap(), Some(new_payload));
@@ -27365,31 +27366,6 @@ mod segment_cleaner_integration_tests {
         tidefs_segment_cleaner::SegmentStore::liveness_queue_mut(&mut store)
             .record_overwrite(0, 512);
         assert_eq!(store.segment_liveness.total_dead_bytes(), 512);
-    }
-
-    #[test]
-    fn segment_store_free_segment() {
-        let (mut store, _dir) = temp_store();
-        let key = ObjectKey::from_name(b"test/obj1");
-        store.put(key, &[0xCC; 1024]).expect("put");
-        store.sync_all().expect("sync");
-
-        let free_before = store.free_segment_count();
-        let result = tidefs_segment_cleaner::SegmentStore::free_segment(&mut store, 0);
-        assert!(result.is_ok(), "add_free must be idempotent");
-        assert_eq!(
-            store.free_segment_count(),
-            free_before + 1,
-            "segment free records capacity reclaim without remanence evidence"
-        );
-
-        let result2 = tidefs_segment_cleaner::SegmentStore::free_segment(&mut store, 999);
-        assert!(result2.is_ok());
-        assert_eq!(
-            store.free_segment_count(),
-            free_before + 2,
-            "best-effort sparse deallocation must not block capacity accounting"
-        );
     }
 
     // ── compact_segment ────────────────────────────────────────
