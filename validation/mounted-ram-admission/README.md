@@ -142,6 +142,14 @@ resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
 
+On Linux `7.0.0-44-generic`, the build at `tidefs/tidefs@768fa7c883`
+reported the same bypass reason in full text, full JSON, and cache-only
+JSON. An occupied slot produced `slots_busy` even after the other Pool
+exported. Reimport reserved the free slot and cleared the reason. Missing
+slots and a malformed policy reported `policy_error`; a zero limit
+reported `policy_disabled`. The bypassed reads returned exact bytes with
+no retained payload or inode charge.
+
 Append `--change-slot-count` to check a refused update with an active
 FUSE reservation, an update after drain, and fresh mounts at zero and at
 one slot. The [managed ublk test](../clustered-ublk-cut/README.md#change-the-host-ram-slot-count-after-drain)

@@ -34357,11 +34357,17 @@ Retention lowered batch time and p95 in all eight reclaimed pairs.
 Resident Linux pages produced no owner-cache probes. Keep the existing
 admission policy; this test does not measure host-wide memory pressure.
 
-**Taken — show why a mounted Pool bypassed cache admission (session `1550dd71`).**
-Distinguish a zero host limit, occupied slots, and a policy error in
-full and cache-only Pool status. Report the import-time decision without
-changing the reservation or lookup path. Scope: the Linux whole-Pool
-FUSE cache governor and mounted status fixtures.
+**Show why a mounted Pool bypassed cache admission.**
+On Linux FUSE, full and cache-only Pool status distinguish a zero host
+limit, occupied slots, and a policy error. The [mounted check](../validation/mounted-ram-admission/README.md#verify-on-linux-fuse)
+confirmed that freeing a slot does not change the recorded decision for
+an existing import, and that reimport can reserve the slot.
+
+**Open: make the GETATTR retirement check independent of expiry timing.**
+The sampling fixture assumes that detaching the child adds no GETATTR
+activity. A six-second pause before detach reproduced an expired miss and
+fill on both the unmodified and admission-reporting builds. Check that the
+Pool keeps retired counts without assuming that detach issues no GETATTR.
 
 **Measure owner retention in a shared memory domain.**
 At a shared 22 MiB reclaim threshold, the [mounted comparison](../validation/mounted-ram-admission/README.md#compare-retention-under-a-shared-memory-threshold)
