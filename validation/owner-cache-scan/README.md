@@ -3909,3 +3909,27 @@ default carrier change or parity with OpenZFS or CephFS.
 | --- | --- |
 | First run | `2e7f71f520920c61777f9a2a7c98cb57409d689eeec5ecddd1748631b5207b78` |
 | Repeat run | `7fab74aeee7a01d7be2eccb52673fca22db2668060e7f36aa257d4b734924b14` |
+
+### Measure native startup payback across repeated passes
+
+Use the packaged CLI, its Linux kernel, the matching ordinary native
+VFS module, and a static BusyBox. Start with two empty work directories.
+Run the same mixed image in opposite carrier orders:
+
+```sh
+runner=validation/owner-cache-scan/native-fixed-reopen/run.py
+python3 -B "$runner" "$PWD" "$CLI" "$KERNEL" "$VFS" "$BUSYBOX" "$FIRST" \
+  --payback --pairs 8
+python3 -B "$runner" "$PWD" "$CLI" "$KERNEL" "$VFS" "$BUSYBOX" "$REPEAT" \
+  --payback --pairs 8 --native-first --sealed-member "$FIRST/singleton.raw"
+```
+
+Each arm boots a fresh guest and verifies the exact bytes and EOF of 32
+dense and sparse files in eight passes. The runner reports each pass
+and the cumulative time from import through that pass. The sequences
+with and without clean page discard start from separate imports. The
+discard sequence counts file pages before and after advice when the
+kernel supports that observation. An unavailable observation does not
+prove eviction. Application pass times exclude the discard work;
+cumulative times include it. FUSE owner counters and virtual member
+sectors count different work from application reads.
