@@ -3998,6 +3998,26 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Disconnected QA install on `c328be6ff`
+
+Revision `c328be6ff3da48d96828cd20b361c08ef9585574`, tree
+`08d4781aa889da204d851fa8a9c37fc3f0cddc8d`, archive SHA-256
+`28d00d32dbb5da5d9ffd36c2f101596a685e60e3b12108702aa4bdc8c07a5767`.
+The producer built the new workspace offline from the locked vendor
+closure, with no new cache roots. Both native module outputs were
+rechecked offline against their unchanged derivations and matched the
+prior installed bytes. The kernel was unchanged. The new installed
+`tidefsctl` SHA-256 was
+`e2ef99221209e59f527327e890cca466509dc8a0bd4c487b41a36148a154c9d6`.
+
+The empty disconnected receiver refused unsigned input and a valid
+signature on the unselected revision before importing all 42 verified
+paths for the selected revision. The signer was a local QA key, not an
+approved release key. This was not an independent-operator rebuild.
+
+The install logs are in `exact-c328be6ff-stock.d26uC6`. Check list
+SHA-256: `0be4339854eab2b5f847d2c97bbefa10aa1655631286a89f75408af8d412adcd`.
+
 ### Changed recovery models on `c328be6ff`
 
 Rocq 9.3 compiled and kernel-checked the four changed modules:

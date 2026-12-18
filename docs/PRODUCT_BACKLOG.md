@@ -39468,11 +39468,11 @@ left an honest pending state. A wrong target was refused without writes;
 the recorded identity resumed and preserved exact live and retained data.
 This does not cover near-full reclaim or physical power.
 
-**Taken — session b851, disconnected QA package on `c328be6ff`.**
-Build the exact combined revision with retained-volume scrub and reclaim
-receipt authority. Check the stock closure and signature refusals on an
-empty disconnected receiver. This is not a release signature, or the
-separate typed ingest workload.
+**Disconnected QA install passed on `c328be6ff`.** The
+[combined package](../validation/offline-transfer/README.md#disconnected-qa-install-on-c328be6ff)
+installed all 42 closure paths after refusing unsigned and wrong-revision
+inputs. The CLI changed and the pinned kernel and native module bytes
+matched the prior package. This is not a release signature.
 
 **Changed models passed on `c328be6ff`.** The
 [exact source check](../validation/offline-transfer/README.md#changed-recovery-models-on-c328be6ff)
