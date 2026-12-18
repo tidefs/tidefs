@@ -39412,10 +39412,11 @@ release-signed independent build.
 recovered the acknowledged FUSE name and ublk data, and damaged reads
 returned `EIO`. This is not a physical cut or signed-ingest test.
 
-**Taken — session b851, installed native VFS reclaim refusal on `727428d27`.**
-Check the changed importer and native VFS module reject pending reclaim
-without altering members, and reopen the unmarked and restored controls exactly.
-This covers ordinary native opens, not typed ingest or receipt repair.
+**Installed native VFS reclaim refusal passed on `727428d27`.**
+[Ordinary native opens](../validation/offline-transfer/README.md#installed-native-vfs-reclaim-fence-on-727428d27)
+refused the marked states without changing the members. The unmarked
+and restored controls reopened exactly. This does not cover typed ingest
+or receipt repair.
 
 **Installed native block recovered a lost reply on `1ca86f8a9`.**
 After the leader VM was cut with a complete reply withheld, the native
@@ -58153,6 +58154,13 @@ Candidate CLI SHA-256 `d2bae5a0d64acc9d69ee6b558873aabbe1727597cef1381d36d2ec5ad
 Strict and Writeback candidate logs, SHA-256:
 `1ed2db68a50e048da2191756343bab11c0d52a107bb6216d27368dedd841bd1d` /
 `708ea0cbc46644f1b8038f4ee23e43370048523b76746e7894fe26a03e1f8b8d`.
+
+**Installed mounted volume rollback passed on `727428d27`.**
+[Strict and Writeback](../validation/offline-transfer/README.md#installed-mounted-volume-rollback-on-727428d27)
+each completed 8,192 restores on complete mirrors. Cold read-only
+checks verified the selected volume, both retained snapshots and the
+FUSE guard without changing either member. This does not cover clone
+turnover or cuts during rollback.
 
 **Landed — mounted volume rollback reuses bounded history on complete raw mirrors.**
 After the serving owner verifies the retained volume, it may retire obsolete

@@ -3864,6 +3864,38 @@ Check list SHA-256:
 `fa25bd2d20548463408ec4f716734ce86b5c3b1f71049acb4cc9e2701d319b18`.
 Both cuts stopped a VM, not the physical NVMe device or host.
 
+### Installed mounted volume rollback on `727428d27`
+
+The disconnected stock CLI ran the unmodified complete-mirror rollback
+fixture on two 16 MiB loop members per profile, with host FUSE and ublk
+on Linux `7.0.0-44-generic`. With the target volume attached, rollback
+was refused and the volume remained exact. With the target detached,
+Strict and Writeback each alternated between distinct retained snapshots
+8,192 times, reaching generation 8,198. Fresh read-only import verified
+all 16 MiB of the selected volume through ublk, the synced FUSE guard,
+and the original snapshot identities and scrub results. Neither member's
+whole-image hash changed during the read-only check.
+
+| Profile | Guest artifact directory | Check list SHA-256 |
+| --- | --- | --- |
+| Strict | `727428-mirror-rollback-strict.uIR9jc` | `8d78c51b07858ff5802c1d72d2f1d099852a1d2ffad60db55d0d6f9e2c7c6d1d` |
+| Writeback | `727428-mirror-rollback-writeback.CPU4Q1` | `2957c7e4fd38895ece16e345d296768f3aeec348142e1f671c9461ffe2834b61` |
+
+This covers cold reopen after export, not interruption during rollback,
+clone turnover, or performance.
+
+### Installed native VFS reclaim fence on `727428d27`
+
+The packaged CLI, kernel and changed VFS module refused both mixed-member
+orders, the lone marked survivor, and the settled marked state in native
+read-only and writable imports. Those refusals did not change whole-member
+bytes. The unmarked and restored controls recovered the exact file.
+
+The nine consoles and receipts are in `727428-reclaim-fence.1RO8xe`.
+Check list SHA-256:
+`94cc293776281d5bb1c6efcbb2d6a1c26a8c94881a5b4602b0466a8406d76e7b`.
+This did not use the optional signed ingest image or exercise native block.
+
 ### Changed recovery models on `727428d27`
 
 In a disconnected guest namespace, Rocq 9.3 compiled and kernel-checked
