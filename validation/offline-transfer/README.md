@@ -3709,6 +3709,39 @@ in `d3db-missing-member.BwEXgm`. Check list SHA-256:
 This does not test foreground progress during rebuild or loss of physical
 power.
 
+### Disconnected QA install on `6d39d4b8f`
+
+Source `6d39d4b8f4b906cfd7ac2323e92b99158d28d783`, tree
+`ce6902c3b8f98fe9c4e4455377032016c369b63f`. The workspace built offline
+from the locked vendor directory, whose `Cargo.lock` matched the source.
+Both native modules had the same derivations as `1ca86f8a9` and rebuilt
+byte for byte. The installed Linux 7.3.8 kernel was unchanged.
+No additional dependency roots were downloaded.
+
+The disconnected receiver started with an empty store and builds
+disabled. It refused unsigned and wrong-revision input before importing
+any paths, then installed and verified all 42 paths. The signature used
+a throwaway QA key, not the release signer. The package is in
+`exact-6d39-stock.B1sUaZ`.
+
+| Record | SHA-256 |
+| --- | --- |
+| Source archive | `989eecfb1f02d9f208b26a0a6e55a6b3bcce5655ec8f41f88b190441041bbf0d` |
+| Signed manifest | `ccb4635c6b6aab13ea2469ccc1fd750645921f4333bfda33f4adc69bf760b9cc` |
+| Transfer archive | `bbbf9db788d8c6370a85cd66b61146f2d4a8f1733cabcc53f915a7f8ba804450` |
+| Installed `tidefsctl` | `2ccbe2388f4779611cf6a7776bb54db1ca2732b5492efdd61631e9ac49a28fc9` |
+| Package checks | `25db06085efba86d33d53a506bd63fe28797c060cab55c5440ada6e98f3a6c50` |
+
+Rocq 9.3 compiled and kernel-checked the two changed models from this
+same archive: `IngestCompletionWorkspace` and
+`SnapshotReclaimPublication`. The latter checks that complete online
+mirrors preserve selected and held keys, do not advance an unfunded
+cursor and do not gain additional authority at reopen. The proof
+objects and logs are in `6d39-proof-delta.zQlbhl`, checks SHA-256
+`ecb991e45469e1674dd8146fbafe476ac35980c63855ccef825828ccf0382f84`.
+This does not establish Rust refinement, installed run-time recovery,
+physical power-loss safety, or an independently reproduced release.
+
 ### Disconnected QA install on `1ca86f8a9`
 
 The stock build selected `1ca86f8a98baa3482218215af8c5efe67dac23c1`,
