@@ -60311,6 +60311,13 @@ after the first synced discard round and again after the third synced
 refill and file conversion. This does not qualify physical power cuts,
 OpenZFS parity, or singleton mixed file refill.
 
+**Taken — session three, guest loss between near-full mirror selections.**
+On VM104, stop the writable reopen after only one raw member has selected
+its interim inventory. Verify that placement on the stopped media, then
+check exact read-only recovery and repeated mounted discard/refill from a
+fresh guest. This extends the two acknowledged-I/O guest cuts above; it
+does not change the selector rule or qualify physical power loss.
+
 **Repeat near-full named discard across writable recovery.**
 On a settled singleton, a refused bounded discard with verified named
 retirements can use a larger relocation after the ordinary plan fails.
