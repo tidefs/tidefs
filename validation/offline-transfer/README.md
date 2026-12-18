@@ -3478,3 +3478,21 @@ refused without changing the selected media.
 The boot image and compressed media remain in QA guest scratch, separate
 from the earlier baseline. These are QEMU process cuts, not the physical
 NVMe power-loss gate. The fixture does not exercise prepared ingest.
+
+#### Installed native growth control on `64150fa37`
+
+The unchanged `--sync-growth-only` fixture passed 15 KVM boots with the
+signed QA package's installed Linux 7.3.8, native VFS module and CLI.
+An `O_SYNC` append to an empty file and an accepted 128 KiB prefix of a
+longer write across a chunk boundary survived a QEMU process cut. Native
+VFS and FUSE agreed on length, bytes and nanosecond mtime and ctime.
+Failing the normal selector write returned `EIO` without advancing the
+writer's offset. Cold reads verified the previous state; a subsequent
+writable repair selected the verified successor, and both cold readers
+verified it. This is the existing one-root-per-growth control, not a
+covering append fold, a performance result or a physical power cut.
+
+Fixture checks SHA-256:
+`69e65afd6fa9b4fc50eccd52f024570ba584aac191b37a4b862a5dad92fd4b54`.
+QA-disk archive SHA-256:
+`545860cfd212b5ea2928e8a7945d627b6ba226c54b1900e0ddcb08da79a877ab`.

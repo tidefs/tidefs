@@ -16827,7 +16827,8 @@ The existing growth encoder's map, layout and manifest size formulas are
 checked in `OrdinaryNativeAppend.v`. The quote includes an inline-to-paged
 map transition and no credit for dropping the old short tail. The current
 native growth plan does not bind selected intent coverage; the writer
-remains disabled for this trial. Next verify one funded covering root and
+remains disabled for this trial. The [installed one-root growth control](../validation/offline-transfer/README.md#installed-native-growth-control-on-64150fa37)
+now also passes on `64150fa37`. Next verify one funded covering root and
 its interrupted retirement through both readers.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
