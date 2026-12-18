@@ -25483,8 +25483,10 @@ The LZ4 pair counted one prepare and one selector barrier without a
 separate content seal. Both Pools recovered exact bytes across three
 cuts. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
 finished during the held pair and rejected damaged content and receipt
-frames. Keep the runtime private pending shared decode for compressed
-chunks and matched performance. A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
+frames. The [short LZ4 comparison](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#compare-the-lz4-paths-with-openzfs)
+recovered exact bytes but missed the read-tail gate. Keep the runtime
+private. Shared decode needs [independent decoded byte evidence](design/foreground-storage-redesign.md#verify-decoded-bytes-independently-of-the-codec-worker)
+and a repeat on a quieter host. A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause
 remains open. Reduce scattered reclaim reads without weakening damage

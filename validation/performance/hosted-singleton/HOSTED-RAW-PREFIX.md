@@ -1234,6 +1234,57 @@ for verification at reply. It does not model media or the kernel.
 | Mounted fixture | `a6ca948603163c27cfa8a75119ed25f16bb9ddf7c8ad7347ce241c6ac5a4c9a9` |
 | Five mounted cuts | `8b18fcece2ae1ae73814be89e0c20e16058d3f9a99ade12402f80f478da4c2eb` |
 
+## Compare the LZ4 paths with OpenZFS
+
+A short disposable Linux comparison on December 18–19, 2026 tested the
+same 128 KiB seeds and whole-file LZ4-compressible overwrites. Each epoch
+admitted writes to one or two files per Pool, then raced full `fsync`
+calls with an aligned 4 KiB direct read of an untouched file. The clean
+file was either high-entropy or a repeated 1 KiB pattern. The control
+used the same TideFS binary without the experimental services. The
+posted arm enabled shared READ and WRITE; the untraced runs did not count
+how often either route won admission. OpenZFS used `lz4`, 128 KiB records,
+metadata-only ARC, BLAKE3, standard sync, no atime, no dedup or encryption,
+and enabled cache flushes. Both used the same disposable ext4 backing
+storage, with a loop member for OpenZFS and a file member for TideFS.
+
+A separate two-Pool smoke test counted 20 shared READ member calls for
+the plain case and none for the repeated pattern. It seeded files after
+remounting with LZ4 active. OpenZFS's userspace did not expose a `direct`
+property, so the smoke test checked kernel counters: each observed 4 KiB
+read incremented the direct counters by one read and 128 KiB with no ARC
+read. This does not classify the placement of every timed record or prove
+matched internal I/O behavior.
+
+All 24 untraced runs verified exact bytes after export and read-only
+reimport. Each table cell gives the two rounds in order. The posted arm
+had a slower read p95 than OpenZFS in all eight matched comparisons. With
+two Pools it also had a slower read p95 than the TideFS control in three
+of four comparisons. Guest CPU steal ranged from 25.2% to 43.6%. Treat
+these timings as a negative qualification result, not a steady-state
+estimate or evidence that codec execution dominates.
+
+| Pools × writers per Pool | Clean file | Elapsed ms: posted / control / OpenZFS | Read p95 ms: posted / control / OpenZFS |
+| --- | --- | --- | --- |
+| 1 × 1 | Plain | 436, 851 / 709, 1441 / 265, 606 | 26.4, 55.9 / 90.3, 68.7 / 7.3, 2.4 |
+| 1 × 1 | Repeated | 609, 382 / 1394, 255 / 416, 205 | 142.4, 101.7 / 213.8, 24.3 / 61.9, 15.1 |
+| 2 × 2 | Plain | 1669, 2452 / 612, 2256 / 1136, 566 | 166.9, 132.2 / 32.3, 89.7 / 15.3, 3.6 |
+| 2 × 2 | Repeated | 455, 2462 / 458, 688 / 361, 480 | 35.9, 166.3 / 43.2, 41.5 / 18.3, 12.6 |
+
+Keep the runtime private. Use a quieter host for qualification and vary
+Pool count independently of writers per Pool. Check the actual route,
+placement and record policy in separate attribution runs. The
+[decoded byte verification design](../../../docs/design/foreground-storage-redesign.md#verify-decoded-bytes-independently-of-the-codec-worker)
+sets the evidence boundary before testing shared decode.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `81169acc580826160de4ab308ca2701cf6126b54` |
+| Private decoded evidence model (six closed theorems) | `dece8ac92336c528b9c7dcd48e7ce86b64626638` |
+| Mounted driver | `1f2ff917f069990f73efa3ed12597b0d7dd012e7b36f8e1db3d2a4cbbdbc8dfe` |
+| Route smoke log | `ef607e6c6253cc19d072c65a6988e748ee0ae2c0a193e15ffbc9f1b03e1b1604` |
+| Untraced comparison log | `f607e852c67504ff9ae17c7b5175c771a73087b23a3fe5706087f770a0357396` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
