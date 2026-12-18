@@ -25471,8 +25471,10 @@ separate content seals to one and kept the lone-writer path. The pair
 and peer recovered exact bytes across the worker cut and release
 control. Keep the runtime private. The [signed native prepare fixture](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#put-two-signed-overwrites-in-the-native-prepare-prefix)
 required no separate content seal and recovered the exact successor.
-It ran without FUSE. Post the native prepare append without waiting
-inline before testing this route on a mount. A
+It ran without FUSE. The [posted root append fixture](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#post-the-native-root-append-without-handing-off-selection)
+kept selection with the Pool owner and verified cross-Pool progress.
+Carry the continuation through the existing native FUSE poll before
+claiming same-mount progress. A
 [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause

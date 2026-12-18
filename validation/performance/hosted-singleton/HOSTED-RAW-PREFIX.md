@@ -1043,6 +1043,38 @@ the wait. Leave the fixture off the mounted path.
 | Store call trace | `4c0fb0f1dadb3f7cc91b4bbc19ac155c9a7a626e6018e5699d5e2c3292cabd54` |
 | Rocq quote and dependency assumption checks | `6ec02478379155588877d3276bd10ca1b256c175244c75fb0721a0491c1e75af` |
 
+### Post the native root append without handing off selection
+
+A private Linux fixture held the real shared WRITE worker before it
+wrote the canonical root records. The owner had written the next
+witness; both normal selector copies still named the predecessor.
+Polling returned pending, and a different Pool owner could not collect
+the append. That Pool selected its own checkpoint through a second
+worker in the same service before the first append resumed.
+
+| Held append outcome | First Pool on cold reopen |
+| --- | --- |
+| Release; owner verifies the witness and prefix, then selects | Exact successor and receipt |
+| Kill the WRITE provider before it writes | Exact predecessor and receipt |
+| Drop the pending token without collecting a reply | Exact predecessor and receipt |
+| Restore the old witness while held, then release the append | Exact predecessor and receipt |
+
+In the release case, both normal selectors still named the old
+root after the prepare barrier. They changed only when the owner
+verified the prefix and selected. In the other three cases they
+stayed unchanged, and the same owner refused a retry. The peer
+recovered its acknowledged root and dependency in all four cases.
+The test used disposable file-backed members and did not mount FUSE.
+The provider-loss case is a process cut, not a power-loss test.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Native base | `3e78ea281063caf0a4ecb59cbd211b9f283f90cd` |
+| Private Store continuation | `936ed0d4bda1d7d8d1b65cc42768b4104845ef88` |
+| Private Pool fixture | `fec8861efedc7b6048a7bc68830887704904f213` |
+| Linux test and regression log | `6cde071f305dc0f5b49e137f1eb63e13c5628ec6af780b67ea8b2663807242a2` |
+| Rocq compilation and assumption check | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
 ## Next gate
 
 Keep the two-read test as a progress and custody control. Exercise
@@ -1063,11 +1095,11 @@ with a late result. Do not equate exact indexed births with a fresh
 observation of media bytes.
 
 Keep both barriers with the [existing selector protocol](../../../docs/design/foreground-storage-redesign.md#keep-the-ordering-boundary-for-the-existing-selector-protocol).
-Split the native prepare at its existing shared WRITE submission.
-Post only the bounded append. The Pool owner retains the prepare
-witness, exact readback, both durability decisions and the only right
-to select. Route the completion through the native receiver's existing
-poll path so an admitted clean READ can finish before the held append.
+Carry the posted append through the existing Pool publisher and
+native receiver poll. The Pool owner retains the witness, exact
+readback, both durability decisions, and the right to select. Verify
+that an admitted clean READ can finish before the held root append
+on the same mount.
 Keep dirty claims and the selected predecessor until rejoin; a missing
 or mismatched WRITE result fences the Pool without a retry.
 Require one prepare and one selector call with no separate content seal
