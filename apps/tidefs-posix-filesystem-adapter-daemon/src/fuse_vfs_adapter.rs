@@ -11443,6 +11443,16 @@ impl Filesystem for FuseVfsAdapter {
         }
         let _p5_02 =
             Self::classify_fuse_poll(_req.unique(), ino, fh, _req.uid(), _req.gid(), _req.pid());
+        if self.local_linux_request_flags {
+            // Linux maps ENOSYS to DEFAULT_POLLMASK and remembers the choice
+            // for this FUSE connection. I/O still checks the open mode.
+            if let Err(errno) = self.resolve_file_handle(ino, fh, 0) {
+                reply.reply_errno(errno);
+            } else {
+                reply.reply_errno(Errno::ENOSYS);
+            }
+            return;
+        }
         match self.dispatch_poll_file(ino, fh, kh, events, flags) {
             Ok(revents) => reply.poll(revents),
             Err(errno) => reply.reply_errno(errno),

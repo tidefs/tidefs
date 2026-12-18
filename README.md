@@ -600,6 +600,11 @@ On ordinary local Linux FUSE mounts, the kernel manages advisory locks.
 BSD `flock` and POSIX record locks on the same inode do not conflict with
 each other. This does not provide advisory locking across clients.
 
+Linux supplies the default readiness mask for regular files on ordinary
+local mounts. `poll()` and `select()` report normal read and write readiness
+independently of the descriptor's access mode; the read and write calls still
+enforce that mode. Guest and clustered frontends retain daemon replies.
+
 On a child filesystem attached to a local Pool, the daemon can serve a
 short final page from a complete file. It checks the whole inode for
 changes, including writes beyond the requested range. Closing a buffered
