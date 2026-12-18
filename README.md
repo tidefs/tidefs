@@ -419,9 +419,11 @@ tidefsctl pool status POOL --cache-activity-only --json --watch-ms 1000
 Replace `POOL` with the imported Pool name. The watch emits one JSON
 object per line and accepts intervals from 20 to 60,000 milliseconds.
 It preserves coverage and `null` activity for incomplete samples.
-It exits with a diagnostic on stderr if the owner refuses a request,
-the connection fails, or the import ID changes. Restart the watch
-after reimport; do not extend the old counter series.
+After selecting the Pool, the watch skips retryable busy polls and, on
+Linux, polls that cannot connect because the owner's queue is full.
+Skipped polls emit no JSON. Other refusals, connection failures, and
+import ID changes stop the watch with a diagnostic on stderr. Restart
+the watch after reimport; do not extend the old counter series.
 
 To diagnose a rise in `refused_fills`, compare these counters over the
 same interval. `scan_bypasses` counts whole-file fills the owner skipped

@@ -1972,6 +1972,17 @@ errors and refusals for other operations still stop the watch. This
 socket test checks the client; the mounted check above exercises the
 real owner and import lifecycle.
 
+Run `cache_watch_queue.py TIDEFSCTL SCRATCH` in its own private runtime
+to check Linux connection queue pressure on a disposable FUSE owner.
+The fixture starts the watch, pauses the owner, and holds the listener
+queue full across two poll intervals. It checks that the watch emits
+no samples during that interval and resumes with the same import ID
+and exact counters after the owner accepts connections again. It also
+checks that the watch stops on export and ends cleanly if the output
+reader closes while the queue is full. The fixture derives its bound
+from `net.core.somaxconn` (up to 4,096) and needs a soft file descriptor
+limit at least 66 above that value. It changes no kernel settings.
+
 On Linux `7.0.0-44-generic`, `tidefs/tidefs@9e632b9c9e` exited after the
 first retryable refusal. The candidate at `tidefs/tidefs@bbc8123c05`
 skipped four busy polls, emitted two samples for the original import,
