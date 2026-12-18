@@ -42375,6 +42375,124 @@ mod tests {
             Some((mixed.1.to_vec(), mixed_receipts[1].clone())));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the private Linux QA WRITE provider and real member-I/O gate"]
+    fn owned_ordinary_dependencies_wait_for_exact_parent_receipts() {
+        use std::{process::{Child, Command}, time::{Duration, Instant}};
+        struct Provider(Child);
+        impl Drop for Provider {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        fn wait_for(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !path.exists() {
+                assert!(Instant::now() < deadline, "waiting for {path:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let worker = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_SERVICE").unwrap();
+        let hold = std::env::var_os("TIDEFS_TEST_ORDINARY_APPEND_HOLD").unwrap();
+        for mode in ["verify", "readback", "drop"] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = regular_file_pool_config(dir.path(), "owned-dependencies", 64 << 20);
+            let image = &config.devices[0].path;
+            let properties = PoolProperties::default();
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let root = Pool::canonical_root_key();
+            pool.put(IoClass::Data, root, b"predecessor").unwrap();
+            let retained = ObjectKey::from_name(b"retained leaf");
+            let (_, retained_receipt) = pool.put_with_receipt(IoClass::Data, retained, b"old leaf").unwrap();
+            pool.sync_all().unwrap();
+            let selector = pool.raw_canonical_selection().expect("selected predecessor");
+            let socket_dir = dir.path().join("service");
+            fs::create_dir(&socket_dir).unwrap();
+            fs::set_permissions(&socket_dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            let arm = dir.path().join("arm");
+            fs::File::create(&arm).unwrap();
+            let provider = Provider(Command::new(&worker).args([socket_dir.as_os_str(), "1".as_ref()])
+                .env("LD_PRELOAD", &hold).env("QA_HELD_MEMBER", image).env("QA_ARM", &arm)
+                .env("QA_PROVIDER_TRACE", dir.path().join("trace")).spawn().unwrap());
+            wait_for(&socket_dir.join("write"));
+            let claim = dir.path().join("claim");
+            fs::File::create(&claim).unwrap();
+            pool.configure_host_write_batch(&socket_dir, fs::File::open(&claim).unwrap()).unwrap();
+
+            let other_dir = tempfile::tempdir().unwrap();
+            let other_config = regular_file_pool_config(other_dir.path(), "other-dependencies", 64 << 20);
+            let mut other = Pool::create(other_config, properties.clone(), &options).unwrap();
+            let leaf = ObjectKey::from_name(b"new leaf");
+            let mut parent_keys = [ObjectKey::from_name(b"parent one"), ObjectKey::from_name(b"parent two")];
+            parent_keys.sort_unstable_by(|a, b| b.cmp(a));
+            let first = parent_keys[0];
+            let second = parent_keys[1];
+            let mut body = vec![0x4bu8; 128 << 10];
+            let parents = [PrepublicationParent { key: first, leaves: 0..2 }, PrepublicationParent { key: second, leaves: 1..2 }];
+            let mut payloads = [Vec::new(), Vec::new()];
+            let mut encode = |index: usize, leaves: &[PrepublicationLeaf]| {
+                if index == 0 { assert_eq!(leaves[0].generation, retained_receipt.generation); }
+                let bytes = leaves.iter().flat_map(|leaf| leaf.generation.to_le_bytes()).collect::<Vec<_>>();
+                payloads[index] = bytes.clone();
+                bytes
+            };
+            let Some(DependencyBatchStart::Posted(pending)) = pool.prepare_prepublication_batch(
+                IoClass::Data, &[(retained, b"old leaf"), (leaf, &body)],
+                Some(BatchParent::Immutable { parents: &parents, encode: &mut encode, protected_data: None }), None, true,
+            ).unwrap() else { panic!("expected a posted dependency batch"); };
+            let mut slot = Some(pending);
+            wait_for(&arm.with_extension("entered"));
+            body.fill(0x7d); // The pending verification owns its expectations, not this caller buffer.
+            assert!(pool.try_finish_posted_dependencies(&mut slot).unwrap().is_none());
+            assert!(other.try_finish_posted_dependencies(&mut slot).is_err());
+            assert!(slot.is_some() && !pool.mutation_requires_reopen() && !other.mutation_requires_reopen());
+            let frontier = pool.raw_member_next_records();
+            assert!(matches!(pool.sync_all(), Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::ResourceBusy));
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            if mode == "drop" {
+                drop(slot.take());
+                drop(provider);
+            } else {
+                fs::File::create(arm.with_extension("release")).unwrap();
+                slot.as_ref().unwrap().transfer.as_ref().unwrap().wait_ready().unwrap();
+                if mode == "readback" {
+                    crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+                    assert!(matches!(pool.try_finish_posted_dependencies(&mut slot), Err(StoreError::Io { source, .. })
+                        if source.to_string() == "injected batch readback failure"));
+                    assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.get()));
+                } else {
+                    let placements = pool.try_finish_posted_dependencies(&mut slot).unwrap().unwrap();
+                    assert_eq!(placements.iter().map(|p| p.object_key).collect::<Vec<_>>(), [first, second]);
+                    for (receipt, payload) in placements.iter().zip(&payloads) {
+                        assert_eq!(pool.get_with_receipt_strict(receipt).unwrap().as_ref(), Some(payload));
+                    }
+                    assert_eq!(pool.get_with_current_receipt(IoClass::Data, leaf).unwrap().unwrap().0, vec![0x4b; 128 << 10]);
+                    assert_eq!(pool.raw_canonical_selection(), Some(selector));
+                    assert!(!pool.mutation_requires_reopen());
+                }
+                drop(provider);
+            }
+            assert!(slot.is_none());
+            if mode != "verify" {
+                assert!(pool.mutation_requires_reopen());
+                assert!(pool.put_with_receipt(IoClass::Data, leaf, &body).is_err());
+            }
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(cold.raw_canonical_selection(), Some(selector));
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"predecessor");
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, retained).unwrap(), Some((b"old leaf".to_vec(), retained_receipt)));
+            if mode == "verify" {
+                assert_eq!(cold.get_with_current_receipt(IoClass::Data, first).unwrap().unwrap().0, payloads[0]);
+                assert_eq!(cold.get_with_current_receipt(IoClass::Data, second).unwrap().unwrap().0, payloads[1]);
+            }
+            println!("{mode}: exact owner, dependencies and predecessor selection");
+        }
+    }
+
     #[test]
     fn batch_readback_failure_fences_retry_until_reopen() {
         let dir = tempfile::tempdir().unwrap();

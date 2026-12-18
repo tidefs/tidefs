@@ -16,7 +16,7 @@ scratch = Path(sys.argv[1]).resolve(strict=True)
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert sp.check_output(['stat', '-f', '-c', '%T', '/run']).strip() == b'tmpfs'
 assert Path('/run').stat().st_dev == Path('/run/tidefs').stat().st_dev
-assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost')
+assert sys.argv[2] == '--mode' and sys.argv[3] in ('smoke', 'one', 'two', 'same', 'queued', 'short', 'lost', 'dependency', 'dependency-stock')
 mode = sys.argv[3]
 cli = scratch / 'trial'
 case = Path(tempfile.mkdtemp(prefix='host-batch-', dir=scratch))
@@ -104,7 +104,7 @@ class Pool:
         sp.run(['umount', self.mount], check=True, timeout=15)
         assert self.owner.wait(timeout=25) == 0, self.log.read_text()
         self.owner = None
-        self.start('live', hosted=True)
+        self.start('live', hosted=mode != 'dependency-stock')
         assert (self.mount / 'data').read_bytes() == seed
 
     def overwrite(self, payload, name='data'):
@@ -158,14 +158,27 @@ try:
     old = slots(a.image)
     a_submitted = a.submissions()
     old_count = len(trace_lines())
-    if mode != 'smoke':
+    if mode not in ('smoke', 'dependency-stock'):
         arm.touch(exist_ok=False)
     with ThreadPoolExecutor(max_workers=2) as jobs:
         first = jobs.submit(a.overwrite, replacement)
         try:
-            if mode != 'smoke':
+            if mode not in ('smoke', 'dependency-stock'):
                 wait_for(lambda: arm.with_suffix('.entered').exists(), 'first real member transfer')
-            if mode in ('one', 'two', 'queued'):
+            if mode == 'dependency':
+                wait_for(lambda: b'qa-ordinary-dependencies-posted ' in a.log.read_bytes(),
+                         'mounted caller posted immutable leaves and parent')
+                rows = trace_lines()[old_count:]
+                assert len(rows) == 1 and rows[0].endswith(str(a.image)), rows
+                assert not first.done() and slots(a.image) == old
+                print(mode, 'held ordinary content append:', rows[0].split()[2:4], flush=True)
+                arm.with_suffix('.release').touch()
+                assert first.result(timeout=15) == 0
+            elif mode == 'dependency-stock':
+                assert first.result(timeout=15) == 0
+                assert a.submissions() == a_submitted == 0 and not trace_lines()
+                assert b'qa-ordinary-dependencies-posted ' not in a.log.read_bytes()
+            elif mode in ('one', 'two', 'queued'):
                 assert not first.done()
                 b_submitted = b.submissions()
                 second = jobs.submit(b.overwrite, replacement)
