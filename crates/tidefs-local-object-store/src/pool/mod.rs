@@ -2445,6 +2445,11 @@ pub fn observe_admitted_ingest_reclaim(
     {
         return Err(invalid());
     }
+    if receipt.generation > pair.receipt_ceiling {
+        return Err(StoreError::InvalidOptions {
+            reason: "ingest reclaim receipt generation exceeds the retained ceiling",
+        });
+    }
     verify_detached_payload(&pair.root, &receipt)?;
     receipt.payload_digest = [0; 32];
     receipt.targets[0].stored_digest = [0; 32];

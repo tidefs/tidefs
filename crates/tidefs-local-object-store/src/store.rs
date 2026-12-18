@@ -963,6 +963,7 @@ pub(crate) struct ObservedRawReclaimPair {
     pub(crate) receipt_location: ObjectLocation,
     pub(crate) receipt_digest: [u8; 32],
     pub(crate) receipt_parent: u64,
+    pub(crate) receipt_ceiling: u64,
     pub(crate) root: Vec<u8>,
     pub(crate) receipt: Vec<u8>,
 }
@@ -14037,7 +14038,8 @@ impl LocalObjectStore {
 
     /// Observe the selected raw completion on a member held by the caller.
     /// The caller still has to verify typed receipt, roster, and projection
-    /// authority. The raw pair and digest confer no repair or replay access.
+    /// authority, including the placement generation against the retained
+    /// ceiling. The raw pair and digest confer no repair or replay access.
     pub(crate) fn observe_reclaim_pair(
         file: &File, path: &Path, id: BlockStoreIdentity, limit: u64,
         expected_receipt: Option<IngestReclaimReceipt>,
@@ -14082,6 +14084,19 @@ impl LocalObjectStore {
         if root.header.compression_algorithm != 0 {
             return Err(invalid());
         }
+        // The projection commits the marker row, but not whether the retained
+        // bytes still authenticate. Read just the current frame; an older
+        // marker or data in the returned window has no authority here.
+        let invalid_ceiling = || StoreError::InvalidOptions {
+            reason: "ingest reclaim requires the exact retained receipt generation marker",
+        };
+        let marker = index.get(&crate::pool_receipt_generation_high_water_key()).copied()
+            .filter(|row| row.payload_len == 64 && row.sequence < root_birth)
+            .ok_or_else(invalid_ceiling)?;
+        let marker = Self::read_indexed_frame_once(file, path, limit, marker)?;
+        let (_, receipt_ceiling) = crate::pool_keys_wire::decode_generation_high_water(&marker.payload)
+            .filter(|(pool, _)| *pool == id.pool_guid && marker.header.compression_algorithm == 0)
+            .ok_or_else(invalid_ceiling)?;
         copies.recheck(file, path)?;
         span.recheck(file, path)?;
         Ok(ObservedRawReclaimPair {
@@ -14098,6 +14113,7 @@ impl LocalObjectStore {
             receipt_location,
             receipt_digest: receipt.digest,
             receipt_parent,
+            receipt_ceiling,
             root: root.payload,
             receipt: selected.payload,
         })
@@ -20495,7 +20511,10 @@ mod block_device_open_tests {
         let log = ObjectKey::from_name(b"closed log only");
         let next = ObjectKey::from_name(b"reuse the old log window");
         let align = raw_span::ALIGN;
+        let marker = crate::pool_receipt_generation_high_water_key();
         let mut writer = open();
+        writer.put_pool_internal(marker, &crate::pool_keys_wire::encode_generation_high_water(id.pool_guid, 16)).unwrap();
+        writer.put_pool_internal(marker, &crate::pool_keys_wire::encode_generation_high_water(id.pool_guid, 32)).unwrap();
         writer.put(guard, b"retained body").unwrap();
         writer.put_pool_internal(root, guard.as_bytes()).unwrap();
         let receipt_bytes = b"selected completion receipt fixture";
@@ -20764,6 +20783,17 @@ mod block_device_open_tests {
                     assert_eq!(pair.receipt_parent, 0); // Fixture selects its first receipt.
                     assert_eq!(pair.root.as_slice(), guard.as_bytes());
                     assert_eq!(pair.receipt.as_slice(), receipt_bytes);
+                    assert_eq!(pair.receipt_ceiling, 32);
+                    // The marker row and its older valid copy are intact.
+                    // Damaging the current marker body must still refuse.
+                    let at = index[&marker].payload_offset;
+                    let original = read(at..at + 1);
+                    let damaged = [original[0] ^ 1];
+                    disk.write_all_at(&damaged, at).unwrap();
+                    assert!(observe_pair().is_err());
+                    assert_eq!(read(at..at + 1), damaged);
+                    disk.write_all_at(&original, at).unwrap();
+                    assert_eq!(observe_pair().unwrap().receipt_ceiling, 32);
 
                     let r1 = raw_receipt_selection::observe_reclaim_receipt(
                         &observer, &member, id, None,

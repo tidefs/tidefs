@@ -408,7 +408,7 @@ mod tests {
         };
         // Rewrite the same synthetic assignment only from the fixture's
         // retained writer. Never let an inspection use that handle.
-        for arm in 0..5 {
+        for arm in 0..6 {
             let mut candidate = None;
             // Rebuild a self-consistent root/receipt pair in the same
             // assigned slots, without changing the projected inventory.
@@ -474,7 +474,13 @@ mod tests {
                             4 => ordinary.clone(),
                             _ => bound_root(&ordinary, &binding),
                         };
-                        let receipt = pool.ingest_bind_receipt_for_test(&root, plan).unwrap();
+                        let mut receipt = pool.ingest_bind_receipt_for_test(&root, plan).unwrap();
+                        if arm == 5 {
+                            // V3 stores the placement generation after the
+                            // magic, object key and topology epoch. The replay
+                            // seal is independent of that generation.
+                            receipt[48..56].copy_from_slice(&u64::MAX.to_le_bytes());
+                        }
                         candidate = Some((binding, root.clone()));
                         (root, receipt)
                     },
@@ -487,6 +493,17 @@ mod tests {
                     pool_root_wire::Root::decode(&received_root),
                     Err("selected Pool root requires verified ingest retirement")
                 ));
+            }
+            if arm == 5 {
+                let mut unreserved_plan = plan.clone();
+                unreserved_plan[48..56].copy_from_slice(&u64::MAX.to_le_bytes());
+                let result = inspect_exported_ingest_reclaim(
+                    &disk, &locks, &candidate_binding, *blake3::hash(&received_root).as_bytes(),
+                    &unreserved_plan, Some(staged.receipt),
+                );
+                assert!(result.unwrap_err().to_string().contains("exceeds the retained ceiling"));
+                assert_eq!(before, image());
+                continue;
             }
             let observed = tidefs_pool_import::with_exported_ingest_reclaim(
                 &disk,

@@ -1652,7 +1652,11 @@ receipt copies are invalid; it does not apply ordinary witness rules.
 It also reports a settled span, a fully read but invalid span copy, or
 an immediate predecessor whose pointer matches the marked descriptor and
 whose offset matches the assigned prepared metadata. After verifying the
-inventory and frames, it rereads both selector sets byte-for-byte. Short
+inventory and frames, it rereads both selector sets byte-for-byte. The
+current receipt generation marker must be an authentic plain frame for
+this Pool, with a birth before the completion pair. The placement
+receipt generation cannot exceed the marker's ceiling. The inspector
+never searches older markers or replays the returned window. Short
 reads, changed bytes, and contradictory valid choices refuse. It neither
 repairs nor exposes the returned range. Ordinary open remains fenced;
 a successful observation is not a durable handoff.

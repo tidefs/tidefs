@@ -452,6 +452,25 @@ Proof.
   repeat split; auto; intro H; apply Hall in H; discriminate.
 Qed.
 
+(* The current marker's frame and its Pool identity have been verified
+   before yielding the indexed birth and the retained placement ceiling. *)
+Definition accepts_retained_ceiling marker root_birth receipt_generation :=
+  match marker with
+  | Some (marker_birth, ceiling) =>
+      (marker_birth <? root_birth) && (0 <? receipt_generation) && (receipt_generation <=? ceiling)
+  | None => false
+  end.
+
+Theorem reclaim_receipt_requires_retained_ceiling marker root generation :
+  accepts_retained_ceiling marker root generation = true ->
+  exists marker_birth ceiling,
+    marker = Some (marker_birth, ceiling) /\ marker_birth < root /\
+    0 < generation /\ generation <= ceiling.
+Proof.
+  destruct marker as [[marker_birth ceiling] |]; simpl; [|discriminate].
+  rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. firstorder.
+Qed.
+
 Theorem reclaim_cannot_fall_back_to_ordinary_open : ordinary_open Reclaim = false.
 Proof. reflexivity. Qed.
 
@@ -482,6 +501,7 @@ Print Assumptions reclaim_cannot_fall_back_to_ordinary_open.
 Print Assumptions reclaim_span_observation_requires_retained_exact_authority.
 Print Assumptions observed_pair_agrees_with_both_normals_and_witness.
 Print Assumptions receipt_split_needs_independent_exact_survivor.
+Print Assumptions reclaim_receipt_requires_retained_ceiling.
 Print Assumptions open_trial_requires_exact_settled_authority.
 Print Assumptions span_repair_requires_settled_receipt.
 Print Assumptions receipt_repair_requires_a_verified_reclaim_survivor.
