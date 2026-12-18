@@ -6810,6 +6810,10 @@ impl Pool {
                 reason: "raw member transition requires reopening the Pool",
             });
         }
+        if self.raw_store_mutation_allowed.append_posted() {
+            return Err(StoreError::Io { operation, path: self.raw_primary_store().root().to_path_buf(),
+                source: std::io::Error::from(std::io::ErrorKind::ResourceBusy) });
+        }
         if self.read_only && !self.missing_member_rebuild_active {
             Err(StoreError::ReadOnly { operation })
         } else {
@@ -7827,7 +7831,7 @@ impl Pool {
                 && !self.locked
                 && self.receipt_generation_authority_state
                     == ReceiptGenerationAuthorityState::Converged
-                && !self.raw_store_mutation_allowed.allows_mutation())
+                && !self.raw_store_mutation_allowed.receipt_is_available())
     }
 
     fn ensure_receipt_generation_authority_converged(&self) -> Result<()> {

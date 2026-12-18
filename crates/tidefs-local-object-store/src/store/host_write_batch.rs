@@ -59,7 +59,7 @@ impl HostWriteBatch {
         Ok(Self { socket_path, import, trace: std::env::var_os("TIDEFS_QA_HOST_WRITE_TRACE").is_some() })
     }
 
-    pub(super) fn write(&self, member: &File, offset: u64, bytes: &[u8]) -> io::Result<()> {
+    pub(super) fn post(&self, member: &File, offset: u64, bytes: &[u8]) -> io::Result<PostedWrite> {
         if !(RECORD_HEADER_LEN + 1..=MAX_BATCH).contains(&bytes.len()) {
             return Err(invalid("shared WRITE batch exceeds its byte bound"));
         }
@@ -88,40 +88,57 @@ impl HostWriteBatch {
         if self.trace {
             eprintln!("qa-host-write-submitted {offset} {}", bytes.len());
         }
-        wait_status(&socket)?;
-        if self.trace {
-            eprintln!("qa-host-write-collected {offset} {}", bytes.len());
-        }
-        Ok(())
+        Ok(PostedWrite { socket, deadline: Instant::now() + Duration::from_secs(30), offset, len: bytes.len(), trace: self.trace })
     }
 }
 
-fn wait_status(socket: &OwnedFd) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut fds = [PollFd::new(socket, PollFlags::IN)];
-    let mut bytes = [0; 4];
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+#[derive(Debug)]
+pub(super) struct PostedWrite {
+    socket: OwnedFd,
+    deadline: Instant,
+    offset: u64,
+    len: usize,
+    trace: bool,
+}
+
+impl PostedWrite {
+    pub(super) fn try_status(&self) -> io::Result<Option<()>> {
+        if Instant::now() >= self.deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos().into() };
-        match poll(&mut fds, Some(&timeout)) {
-            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-            _ => (),
-        }
-        match recv(socket, &mut bytes[..], RecvFlags::TRUNC) {
-            Ok((_, 4)) => break,
+        let mut bytes = [0; 4];
+        match recv(&self.socket, &mut bytes[..], RecvFlags::TRUNC) {
+            Ok((_, 4)) => (),
             Ok(_) => return Err(invalid("missing or malformed shared WRITE status")),
-            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => return Ok(None),
             Err(error) => return Err(error.into()),
+        }
+        match i32::from_le_bytes(bytes) {
+            0 => {
+                if self.trace {
+                    eprintln!("qa-host-write-collected {} {}", self.offset, self.len);
+                }
+                Ok(Some(()))
+            }
+            errno @ 1..=4095 => Err(io::Error::from_raw_os_error(errno)),
+            _ => Err(invalid("invalid shared WRITE status")),
         }
     }
-    match i32::from_le_bytes(bytes) {
-        0 => Ok(()),
-        errno @ 1..=4095 => Err(io::Error::from_raw_os_error(errno)),
-        _ => Err(invalid("invalid shared WRITE status")),
+
+    pub(super) fn wait_ready(&self) -> io::Result<()> {
+        let mut fds = [PollFd::new(&self.socket, PollFlags::IN)];
+        loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let timeout = Timespec { tv_sec: left.as_secs() as _, tv_nsec: left.subsec_nanos().into() };
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => (),
+                Ok(_) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 

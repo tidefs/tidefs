@@ -468,6 +468,7 @@ pub(crate) struct RawMutationGate(AtomicU8);
 impl RawMutationGate {
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
+    const APPEND_POSTED: u8 = 4;
 
     pub(crate) const fn new(allowed: bool) -> Self {
         Self(AtomicU8::new(if allowed { Self::RECEIPT_ALLOWED } else { 0 }))
@@ -485,12 +486,45 @@ impl RawMutationGate {
         self.0.load(Ordering::Acquire) == Self::RECEIPT_ALLOWED
     }
 
+    pub(crate) fn append_posted(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::APPEND_POSTED != 0
+    }
+
+    pub(crate) fn receipt_is_available(&self) -> bool {
+        self.0.load(Ordering::Acquire) & !Self::APPEND_POSTED == Self::RECEIPT_ALLOWED
+    }
+
     pub(crate) fn transition_requires_reopen(&self) -> bool {
         self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
     }
 
     fn fence_transition(&self) {
         self.0.fetch_or(Self::TRANSITION_FENCED, Ordering::Release);
+    }
+}
+
+/// One exact tentative tail; only the originating Store may collect it.
+#[cfg(target_os = "linux")]
+#[must_use = "an unsettled append fences the owner on drop"]
+struct PostedAppend {
+    gate: Arc<RawMutationGate>,
+    transfer: host_write_batch::PostedWrite,
+    start: u64,
+    len: usize,
+    tail: u64,
+    next_birth: u64,
+    span: Option<raw_span_wire::Selector>,
+    selection: Option<raw_receipt_selection::Selection>,
+    consumed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PostedAppend {
+    fn drop(&mut self) {
+        if !self.consumed {
+            self.gate.fence_transition();
+        }
+        self.gate.0.fetch_and(!RawMutationGate::APPEND_POSTED, Ordering::Release);
     }
 }
 
@@ -8092,20 +8126,72 @@ impl LocalObjectStore {
         self.host_write_batch = None;
     }
 
-    fn write_prepublication_batch(&mut self, write: RawPositionedIo, start: u64, current_tail: bool) -> Result<()> {
-        #[cfg(not(target_os = "linux"))]
-        let _ = current_tail;
-        #[cfg(target_os = "linux")]
-        if let Some(host) = self.host_write_batch.as_ref().filter(|_| current_tail) {
-            self.ensure_pool_raw_mutation_allowed()?;
-            if let Err(error) = host.write(&self.current_file, start, &self.prepublication_append_bytes) {
-                self.fence_raw_checkpoint_predecessor();
-                return Err(io_error("transfer coalesced prepublication batch on shared WRITE", &self.root, error));
-            }
-            return Ok(());
+    #[cfg(target_os = "linux")]
+    fn post_prepublication_append(&mut self, start: u64) -> Result<Option<PostedAppend>> {
+        let Some(host) = &self.host_write_batch else { return Ok(None); };
+        if self.prepublication_tail_offset(start) != Some(self.current_offset) {
+            return Ok(None);
         }
-        write.write_at(&self.current_file, &self.prepublication_append_bytes, start)
-            .map_err(|error| io_error("write coalesced prepublication records and tail", &self.root, error))
+        self.ensure_pool_raw_mutation_allowed()?;
+        let gate = Arc::clone(self.pool_raw_mutation_allowed.as_ref().ok_or(StoreError::InvalidOptions {
+            reason: "shared WRITE has no admitted Pool owner",
+        })?);
+        let len = self.prepublication_append_bytes.len();
+        let transfer = match host.post(&self.current_file, start, &self.prepublication_append_bytes) {
+            Ok(transfer) => transfer,
+            Err(error) => {
+                self.fence_raw_checkpoint_predecessor();
+                return Err(io_error("post coalesced prepublication batch", &self.root, error));
+            }
+        };
+        gate.0.fetch_or(RawMutationGate::APPEND_POSTED, Ordering::Release);
+        Ok(Some(PostedAppend { gate, transfer, start, len, tail: self.current_offset,
+            next_birth: self.next_sequence, span: self.raw_span.map(raw_span::Active::selector),
+            selection: self.raw_receipt_selection, consumed: false }))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_finish_prepublication_append(&mut self, slot: &mut Option<PostedAppend>) -> Result<bool> {
+        let pending = slot.as_ref().ok_or(StoreError::InvalidOptions {
+            reason: "no shared WRITE append to collect",
+        })?;
+        if !self.pool_raw_mutation_allowed.as_ref().is_some_and(|gate| Arc::ptr_eq(gate, &pending.gate)) {
+            return Err(StoreError::InvalidOptions { reason: "shared WRITE append belongs to a different owner" });
+        }
+        let result = if pending.gate.0.load(Ordering::Acquire) != (RawMutationGate::RECEIPT_ALLOWED | RawMutationGate::APPEND_POSTED)
+            || self.raw_span_transition_uncertain
+            || self.prepublication_append_start != Some(pending.start)
+            || self.prepublication_append_bytes.len() != pending.len
+            || self.prepublication_tail_offset(pending.start) != Some(pending.tail)
+            || self.current_offset != pending.tail
+            || self.next_sequence != pending.next_birth
+            || self.raw_span.map(raw_span::Active::selector) != pending.span
+            || self.raw_receipt_selection != pending.selection
+        {
+            Err(StoreError::InvalidOptions { reason: "shared WRITE append no longer matches the staged tail" })
+        } else {
+            pending.transfer.try_status()
+                .map_err(|error| io_error("collect coalesced prepublication batch", &self.root, error))
+        };
+        match result {
+            Ok(None) => Ok(false),
+            Ok(Some(())) => {
+                let mut pending = slot.take().expect("checked shared WRITE append");
+                self.accept_prepublication_transfer(pending.start, pending.len);
+                pending.consumed = true;
+                Ok(true)
+            }
+            Err(error) => {
+                drop(slot.take());
+                Err(error)
+            }
+        }
+    }
+
+    fn accept_prepublication_transfer(&mut self, start: u64, len: usize) {
+        self.prepublication_readback_range = Some((start, len));
+        self.prepublication_append_bytes.clear();
+        self.prepublication_append_start = None;
     }
 
     fn prepublication_tail_offset(&self, start: u64) -> Option<u64> {
@@ -8125,10 +8211,18 @@ impl LocalObjectStore {
             })?;
         let readback_len = self.prepublication_append_bytes.len();
         let includes_current_tail = self.prepublication_tail_offset(start) == Some(self.current_offset);
-        self.write_prepublication_batch(write, start, includes_current_tail)?;
-        self.prepublication_readback_range = Some((start, readback_len));
-        self.prepublication_append_bytes.clear();
-        self.prepublication_append_start = None;
+        #[cfg(target_os = "linux")]
+        if let Some(posted) = self.post_prepublication_append(start)? {
+            let mut slot = Some(posted);
+            while !self.try_finish_prepublication_append(&mut slot)? {
+                slot.as_ref().expect("uncollected shared WRITE append").transfer.wait_ready()
+                    .map_err(|error| io_error("wait for coalesced prepublication batch", &self.root, error))?;
+            }
+            return Ok(true);
+        }
+        write.write_at(&self.current_file, &self.prepublication_append_bytes, start)
+            .map_err(|error| io_error("write coalesced prepublication records and tail", &self.root, error))?;
+        self.accept_prepublication_transfer(start, readback_len);
         Ok(includes_current_tail)
     }
 
