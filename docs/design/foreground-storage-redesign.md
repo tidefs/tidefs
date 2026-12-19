@@ -8,6 +8,34 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### Join complete raw 2+1 dependency readbacks
+
+The [optimized mounted write baseline](../../validation/performance/hosted-ec/OPTIMIZED-WRITE.md)
+puts almost all owner CPU on one thread. Use one immutable dependency batch
+as the unit of work. Once every member flush has succeeded, each of the
+three direct Stores owns a separate bounded readback buffer and frame scan.
+Use the existing Pool and host worker admission to run up to two scans
+beside the owner. If slots or threads are unavailable, scan those members
+inline. Do not copy buffers or add a queue. Shared backing still serializes
+member flushes; this change targets CPU time, not device independence.
+
+Keep the Pool owner through the join. A failed scan or missing worker result
+fences the batch with the existing recovery path. Collect every admitted
+scan even after a failure, returning the first error in roster order. No
+worker can validate a whole receipt, publish a root or change custody. The
+owner still verifies exact payloads, shard placements and receipts, carries
+pending work through the full dependency barrier, and selects the root in
+the existing order. No format switch or recovery fallback is needed.
+
+Use the matched eight-client FUSE/RAIDZ1 fixture in the baseline. Require
+at least a 10% improvement in both mounted throughput and p95 in two
+rotated optimized series, exact cold bytes, and exact predecessor recovery
+when a scan fails on each of the three members. Inject errors on the active
+path and show the joined scans finish before the failure reaches FUSE. Run
+with no extra-worker credit as a serial control. Reject the candidate
+if the gain fails or if it moves rather than reduces the work, including
+through clean export. This does not replace the OpenZFS release target.
+
 The next implementation changes the units of allocation and durable
 publication. A physical append frontier cannot serve as both allocator and
 recovery index once independent writes can complete out of order. Moving an
