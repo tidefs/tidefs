@@ -1399,6 +1399,11 @@ fn parse_identified_status_reply(
     {
         return Err(malformed("live owner did not return the requested cache-only report"));
     }
+    if matches!(route.args.0.get("activity_only"), Some(LivePoolAdminArg::Bool(true)))
+        && value.get("activity_only").and_then(serde_json::Value::as_bool) != Some(true)
+    {
+        return Err(malformed("live owner did not return the requested cache activity-only report"));
+    }
     Ok(value)
 }
 

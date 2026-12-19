@@ -1364,6 +1364,30 @@ Qed.
 
 Print Assumptions pool_list_requires_matching_live_identity.
 
+(* A one-shot status may request an activity-only report. A field counts
+   as confirmation only if the decoded report contains Boolean true. *)
+Definition live_status_report success expected reply cache_requested cache_confirmed
+    activity_requested activity_confirmed :=
+  lists_pool success expected reply && (negb cache_requested || cache_confirmed) &&
+  (negb activity_requested || activity_confirmed).
+
+Theorem live_activity_status_requires_both_scope_markers expected reply cache activity :
+  live_status_report true expected reply true cache true activity = true ->
+  reply = Some expected /\ cache = true /\ activity = true.
+Proof.
+  unfold live_status_report. simpl. rewrite !andb_true_iff.
+  intros [[Pool Cache] Activity].
+  now apply pool_list_requires_matching_live_identity in Pool as [_ Identity].
+Qed.
+
+Theorem non_activity_status_ignores_activity_marker success expected reply cache confirmed left right :
+  live_status_report success expected reply cache confirmed false left =
+  live_status_report success expected reply cache confirmed false right.
+Proof. reflexivity. Qed.
+
+Print Assumptions live_activity_status_requires_both_scope_markers.
+Print Assumptions non_activity_status_ignores_activity_marker.
+
 (* Discovery can read only a regular file on the opened descriptor. An
    absent path and an opened special file do not provide manifest bytes. *)
 Inductive owner_manifest_file := ManifestAbsent | ManifestSpecial | ManifestRegular.
