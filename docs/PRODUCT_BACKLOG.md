@@ -12318,6 +12318,13 @@ the effect of inode packing, block-map changes, or any single source change.
 
 ### Local FUSE syncfs forwarding and copy timing
 
+**Taken — session b851, exact installed local FUSE final barrier.** Run the
+existing mounted final member-sync QA on the disconnected `837133f1f`
+CLI and packaged kernel. Require the no-earlier-file-sync opcode 50 clean
+and fault arms, repeat operations fenced, and exact cold mirror reopen.
+This does not take clustered FUSE, filesystem performance or the ordinary
+native publisher.
+
 **Packaged local FUSE forwarding.** `tidefs/tidefs@887aa49cd` backports the
 upstream privileged opt-in. The [signed-package test](../validation/mounted-syncfs-final-barrier/README.md#packaged-kernel-forwarding-and-final-barrier)
 observed the mount-wide request, `EIO` at the final member barrier, and
