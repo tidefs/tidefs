@@ -20639,6 +20639,13 @@ impl Pool {
             && self.devices.iter().all(Device::is_online_direct_member)
     }
 
+    /// Refuse unsupported selected intent widths before mounted import can
+    /// activate the labels. The probe must retain the exact admitted roster.
+    #[doc(hidden)]
+    pub fn check_writable_filesystem_intents(&self) -> Result<()> {
+        self.devices.iter().try_for_each(|device| device.store().check_writable_filesystem_intent())
+    }
+
     pub fn any_member_has_raw_history(&self, keys: impl IntoIterator<Item = ObjectKey>) -> bool {
         keys.into_iter().any(|key| self.devices.iter().any(|device| {
             device.store().version_locations_across_stores(key).iter().any(|slots| !slots.is_empty())

@@ -17068,8 +17068,10 @@ The [shared read-only replay path](../validation/ordinary-native-vfs/README.md#r
 now serves both carriers. Both refuse writable import of a selected EOF prefix. The earlier hashes
 proved unchanged final bytes, not absence of writes. A retained FUSE trace
 found two label writes before refusal and unwind, even though the final
-hash was identical. First move that refusal before activation in the
-held-descriptor mounted access probe; do not broaden writable admission.
+hash was identical. The [held-member access probe](../validation/ordinary-native-vfs/README.md#eof-refusal-before-fuse-label-activation)
+now refuses selected EOF before activation. It does not broaden writable
+admission. Port and verify the covered read on both product carriers before
+permitting writable clear or retirement.
 Neither an append producer nor covering-root recovery or retirement is
 enabled in the product. A [private covering-fold trial](../validation/ordinary-native-vfs/README.md#private-covering-fold-and-selector-clear-trial)
 now shows that both read-only carriers recover the exact prefix across

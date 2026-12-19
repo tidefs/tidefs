@@ -394,6 +394,35 @@ power loss.
 | Userspace owner | `8becd5dd6f9463a7321956acd14ef1ec887f0509201b2b1d4524da01a9cc1089` |
 | Existing overwrite control | `8659adf55082471cf0f4a0bf0f065a45c3b81a8845717d6b3deb22a235bef959` |
 
+## EOF refusal before FUSE label activation
+
+On Linux 7.0.0-44 the old mounted owner refused three cleanly selected
+EOF prefixes (uncovered, exactly covered, and the different successor
+below). Each refusal wrote 640 bytes at member offset zero twice: once
+to activate the label and once during unwind. All three final hashes
+matched their inputs, so hashes alone missed the writes.
+
+With the check in the read-only access probe on the held members, both
+`pool import --no-mount` and the named `probe-selected-root` QA entry
+refused all three inputs. The traced member descriptors had no write,
+truncate, allocation or flush calls; no filesystem mounted or live Pool
+owner remained. Each full image was unchanged. Probe and writer use
+one width rule; the probe uses the selected first-entry location rather
+than an unselected update at the same key. Ordinary read-write import
+and a named FUSE mount of the settled control still persisted a newly
+written, synced file through export and cold read-only import. The stock
+read-only path still returned the uncovered 8 KiB and refused the
+covered case; the later private covering-root reader was not in this build.
+
+Rocq checked `MountLabelActivation.v`: a writable EOF refusal leaves the
+claim pending and unwind cannot write labels. Resolving a read-only mount
+or seeing no selected EOF retains the existing access decision. This
+was an offline userspace build on staged media, not an installed-package
+or physical-cut check. Baseline trace check-list SHA-256
+`749be155f6a8616adfa6143fd5498d3a54966091fa8337d450ee17da1200b070`;
+corrected owner check-list SHA-256
+`c7d1182dbd697246d15b409b80d6e0731a7b39099619295a985fa6f1d50a849d`.
+
 ## Private covering-fold and selector-clear trial
 
 Starting from `5570a8873`, the trial folded two already selected 4 KiB

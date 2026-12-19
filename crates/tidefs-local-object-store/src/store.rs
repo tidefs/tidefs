@@ -323,6 +323,15 @@ type BlockIndexScan = (
 );
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
+fn require_writable_intent_width(width: u64) -> Result<()> {
+    if width == raw_receipt_wire::APPEND_INTENT_ENTRY_BYTES {
+        return Err(StoreError::InvalidOptions {
+            reason: "selected raw EOF intent supports only read-only import",
+        });
+    }
+    Ok(())
+}
+
 pub(crate) use raw_receipt_wire::BlockStoreIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2264,12 +2273,8 @@ impl LocalObjectStore {
                     segment_id: 0, offset: cursor, reason: "staged suffix does not follow the verified intent width",
                 });
             }
-            // Preflight for writable Pool admission must also refuse a clean
-            // append prefix before labels, receipts or records can change.
-            if width == raw_receipt_wire::APPEND_INTENT_ENTRY_BYTES && !allow_append_read {
-                return Err(StoreError::InvalidOptions {
-                    reason: "selected raw EOF intent supports only read-only import",
-                });
+            if !allow_append_read {
+                require_writable_intent_width(width)?;
             }
         }
         Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions, intent_shadow))
@@ -8848,6 +8853,13 @@ impl LocalObjectStore {
             // ordinary unbound filesystem test fixtures.
             return self.get(key);
         };
+        self.selected_filesystem_intent_location(bound, key)?
+            .map(|at| self.get_at_location(at)).transpose()
+    }
+
+    fn selected_filesystem_intent_location(
+        &self, bound: &raw_receipt_wire::IntentBound, key: ObjectKey,
+    ) -> Result<Option<ObjectLocation>> {
         let location = match self.raw_intent_shadow.get(&key) {
             Some(location) => *location,
             None => self.index_location(&key),
@@ -8857,7 +8869,21 @@ impl LocalObjectStore {
                 reason: "filesystem intent key does not belong to selected prefix",
             });
         }
-        location.map(|at| self.get_at_location(at)).transpose()
+        Ok(location)
+    }
+
+    pub(crate) fn check_writable_filesystem_intent(&self) -> Result<()> {
+        let Some(bound) = self.raw_receipt_selection.as_ref().and_then(|choice| choice.intent()) else {
+            return Ok(());
+        };
+        // Replay already verified a homogeneous strand. Consult the same
+        // selected location, not a forward-discovered row at the same key.
+        let first = self.selected_filesystem_intent_location(
+            bound, ObjectKey::filesystem_intent_entry(bound.dataset, 0),
+        )?.ok_or(StoreError::InvalidOptions {
+            reason: "selected filesystem intent has no first row",
+        })?;
+        require_writable_intent_width(first.payload_len)
     }
 
     /// Retrieve blob bytes for `key`.

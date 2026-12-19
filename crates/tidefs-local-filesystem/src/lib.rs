@@ -7919,11 +7919,13 @@ impl PoolDatasetOwner {
         if missing_root {
             require_no_raw_filesystem_bootstrap_evidence(runtime.pool())?;
         }
-        if runtime.is_unpublished() {
-            return Ok(MountedAccessReadonlyProbe::NoPublishedCatalog);
-        }
-        if missing_root {
-            return Ok(MountedAccessReadonlyProbe::MissingRootFilesystem);
+        if runtime.is_unpublished() || missing_root {
+            runtime.pool().check_writable_filesystem_intents()?;
+            return Ok(if runtime.is_unpublished() {
+                MountedAccessReadonlyProbe::NoPublishedCatalog
+            } else {
+                MountedAccessReadonlyProbe::MissingRootFilesystem
+            });
         }
         let dataset_id = mounted_filesystem_id(runtime.dataset_catalog(), dataset_path)?;
         let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
@@ -7955,8 +7957,11 @@ impl PoolDatasetOwner {
         if feature_read_only {
             return Ok(MountedAccessReadonlyProbe::ReadOnlyFeatures);
         }
-        mounted_access_readonly_from_catalog(runtime.dataset_catalog(), dataset_path)
-            .map(MountedAccessReadonlyProbe::Resolved)
+        let read_only = mounted_access_readonly_from_catalog(runtime.dataset_catalog(), dataset_path)?;
+        if !read_only {
+            runtime.pool().check_writable_filesystem_intents()?;
+        }
+        Ok(MountedAccessReadonlyProbe::Resolved(read_only))
     }
 
     /// Open the exact filesystem dataset root selected by the canonical Pool

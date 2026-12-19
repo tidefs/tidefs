@@ -206,3 +206,28 @@ Print Assumptions no_writable_effects_for_readonly_carrier.
 Print Assumptions failed_readonly_reopen_does_not_escalate.
 Print Assumptions writable_carrier_needs_exact_authentication_and_admission.
 Print Assumptions readonly_carrier_keeps_every_sibling_readonly.
+
+(* The no-write access probe sees the same held prefix as the later writer.
+   A selected EOF prefix is not yet a writable-recovery mode. *)
+Definition access_with_selected_eof selected_eof access :=
+  match access with
+  | Writable => if selected_eof : bool then Refused else Writable
+  | _ => access
+  end.
+
+Theorem unsupported_eof_refuses_before_writable_labels exact_claim :
+  after_probe Pending (access_with_selected_eof true Writable) exact_claim = Pending /\
+  writes_on_export (after_probe Pending (access_with_selected_eof true Writable) exact_claim) = false.
+Proof. split; reflexivity. Qed.
+
+Theorem selected_eof_preserves_readonly_probe :
+  access_with_selected_eof true ReadOnly = ReadOnly.
+Proof. reflexivity. Qed.
+
+Theorem no_eof_keeps_probe_access access :
+  access_with_selected_eof false access = access.
+Proof. now destruct access. Qed.
+
+Print Assumptions unsupported_eof_refuses_before_writable_labels.
+Print Assumptions selected_eof_preserves_readonly_probe.
+Print Assumptions no_eof_keeps_probe_access.
