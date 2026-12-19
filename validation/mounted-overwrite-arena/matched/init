@@ -33,10 +33,18 @@ zfs)
     for module in $($bb cat /init.modules); do $bb insmod "$module"; done
     [ -c /dev/zfs ]; zfs version; export ZPOOL_IMPORT_PATH=/dev
     ;;
-two|four)
+two|four|next)
     $bb mount -t fusectl fusectl /sys/fs/fuse/connections
     for lane in read write; do
-        tidefs-arena-host "$lane" /run/sockets /run/locks 5 4 &
+        if [ "$lane" = write ] && { [ "$phase" = successor-order ] || [ "$phase" = successor-cut ]; }; then
+            body=hold
+            [ "$phase" != successor-cut ] || body=observe
+            LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_BODY="$body" \
+                TIDEFS_ARENA_QA_READY=/run/body.ready TIDEFS_ARENA_QA_RELEASE=/run/body.release \
+                tidefs-arena-host "$lane" /run/sockets /run/locks 5 4 &
+        else
+            tidefs-arena-host "$lane" /run/sockets /run/locks 5 4 &
+        fi
         host=$!
         for i in $($bb seq 1 200); do
             [ ! -S "/run/sockets/arena-$lane.sock" ] || break
@@ -63,10 +71,18 @@ mount_fs() {
         fi
         mode=--buffered-writes
         [ "$arm" = two ] || mode=--buffered-four-writes
+        [ "$arm" != next ] || mode=--buffered-one-successor
         if [ "$how" = cut ]; then
             case "$cut" in witness|one-normal) ;; *) exit 2 ;; esac
             LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_STAGE="$cut" \
                 TIDEFS_ARENA_QA_ARM=/run/cut.arm TIDEFS_ARENA_QA_READY=/run/cut.ready \
+                tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        elif [ "$how" = successor ]; then
+            release=
+            if [ "$phase" != successor-cut ]; then release=/run/cut.release; fi
+            LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_STAGE=witness \
+                TIDEFS_ARENA_QA_ARM=/run/cut.arm TIDEFS_ARENA_QA_READY=/run/cut.ready \
+                TIDEFS_ARENA_QA_RELEASE="$release" \
                 tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
         else
             tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
@@ -92,7 +108,84 @@ settle() {
     fi
 }
 
+await_held() {
+    ready=$1; client=$2
+    for i in $($bb seq 1 400); do
+        [ ! -e "$ready" ] || return 0
+        kill -0 "$client"
+        kill -0 "$owner"
+        $bb sleep .025
+    done
+    return 1
+}
+
 case "$phase" in
+successor-control|successor-order|successor-cut)
+    [ "$active:$turns" = 4:1 ]
+    mount_fs seed
+    mount_fs successor
+    initial=$(workload selector "$member" 0 4)
+    workload put /mnt/alpha 17 1
+    : > /run/cut.arm
+    workload sync /mnt 0 4 &
+    first=$!
+    await_held /run/cut.ready "$first"
+    workload copies "$member" 0 4
+    workload busy /mnt/alpha 19 1
+    if [ "$phase" = successor-control ]; then
+        [ "$arm" = four ]
+        workload busy /mnt/beta 7 4
+        $bb rm /run/cut.arm
+        : > /run/cut.release
+        wait "$first"
+        workload put /mnt/beta 7 4
+        workload sync /mnt 0 4
+        workload verify-successor /mnt 3 4
+        settle edit
+    else
+        [ "$arm" = next ]
+        workload put /mnt/beta 7 4 &
+        second=$!
+        await_held /run/body.ready "$second"
+        kill -0 "$first"; kill -0 "$second"
+        workload busy /mnt/delta 20 1
+        workload read-busy /mnt/beta 0 1
+        echo 'BENCH-HIDDEN'
+        if [ "$phase" = successor-cut ]; then
+            kill -KILL "$owner"
+            if wait "$owner"; then exit 2; else [ "$?" -eq 137 ]; fi
+            if wait "$first"; then exit 2; fi
+            if wait "$second"; then exit 2; fi
+            $bb umount /mnt
+            workload copies "$member" 0 4
+            $bb umount /backing
+        else
+            $bb rm /run/cut.arm
+            : > /run/cut.release
+            wait "$first"
+            kill -0 "$second"
+            [ "$(workload selector "$member" 0 4)" = "$((initial + 1))" ]
+            workload read-busy /mnt/beta 0 1
+            echo 'BENCH-OLD-SYNC'
+            workload sync /mnt 0 4 &
+            later=$!
+            $bb sleep .050
+            kill -0 "$later"
+            : > /run/body.release
+            wait "$second"
+            wait "$later"
+            [ "$(workload selector "$member" 0 4)" = "$((initial + 2))" ]
+            workload verify-successor /mnt 3 4
+            settle edit
+        fi
+    fi
+    ;;
+successor-cold)
+    mount_fs cold
+    workload verify-successor /mnt "$turns" 4
+    workload retained "$member" 0 4
+    settle cold
+    ;;
 run)
     if [ "$arm" = zfs ]; then
         zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt -O atime=off \

@@ -83,7 +83,7 @@ def make_initrd(opts):
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
         checked('cc', '-static', '-pthread', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
-    if opts.mode == 'cuts':
+    if opts.mode in ('cuts', 'successor'):
         checked('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', HERE / 'cut.c',
                 '-o', root / 'bin/arena-cut.so', '-ldl')
     archive = opts.artifacts / 'root.cpio'
@@ -167,11 +167,31 @@ def verify_cuts(opts, archive):
         disk.unlink()
 
 
+def verify_successor(opts, archive):
+    for phase, arm, saved in [('control', 'four', 3), ('order', 'next', 3), ('cut', 'next', 0)]:
+        disk = opts.artifacts / f'{phase}.member'
+        create_disk(disk, arm)
+        live = boot(opts, archive, disk, disk.with_suffix('.run'), arm, f'successor-{phase}', 1, 4)
+        copies = [tuple(map(int, row.split())) for row in re.findall(r'^BENCH-COPIES (.*)$', live, re.M)]
+        a, b, witness = copies[0]
+        assert a == b and witness == a + 1, copies
+        if phase != 'control':
+            assert 'BENCH-HIDDEN' in live.splitlines()
+        if phase == 'cut':
+            assert copies == [(a, b, witness)] * 2
+        if phase == 'order':
+            assert 'BENCH-OLD-SYNC' in live.splitlines()
+        cold = boot(opts, archive, disk, disk.with_suffix('.cold'), arm, 'successor-cold', saved, 4)
+        assert {'BENCH-EXACT', 'BENCH-RETAINED'}.issubset(cold.splitlines())
+        print(json.dumps(dict(phase=phase, arm=arm, copies=copies, exact_cold=saved)), flush=True)
+        disk.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor'), required=True)
     parser.add_argument('--active', type=int, choices=(1, 4), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
@@ -181,6 +201,10 @@ def main():
     archive = make_initrd(opts)
     print(json.dumps({'initrd_sha256': image_hash(archive), 'modules': str(opts.modules),
                       'userspace': str(opts.userspace)}), flush=True)
+    if opts.mode == 'successor':
+        assert opts.active == 4
+        verify_successor(opts, archive)
+        return
     if opts.mode == 'cuts':
         assert opts.active == 4
         verify_cuts(opts, archive)

@@ -32,7 +32,24 @@ static void park_at(const char *ready)
     for (;;) pause();
 }
 
-static void park(void) { park_at(getenv("TIDEFS_ARENA_QA_READY")); }
+static void wait_release(const char *ready, const char *release)
+{
+    int fd = open(ready, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    if (fd < 0 || close(fd)) _exit(191);
+    for (unsigned i = 0; i < 10000; i++) {
+        if (!access(release, F_OK)) return;
+        usleep(1000);
+    }
+    _exit(194);
+}
+
+static void park(void)
+{
+    const char *release = getenv("TIDEFS_ARENA_QA_RELEASE");
+    const char *ready = getenv("TIDEFS_ARENA_QA_READY");
+    if (release && *release) wait_release(ready, release);
+    else park_at(ready);
+}
 
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
@@ -41,7 +58,15 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     const char *arm = getenv("TIDEFS_ARENA_QA_ARM");
     const char *member = getenv("TIDEFS_ARENA_QA_MEMBER");
     const char *stage = getenv("TIDEFS_ARENA_QA_STAGE");
+    const char *body = getenv("TIDEFS_ARENA_QA_BODY");
+    int successor = body && member && count == (128u << 10) && offset >= (65 << 20)
+        && ((const unsigned char *)buf)[0] == 0xb7 && selected_member(fd, member);
+    if (successor && !strcmp(body, "hold")) park();
     ssize_t written = real(fd, buf, count, offset);
+    if (successor && !strcmp(body, "observe") && written == (ssize_t)count) {
+        int ready = open(getenv("TIDEFS_ARENA_QA_READY"), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+        if (ready < 0 || close(ready)) _exit(195);
+    }
     if (written != FRAME || count != FRAME || !arm || !member || !stage ||
         (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
         memcmp(buf, "TIDERNG1", 8) || access(arm, F_OK) || !selected_member(fd, member)) return written;

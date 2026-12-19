@@ -123,6 +123,33 @@ int main(int argc, char **argv)
     unsigned long count = strtoul(argv[3], &end, 10);
     check(end != argv[3] && !*end && count <= TURNS, "turn count");
     unsigned turns = (unsigned)count;
+    if (!strcmp(mode, "sync")) {
+        int dir = open(path, O_RDONLY | O_DIRECTORY);
+        check(dir >= 0 && !syncfs(dir) && !close(dir), "successor syncfs");
+        return 0;
+    }
+    if (!strcmp(mode, "put") || !strcmp(mode, "busy") || !strcmp(mode, "read-busy")) {
+        int fd = open(path, !strcmp(mode, "read-busy") ? O_RDONLY : O_RDWR);
+        check(fd >= 0, "open successor probe");
+        memset(body, (int)turns + 0x80 + (active == 4 ? 0x30 : 0), WIDTH);
+        ssize_t result = !strcmp(mode, "read-busy") ? pread(fd, got, WIDTH, 0) : pwrite(fd, body, WIDTH, 0);
+        if (!strcmp(mode, "put")) check(result == WIDTH, "write successor probe");
+        else check(result < 0 && errno == EAGAIN, "refuse blocked probe");
+        check(!close(fd), "close successor probe");
+        return 0;
+    }
+    if (!strcmp(mode, "verify-successor")) {
+        for (unsigned i = 0; i < FILES; i++) {
+            char name[4096];
+            check(snprintf(name, sizeof name, "%s/%s", path, files[i]) < (int)sizeof name, "probe name");
+            int fd = open(name, O_RDONLY);
+            unsigned expected = i == 0 && (turns & 1) ? 0x91 : i == 1 && (turns & 2) ? 0xb7 : 'A' + i;
+            memset(body, (int)expected, WIDTH);
+            check(fd >= 0 && pread(fd, got, WIDTH, 0) == WIDTH && !memcmp(got, body, WIDTH) && !close(fd), "exact successor probe bytes");
+        }
+        puts("BENCH-EXACT");
+        return 0;
+    }
     if (!strcmp(mode, "verify")) { verify(path, turns, active); return 0; }
     if (!strcmp(mode, "retained") || !strcmp(mode, "selector") || !strcmp(mode, "allocate") || !strcmp(mode, "copies")) {
         int fd = open(path, !strcmp(mode, "allocate") ? O_RDWR | O_NOFOLLOW : O_RDONLY | O_NOFOLLOW);
