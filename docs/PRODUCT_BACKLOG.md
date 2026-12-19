@@ -46494,6 +46494,12 @@ VM setup. Linux and macOS host controls reproduced all three overwrites and
 verified that refusal leaves existing files untouched. An ordinary output
 name still publishes and replays. No VM was booted or mounted row run.
 
+**Taken — a013: FUSE xfstests JSON output must be a file path.** Check
+`--output` before VM setup and publish the primary JSON at the exact
+requested path. Cover existing directory destinations and publication-time
+refusal in the launcher’s host controls. Keep the report schema and row
+verdicts unchanged.
+
 **FUSE xfstests preserves decimal launch settings with leading zeros.**
 The old launcher treated `--timeout 0300` as 192 seconds and could publish
 invalid JSON for zero-padded guest sizes. It now strips leading zeros from
