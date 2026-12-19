@@ -104,6 +104,22 @@ trailing-slash path mounts the expected dataset at the canonical path.
 This is a preflight check, not an atomic reservation against unrelated
 changes to the mount namespace.
 
+## Refuse live dataset rename on a read-only Pool
+
+On Linux, use a disposable mount namespace with a private tmpfs at `/run`:
+
+```sh
+python3 validation/local-dataset-identity/check-read-only-rename.py "$tidefsctl" "$scratch"
+```
+
+The fixture tries to rename a detached filesystem and a volume through the
+mounted owner. Both explicit read-only import and the root filesystem's
+`access.readonly` policy must report a read-only Pool before attempting
+catalog publication. Missing and wrong-kind source diagnostics still take
+precedence. Failed requests leave the catalog and the member image unchanged.
+After writable import, both renames succeed with the same IDs. A fresh
+read-only import verifies the new names and the original filesystem bytes.
+
 ## Check placement at the owner
 
 On Linux, set `CARGO_TARGET_DIR` outside the checkout and use a `TMPDIR`
