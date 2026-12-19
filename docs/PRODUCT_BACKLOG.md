@@ -35011,6 +35011,12 @@ total time through pass eight in both carrier orders. It also trailed
 after discard advice, where file-page residency was unknown. Keep FUSE
 as the default and preserve the admission and ownership checks.
 
+**Taken — measure warm read progress across sibling FUSE mounts (session `1550dd71`).**
+On one writable local Pool, hold an inline cold buffered read and
+compare a warm owner-cache hit on the same mount with a hit on a sibling
+mount. Check cache-only status while the read is held, and verify exact
+bytes after export and reimport. Keep admission and worker limits unchanged.
+
 **Compare fixed native and FUSE read-only reopens.**
 The [matched comparison](../validation/owner-cache-scan/README.md#compare-native-and-fuse-read-only-reopens)
 found native ahead on both warm metrics in 15 of 16 pairs, with roughly
