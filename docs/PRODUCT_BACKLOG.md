@@ -26255,6 +26255,11 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, attribute repeated selected member reads at reopen.**
+Trace strict read-only singleton recovery and the first verified buffered
+FUSE read. Identify exact repeated frame reads. No foreground routing,
+manifest encoding, new cache or publication changes in this slice.
+
 **Not shipped — bounded cross-file strict recovery.**
 [Two-file pairing](design/foreground-storage-redesign.md#pair-strict-recovery-checks-for-two-short-files)
 kept exact live and snapshot recovery. The [mounted refusal tests](design/foreground-storage-redesign.md#preserve-the-earlier-refusal-across-a-short-file-pair)
