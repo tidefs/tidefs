@@ -5,6 +5,8 @@ use std::{fs::{File, OpenOptions}, io::{self, Seek, SeekFrom}, os::{fd::AsRawFd,
 use tidefs_canonical_frame::overwrite_arena::{Geometry, GRAIN_BYTES};
 use tidefs_types_pool_label_core::{decode_label, features::OVERWRITE_ARENA_INCOMPAT, POOL_LABEL_SIZE};
 
+use tidefs_local_member::overwrite_selector::trace_arena;
+
 fn sealed() -> SealFlags { SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL }
 
 pub fn buffer(content: Option<&[u8]>) -> io::Result<File> {
@@ -76,8 +78,10 @@ pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, 
         }
         Lane::Write => {
             if body.metadata()?.len() != GRAIN_BYTES || !seals.contains(sealed()) { return Err(invalid("arena worker input buffer")); }
+            trace_arena("host-buffer");
             body.read_exact_at(bytes, 0)?;
             if blake3::hash(bytes).as_bytes() != &ticket.digest { return Err(invalid("arena worker input digest differs")); }
+            trace_arena("host-member");
             member.write_all_at(bytes, offset)
         }
     }

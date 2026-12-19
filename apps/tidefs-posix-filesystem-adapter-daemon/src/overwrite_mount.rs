@@ -11,6 +11,8 @@ use tidefs_canonical_frame::{overwrite_arena::{view::InodeKey, Identity, GRAIN_B
 use tidefs_pool_import::overwrite_arena::{admit, Locator, MappingKey, writer::{Dispatch, HostOutcome, MkdirError,
     PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, Writer}, ROOT_INODE};
 
+use tidefs_local_member::overwrite_selector::trace_arena;
+
 pub struct Mount {
     pub member: PathBuf,
     pub mountpoint: PathBuf,
@@ -120,6 +122,7 @@ impl Arena {
         for index in 0..self.writes.len() {
             let Some(job) = self.writes[index].as_mut() else { continue; };
             let Some(outcome) = PendingPlacement::poll(&mut job.pending)? else { continue; };
+            trace_arena("owner-write-result");
             let (completion, busy) = match outcome {
                 HostOutcome::Busy(done) => (done, true), HostOutcome::Terminal(done) => (done, false),
             };
@@ -133,6 +136,7 @@ impl Arena {
                             eprintln!("arena expose placement: {error}");
                             self.broken = true;
                         } else if self.buffered {
+                            trace_arena("owner-write-reply");
                             self.writes[index].as_mut().expect("placed write").reply.take()
                                 .expect("ordinary placement reply").written(GRAIN_BYTES as u32);
                         }
@@ -153,8 +157,10 @@ impl Arena {
     }
 
     fn published(&mut self, done: Published) {
+        trace_arena("owner-selected-recv");
         let selecting = self.selecting.take().expect("matched publication");
         let result = self.owner_mut().finish_publication(done);
+        trace_arena("owner-installed");
         if let Err(error) = &result { eprintln!("arena publication: {error}"); self.broken = true; }
         match selecting {
             Selecting::Writes(writes) => {
@@ -229,6 +235,7 @@ impl Arena {
         }
         if self.owner().visible_mkdir().is_some() || ready.iter().any(Option::is_some) {
             let work = self.owner_mut().begin_overwrites(ready).map_err(|e| io::Error::other(e.to_string()))?;
+            trace_arena("owner-publish-send");
             self.control.submit(work)?;
             self.selecting = Some(Selecting::Writes(ready.map(|write| write.is_some())));
             return Ok(());
@@ -257,6 +264,7 @@ impl Arena {
             Ok(None) => { self.fail_write(mapping.0.0, reply, libc::EAGAIN); return; }
             Err(_) => { self.fail_write(mapping.0.0, reply, libc::EIO); return; }
         };
+        trace_arena("owner-write-send");
         match work.submit(&self.sockets) {
             Dispatch::Posted(pending) => self.writes[slot] = Some(Write { mapping, pending: Some(pending), placed: None, synchronous, reply: Some(reply) }),
             Dispatch::Unsent(work, error) => {
@@ -318,7 +326,10 @@ impl Arena {
     }
 
     fn reply_sync(&self, reply: ReplyEmpty) {
-        if !self.broken && self.owner().verify_sync().is_ok() { reply.ok(); }
+        trace_arena("sync-verify");
+        let verified = !self.broken && self.owner().verify_sync().is_ok();
+        trace_arena("sync-reply");
+        if verified { reply.ok(); }
         else { reply.error(libc::EIO); }
     }
 
@@ -510,6 +521,7 @@ impl Filesystem for Arena {
     }
 
     fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
+        trace_arena("sync-ingress");
         if self.buffered { self.buffered_barrier(reply); }
         else if self.broken { reply.error(libc::EIO); }
         else if self.selecting.is_some() || !self.waiting.is_empty() || self.writes.iter().any(Option::is_some) {
@@ -584,6 +596,7 @@ impl Filesystem for Arena {
             reply.error(libc::EAGAIN); return;
         }
         let synchronous = (handle.flags | flags) & libc::O_SYNC != 0;
+        trace_arena("owner-write-admit");
         self.waiting.push_back(BlockedWrite { mapping, bytes: bytes.into(), synchronous, reply });
         self.drive_or_fence();
     }

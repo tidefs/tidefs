@@ -10,6 +10,16 @@ use tidefs_canonical_frame::{
     FRAME_BYTES,
 };
 
+/// Experiment-only timestamps. Output is buffered by the QA guest in RAM.
+#[doc(hidden)]
+pub fn trace_arena(label: &str) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("TIDEFS_ARENA_QA_PHASES").is_some()) { return; }
+    use rustix::time::{clock_gettime, ClockId};
+    let time = clock_gettime(ClockId::Monotonic);
+    eprintln!("ARENA-PHASE {} {label}", time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64);
+}
+
 const WITNESS: usize = 2;
 
 #[derive(Debug)]
@@ -116,6 +126,7 @@ impl Publisher {
     /// An error after entry into the persistent transition fences this
     /// publisher. The owner must retain both closures and recover afresh.
     pub fn publish(&mut self, next: Choice, verify_prepared: impl FnOnce(Choice) -> Result<()>) -> Result<()> {
+        trace_arena("selector-enter");
         let old = self.head()?;
         let member = &self.member;
         let selector = Selector::new(member, &self.key, self.identity);
@@ -124,20 +135,29 @@ impl Publisher {
         if !candidate.immediately_follows(old) { return Err(Error::ExactChoiceChanged); }
         self.fenced = true;
         selector.require_converged(old)?;
+        trace_arena("witness-write");
         member.write_all_at(&frame, SELECTOR_OFFSETS[WITNESS])?;
+        trace_arena("witness-flush");
         member.sync_data()?;
+        trace_arena("witness-sealed");
         selector.require_copy(WITNESS, candidate)?;
+        trace_arena("closure-verify");
         verify_prepared(next)?;
+        trace_arena("closure-verified");
         selector.require_copy(0, old)?;
         selector.require_copy(1, old)?;
         selector.require_copy(WITNESS, candidate)?;
+        trace_arena("normal-write");
         let first = (next.generation & 1) as usize;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first])?;
         member.write_all_at(&frame, SELECTOR_OFFSETS[first ^ 1])?;
+        trace_arena("normal-flush");
         member.sync_data()?;
+        trace_arena("normal-sealed");
         selector.require_converged(candidate)?;
         self.head = candidate;
         self.fenced = false;
+        trace_arena("selector-exit");
         Ok(())
     }
 }

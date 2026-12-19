@@ -9,6 +9,8 @@ use tidefs_canonical_frame::{
     DatasetId, FRAME_BYTES,
 };
 
+use tidefs_local_member::overwrite_selector::trace_arena;
+
 const DRAIN_PAGES: usize = FOLD_PAGES + 1;
 // Reserve the possible split without reading a namespace page on the
 // owner turn. The edit uses two name pages, or three if it splits.
@@ -211,6 +213,7 @@ impl Publication {
     }
 
     fn select(&mut self) -> Result<Selected> {
+        trace_arena("publisher-enter");
         let old = self.publisher.head().map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
         if old.choice() != self.predecessor { return Err(refusal("arena selector differs from its owner")); }
         let member = &self.member;
@@ -223,6 +226,7 @@ impl Publication {
             return Err(refusal("verify arena predecessor root"));
         }
         fresh_retirement(member, root.dataset, root.retirement, &self.retired)?;
+        trace_arena("plan-prepare");
         let generation = self.predecessor.generation.checked_add(1).ok_or_else(|| refusal("arena generation exhausted"))?;
         let epoch = self.predecessor.root.epoch;
         let mut choice = Choice { generation, root: ArenaRef { slot: 0, epoch, sequence: 0, digest: [0; 32] }, predecessor: old.tag() };
@@ -250,6 +254,7 @@ impl Publication {
             Mutation::Retire { grain, allocation } => stage_retirement(&mut plan, &mut root, *grain, *allocation)?,
         }
         stage_root(&mut plan, &mut choice, self.identity, geometry, root)?;
+        trace_arena("stage-writes");
         let Plan { staged, mut replaced, .. } = plan;
         // Intermediate staged pages from successive edits in one tree cannot
         // be selected. Keep their slots reserved until the plan is complete.
@@ -264,6 +269,7 @@ impl Publication {
                 member.read_exact_at(&mut observed, Geometry::page_offset(reference.slot).ok_or(Error::UnverifiedClosure)?)?;
                 if observed != **frame { return Err(Error::UnverifiedClosure); }
             }
+            trace_arena("closure-bodies");
             let mut bodies = bodies.into_iter().flatten();
             if let Some(first) = bodies.next() {
                 let mut bytes = vec![0; GRAIN_BYTES as usize];
