@@ -2,7 +2,8 @@
 From Coq Require Import Bool Arith Lia.
 
 (* Model one observation after exact-Pool discovery. The native connection
-   supplies the event; only a validated report carries an import identity. *)
+   supplies the event. The manifest can pin an import before the first
+   poll; without a manifest ID, only a validated sample can set the pin. *)
 Inductive Observation := QueueFull | OwnerBusy | ConnectionLost | Sample (import : nat).
 Inductive Step := Stop | Skip (pinned : option nat) | Emit (import : nat).
 
@@ -37,6 +38,19 @@ Proof.
   simpl. intros gap. inversion gap; subst resumed. simpl.
   destruct (Nat.eqb_spec first id); congruence.
 Qed.
+
+Theorem discovery_rejects_replacement_before_first_sample first replacement gap pin :
+  first <> replacement ->
+  (gap = QueueFull \/ gap = OwnerBusy) ->
+  advance (Some first) true gap = Skip pin ->
+  advance pin true (Sample replacement) = Stop.
+Proof.
+  intros Different [-> | ->] Skipped; inversion Skipped; subst pin;
+    simpl; destruct (Nat.eqb_spec first replacement); congruence.
+Qed.
+
+Theorem legacy_manifest_pins_first_sample id : advance None true (Sample id) = Emit id.
+Proof. reflexivity. Qed.
 
 (* The CLI clock starts once, not once per reply. Each successful poll
    brackets the owner's observation without claiming an owner clock. *)
@@ -84,6 +98,8 @@ Print Assumptions queue_full_preserves_pin.
 Print Assumptions closed_pipe_stops_during_gap.
 Print Assumptions connection_loss_is_terminal.
 Print Assumptions after_gap_only_pinned_import_can_emit.
+Print Assumptions discovery_rejects_replacement_before_first_sample.
+Print Assumptions legacy_manifest_pins_first_sample.
 Print Assumptions watch_poll_within_elapsed.
 Print Assumptions watch_elapsed_spans_busy_gap.
 Print Assumptions watch_counts_only_matching_skips.

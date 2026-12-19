@@ -6,6 +6,7 @@ import argparse
 from contextlib import contextmanager
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 from select import select
 import signal
@@ -91,7 +92,8 @@ def run(cli, scratch):
             sealed = digest(pool.member)
             pool.mount('first', '--read-only', '--options', 'noatime')
             first = identity(pool)
-            with watch(pool) as observer:
+            # Leave time after each reply to stop the watch between polls.
+            with watch(pool, 1000) as observer:
                 before = sample(observer, pool, first)
                 with pool.file.open('rb', buffering=0) as f:
                     advised(f)
@@ -103,15 +105,17 @@ def run(cli, scratch):
                     if after['hits'] >= before['hits']+7:
                         break
                 assert after['fills'] == before['fills']+1 and after['hits'] == before['hits']+7, (before,after)
-                # Freeze this client to make the new import exist before its
-                # next connect. A started old sample can finish, but no new
-                # sample with the successor import may be emitted.
+                # Confirm the client is stopped before replacing the owner.
                 observer.send_signal(signal.SIGSTOP)
-                pool.export()
-                pool.mount('successor', '--read-only', '--options', 'noatime')
-                successor = identity(pool)
-                assert successor[0] == first[0] and successor[1] != first[1]
-                observer.send_signal(signal.SIGCONT)
+                try:
+                    _, stopped = os.waitpid(observer.pid, os.WUNTRACED)
+                    assert os.WIFSTOPPED(stopped), stopped
+                    pool.export()
+                    pool.mount('successor', '--read-only', '--options', 'noatime')
+                    successor = identity(pool)
+                    assert successor[0] == first[0] and successor[1] != first[1]
+                finally:
+                    observer.send_signal(signal.SIGCONT)
                 out, err = observer.communicate(timeout=10)
                 assert observer.returncode == 1, (observer.returncode, out,err)
                 assert b'live Pool cache import changed' in err, (out,err)

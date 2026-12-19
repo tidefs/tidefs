@@ -2149,6 +2149,20 @@ errors and refusals for other operations still stop the watch. This
 socket test checks the client; the mounted check above exercises the
 real owner and import lifecycle.
 
+The socket check also holds back the first observation with a busy
+reply, then returns a successor import at the same endpoint. The old
+CLI emits the successor and attributes the busy poll to it. The fixed
+CLI stops without emitting a row. A partial reply for the discovered
+import still emits, and a manifest without an import ID still pins its
+first validated sample. To reproduce the old behavior, run the fixture
+with `--control` and `tidefs/tidefs@2b278c215c`.
+
+On Linux `7.0.0-44-generic`, the fixed CLI passed three socket runs,
+the mounted export and reimport check, and the mounted full-queue
+check. The new CLI also matched the old CLI's counters against a
+`tidefs/tidefs@ffc5d4ab3e` owner. The compatibility check confirmed
+that the one-shot response still omits watch fields.
+
 The skip-counter check recorded owner-busy totals of 1, 3, and 3
 across three validated replies. The last reply had null activity and
 did not count as a skip. The two mounted Linux queue runs recorded

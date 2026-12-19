@@ -35057,10 +35057,12 @@ replies and full Linux listener queues. The [watch checks](../validation/owner-c
 verified both causes, incomplete samples, and recovery with the same
 import. One-shot JSON and the owner protocol did not change.
 
-**Taken — pin the cache-watch import at owner discovery (`1550dd71`).**
-Reject a replacement import even when the discovered owner was busy on
-the first poll. Keep first-reply pinning for older manifests without an
-import ID and leave one-shot status unchanged.
+**Pin the cache-watch import before the first poll.**
+The [socket regression check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)
+reproduced a watch silently following a replacement import after an
+initial busy reply. Pin the ID from the discovered owner manifest.
+Older manifests without an ID still pin the first validated sample.
+One-shot status does not change.
 
 **The cache watch skips retryable busy polls.**
 The [socket regression check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)

@@ -2039,12 +2039,14 @@ The mounted coverage check compares both projections through detach,
 retirement, and reimport. Keep kernel page hits and direct bypasses out of
 the payload hit-rate denominator.
 
-With `--watch-ms`, skip a typed retryable `owner_busy` reply for Pool
-status and wait for the next poll at the configured cadence. The gap
-produces no JSON line and does not change the pinned import ID. A later
-report still has to confirm the same Pool and import before it can
-produce a sample. On Linux, a full owner listener queue also produces
-a gap. Other connection failures stop the watch. One-shot status still
+With `--watch-ms`, pin the cache import ID from the exact Pool owner
+manifest before polling. If the manifest has no ID, pin the first
+validated sample instead. Skip a typed retryable `owner_busy` reply
+for Pool status and wait for the next poll at the configured cadence.
+The gap produces no JSON line and does not change the pin. A report
+must confirm the same Pool and pinned import, even before the first
+sample. On Linux, a full owner listener queue also produces a gap.
+Other connection failures stop the watch. One-shot status still
 returns refusals.
 
 Start one monotonic clock after discovery. A validated watch row records

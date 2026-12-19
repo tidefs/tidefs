@@ -944,7 +944,12 @@ pub(crate) fn watch_cache_activity(
     let socket = manifest_socket_endpoint(&manifest, &route).map_err(request_error_message)?;
     let request = live_owner_request(&route).map_err(request_error_message)?;
     let interval = Duration::from_millis(interval_ms);
-    let mut import = None;
+    // Busy polls can span an export and reimport before the first reply.
+    // Older manifests without an ID still pin the first validated sample.
+    let mut import = manifest["cache_import_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
     let mut skipped_owner_busy = 0u64;
     // Only Linux currently classifies a full owner listener as a skipped poll.
     #[cfg(target_os = "linux")]

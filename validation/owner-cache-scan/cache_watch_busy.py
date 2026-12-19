@@ -27,7 +27,7 @@ def sample(import_id, hits):
     return {'version': 1, 'exit_code': 0, 'body': {'kind': 'machine_json', 'value': json.dumps(value)}}
 
 
-def serve(cli, replies, *, close_output=False):
+def serve(cli, replies, *, close_output=False, manifest_id=None):
     registry = Path('/run/tidefs/pools')
     row = registry / UUID
     endpoint = row / 'owner.sock'
@@ -42,7 +42,10 @@ def serve(cli, replies, *, close_output=False):
         stack.callback(endpoint.unlink)
         listener.listen()
         listener.settimeout(3)
-        manifest.write_text(json.dumps(dict(pool_name=POOL, pool_uuid=UUID, socket_path=str(endpoint))))
+        record = dict(pool_name=POOL, pool_uuid=UUID, socket_path=str(endpoint))
+        if manifest_id is not None:
+            record['cache_import_id'] = manifest_id
+        manifest.write_text(json.dumps(record))
         stack.callback(manifest.unlink)
 
         with sp.Popen([cli, 'pool', 'status', POOL, '--cache-activity-only', '--json', '--watch-ms', '60'],
@@ -76,6 +79,7 @@ def serve(cli, replies, *, close_output=False):
                 if close_output:
                     assert watch.wait(timeout=3) == 0, watch.stderr.read()
                     return
+                listener.close()
                 out, err = watch.communicate(timeout=6)
                 assert watch.returncode == 1, (out, err, watch.returncode)
                 return list(map(json.loads, out.splitlines())), err
@@ -84,9 +88,23 @@ def serve(cli, replies, *, close_output=False):
                     watch.kill()
 
 
-def run(cli):
+def run(cli, control):
     scan.require_private_runtime()
     busy = refusal(STATUS)
+    rows, err = serve(cli, [busy, sample('second', 2)], manifest_id='first')
+    if control:
+        assert [r['mounted_read_cache']['import_id'] for r in rows] == ['second'], (rows, err)
+        assert rows[0]['cache_watch']['skipped_owner_busy'] == 1, rows
+        print(json.dumps(dict(replacement_before_first_sample_emitted=True)))
+        return
+    assert not rows and 'live Pool cache import changed' in err, (rows, err)
+
+    rows, err = serve(cli, [busy, sample('first', None), sample('second', 2)], manifest_id='first')
+    assert 'live Pool cache import changed' in err, (rows, err)
+    assert [r['mounted_read_cache'] for r in rows] == [{'import_id': 'first', 'activity': None}], rows
+    assert rows[0]['cache_watch']['skipped_owner_busy'] == 1, rows
+
+    # Older manifests still pin the first validated reply rather than a refusal.
     rows, err = serve(cli, [busy, sample('first', 1), busy, busy, sample('first', 4),
                             sample('first', None), busy, sample('second', 2)])
     assert 'live Pool cache import changed' in err, (rows, err)
@@ -113,12 +131,14 @@ def run(cli):
         assert not rows and 'fixture status refusal' in err, (rows, err)
     serve(cli, [busy], close_output=True)
     print(json.dumps(dict(busy_polls_skipped=4, visible_owner_busy=[1, 3, 3], samples=3, successor_refused=True,
+                          replacement_before_first_sample_refused=True, discovered_import_partial_accepted=True,
                           other_errors_refused=5, closed_pipe_while_busy=True, observed_watch_gap_ns=elapsed)))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
+    parser.add_argument('--control', action='store_true')
     args = parser.parse_args()
     assert __debug__
-    run(args.cli.resolve(strict=True))
+    run(args.cli.resolve(strict=True), args.control)
