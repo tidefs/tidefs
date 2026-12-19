@@ -129,7 +129,8 @@ def run(stock, candidate, scratch, reverse, pilot, backing, cases):
             pool.mount('seed-shared-window', '--options', 'noatime')
             seed_files(pool, files)
             pool.export()
-            for i, name in enumerate(cases[::-1] if reverse else cases):
+            ordered = list(enumerate(cases))
+            for i, name in ordered[::-1] if reverse else ordered:
                 tail, first, second = variants[name]
                 builds = [('stock', stock)] + ([] if pilot else [('candidate', candidate)])
                 for label, binary in builds[::-1] if bool(i % 2) != reverse else builds:

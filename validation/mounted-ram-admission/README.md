@@ -3778,10 +3778,11 @@ overlapping windows. Repeat without resetting the owner.
 | Return pass 1 | 2 → 129 | 0 → 16,752,640 |
 | Return pass 2 | 1 → 129 | 0 → 16,752,640 |
 
-In the first cold run, the shared page saved 136 KiB of guest partition
-reads in the competing case before the arrival. Over the two return
-passes, guest partition reads rose from 2.20 MiB to 37.31 MiB. Warm
-backing hid those extra storage reads but left the owner misses intact.
+In both cold build orders, the shared page saved 136 KiB of guest
+partition reads in the competing case before the arrival. Over the two
+return passes, guest partition reads rose from 2.20–2.24 MiB to
+37.31–39.51 MiB. Warm backing hid those extra storage reads but left
+the owner misses intact.
 The partition counter includes other guest I/O; the owner's own storage
 counter showed the same direction. Neither measures physical media reads.
 
