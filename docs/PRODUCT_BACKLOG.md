@@ -70,6 +70,11 @@ switched to discovery for an all-missing list and the new binary did not.
 All 249 scanner tests passed with all features enabled; Clippy completed
 with warnings. This does not change `tidefsctl`, label selection, or import.
 
+**Taken — snajpagent a013, preserve native filesystem mount outcomes on stdout failure.**
+Check the explicit `filesystem mount --owner kernel` carrier. A successful
+mount must remain observable if writing the text or JSON report fails.
+Keep native admission, Pool ownership, and normal report formats unchanged.
+
 **Fixed — kernel Pool import and export report confirmed outcomes when stdout fails.**
 On Linux 7.3.8, the old CLI panicked after the kernel had already acquired or
 released the member. The fixed CLI exits 1 and reports the confirmed operation
