@@ -4197,6 +4197,31 @@ The check list in `a060acde5-correspondence.2EUV9Q` has SHA-256
 This covers shared software and simulated logic, not the physical board,
 DMA quiescence, a mixed cluster, or performance.
 
+### Local guest reset and handback on `837133f1f`
+
+A fresh empty disconnected store installed all 42 paths from the exact
+`837133f1f9399619a0ba1ac12d70bfb579d8d2a4` QA bundle. This is the same
+package used for the guarded M2 boot rehearsal and native VFS and block
+recovery. The Linux 7.3.8 kernel and both native module payloads matched
+the installed manifest. The ARM64 guest kernel, BusyBox and virtiofs
+module remained separately pinned.
+
+All eight rows passed: x86 named virtiofs import and handback, held
+request reset, ARM64 held-request reset, pinned-worker replacement with
+scrubbed RAM, x86 named vhost-user-blk flush, held block request reset,
+and injected block member-barrier and selector failures. The block
+faults reported `EIO` and fresh named ublk reopened the exact data.
+The existing scratch-only fixture adjustment placed the block members
+on private ext4. No product binary or guest protocol was modified.
+
+The 23 consoles and associated evidence are retained in VM102's
+`837133f1f-guest-handback.TsQRzn`; check-list SHA-256:
+`0ae114219a994f770a6ec9c7d046abd0f6c28e1ec62cb1680857e439d3043b79`.
+Virtiofs worker SHA-256:
+`00c262349b04733a7587af91489ccc62051c5418779eca33b31cdf9e90958902`.
+This covers local guests only. It is not independent fencing, physical
+power loss, or M4 acceptance independent of M2 and M3.
+
 ### Installed local guest reset and handback on `a060acde5`
 
 A fresh disconnected install used the same 42-path package as the host
