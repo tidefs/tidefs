@@ -35659,6 +35659,12 @@ member. Test whether the owner cache can avoid repeat member reads
 under mixed pressure. Keep one-pass scan bypass and measure physical
 I/O separately.
 
+**Taken — fund a repeated window from one cold local copy (`1550dd71`).**
+Compare the existing refusal with exchanging a same-width cold copy at
+the head of this dataset's cache. Require fewer owner misses after
+counting the cold file's return, with unchanged charge at the exchange
+and no one-pass or warm-copy eviction.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
