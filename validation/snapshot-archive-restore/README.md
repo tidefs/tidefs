@@ -128,3 +128,35 @@ show either access change.
 The checks cover the root filesystem and a clean reopen. They do not
 establish numeric ownership or timestamp fidelity, privileged xattrs,
 power-loss recovery, or readiness of a signed release.
+
+## Offline single-file extraction after a killed process
+
+Run as root on isolated Linux with FUSE, a dynamically linked `tidefsctl`,
+Python 3, a C compiler, and an ext4 scratch directory outside the checkout.
+The script creates and removes its own file-backed Pool. It does not open
+any existing Pool or kill an existing owner.
+
+```sh
+probe=$PWD/validation/snapshot-archive-restore
+cc -std=c17 -O2 -Wall -Wextra -Werror -fPIC -shared \
+  -o "$SCRATCH/extract-cut.so" "$probe/extract-cut.c" -ldl
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o size=32m tmpfs /run
+  mkdir /run/tidefs
+  exec python3 -B "$1" "$2" "$3" "$3/extract-cut.so"
+' sh "$probe/extract_cut.py" "$CLI" "$SCRATCH"
+```
+
+The helper stops only the offline extractor, just after its first write of
+retained data. The runner verifies the stop and kills the extractor before
+it can publish. Use `--stock` on the Python command to verify the older
+behavior: the final name is absent, but a hidden directory holds partial
+data. With unnamed staging, neither entry remains. The import claim is
+independent of the output. A diagnostic retry must refuse until explicit
+`pool export --devices` clears the dead process's claim. The runner checks
+an existing file and one created during staging, then verifies a new output
+with exact bytes, sparse allocation, and unchanged source-member bytes.
+
+Destinations that do not support unnamed staging keep the named fallback
+and may retain its private stage after a kill. The test does not cover
+interrupted directory sync, power loss, live export, or snapshot send.
