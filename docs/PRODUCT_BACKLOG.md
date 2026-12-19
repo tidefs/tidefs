@@ -39464,9 +39464,10 @@ completed the rebuild, and a fresh writable owner verified the member
 identities, retained bytes, and a new durable write. No physical cut.
 
 **Taken — session b851, foreground reads during local mirror rebuild.**
-The stock `837133f1f` M3 repeat covers both missing slots, pending status
-and live reads during the private candidate barrier, and cold continuation
-with the held GUID after candidate swap or sync error. No runtime change.
+The [installed `837133f1f` status repeat](../validation/missing-mirror-rebuild/README.md#installed-pending-rebuild-status-on-837133f1f)
+passed for both missing slots: pending status and live reads during the
+private candidate barrier, then cold continuation with the same GUID
+after candidate swap or sync error. No runtime change.
 The installed `220dd99e4` bundle reproduces a copy-long read stall. The
 [foreground fixture](../validation/missing-mirror-rebuild/README.md#foreground-reads-during-rebuild)
 rejects that baseline while verifying the cold successor and retained

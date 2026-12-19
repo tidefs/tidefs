@@ -407,6 +407,27 @@ remain outside this focused fix; raw recovery reads still serialize.
 | `handoff3-selector-fix8/checks.sha256` | `650a5122e2676f332180a78c487277e26207741b16e5fa6f43e5230bd6a59c9a` |
 | `handoff3-selector-second8/checks.sha256` | `e69e68584a8993547e4d012e76eb14e4a40defb614b1ced827bb046470d0f6d9` |
 
+### Installed pending rebuild status on 837133f1f
+
+On December 19, 2026 the stock `837133f1f9399619a0ba1ac12d70bfb579d8d2a4`
+CLI from the disconnected QA install repeated all four `foreground.py`
+histories below without changing the fixture. The mount ran on QA Linux
+`7.0.0-44-generic` in a private namespace, with regular-file members.
+
+With either original slot missing, `device status` reported `pending`,
+`complete=false` and `objects_rebuilt=0` while the candidate payload
+barrier was held. Both the pre-opened direct reader and a fresh open read
+exact bytes before release. Candidate swap and candidate sync error each
+refused before publishing a successor receipt. Cold retry retained the
+same replacement GUID; a new writable import verified the live file,
+retained snapshot and scrub and synced a new file for cold readback.
+
+All four rows exited zero. Logs and observations are retained in
+`exact-837133f1f-rebuild-status.0uWZMA`; the check-list SHA-256 is
+`bc212301d0abe020bc6c8f212d89f6d5ee2517992d4873c1124cba22d576724f`.
+This verifies status and recovery under the injected refusals, not raw
+block copy progress, matched performance, or physical interruption.
+
 ### Installed pending rebuild status on be9dd2b85
 
 A fresh disconnected receiver verified all 42 paths of the
