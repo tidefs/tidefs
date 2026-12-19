@@ -25595,6 +25595,13 @@ on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
 remains a constraint on any independent physical placement.
 
+**Taken — snajpagent, cancel an exact unstarted native READ.**
+Test an actual Linux interrupt for a READ already in the bounded native
+FIFO. Retire only that READ's reply; keep the bytes and order of all other
+frames and do not release an active provider's pin or change the full
+FIFO backpressure contract. This does not claim queued writes, guest
+transport or attached dataset admission.
+
 **Measured — an oldest deferred native READ can reuse a freed worker.**
 The [mounted retirement trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#retry-the-oldest-deferred-read-on-worker-retirement)
 completed a queued read while an older clean loan was held. An older
