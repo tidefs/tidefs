@@ -17898,6 +17898,14 @@ No runtime or format change. A compact authoritative metadata footprint,
 the post-selection mounted negative control and full-row parity remain
 open in the shared edit design.
 
+**Taken — session b851, retained-layout read error after native selection.**
+Use the exact installed ordinary native writer as the reference for the
+bounded editor's late fault. On its disposable whole guest member, allow
+planning and both normal selector readbacks, then fault a read of an
+unrelated retained layout. Require no successful rename reply, same-owner
+fencing, and exact native and FUSE read-only handback when reads work
+again. No shared raw code, FUSE-origin rename, or new format in this slice.
+
 **Exact installed `837133f1f` ordinary cross-directory rename.** All
 four vacant/replacement and inline/indexed cases passed in 44 disconnected
 KVM boots. Both acknowledged replacements preserved the victim's old inode
