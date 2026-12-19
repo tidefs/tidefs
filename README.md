@@ -958,6 +958,8 @@ member roster and the Pool's root authentication key. Choose an empty,
 unmounted directory or a path that does not yet exist.
 Use `umount /mnt/backup` to end the read-only session and release the import
 claim. The Pool cannot be imported by another process during the session.
+To save that file tree outside the Pool and recover it into a new one, see
+[back up and restore a local snapshot](validation/snapshot-archive-restore/README.md).
 
 To recover one file without mounting the exported Pool, run
 `tidefsctl snapshot extract tank/projects/app@backup /path/in/snapshot --devices MEMBER... --output recovered-file`.
