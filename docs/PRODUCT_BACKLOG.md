@@ -31951,6 +31951,12 @@ returned exact bytes, and the final bytes and timestamps survived export and
 read-only reopen. The mounted regression exercises the flag changes in
 `mounted_strictatime_distinguishes_unread_handles_from_reads`.
 
+**Taken — snajpagent a013, preserve atime policy on managed FUSE root remount.**
+After the root carrier is detached, mount it again under the same local
+Pool owner with the original atime and directory-atime policy. Read-only
+carriers must still suppress access-time updates. Named child mounts,
+kernel-only cached reads, and shared-mapping durability are separate work.
+
 **Open — kernel-only reads can leave `strictatime` unchanged on Linux FUSE.**
 On both builds above, a warmed `pread` on a read-write descriptor and a
 read of a warm shared mapping returned exact bytes without `FUSE_READ` and
