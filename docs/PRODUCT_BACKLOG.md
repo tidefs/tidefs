@@ -26317,6 +26317,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, reserve a namespace split under two arena write grants.**
+Use the selected arena only. Keep both data placements charged while
+`mkdir` tries to reserve its own pages above the control floor. Verify
+exact-fit and one-short admission, then complete both ordinary mounted
+writes. This does not claim combined publication, the ordinary raw Pool
+checkpoint, or the native named namespace.
+
 **Measured — full-length name splits in the selected arena.**
 The [mounted trial](design/foreground-storage-redesign.md#reserve-one-local-split-for-full-length-names)
 filled 84 slots without shortening 255-byte names. Split recovery and
