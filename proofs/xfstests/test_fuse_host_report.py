@@ -62,7 +62,7 @@ DONE = 'TIDEFS_FUSE_XFSTESTS_DONE\n'
 
 def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False,
           expected_detail=None, auto_timeout=False, requested='generic/009', output_name='validation.json',
-          launch_overrides=None, explicit_timeout='30', effective_timeout=None):
+          launch_overrides=None, explicit_timeout='30', effective_timeout=None, existing_output=False):
     with tempfile.TemporaryDirectory() as work:
         workspace = Path(work).resolve()
         original = b'kernel_version=fixture\n' + (serial.encode() if isinstance(serial, str) else serial)
@@ -72,6 +72,8 @@ def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_pa
         kernel = '/fixture/vmlinux "debug"\t\\name' if literal_paths else '/fixture/vmlinux'
         image = '/fixture/bzImage "debug"\\name' if literal_paths else '/fixture/bzImage'
         out.mkdir()
+        if existing_output:
+            output.write_bytes(b'previous report')
         env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
         original_settings = workspace / 'original-settings'
         replayed_settings = workspace / 'replayed-settings'
@@ -172,6 +174,60 @@ def check_reserved_output(name, *, crashdump=False, existing=False):
             assert not out.exists(), name
 
 
+def check_invalid_output_path(path):
+    with tempfile.TemporaryDirectory() as work:
+        workspace = Path(work).resolve()
+        directory = workspace / 'publish' / 'validation.json'
+        directory.mkdir(parents=True)
+        previous = directory / 'validation.json'
+        previous.write_bytes(b'previous report')
+        settings = workspace / 'passed-preflight'
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        env.update(LC_ALL='C', SETTINGS_FILE=str(settings))
+        args = ['--output'] if path is None else ['--output', path]
+        launcher = 'set -euo pipefail\n' + CONFIG + CAPTURE_SETTINGS
+        result = subprocess.run(['bash', '-s', '--', *args], env=env, cwd=workspace,
+                                input=launcher.encode(), capture_output=True, timeout=10)
+        assert result.returncode == 2, (path, result)
+        assert b'--output requires a JSON file path' in result.stderr, (path, result)
+        assert not settings.exists(), (path, result)
+        assert list(workspace.iterdir()) == [directory.parent], path
+        assert list(directory.parent.iterdir()) == [directory], path
+        assert list(directory.iterdir()) == [previous] and previous.read_bytes() == b'previous report', path
+
+
+def check_output_becomes_directory(row, want_rc, want_outcome):
+    with tempfile.TemporaryDirectory() as work:
+        workspace = Path(work).resolve()
+        output = workspace / 'publish' / 'validation.json'
+        previous = output / 'validation.json'
+        serial = workspace / 'serial.log'
+        serial.write_text('kernel_version=fixture\n' + ACTIVE + row + DONE)
+        # Admit a valid path, then simulate a directory appearing while the
+        # guest was running. Only the exact primary path may be written.
+        harness = r'''
+mkdir -p "$JSON_OUT"
+printf '%s' 'previous report' > "$JSON_OUT/validation.json"
+RUN_DIR=$PWD
+VAL_LOG=$PWD/serial.log
+QEMU_RC=0
+QEMU_TIMED_OUT=0
+HAS_KVM=0
+'''
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        launcher = 'set -euo pipefail\n' + CONFIG + harness + REPORT
+        result = subprocess.run(['bash', '-s', '--', '--tests', 'generic/009', '--output', str(output)],
+                                env=env, cwd=workspace, input=launcher.encode(),
+                                capture_output=True, timeout=10)
+        assert result.returncode == want_rc, result
+        assert b'ERROR: could not write primary validation JSON:' in result.stderr, result
+        assert b'Validation copied to:' not in result.stdout and b'VALIDATION: PASS' not in result.stdout, result
+        assert list(output.parent.iterdir()) == [output], result
+        assert list(output.iterdir()) == [previous] and previous.read_bytes() == b'previous report', result
+        report = json.loads((workspace / 'validation.json').read_bytes())
+        assert set(report['rows'][0]['outcome']) == {want_outcome}, report
+
+
 def check_invalid_setting(setting, value):
     with tempfile.TemporaryDirectory() as work:
         settings = Path(work) / 'passed-preflight'
@@ -197,7 +253,14 @@ for name in ('qemu-boot.log', 'SUMMARY.md', 'validation-manifest.json',
 check_reserved_output('qmp-dump-timeout.log', crashdump=True, existing=True)
 check_reserved_output('validation-manifest.json', existing=True)
 
+for path in (None, '', 'publish/validation.json', 'publish/validation.json/', 'missing/'):
+    check_invalid_output_path(path)
+check_output_becomes_directory(PASS, 2, 'pass')
+check_output_becomes_directory(FAIL, 1, 'fail')
+
 check('clean completion', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'})
+check('replace an existing report', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'},
+      existing_output=True)
 check('nearby output name', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'},
       output_name='qemu-boot.log.json')
 check('clean skip', ACTIVE + SKIP + DONE, 0, False, 0, {ROW: 'skip'})
@@ -250,4 +313,4 @@ check('UTF-8 diagnostic', (ACTIVE + FAIL.replace('mismatch', diagnostic) + PASS 
 check('byte-truncated diagnostic after a pass',
       (ACTIVE + PASS + f'TIDEFS-ROW FAIL: {ROW} -- ' + diagnostic).encode() + b'\xe2\x82\n' + DONE.encode(),
       0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic + '\ufffd')
-print('FUSE host report: row outcomes, guest completion, decimal settings, output names, rerun settings, and diagnostic bytes checked')
+print('FUSE host report: row outcomes, guest completion, decimal settings, output paths, rerun settings, and diagnostic bytes checked')
