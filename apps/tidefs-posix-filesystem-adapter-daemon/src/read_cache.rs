@@ -633,6 +633,7 @@ pub(crate) struct ReadCacheStats {
     fill_bytes: u64,
     refused_fills: u64,
     scan_bypasses: u64,
+    scan_bypassed_fill_bytes: u64,
     // Requester side of ordinary refills denied net growth. Count each
     // grant at transfer, not by the size of the donor's discarded entry.
     pressure_deferrals: u64,
@@ -702,6 +703,7 @@ impl ReadCacheStats {
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
+            scan_bypassed_fill_bytes: self.scan_bypassed_fill_bytes.saturating_add(other.scan_bypassed_fill_bytes),
             pressure_deferrals: self.pressure_deferrals.saturating_add(other.pressure_deferrals),
             refusal_history_losses: self.refusal_history_losses.saturating_add(other.refusal_history_losses),
             pressure_retry_failures: self.pressure_retry_failures.saturating_add(other.pressure_retry_failures),
@@ -764,8 +766,9 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " file_refreshes={} file_refresh_bytes={}", self.file_refreshes, self.file_refresh_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
             self.window_summary_repeats, self.window_summary_replacements)?;
-        write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={} file_history_losses={}",
-            self.scan_bypasses, self.slot_expansions, self.slot_fallbacks, self.file_history_losses)?;
+        write!(f, " scan_bypasses={} scan_bypassed_fill_bytes={}", self.scan_bypasses, self.scan_bypassed_fill_bytes)?;
+        write!(f, " slot_expansions={} slot_fallbacks={} file_history_losses={}",
+            self.slot_expansions, self.slot_fallbacks, self.file_history_losses)?;
         write!(f, " refusal_history_losses={}", self.refusal_history_losses)?;
         write!(f, " pressure_deferrals={} pressure_retry_failures={} sibling_grants={} sibling_grant_bytes={}",
             self.pressure_deferrals, self.pressure_retry_failures, self.sibling_grants, self.sibling_grant_bytes)
@@ -2863,6 +2866,7 @@ impl ReadCache {
             && self.bypass_cold_file(ino, generation, entry_len, byte_pressure)
         {
             self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
+            self.stats.scan_bypassed_fill_bytes = self.stats.scan_bypassed_fill_bytes.saturating_add(entry_len as u64);
             return None;
         }
         let smaller_tail_return = byte_pressure && !self.data.contains_key(&ino)
@@ -4188,6 +4192,7 @@ mod tests {
 
         cache.insert(4, b"4444", 2);
         assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (1, 0));
+        assert_eq!(cache.stats.scan_bypassed_fill_bytes, 0);
         assert_eq!((cache.stats.pressure_deferrals, cache.stats.pressure_retry_failures), (1, 0));
         // No mount inventory: a qualified retry cannot move credit.
         cache.insert(4, b"4444", 2);
@@ -6812,18 +6817,24 @@ mod tests {
     #[test]
     fn scan_bypasses_count_only_skipped_fills_and_survive_retirement() {
         let (mut cache, _) = hot_mounted_set();
+        cache.insert(6, b"wider", 7);
         cache.insert(5, b"new", 7);
         cache.insert(5, b"new", 7);
-        assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (1, 1));
+        assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (2, 2));
+        assert_eq!(cache.stats.scan_bypassed_fill_bytes, 8);
         cache.clear();
         let combined = cache.stats.plus(cache.stats);
-        assert_eq!((combined.refused_fills, combined.scan_bypasses), (2, 2));
-        assert!(combined.to_string().contains("scan_bypasses=2"));
+        assert_eq!((combined.refused_fills, combined.scan_bypasses), (4, 4));
+        assert_eq!(combined.scan_bypassed_fill_bytes, 16);
+        assert!(combined.to_string().contains("scan_bypasses=4 scan_bypassed_fill_bytes=16"));
         let (mut full, _) = hot_mounted_set();
         full.stats.refused_fills = u64::MAX;
         full.stats.scan_bypasses = u64::MAX;
+        full.stats.scan_bypassed_fill_bytes = u64::MAX - 2;
+        assert_eq!(full.stats.plus(combined).scan_bypassed_fill_bytes, u64::MAX);
         full.insert(5, b"new", 7);
         assert_eq!(full.stats.scan_bypasses, u64::MAX);
+        assert_eq!(full.stats.scan_bypassed_fill_bytes, u64::MAX);
         assert_eq!(full.stats.plus(combined).scan_bypasses, u64::MAX);
     }
 

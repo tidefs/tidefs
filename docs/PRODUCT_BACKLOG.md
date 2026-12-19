@@ -35912,10 +35912,11 @@ The [mounted check](../validation/mounted-ram-admission/README.md#count-the-requ
 verified mixed-width FUSE reads, child unmount, and isolation between
 Pools. The counter measures cache-probe demand, not member I/O.
 
-**Taken — snajpagent, report whole-file scan-bypass payload bytes.**
-Count candidate payload bytes next to `scan_bypasses` in the mounted
-owner cache and verify mixed widths, child retirement and Pool isolation
-through live status. Do not change admission, fill or member-read policy.
+**Live Pool status shows the payload bytes of scan bypasses.**
+`scan_bypassed_fill_bytes` sums the whole-file payloads skipped for scan
+protection. The [mounted check](../validation/mounted-ram-admission/README.md#count-payload-bytes-on-whole-file-scan-bypasses)
+verified mixed widths, child retirement, and Pool isolation. Admission
+and member reads are unchanged.
 
 **Count guest storage reads separately from owner-cache misses.**
 In the [matched backing-file comparison](../validation/mounted-ram-admission/README.md#separate-owner-misses-from-guest-block-reads),

@@ -252,6 +252,30 @@ reset the counters and returned both files byte-for-byte. The stock
 build (`tidefs/tidefs@9ad6aa0168`, tested with `--legacy`) omitted the
 field without changing the existing hit or miss counts.
 
+### Count payload bytes on whole-file scan bypasses
+
+In a private Linux FUSE runtime, run the [scan-bypass bytes check](scan-bypass-bytes.py):
+
+```sh
+python3 -B validation/mounted-ram-admission/scan-bypass-bytes.py TIDEFSCTL SCRATCH
+```
+
+The fixture warms a root and a child dataset to just below each dataset
+limit. The root bypasses a 128 KiB fill and a 4 KiB fill (135,168 bytes).
+The child bypasses two 4 KiB fills (8,192 bytes). Check that neither scan
+changes cache residency and that the Pool reports 143,360 bypassed fill
+bytes in full text and in full, cache-only, and activity-only JSON.
+Unmount the child and check that its 8,192 bytes move to `retired_activity`
+without changing the Pool total. A second admitted Pool stays independent.
+Read-only reimport resets the counters and verifies the file contents.
+
+Use `--legacy` with a build that has `miss_requested_bytes` but lacks the
+new field. On Linux `7.0.0-44-generic`, both build orders and both scan
+orders gave the same existing event counters and residency. All 3,092
+mounted reads and 1,040 checks after read-only reimport matched the
+fixture bytes. This checks accounting, not throughput, latency, or bytes
+read from storage.
+
 ### Count misses after a cold copy returns
 
 Keep the existing second-window refusal at the dataset byte limit.

@@ -800,7 +800,11 @@ To see how many fills the owner skipped to protect the hot set, check
 check `datasets[].mount_activity.scan_bypasses`. These counts are part
 of `refused_fills`. A rise in both by the same amount means the owner
 skipped those fills for scan protection. Other refusals can have several
-causes, including a lack of credit.
+causes, including a lack of credit. In the same activity reports,
+`scan_bypassed_fill_bytes` sums the candidate whole-file payload sizes
+for those bypasses. It measures the payload offered to the cache, not
+bytes read from storage or I/O saved. Unmounting a dataset keeps its
+contribution in the Pool total and reports it under `retired_activity`.
 
 When a managed mount cannot fund a copy, the first refusal leaves all
 datasets untouched. A repeat for the same inode, generation and range

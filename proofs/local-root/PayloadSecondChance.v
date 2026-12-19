@@ -155,6 +155,24 @@ Print Assumptions scan_bypasses_are_refusals.
 Print Assumptions ordinary_refusal_preserves_bypasses.
 Print Assumptions scan_bypass_counts_once.
 
+(* Report the candidate payload width only on the scan refusal. Neither
+   the resident charge nor the request length enters this sum. *)
+Definition add_bypass_bytes cap total (bypass : bool) width :=
+  Nat.min cap (total + if bypass then width else 0).
+Theorem ordinary_refusal_preserves_bypass_bytes cap total width : total <= cap ->
+  add_bypass_bytes cap total false width = total.
+Proof. unfold add_bypass_bytes. lia. Qed.
+Theorem scan_bypass_counts_payload_width cap total width :
+  add_bypass_bytes cap total true width = Nat.min cap (total + width).
+Proof. reflexivity. Qed.
+Theorem retired_bypass_bytes_preserve_pool_total cap retired child active :
+  Nat.min cap (Nat.min cap (retired + child) + active) =
+  Nat.min cap (retired + Nat.min cap (child + active)).
+Proof. lia. Qed.
+Print Assumptions ordinary_refusal_preserves_bypass_bytes.
+Print Assumptions scan_bypass_counts_payload_width.
+Print Assumptions retired_bypass_bytes_preserve_pool_total.
+
 (* Whole-file scan protection starts after pricing the funded tables
    and the copy. The queue length, not the configured entry maximum,
    bounds the number of skipped fills in the same resident set. *)
