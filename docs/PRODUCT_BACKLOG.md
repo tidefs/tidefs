@@ -46508,11 +46508,15 @@ VM setup. Linux and macOS host controls reproduced all three overwrites and
 verified that refusal leaves existing files untouched. An ordinary output
 name still publishes and replays. No VM was booted or mounted row run.
 
-**Taken — a013: FUSE xfstests JSON output must be a file path.** Check
-`--output` before VM setup and publish the primary JSON at the exact
-requested path. Cover existing directory destinations and publication-time
-refusal in the launcher’s host controls. Keep the report schema and row
-verdicts unchanged.
+**FUSE xfstests writes the primary JSON only to the requested file.** On
+Linux and macOS, the old launcher reported PASS with a directory as its
+primary artifact and overwrote `validation.json` inside it. The launcher
+now refuses missing, empty, and directory paths before VM setup. If the
+destination becomes a directory during a run, publication leaves its
+contents untouched and writes no sidecars. The launcher returns 2, or 1
+if a row already failed. A regular report file can still be replaced and
+replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
+no guest was booted.
 
 **FUSE xfstests preserves decimal launch settings with leading zeros.**
 The old launcher treated `--timeout 0300` as 192 seconds and could publish
