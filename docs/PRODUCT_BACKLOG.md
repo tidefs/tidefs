@@ -35972,6 +35972,11 @@ dataset budget unused. Test any reuse signal against the matching
 one-pass scan and the switch between two sets that each fit. Keep the
 current policy until a candidate passes those controls.
 
+**Taken — snajpagent, measure wider arrivals after mixed-slot admission.**
+Compare the frozen third-touch trial and stock cache near the dataset byte
+limit on one live FUSE owner. Measure displaced bytes and anchor returns;
+no change to read verification, dispatch, or the default cache policy.
+
 **Third-touch trial retains short repeated files without evicting anchors.**
 The private trial turned all 48 fourth-burst reads into hits while
 charging 197,120 extra bytes for payloads and tables. One-pass and
