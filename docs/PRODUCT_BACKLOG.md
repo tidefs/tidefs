@@ -35773,6 +35773,11 @@ retaining one extra 4 KiB page eliminated nine owner misses in 12
 rereads in either direction. A dataset with less than 4 KiB free kept
 the stock behavior. Neither case evicted a whole file or used sibling credit.
 
+**Taken — measure the backing reads and admission cost of the shared page (`1550dd71`).**
+On mounted FUSE, match the pre-change owner against the shared-page owner
+on warm and cold guest ext4 backing. Add an arriving 4 KiB complete file
+and count reads of the prior working set across two return passes.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
