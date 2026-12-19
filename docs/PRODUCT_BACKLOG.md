@@ -35779,9 +35779,12 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, compact the mounted read fill-ticket table.**
-Compare a fixed slot mask against the current per-slot scan. Keep revoked slots
-reserved until their own handle returns and preserve cache status and fences.
+**Keep the fill-ticket array.**
+A trial with occupied and live bitmaps shrank slot storage by 120 bytes
+per mount, but checking an unrelated inode with all 16 fills live was
+slower in both isolated timing series. Mounted readback and cache samples
+matched in both build orders; they do not establish a speedup. See
+[the fill-ticket comparison](../validation/mounted-ram-admission/README.md#check-the-cost-of-a-full-fill-ticket-table).
 
 **Report invalidated bytes separately from eviction.**
 `invalidated_bytes` records entry storage dropped by existing mounted

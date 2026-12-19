@@ -4312,6 +4312,37 @@ TideFS restores the pre-change read cache. The overlap refill left the
 other resident files alone; the next complete-file admission started
 the eviction chain.
 
+## Check the cost of a full fill-ticket table
+
+The trial stores 16 inode numbers and two bitmaps. The occupied bitmap
+selects the same first free slot as the array. The live bitmap limits
+an inode fence to tickets that can still publish. Revocation does not
+free the slot; only the ticket's completion does. On x86-64, the slot
+storage shrank from 256 to 136 bytes per mount.
+
+An isolated Rust loop measured the cost of trying to revoke an inode
+absent from the table at fixed occupancy. Each build ran eight batches
+per occupancy with alternating starts on one guest vCPU. These medians
+are thread CPU nanoseconds per loop iteration, not mounted I/O timings.
+
+| Live tickets | Stock | Trial |
+|---:|---:|---:|
+| 0 | 34.51 | 7.57 |
+| 1 | 32.39 | 11.07 |
+| 4 | 37.23 | 18.36 |
+| 8 | 47.88 | 31.22 |
+| 16 | 52.09 | 58.82 |
+
+Wall-clock medians moved in the same directions, with larger variation.
+The paired FUSE checks matched cache counters and residency other than
+elapsed-time counters, in both build orders. They covered 680 exact
+mounted reads, four EOF checks, and 12 files after read-only reimport.
+The separate read-after-write fixture also checked 8,192 batch reads;
+Linux served different numbers from its page cache in the two runs.
+Neither mounted fixture measures ticket exhaustion under a concurrent
+read load. TideFS keeps the array rather than trading a small storage
+saving for slower checks in the isolated full-table case.
+
 ## Distinguish invalidation from eviction
 
 Run `invalidated-bytes.py BASELINE CANDIDATE SCRATCH` in the same private
