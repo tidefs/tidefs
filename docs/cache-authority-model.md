@@ -1718,6 +1718,10 @@ once, after pricing local victims and table growth:
 The first two outcomes count toward `refused_fills`. A scan bypass,
 optional table expansion and in-place window extension do not enter
 this decision. Leave those counters and the credit policy unchanged.
+For example, the mount can refuse growth of a second window because
+its own byte limit has too little room. That increments
+`window_refused_fills` and `refused_fills`, but does not increment a
+sibling-credit counter. The read still returns the verified bytes.
 Use four saturating 64-bit counters under the existing mount lock, with
 no new read-hit work or cross-mount sampling on a miss. Sum active and
 retired mounts for Pool status. Compare the receiver's credit with its

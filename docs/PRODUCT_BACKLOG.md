@@ -35501,9 +35501,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — attribute repeated window fill refusals (`1550dd71`).**
-Check on a mounted dataset whether a full second window is declined
-before sibling credit is considered, even though its read succeeds.
+**Attribute repeated window fill refusals.**
+When a second 8 KiB window exceeded local room, TideFS served the read
+but kept only the existing window. The mounted check reproduced three
+refusals without evictions, retries, or sibling grants. Keep the
+admission policy unchanged.
 
 **Measure shifted-window reclaim over repeated mixed reads.**
 On one mount per build at the same dataset limit, reclaim reduced

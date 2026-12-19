@@ -232,6 +232,29 @@ revisits hit in each build. Compared with the pre-shift baseline, reclaim
 cut refills by just 56 KiB while adding one eviction and six fill
 refusals.
 
+### Distinguish a local window refusal from a read failure
+
+In both mixed-read runs, all fill refusals occurred on the first pass,
+while warming a second 8 KiB window or reading across its edge. Each
+affected turn contributed three refusals. The cache had 7,920 bytes of
+room in the pre-shift build and 3,824 bytes in the shift and reclaim
+builds after admitting the first window. The extra three refusals in
+reclaim came from one more turn hitting that boundary.
+
+Reproduce the local-room decision with the reclaim build. Repeat with
+`--reverse` to switch the order of the two room settings.
+
+```sh
+python3 -B validation/mounted-ram-admission/window-refusal.py CLI SCRATCH
+```
+
+With 3,824 bytes free in the dataset cache, the owner counted three
+`window_refused_fills` and kept the original window. The reads returned
+exact bytes. There were no evictions, pressure deferrals, failed credit
+retries, or sibling grants. With 12,016 bytes free, the second window
+filled and both windows hit on revisit. Both orders matched, and all 260
+file checks after read-only reimport passed on Linux `7.0.0-44-generic`.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE
