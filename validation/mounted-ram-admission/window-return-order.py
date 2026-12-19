@@ -4,10 +4,15 @@
 
 import argparse
 from contextlib import ExitStack
+import ctypes
 import json
+import mmap
+import os
 from pathlib import Path
 import random
+import subprocess
 import tempfile
+from time import sleep
 
 from overlap_fixture import CAP, FIELDS, PAGE, WHOLE, WIDTH, open_reader, read, sample, seed_files
 from run import Pool, configure, require_private_runtime
@@ -16,7 +21,68 @@ COUNTERS = FIELDS + ('window_hits', 'window_fills', 'window_local_room_refusals'
 ORDERS = ('clock', 'reverse', 'shuffle-19', 'shuffle-71', 'ballast-first')
 
 
-def trial(pool, files, order):
+class BackingReads:
+    def __init__(self, pool, mode, first):
+        self.member = pool.member
+        self.io = Path(f'/proc/{pool.owner.pid}/io')
+        device = self.member.stat().st_dev
+        self.block_stats = (Path(f'/sys/dev/block/{os.major(device)}:{os.minor(device)}/stat')
+                            if mode != 'tmpfs' else None)
+        self.mode = mode
+        self.check_pages = (first, 'second-return')
+
+    def start(self, label):
+        resident = None
+        if self.block_stats and label in self.check_pages:
+            with self.member.open('rb', buffering=0) as member:
+                # Flush only this disposable member, not the guest's other files.
+                os.fdatasync(member.fileno())
+                if self.mode == 'ext4-cold':
+                    with mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_COPY) as mapping:
+                        for _ in range(20):
+                            os.posix_fadvise(member.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                            resident, pages = resident_pages(mapping)
+                            if resident == 0:
+                                break
+                            sleep(.05)
+                    assert resident == 0, (label, resident, pages)
+                else:
+                    while member.read(1 << 20):
+                        pass
+                    with mmap.mmap(member.fileno(), 0, access=mmap.ACCESS_COPY) as mapping:
+                        resident, pages = resident_pages(mapping)
+                    assert resident == pages, (label, resident, pages)
+        return resident, self.counters()
+
+    def counters(self):
+        fields = dict(line.split(':') for line in self.io.read_text().splitlines())
+        counts = dict(owner_read_bytes=int(fields['read_bytes']), owner_rchar=int(fields['rchar']))
+        if self.block_stats:
+            counts['guest_block_read_bytes'] = int(self.block_stats.read_text().split()[2]) * 512
+        return counts
+
+    def finish(self, start):
+        resident, prev = start
+        now = self.counters()
+        result = {key: value - prev[key] for key, value in now.items()}
+        assert all(value >= 0 for value in result.values()), result
+        return result | {'resident_member_pages_before_pass': resident}
+
+
+def resident_pages(mapping):
+    size = os.sysconf('SC_PAGE_SIZE')
+    assert len(mapping) % size == 0
+    pages = (ctypes.c_ubyte * (len(mapping) // size))()
+    mincore = ctypes.CDLL(None, use_errno=True).mincore
+    mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
+    mincore.restype = ctypes.c_int
+    address = ctypes.addressof(ctypes.c_ubyte.from_buffer(mapping))
+    if mincore(address, len(mapping), pages) != 0:
+        raise OSError(ctypes.get_errno(), 'mincore')
+    return sum(page & 1 for page in pages), len(pages)
+
+
+def trial(pool, files, order, backing):
     donor = 'head-8'
     ballast = [name for name in files if name.startswith('whole-')] + ['tail-96']
     with ExitStack() as stack:
@@ -32,13 +98,17 @@ def trial(pool, files, order):
         assert resident['whole_files'] == len(ballast) + 1 and resident['windows'] == 0
         assert counts['evictions'] == counts['refused_fills'] == 0
         steps = {}
+        first = 'return-ballast' if order == 'ballast-first' else 'return-head'
+        io = BackingReads(pool, backing, first) if backing else None
 
         def step(label, request):
             nonlocal counts, charge
+            start = io.start(label) if io else None
             request()
+            reads = io.finish(start) if io else {}
             after, resident, charged = sample(pool, cache_only=True)
             steps[label] = {key: after[key] - counts[key] for key in COUNTERS} | {
-                'charge_before': charge, 'charge': charged, 'windows': resident['windows']}
+                'charge_before': charge, 'charge': charged, 'windows': resident['windows']} | reads
             assert steps[label]['sibling_grants'] == 0
             counts, charge = after, charged
             return steps[label]
@@ -81,8 +151,11 @@ def trial(pool, files, order):
         return steps
 
 
-def run(stock, candidate, scratch, reverse):
+def run(stock, candidate, scratch, reverse, orders, backing):
     require_private_runtime()
+    if backing:
+        filesystem = subprocess.check_output(['findmnt', '-T', scratch, '-n', '-o', 'FSTYPE'], text=True).strip()
+        assert filesystem == ('tmpfs' if backing == 'tmpfs' else 'ext4'), (backing, filesystem)
     configure('one')
     rng = random.Random(217)
     files = {f'whole-{i}': rng.randbytes(WHOLE) for i in range(127)}
@@ -96,13 +169,16 @@ def run(stock, candidate, scratch, reverse):
             pool.mount('seed-donor', '--options', 'noatime')
             seed_files(pool, files)
             pool.export()
-            for i, order in enumerate(ORDERS[::-1] if reverse else ORDERS):
+            for i, order in enumerate(orders[::-1] if reverse else orders):
                 builds = [('stock', stock)] + [('candidate', candidate)]
                 for name, binary in builds[::-1] if bool(i % 2) != reverse else builds:
                     pool.cli = binary
                     pool.mount(f'{name}-{order}', '--options', 'noatime')
-                    result = trial(pool, files, order)
-                    print(json.dumps(dict(build=name, order=order, steps=result)), flush=True)
+                    result = trial(pool, files, order, backing)
+                    row = dict(build=name, order=order, steps=result)
+                    if backing:
+                        row['backing'] = backing
+                    print(json.dumps(row), flush=True)
                     pool.export()
             pool.mount('verify-donor', '--read-only')
             for name, data in files.items():
@@ -119,7 +195,9 @@ if __name__ == '__main__':
     parser.add_argument('candidate', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--reverse', action='store_true')
+    parser.add_argument('--orders', choices=ORDERS, nargs='+', default=ORDERS)
+    parser.add_argument('--backing', choices=('tmpfs', 'ext4-warm', 'ext4-cold'))
     args = parser.parse_args()
     assert __debug__
     run(args.stock.resolve(strict=True), args.candidate.resolve(strict=True),
-        args.scratch.resolve(strict=True), args.reverse)
+        args.scratch.resolve(strict=True), args.reverse, args.orders, args.backing)

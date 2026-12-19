@@ -35737,10 +35737,11 @@ The [mounted check](../validation/mounted-ram-admission/README.md#count-the-requ
 verified mixed-width FUSE reads, child unmount, and isolation between
 Pools. The counter measures cache-probe demand, not member I/O.
 
-**Taken — measure guest reads during the mixed-width cache return (`1550dd71`).**
-Run the same mounted return sequence under tmpfs, warm ext4 backing,
-and ext4 backing with verified file-page removal. Separate owner-cache
-misses from guest block reads. Keep production admission unchanged.
+**Count guest storage reads separately from owner-cache misses.**
+In the [matched backing-file comparison](../validation/mounted-ram-admission/README.md#separate-owner-misses-from-guest-block-reads),
+warm ext4 masked the trial's extra block reads. With cold ext4 backing,
+the trial read more guest storage even in the return order where it
+saved three cache misses. Keep production admission unchanged.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm

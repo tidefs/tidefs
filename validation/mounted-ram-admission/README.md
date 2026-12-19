@@ -333,6 +333,55 @@ reimport.
 | Forward mount order | `e4d35b1b4218ac400c881040414a741b85bea81508174b701812fdf0623db139` |
 | Reverse mount order | `be4df9e066a3f31c41bcc3a02167502a91ebc48d2798c55174b22f705217109c` |
 
+#### Separate owner misses from guest block reads
+
+Use the same stock and trial builds and seed. In a private runtime,
+choose `--orders clock reverse` and run each of these backing modes
+with and without `--reverse`. For this two-case selection, `--reverse`
+swaps the cases but leaves the build order within each case unchanged.
+
+| `--backing` | Where to create `SCRATCH` | Preparation before each return pass |
+| --- | --- | --- |
+| `tmpfs` | tmpfs | Leave the backing member alone |
+| `ext4-warm` | Guest ext4 | Sync and read the backing member; verify all its pages are resident |
+| `ext4-cold` | Guest ext4 | Sync and drop only the backing member's file pages; verify none remain resident |
+
+The fixture uses `mincore` on the backing file, not on the files in
+the TideFS mount. It samples `/proc/<owner>/io` and the ext4 partition's
+block counters around the read phases, after preparing the backing
+file. The partition counters can include other guest I/O; the process
+counters cover the whole owner, not just payload reads. Neither source
+measures how much data the host's physical disk read. The fixture does
+not time the reads.
+
+On Linux `7.0.0-44-generic`, the owner-cache counts matched across all
+three backing modes and both mount orders. The trial recorded 274
+misses in clock order and 21 in reverse clock order; stock recorded 24
+in both. With warm ext4 backing both builds recorded zero partition
+read bytes during the measured phases. The owner recorded zero
+storage read bytes on warm ext4 and tmpfs.
+
+| Cold ext4 return order | Stock guest block reads | Trial guest block reads |
+| --- | ---: | ---: |
+| Clock order | 0.67–1.20 MiB | 35.95–36.73 MiB |
+| Reverse clock order | 1.02–1.21 MiB | 1.41–2.81 MiB |
+
+The ranges cover the two mount orders and all measured phases, not
+just the returning-file passes. The owner process's `read_bytes`
+confirmed the extra reads in both cases. In reverse clock order, three
+fewer owner-cache misses still meant more guest block I/O. Retain the
+stock policy. Across 24 mounts, all 6,960 reads after warmup and 798
+file checks after read-only reimport matched.
+
+| Raw counters | SHA-256 |
+| --- | --- |
+| Cold ext4, forward mount order | `efd7a66471365fe08d0c8b6fa02a406e7d935f7a29623d4d45c42135f9dbdc34` |
+| Cold ext4, reverse mount order | `6b5086c621451ed46e3b0639b7e8f8dee60f289eedcc55073761f77ebc9fbfb2` |
+| Warm ext4, forward mount order | `d9fe42422b21e8d6df6e22952f746c0c537aeb554b8d5283c5fd54fa5cd9c681` |
+| Warm ext4, reverse mount order | `73d7effed6c4b6818a73bab5d39891f7d1aef02dfba60276b96f1b213d8c3a3e` |
+| tmpfs, forward mount order | `31315c3b77cf29619203e08d25413bd74dfaf734fffbb4839342f220572af8cb` |
+| tmpfs, reverse mount order | `6d8e6bee60234ec0d4985ea0f8bf07f3a5e42038010510f1819d8188a071e649` |
+
 ### Distinguish a local window refusal from a read failure
 
 In both mixed-read runs, all fill refusals occurred on the first pass,
