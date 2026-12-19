@@ -46826,6 +46826,14 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
+**Taken — session three, share each raw 2+1 canonical root shard/prepare barrier.**
+Use the existing complete-roster selector protocol and checked append-prefix
+mechanism for an already admitted, bounded replacement of the mounted Pool
+root. Measure file and directory `fsync` on real FUSE; keep all-member
+readback, publication ordering and full-roster recovery, and refuse a
+failed prepare. This does not claim per-file content fan-in, near-full
+admission, mirrored/native/hosted writes, or changed selector semantics.
+
 **Verified on VM104 — clean mounted export, exact cold read-only raw 2+1 with one absent member.**
 The [mounted fixture](../validation/mounted-ec-body-read/README.md#clean-mounted-export-with-one-member-absent)
 passed all six Strict/Writeback omissions and preserved all member bytes.
