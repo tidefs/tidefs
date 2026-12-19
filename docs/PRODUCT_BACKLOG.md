@@ -6257,6 +6257,11 @@ from their checked filesystems. The CLI rejects a successful live JSON
 reply that lacks the matching name and UUID or a passing filesystem check.
 Legacy Pool names, filesystem scope, text, and offline checks are unchanged.
 
+**Taken — snajpagent a013, verify the mounted root scope of live `pool scrub`.**
+Check ordinary Linux FUSE, detached and covered root mounts, and a named
+first mount with and without an independent root carrier. Preserve text and
+JSON reporting, current scan mechanics, and repair admission.
+
 **Live `pool scrub --json` verifies the mounted scan scope and verdict.**
 The CLI requires a live mounted-content report that did not attempt repair
 or write back. The `pass` verdict must match the exit status. Valid failed
