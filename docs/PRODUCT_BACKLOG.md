@@ -11407,6 +11407,12 @@ in strict and writeback modes. Regular links and directory refusal were
 unchanged. This does not qualify native mounts, special-file hard links,
 or physical power loss.
 
+**Taken — snajpagent a013, hard-link FIFOs and Unix sockets on local Linux FUSE.**
+Compare the aliases with ext4 and use both names to reach the same pipe or
+bound socket. Check that the surviving name's inode and metadata reopen
+correctly. Do not change device or whiteout admission, native mounts, or
+on-disk formats.
+
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
 cut median create latency from 9.12 ms to 2.74 ms without moving the
