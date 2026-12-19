@@ -1405,6 +1405,66 @@ new design to reduce work the ordinary same-binary control actually does.
 | Comparison driver | `e27e21fbf9562fab93e66a2f11e002992857cc206e4a8955f2b62c9cf6d0a824` |
 | Comparison log | `0f064a6265de6a467aa70ee1d8d0ada37059c4db7c9764c610df38d10f6b203c` |
 
+
+### Count ordinary append copies separately from member readback
+
+The ordinary hosted control staged two content batches and one root
+batch per two-file epoch. Each batch copied its framed bytes into a
+sealed memory file at the Pool owner. A shared WRITE worker then read
+that file into a fresh buffer and issued one positioned member write.
+The Pool owner read the same installed range back once and indexed the
+records. It used the authenticated slices to compare exact data and
+receipt bytes, rather than issuing a new bulk read for each record.
+
+The fixture used the [unpaused overwrite workload](#split-the-full-overwrite-pair-before-the-root-suffix)
+with ordered pairing off and posted roots on. It ran six traced trials
+of 12 epochs per Pool, alternating one and two disposable Pools on
+Linux 7.0.0-44. Both files were overwritten with incompressible 128 KiB
+bodies before the concurrent `fsync()` calls. All nine Pools passed
+scrub and returned exact data, guard, and untouched-file bytes after
+read-only reopen.
+
+| Scoped foreground batch | Count | Framed bytes per batch, median | Expected data and metadata copied per batch, median | Indexed records per batch, median |
+| --- | ---: | ---: | ---: | ---: |
+| Content | 216 | 132,738 | 131,208 | 4 |
+| Root | 108 | 19,646 | 4,918 | 40 |
+
+The trace joined each owner-to-worker transfer by memory-file identity,
+offset and length. It matched each of those 324 transfers to one member
+write and one same-range readback, covering 30,773,996 bytes at each
+boundary. A separate 28,866,332 bytes were copied into the owner's
+pending exact-comparison buffers. The latter count comes from the sizes
+at the `to_vec()` call sites. It excludes the original frame assembly,
+allocator behavior, and any copy inside the kernel. The census excludes
+15 other transfers without the foreground continuation tag. It is not
+a whole-Pool I/O tally or a measurement of device amplification.
+
+For the three transactions in an epoch, the median sum of memory-file
+staging and worker materialization was 0.494 ms; the p95 was 4.284 ms.
+The median summed time to load the member ranges was 0.076 ms; the
+median summed time to index and verify their frames was 1.266 ms.
+These are traced wall intervals across processes, not CPU costs or an
+estimate of the improvement from eliminating a copy. Guest CPU steal
+ranged from 33.5% to 39.1%. No new matched performance claim follows.
+
+The full-range readback checks installed frames. The exact payload and
+receipt comparisons check the intended bytes and placement against
+those frames. Separate reads still check the live stop, witness and
+normal selectors at their ordering boundaries. Do not remove any of
+those observations on the strength of the byte count. The clear target
+for a copy reduction is the transport or the owned expectation buffer,
+not the member check. Neither copy reduction would remove the two
+content seals or change the publication count in this workload.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private instrumentation | `566a4f6f28369516815894357398217eeabfcac5` |
+| Linux CLI | `8f2f5c5d92c1743c9428c697877eb0833e3ba567f7a81922778458a81886d9eb` |
+| Linux WRITE service | `9e8b839208bb12befc8ddbfed009e1fe2d3961b08fb87bfab6221c642b3a00d2` |
+| Guest driver | `d888e7d5898d9537388f7090760492e1e3dee5134d29644b9ed3fdfb8f49701e` |
+| Trace log | `230e12d51b35aad2a68d91c5ef7fd929e6dee3247dcb1c950fb0ebc688ac467e` |
+| Trace checker | `f66dbbc66ca50bbac6c99ee68331fe46cb85a4646f2e67bb57785ab1feec34c4` |
+
 ### Cut at the payload and fill the deferred queue
 
 The same private binary also returned `EINTR` while its READ worker held

@@ -25524,7 +25524,10 @@ full 128 KiB bodies. A separate [bounded prefix and root suffix](../validation/p
 shared the prepare across two full bodies and recovered exact mounted
 state across worker loss, short transfer and witness replacement. The
 split kept both barriers and also lost all six unpaused OpenZFS
-comparisons. Keep both prototypes private. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
+comparisons. Keep both prototypes private. The [ordinary copy census](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#count-ordinary-append-copies-separately-from-member-readback)
+found two content transfers and one root transfer per epoch. Each used
+one installed-range readback. Transport and expectation copies are
+separate costs and do not explain away the durability waits. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
 finished during the held pair and rejected damaged content and receipt
 frames. The [short LZ4 comparison](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#compare-the-lz4-paths-with-openzfs)
 recovered exact bytes but missed the read-tail gate. Keep the runtime

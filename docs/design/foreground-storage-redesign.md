@@ -4263,6 +4263,18 @@ immutable batch and return verified evidence to the same owner. Do not
 infer that the append's barrier also covers later metadata or selector
 writes.
 
+The [hosted copy census](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#count-ordinary-append-copies-separately-from-member-readback)
+locates copies before the final member write. The owner copies an
+assembled frame into a sealed memory file, the worker materializes it,
+and the owner retains a separate exact comparison body. The latter
+compares against the single installed-range readback. The witness and
+selectors require fresh observations at different times. Do not remove
+those checks to save a copy. The measured transfer alone offers no
+reason to expect parity with OpenZFS. Prefer a layout that removes a
+content seal or permits another already-funded write to make physical
+progress during it. A copy-only change needs a separate, measured large
+batch or memory-pressure benefit before adoption.
+
 #### Share a prepare barrier only when the whole file commit fits
 
 Keep the direct path for large syncs. At `tidefs/tidefs@0fd3715a4`, the
