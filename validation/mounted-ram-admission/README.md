@@ -3843,6 +3843,61 @@ call counts and returned bytes, not each call's latency.
 | JSONL | `85cdab2700c66818a8d67c7a511229c00de02c28cf40db42fd7b7bb4bc4a467b` | `460734e210a2d4e92533e51319dd1eb2ee6e8283c55a3f00120938777e5be909` |
 | Per-thread trace archive | `555d86a42d6e1e5447a7491db8ca696888088625f3b558c806b02b3433ed2900` | `decdebfe116d2d6212438c10a565af3c3e89711645e24e8de2ace1b99e70a082` |
 
+#### Time cache hits after a durable unlink
+
+Run the timing control on an exclusive Linux QA guest from the repo root.
+Use a private scratch directory on guest ext4 or under `/dev/shm` for
+tmpfs. Repeat with `--reverse` to swap which arm starts each pair.
+
+```bash
+sudo unshare --mount --propagation private --net -- bash -ec '
+  umask 022; mount -t tmpfs -o mode=0755,size=16m tmpfs /run
+  mkdir /run/tidefs
+  exec python3 validation/mounted-ram-admission/reclaim-hit-timing.py "$@"
+' bash /absolute/path/to/tidefsctl /absolute/path/to/scratch --pairs 4
+```
+
+Both arms prime the same 32 files of 128 KiB and keep them open. The
+reclaim arm unlinks a separate 1 MiB file and syncs its directory before
+the first timed offer. The control does this after its 400 reads. Both
+use the normal writable owner and wait for it to retire a marked chunk
+before export. The fixture looks for the chunk's deletion record on the
+disposable member outside the timed interval. It does not timestamp
+reclaim slices, or prove that reclaim overlapped any particular read.
+
+The fixture offers 100 reads per second, requests kernel page discard
+before each `pread`, and records both issue and completion relative to
+the offer. It checks every returned byte. Recorded completion includes
+late issue and queueing; it excludes the byte check for that read.
+Neither arm uses syscall tracing or cache polling during the timed reads.
+`O_DIRECT` bypassed owner payload retention on this build, so it was
+not used for the timing comparison.
+
+On Linux `7.0.0-44-generic` the frozen `tidefs/tidefs@c9b6aa3be8` release runtime
+completed 16 matched pairs. All 32 arms had 400 hits and 52,428,800 hit
+bytes, no new misses or fills, and the same 4,197,200-byte cache charge.
+The deletion record was present after the wave in all 16 reclaim arms
+and absent in all 16 controls until those arms also unlinked. All 12,800
+timed reads and 1,024 file reads after read-only reimport matched their
+expected bytes.
+
+| Backing | Starting order | Median completion p95 (ms), control → reclaim | Guest steal range across arms |
+| --- | --- | ---: | ---: |
+| tmpfs | Control first | 81.79 → 3.52 | 1.49–10.58% |
+| tmpfs | Reclaim first | 5.76 → 14.69 | 1.27–15.40% |
+| ext4 | Control first | 2.54 → 2.37 | 0.36–17.48% |
+| ext4 | Reclaim first | 2.45 → 2.84 | 0.22–7.81% |
+
+The owner accounted no storage reads in either arm. It reported extra
+bytes returned by read syscalls in all reclaim arms and extra storage
+writes on ext4. The completion p95 changed direction when the starting
+order reversed, and guest CPU steal varied across arms. This verifies
+cache residency and reclaim progress, not the latency cost of reclaim.
+Leave scheduling unchanged. Before testing a priority change, bound
+steal and measure completion near actual reclaim progress as well as
+the time to retire the debt. Do not trade reclaim progress for a lower
+read p95.
+
 ### Measure the shared page's competition for headroom
 
 Add `--cases higher compete --backing ext4-cold` to the same command.

@@ -35917,10 +35917,12 @@ reads in seven hit passes came from background reclaim. Each payload
 miss issued five small foreground reads and one file-body read. Use
 untraced completion timings before changing either path.
 
-**Taken — measure mounted cache-hit latency during idle reclaim (`1550dd71`).**
-Compare identical warm reads with and without reclaim work on a private
-singleton. Check live cache residency and reclaim progress; leave queue
-authority, reclaim page turnover, and normal durability unchanged.
+The [mounted idle reclaim timing control](../validation/mounted-ram-admission/README.md#time-cache-hits-after-a-durable-unlink)
+confirmed equal cache residency and same-owner retirement. Completion
+p95 moved in opposite directions between starting orders; guest CPU
+steal varied across arms. Keep scheduling unchanged. Before changing
+reclaim priority, measure completion near actual reclaim progress under
+a matched CPU-steal budget, including the time to retire the debt.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
