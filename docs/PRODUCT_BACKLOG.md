@@ -76,10 +76,14 @@ missing name or record a rename. Test both parent positions through ordinary
 Linux FUSE, alongside a real missing name and successful rename and recovery.
 This does not change rename publication, the native path, or cache policy.
 
-**Taken — snajpagent a013, preserve native filesystem mount outcomes on stdout failure.**
-Check the explicit `filesystem mount --owner kernel` carrier. A successful
-mount must remain observable if writing the text or JSON report fails.
-Keep native admission, Pool ownership, and normal report formats unchanged.
+**Fixed — native filesystem mount reports completion when stdout fails.**
+On Linux `7.3.8`, the [native owner regression](../validation/ordinary-native-vfs/README.md)
+reproduced a panic after `filesystem mount --owner kernel --read-only`
+attached the filesystem. With text or JSON redirected to `/dev/full`,
+the fixed CLI exits 1 and reports the completed mount and delivery error
+on stderr. The mount still returns the exact named file. Normal reports,
+Pool custody, and the full member image remain unchanged. The guest did
+not exercise range-write mounts with failed stdout.
 
 **Fixed — kernel Pool import and export report confirmed outcomes when stdout fails.**
 On Linux 7.3.8, the old CLI panicked after the kernel had already acquired or
