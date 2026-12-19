@@ -34879,6 +34879,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — profile warm reply preparation in the daemon (`1550dd71`).**
+Use a private diagnostic build of the mounted read callback, compare it
+with an uninstrumented build, and separate handle work, lookup, and
+materializing the reply. Do not ship probes in the normal read path.
+
 **Compare warm read delivery at two widths.**
 On the [same warm whole-file cache](../validation/owner-cache-scan/README.md#compare-4-kib-and-128-kib-hits-on-the-same-files),
 daemon receive-to-reply p50 was about 12 µs at 4 KiB and 166–167 µs
