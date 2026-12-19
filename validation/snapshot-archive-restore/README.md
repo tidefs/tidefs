@@ -19,12 +19,14 @@ bookmarks, or encryption keys. Save those separately if needed.
    For a named filesystem, use `SOURCE/FILESYSTEM@SAVED` instead. Keep this
    command running while creating the archive.
 3. In a second terminal, create a **new directory on independent backup
-   storage**. Use GNU tar to archive the mounted contents, not the directory
-   containing the mount. Run these commands in the new backup directory and
-   keep the archive and checksum only if all commands succeed:
+   storage**. Use GNU tar with ACL and extended-attribute support. Archive
+   the mounted contents, not the directory containing the mount. Run these
+   commands in the new backup directory and keep the archive and checksum
+   only if all commands succeed:
 
    ```sh
-   tar --format=pax --sparse -cf backup.tar -C /mnt/source-snapshot . &&
+   tar --format=pax --sparse --acls --xattrs --xattrs-include='user.*' \
+     -cf backup.tar -C /mnt/source-snapshot . &&
      sha256sum backup.tar > backup.tar.sha256 &&
      sync -f backup.tar
    ```
@@ -51,21 +53,27 @@ bookmarks, or encryption keys. Save those separately if needed.
    trusted archive, while the destination is mounted and empty:
 
    ```sh
-   tar --same-permissions -xf backup.tar -C /mnt/destination &&
+   tar --same-permissions --acls --xattrs --xattrs-include='user.*' \
+     -xf backup.tar -C /mnt/destination &&
      sync -f /mnt/destination
    ```
 
+   Run with enough privilege to restore the saved ACLs, and keep numeric
+   user and group identities consistent between source and destination.
    Extraction is not atomic. If it fails, do not treat the partial tree as
    restored. Retry into an empty filesystem.
 3. Export the destination, reopen it read-only, and check expected file
-   contents and metadata against the backup. After exporting the destination
+   contents and metadata against the backup. If access depends on an ACL,
+   check the affected users' access rather than relying on mode bits alone.
+   After exporting the destination
    again, `tidefsctl pool integrity-check DESTINATION --devices DEST_MEMBER`
    checks its selected root filesystem, not the archive or the entire Pool.
 
 ## Reproduce the Linux check
 
-Use a disposable Linux host with `/dev/fuse`, mount privileges, Python 3.11
-or newer, GNU tar, and GNU coreutils. Run with a private mount namespace and
+Use a disposable Linux host with `/dev/fuse`, root, Python 3.11 or newer,
+GNU tar with ACL and extended-attribute support, GNU coreutils, and `setpriv`
+from util-linux. Run with a private mount namespace and
 an empty private `/run`. Pass a fresh scratch path and an absolute path to the
 `tidefsctl` being tested. The check creates two disposable file-backed Pools
 and removes **only the source member it creates** after saving the archive.
@@ -81,7 +89,8 @@ unshare --mount --propagation private sh -ec '
 
 ## Verified on Linux FUSE
 
-The check passed twice with the default development `tidefsctl` built offline
+The original file-tree check passed twice with the default development
+`tidefsctl` built offline
 from `a2f1987256429a081cae747b4fb9936a7dec661b`, on Linux `6.8.0-147-generic`
 with GNU tar 1.35. Each run used a new file-backed singleton source and a
 new file-backed singleton destination. The archive was 160 KiB for the test
@@ -99,6 +108,23 @@ copy of the archive failed the original checksum. The archive and the
 source member in this disposable fixture shared one host disk; this checks
 independence from source Pool media, not survival of host disk failure.
 
-This test covers the root filesystem and a clean reopen. It does not
-establish ownership, ACL, xattr, or timestamp fidelity, power-loss recovery,
-or readiness of a signed release.
+### ACLs and user extended attributes
+
+On development revision `3a1310b641bb7a6563e9a4d0b3ed2ffc1b13dea8` with the
+same Linux release and GNU tar version, the retained projection kept a
+file access ACL, a directory default ACL, and binary `user.*` values after
+those attributes were removed from the live source. With the flags above,
+the restored Pool returned the exact ACL and attribute values after
+read-only reopen. The named user could read the saved file; an unrelated
+user could not. A new child inherited the default ACL and enforced the
+same distinction.
+
+The `--plain` control omits the archive metadata flags. It recovered the
+same contents and mode bits, but lost the ACLs and attributes. Neither user
+could read the restored file, and both could read a newly created child.
+Archive and extraction need the metadata flags; mode bits alone did not
+show either access change.
+
+The checks cover the root filesystem and a clean reopen. They do not
+establish numeric ownership or timestamp fidelity, privileged xattrs,
+power-loss recovery, or readiness of a signed release.

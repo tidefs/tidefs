@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess as sp
 import time
 
@@ -20,6 +21,22 @@ DEST_KEY = '43' * 32
 LATE = 'not-in-snapshot'
 PAYLOAD = bytes(range(256)) * 32
 SPARSE_END = 8 * 1024 * 1024
+ACCESS_ACL = 'system.posix_acl_access'
+DEFAULT_ACL = 'system.posix_acl_default'
+USER_ATTR = 'user.tidefs-backup-check'
+NAMED_UID = 65534
+OTHER_UID = 65533
+# Linux POSIX ACL xattr v2: owner rw, named reader r, owning group none,
+# effective mask r, other none. Mode bits alone show only owner and mask.
+NO_ID = 2**32 - 1
+READ_ACL = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in (
+    (1, 6, NO_ID), (2, 4, NAMED_UID), (4, 0, NO_ID), (16, 4, NO_ID), (32, 0, NO_ID),
+))
+METADATA = {
+    'nested': {DEFAULT_ACL: READ_ACL, USER_ATTR: b'dir\x00metadata'},
+    'nested/payload': {ACCESS_ACL: READ_ACL, USER_ATTR: b'file\x00metadata'},
+}
+ARCHIVE_METADATA = ('--acls', '--xattrs', '--xattrs-include=user.*')
 
 
 def run(*args, env=None, cwd=None, check=True):
@@ -66,7 +83,25 @@ def sparse_hole(path):
     return hole, data
 
 
-def exercise(cli, work):
+def check_metadata(root, expected):
+    for name, attrs in METADATA.items():
+        path = root / name
+        actual = {attr: os.getxattr(path, attr) for attr in os.listxattr(path) if attr in attrs}
+        assert actual == (attrs if expected else {}), (name, actual)
+
+
+def check_access(root, name, readers):
+    # Use a cwd inside the mount so callers need no access to host scratch.
+    for uid in (NAMED_UID, OTHER_UID):
+        result = run('setpriv', f'--reuid={uid}', f'--regid={uid}', '--clear-groups',
+                     'cat', '--', name, cwd=root, check=False)
+        if uid in readers:
+            assert result.returncode == 0 and result.stdout == PAYLOAD, result
+        else:
+            assert result.returncode != 0 and b'Permission denied' in result.stderr, result
+
+
+def exercise(cli, work, plain):
     def ctl(*args, key=SOURCE_KEY, check=True):
         return run(cli, *args, env=dict(os.environ, **{KEY_VAR: key}), check=check)
 
@@ -124,12 +159,20 @@ def exercise(cli, work):
             handle.write(b'first')
             handle.seek(SPARSE_END)
             handle.write(b'last')
+        for name, attrs in METADATA.items():
+            for attr, value in attrs.items():
+                os.setxattr(source_mount / name, attr, value)
+        check_metadata(source_mount, True)
         syncfs(source_mount)
         expected = tree(source_mount)
         assert expected['same-inode'][4] == 'nested/payload', expected
         assert expected['nested/payload'][1] == 0o640 and expected['nested/empty'][1] == 0o750, expected
         sparse_hole(folder / 'sparse')
         ctl('snapshot', 'create', saved)
+        for name, attrs in METADATA.items():
+            for attr in attrs:
+                os.removexattr(source_mount / name, attr)
+        check_metadata(source_mount, False)
         (folder / 'payload').write_bytes(b'new live version')
         (source_mount / LATE).write_bytes(b'new live entry')
         syncfs(source_mount)
@@ -145,8 +188,10 @@ def exercise(cli, work):
     with mount(select, projection, 'retained-source', SOURCE_KEY):
         assert source_claim.is_file() and os.statvfs(projection).f_flag & os.ST_RDONLY
         assert tree(projection) == expected, tree(projection)
+        check_metadata(projection, True)
         source_hole = sparse_hole(projection / 'nested/sparse')
-        run('tar', '--format=pax', '--sparse', '-cf', archive, '-C', projection, '.')
+        flags = () if plain else ARCHIVE_METADATA
+        run('tar', *flags, '--format=pax', '--sparse', '-cf', archive, '-C', projection, '.')
     assert not source_claim.exists(), 'backup did not release its source claim'
     assert sha256(source_member) == source_before, 'backup changed the exported source member'
     checksum = work / 'backup.tar.sha256'
@@ -173,20 +218,36 @@ def exercise(cli, work):
     assert source_uuid != dest_uuid
     with mount(import_at(dest, dest_mount, dest_member), dest_mount, 'restore-write', DEST_KEY):
         assert not list(dest_mount.iterdir())
-        run('tar', '--same-permissions', '-xf', archive, '-C', dest_mount)
+        run('tar', *flags, '--same-permissions', '-xf', archive, '-C', dest_mount)
         syncfs(dest_mount)
     dest_before = sha256(dest_member)
-    with mount(import_at(dest, dest_mount, dest_member, '--read-only'), dest_mount, 'restore-read', DEST_KEY):
+    with mount(import_at(dest, dest_mount, dest_member, '--read-only', '--options', 'allow_other,noatime'),
+               dest_mount, 'restore-read', DEST_KEY):
         assert tree(dest_mount) == expected, (tree(dest_mount), expected)
         assert not (dest_mount / LATE).exists()
         assert (dest_mount / 'relative-link').read_bytes() == PAYLOAD
         dest_hole = sparse_hole(dest_mount / 'nested/sparse')
+        check_metadata(dest_mount, not plain)
+        check_access(dest_mount, 'nested/payload', () if plain else (NAMED_UID,))
     assert sha256(dest_member) == dest_before, 'read-only reopen changed the destination member'
     report = json.loads(ctl('pool', 'integrity-check', dest, '--json', '--devices', dest_member,
                             key=DEST_KEY).stdout)
     assert report['pass'] and report['dataset_path'] == 'root', report
     assert sha256(dest_member) == dest_before, 'integrity check changed the destination member'
+    with mount(import_at(dest, dest_mount, dest_member, '--options', 'allow_other,noatime'),
+               dest_mount, 'restore-inheritance', DEST_KEY):
+        child = dest_mount / 'nested/new-child'
+        child.write_bytes(PAYLOAD)
+        if plain:
+            assert ACCESS_ACL not in os.listxattr(child)
+        else:
+            assert os.getxattr(child, ACCESS_ACL) == READ_ACL
+        # No default ACL means this normally created mode-0644 file is public.
+        check_access(dest_mount, 'nested/new-child', (NAMED_UID, OTHER_UID) if plain else (NAMED_UID,))
     print(json.dumps({'source_pool': source_uuid, 'destination_pool': dest_uuid,
+                      'archive_metadata_flags': list(flags),
+                      'cold_metadata_and_access_checked': True,
+                      'child_inheritance_checked': True,
                       'archive_sha256': sha256(archive), 'archive_bytes': archive.stat().st_size,
                       'wrong_source_key_refused': True, 'changed_archive_refused': True,
                       'source_removed_before_restore': True, 'source_sparse_hole': source_hole,
@@ -198,7 +259,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('tidefsctl', type=lambda path: Path(path).resolve(strict=True))
     parser.add_argument('work', type=lambda path: Path(path).absolute(), help='new scratch directory')
+    parser.add_argument('--plain', action='store_true', help='verify the control without ACL and xattr archive flags')
     args = parser.parse_args()
+    if not __debug__ or os.geteuid() != 0:
+        parser.error('run as root with assertions enabled')
+    if not os.path.ismount('/run') or not (Path('/run/tidefs').is_dir() and not any(Path('/run/tidefs').iterdir())):
+        parser.error('use the private empty /run described in the README')
+    os.environ.pop('TAR_OPTIONS', None)
     os.umask(0o022)
     args.work.mkdir(mode=0o700)
-    exercise(args.tidefsctl, args.work)
+    exercise(args.tidefsctl, args.work, args.plain)
