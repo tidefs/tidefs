@@ -35487,6 +35487,10 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — attribute repeated window fill refusals (`1550dd71`).**
+Check on a mounted dataset whether a full second window is declined
+before sibling credit is considered, even though its read succeeds.
+
 **Measure shifted-window reclaim over repeated mixed reads.**
 On one mount per build at the same dataset limit, reclaim reduced
 refill bytes by 160 KiB compared with shift alone and 56 KiB compared
