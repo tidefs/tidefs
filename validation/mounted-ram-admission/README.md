@@ -327,14 +327,19 @@ than 4 KiB, up to 320 resident slots. It charged the payload and table
 growth to the local dataset before insertion, without evicting a file or
 borrowing from a sibling. The normal scan allowance still applied.
 
-In both build orders and both read orders, the repeat case still missed
-48 times on each of the first three bursts. The trial filled all 48 on
+In linear and shuffled reads, the repeat case still missed 48 times on
+each of the first three bursts. The trial filled all 48 on
 the third burst and had no misses on the fourth, versus 48 for stock.
 It retained 304 files at 1,268,752 charged bytes: 196,608 extra payload
 bytes and 512 extra table bytes. All 224 anchor files hit on each return.
 The one-pass, replay-once, fit, and switch-fit controls matched stock
 at every cache sample. The 40 measured mounts gave 70,656 byte-exact
 reads and 896 byte-exact checks after read-only reimport.
+
+In the original short-repeat and wider-arrival trials, `--reverse`
+changed which read order ran first but left the same first build for
+that read order. The results above do not test swapping builds within a
+read order. The corrected runners swap builds within each read order.
 
 The runtime policy stays unchanged. These mounts had about 15 MiB of
 unused dataset budget before the trial. They do not show what happens
@@ -373,9 +378,9 @@ pass, neither build retained the short set in those layouts. The roomy
 control had no anchor or arrival return misses in either build and the
 trial still hit all 48 short files at the end.
 
-Reversing the build order reproduced every sampled cache counter and
-residency value. All 55,272 reads on 24 measured Linux FUSE mounts and
-624 checks after read-only reimport were byte-exact.
+Repeating with shuffled reads first reproduced every sampled cache
+counter and residency value. All 55,272 reads on 24 measured Linux FUSE
+mounts and 624 checks after read-only reimport were byte-exact.
 
 Keep the stock policy. Paying for the extra slots without evicting an
 entry at insertion did not protect the later wide arrivals.

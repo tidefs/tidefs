@@ -96,9 +96,9 @@ def run(cli, scratch, cases, reversed_order, compare_cli=None):
         seed_files(pool, {f'f-{i}': body for i, body in enumerate(bodies)})
         pool.export()
         for trial, seed in enumerate(orders):
-            order = cases[::-1] if (trial + reversed_order) % 2 else cases
+            order = cases[::-1] if trial % 2 else cases
             builds = [('base', cli), ('trial', compare_cli)] if compare_cli else [('base', cli)]
-            if (trial + reversed_order) % 2:
+            if trial % 2:
                 builds.reverse()
             for case in order:
                 for build, binary in builds:

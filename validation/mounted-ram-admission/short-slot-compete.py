@@ -15,7 +15,8 @@ from run import Pool, configure, require_private_runtime
 ANCHORS = 224
 TAIL = 32
 BURST = 48
-WIDE_ARRIVALS = 3
+DEFAULT_ARRIVALS = 3
+MAX_ARRIVALS = 6
 LAYOUTS = {'roomy': 118, 'compete': 122, 'tight': 123}
 COUNTERS = ('hits', 'hit_bytes', 'misses', 'miss_requested_bytes', 'fills', 'fill_bytes',
             'refused_fills', 'scan_bypasses', 'scan_bypassed_fill_bytes', 'evictions',
@@ -26,11 +27,11 @@ def keys(prefix, count):
     return [f'{prefix}-{i}' for i in range(count)]
 
 
-def exercise(pool, bodies, wide_count, seed):
+def exercise(pool, bodies, wide_count, seed, arrival_count):
     anchors = keys('wide', wide_count) + keys('small', ANCHORS - wide_count)
     tail = keys('tail', TAIL)
     burst = keys('burst', BURST)
-    arrivals = keys('arrival', WIDE_ARRIVALS)
+    arrivals = keys('arrival', arrival_count)
     initial_payload = wide_count * WHOLE + (ANCHORS + TAIL - wide_count) * PAGE
     rng = Random(seed)
     with ExitStack() as stack:
@@ -80,13 +81,16 @@ def exercise(pool, bodies, wide_count, seed):
         return measured
 
 
-def run(stock, trial, scratch, layouts, reverse):
+def run(stock, trial, scratch, scenarios, reverse, both):
     require_private_runtime()
     configure('one')
     source = Random(647)
-    files = keys('wide', max(LAYOUTS.values())) + keys('arrival', WIDE_ARRIVALS)
+    files = keys('wide', max(LAYOUTS.values())) + keys('arrival', DEFAULT_ARRIVALS)
     small = keys('small', ANCHORS - min(LAYOUTS.values())) + keys('tail', TAIL) + keys('burst', BURST)
     bodies = {key: source.randbytes(width) for names, width in ((files, WHOLE), (small, PAGE)) for key in names}
+    # Keep the original file order and bytes when extending the workload.
+    for i in range(DEFAULT_ARRIVALS, max(count for _, count in scenarios)):
+        bodies[f'arrival-{i}'] = source.randbytes(WHOLE)
     with tempfile.TemporaryDirectory(prefix='short-slot-compete-', dir=scratch) as root, ExitStack() as stack:
         pool = Pool(stock, Path(root) / 'pool', b's')
         stack.callback(pool.close)
@@ -95,19 +99,20 @@ def run(stock, trial, scratch, layouts, reverse):
         seed_files(pool, bodies)
         pool.export()
         for round_number, seed in enumerate((856, None) if reverse else (None, 856)):
-            pairs = [('stock', stock), ('trial', trial)]
-            order = layouts
-            if (round_number + reverse) % 2:
-                pairs.reverse()
-                order = layouts[::-1]
-            for layout in order:
-                for build, binary in pairs:
-                    pool.cli = binary
-                    pool.mount(f'{round_number}-{layout}-{build}', '--options', 'noatime')
-                    phases = exercise(pool, bodies, LAYOUTS[layout], seed)
-                    pool.export()
-                    print(json.dumps(dict(build=build, layout=layout, order='linear' if seed is None else 'shuffled',
-                                          phases=phases)), flush=True)
+            order = scenarios[::-1] if round_number % 2 else scenarios
+            trial_first = round_number % 2 != 0
+            for layout, count in order:
+                for pair, trial_starts in enumerate((trial_first, not trial_first) if both else (trial_first,)):
+                    builds = [('stock', stock), ('trial', trial)]
+                    if trial_starts:
+                        builds.reverse()
+                    for build, binary in builds:
+                        pool.cli = binary
+                        pool.mount(f'{round_number}-{layout}-{count}-{pair}-{build}', '--options', 'noatime')
+                        phases = exercise(pool, bodies, LAYOUTS[layout], seed, count)
+                        pool.export()
+                        print(json.dumps(dict(build=build, layout=layout, arrivals=count, first_build=builds[0][0],
+                                              order='linear' if seed is None else 'shuffled', phases=phases)), flush=True)
         pool.cli = stock
         pool.mount('verify', '--read-only')
         for name, body in bodies.items():
@@ -122,8 +127,16 @@ if __name__ == '__main__':
     parser.add_argument('trial_cli', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--layouts', choices=LAYOUTS, nargs='+', default=tuple(LAYOUTS))
-    parser.add_argument('--reverse', action='store_true', help='reverse the starting build and read orders')
+    parser.add_argument('--arrivals', type=int, choices=range(DEFAULT_ARRIVALS, MAX_ARRIVALS + 1),
+                        default=DEFAULT_ARRIVALS, help='number of new 128 KiB files')
+    parser.add_argument('--extend-roomy', action='store_true', help='also test six arrivals in the roomy layout')
+    parser.add_argument('--both-build-orders', action='store_true', help='run both pair orders on one seeded member')
+    parser.add_argument('--reverse', action='store_true', help='start with shuffled reads and swap build order per read order')
     args = parser.parse_args()
     assert __debug__ and len(args.layouts) == len(set(args.layouts))
+    scenarios = [(layout, args.arrivals) for layout in args.layouts]
+    if args.extend_roomy:
+        assert 'roomy' in args.layouts and args.arrivals != MAX_ARRIVALS
+        scenarios.append(('roomy', MAX_ARRIVALS))
     run(args.stock_cli.resolve(strict=True), args.trial_cli.resolve(strict=True), args.scratch.resolve(strict=True),
-        args.layouts, args.reverse)
+        scenarios, args.reverse, args.both_build_orders)
