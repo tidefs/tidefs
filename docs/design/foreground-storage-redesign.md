@@ -4274,6 +4274,16 @@ generations. Neither the combined checkpoint API nor a buffered write
 acknowledgement makes those generations available to a new draft before
 the content batch runs.
 
+The [signed-pair comparison](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#time-the-signed-pair-without-holding-the-writer)
+took this path for compressed overwrites, without a fill timer. It did
+not beat OpenZFS, and the same envelope cannot carry two full 128 KiB
+payloads with their framing. Keep that envelope. Test whether a bounded
+set of receipted payload extents can share durability with a small root
+prepare without copying the payload into it. Compare the number of
+member waits, exact cold state after each barrier, and one-file and
+paired `fsync()` tails against the current path. Count only real
+barriers and replies; do not infer coverage from a posted job.
+
 Do not raise the cap to fit the 1 or 16 MiB sync intervals in the
 [stream comparison](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#vary-the-explicit-sync-interval).
 One larger prepare would still write and verify the full payload, occupy

@@ -1195,6 +1195,59 @@ retention under the mounted pair, or matched OpenZFS performance.
 | Release, kill, witness log | `6d5a06830abaa10696deae9234f2382a44e96153444611465454824c862236c5` |
 | Compressed mount read failure log | `91d1b301bb5a8cd97e1b0df4407509fba657518d403ce59f2843d9220344f316` |
 
+### Time the signed pair without holding the writer
+
+The signed pair ran without a delay hook or a pairing timer. Each round
+wrote both existing 128 KiB files before starting two full `fsync()`
+calls on the same mount. The control used the same TideFS binary with
+the pair disabled and posted roots enabled. OpenZFS used `sync=standard`,
+128 KiB records, BLAKE3, LZ4, no atime updates, and no deduplication.
+Both used fresh 512 MiB members on the same ext4 scratch volume;
+TideFS opened the file directly and OpenZFS used a loop device.
+The files contained a different repeated 1 KiB pattern per write.
+
+Each timed run covered 24 rounds per Pool. Three runs per configuration
+rotated the order of the three arms. The table excludes the separate
+routing runs. Each run checked both files and an untouched file,
+scrubbed, and verified the same bytes after read-only reopen.
+
+| Pools | Control elapsed (s) | Signed pair elapsed (s) | OpenZFS elapsed (s) | Control / pair / OpenZFS `fsync()` p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2.606 | 2.211 | 0.765 | 216 / 149 / 123 |
+| 2 | 1.877 | 2.102 | 0.762 | 120 / 117 / 81 |
+
+Each cell is the median across the three runs. The pair beat the
+control in two of three one-Pool runs and one of three two-Pool runs.
+OpenZFS finished first in all six comparisons. The guest reported
+33–41% CPU steal in the timed runs; this is a missed performance gate
+on this guest, not a physical-device scaling result.
+
+The routing runs took the pair in 23 of 24 rounds on each of three
+Pools. Each Pool logged one quote refusal, consistent with the earlier
+cold-import cut. Both TideFS arms counted 24 posted prepares and 24
+selections per Pool. The pair removed a separate content seal in the
+held-writer trace, not another root publication in this workload. With
+the pair enabled and only one dirty file at a time, no pair formed.
+
+An incompressible smoke run also took zero pairs. The current draft
+requires two compressed frames, and two full 128 KiB bodies alone
+exhaust the Store's 256 KiB combined-prepare budget before framing.
+The longer incompressible matrix stopped at a busy OpenZFS export;
+that incomplete matrix does not qualify performance. Cleanup released
+its disposable resources. Keep the pair private. Treat the bounded
+inline pair as a compressed fast path. For a general write path, test
+receipted payloads outside the small root prepare without adding a
+redundant seal to the serial case. Keep exact dependency readback and
+the prepare-before-selection boundary until a replacement is proven.
+
+| Item | SHA-256 |
+| --- | --- |
+| Compressible test driver | `075a3a4de3959109133d9f8ebabfb80669a5323caed9b194f08cb2a956723cb7` |
+| Compressible test matrix | `0a730ecbe6074290c99066b102835ffadb7cbd3222a60483e7df940b78f63565` |
+| Compressible test log | `5399e1ded00e44ec7a8c6062174a0304eb4fe9e5faeb95785a057af2fdf3f473` |
+| Incompressible smoke log | `7c0acea8dd4bda5a75a25629b42a786a78eacc6ec2f427578cba3495dd0ce8e3` |
+| Incomplete incompressible matrix log | `00e4c25bb9f2ee285e8f442fc93ed6cb1079af7e5645ef3a5911f345bcfb95bf` |
+
 ## Read a plain chunk on an LZ4 mount during the held pair
 
 On December 18, 2026, the shared READ service returned a 4 KiB direct

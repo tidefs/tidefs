@@ -25498,7 +25498,10 @@ held. The opt-in trial retains the separate content seal. Use it as
 a control for the [mounted signed-pair cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#post-two-signed-overwrites-in-one-mounted-checkpoint).
 The LZ4 pair counted one prepare and one selector barrier without a
 separate content seal. Both Pools recovered exact bytes across three
-cuts. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
+cuts. The [unpaused comparison](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#time-the-signed-pair-without-holding-the-writer)
+took the pair on compressible data but trailed OpenZFS in all six
+elapsed-time comparisons. The 256 KiB prepare has no room to frame two
+full 128 KiB bodies. Keep the prototype private. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
 finished during the held pair and rejected damaged content and receipt
 frames. The [short LZ4 comparison](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#compare-the-lz4-paths-with-openzfs)
 recovered exact bytes but missed the read-tail gate. Keep the runtime
