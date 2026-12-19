@@ -15492,6 +15492,12 @@ released only the selected child on a writable remount. See the
 [installed results](../validation/offline-transfer/README.md#installed-native-alias-replacement-and-snapshot-holds-on-c53ee0998).
 This does not qualify performance, physical loss, or independent provenance.
 
+**Taken — session b851, disconnected installed native source-alias rename.**
+Use the exact `531c49c71` source and existing offline installer. Boot the
+installed Linux and modules, then check held-source write recovery and
+read-only native/FUSE handback with only installed runtime bytes. This
+is not independent release signing, quorum, FPGA, or a performance run.
+
 **M3 ordinary native rename can move one alias of a regular file.**
 The selected edit preserves the other names, held inode and link count.
 Recovery matches the new entry's birth and the one missing old binding,
