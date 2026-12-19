@@ -34823,6 +34823,12 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
+**Taken — avoid unused payload work on refused sibling refills (`1550dd71`).**
+Consider a donor before reserving the replacement buffer. Preserve the
+rule that reservation failure cannot transfer credit or discard a copy.
+Check refused retries, successful file and page funding, and the cost of
+the change on the mounted owner.
+
 **Keep single-entry sibling donation.**
 The [mounted trial](../validation/owner-cache-scan/README.md#two-entry-donation-trial)
 found that a bounded two-entry fallback cut requester misses from 130
