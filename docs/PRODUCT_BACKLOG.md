@@ -15760,6 +15760,17 @@ then installed in two disconnected stores and passed the same 220 boots
 plus 21 focused `rmdir` boots without a binary substitution. Exchange and
 native performance parity remain open.
 
+**Taken — b851: ordinary native VFS named-file length changes.**
+The named-file `ATTR_SIZE` path currently admits only detached inodes. Check
+`open(O_TRUNC)` and `ftruncate` (zero, unaligned shrink, extension, and
+shrink then re-extension) on the installed native carrier against pinned
+ext4, with a retained descriptor and cold reopen. Ordinary-looking copies
+and updates must not have to replace the inode to truncate. Plan against
+the existing regular-file representation and publication authority; require
+native and read-only FUSE to agree on the committed length and bytes. This
+claim does not cover FUSE-origin truncate funding, shared raw admission or
+manifest design, detached lifetime, or optional fallocate operations.
+
 **Ordinary native exchange fails the installed baseline.** The
 [matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)
 ran 42 boots on the exact `802936265` package and pinned kernel. Native
