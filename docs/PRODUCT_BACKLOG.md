@@ -35035,6 +35035,11 @@ skips the refused sample at its usual cadence, keeps its import ID,
 and stops on a successor import or a closed output pipe. One-shot
 status still reports the refusal.
 
+**Taken — compare warm reads across shared and independent Pool owners (`1550dd71`).**
+Run the same two buffered readers on equivalent root and child carriers,
+with both Pools mounted in both cases. Verify every timed read hits its
+owner before comparing tail latency and throughput.
+
 **Show the closed-mount contribution to Pool read-cache activity.**
 Full and cache-only status distinguish closed mounts from live dataset
 rows without changing the Pool total or fast watch response. The
