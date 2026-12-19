@@ -219,6 +219,17 @@ reopen. The fixture runs against ext4 and local TideFS in strict and
 kernel writeback modes. Use `--stock` to require `ENOENT` on the held
 TideFS descriptors while ext4 succeeds.
 
+## Regular-file attributes after unlink
+
+Use the same private mount command and ext4 scratch directory as for
+[symlink hard links](#symlink-hard-links), but run `held_regular.py`.
+The fixture covers regular files made with `CREATE`, `MKNOD`, and a
+hard-link alias. It closes the writable descriptor before unlink and
+checks that each `O_PATH` descriptor reports the original identity and
+size with zero links, even after the writeback attribute TTL expires
+and the name is reused. Use `--stock` to require `ESTALE` on stock
+writeback while strict mode and ext4 retain the old attributes.
+
 ## FIFO and Unix-socket attributes after unlink
 
 Use the same private mount command and ext4 scratch directory as for
