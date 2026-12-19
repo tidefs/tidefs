@@ -1428,7 +1428,7 @@ fn fuse_mount_options_for_mode(
     mount_options: &mount_options::MountOptions,
     read_only: bool,
 ) -> Vec<fuser::MountOption> {
-    let mut effective = mount_options.clone();
+    let mut effective = *mount_options;
     effective.timestamp_policy = effective.timestamp_policy.for_mount_mode(read_only);
     effective.to_fuse_mount_options()
 }
@@ -2321,6 +2321,10 @@ fn start_mount(
         }
     }
 
+    let mount_options = mount_options::MountOptions {
+        allow_other: config.runtime.mount_options.allow_other || !config.foreground,
+        ..config.runtime.mount_options
+    };
     let mut session = if mount {
         let mut options = vec![
             if effective_mode.read_only {
@@ -2331,12 +2335,9 @@ fn start_mount(
             fuser::MountOption::FSName(config.runtime.fs_name.clone()),
         ];
         options.extend(fuse_mount_options_for_mode(
-            &config.runtime.mount_options,
+            &mount_options,
             effective_mode.read_only,
         ));
-        if !config.foreground && !options.contains(&fuser::MountOption::AllowOther) {
-            options.push(fuser::MountOption::AllowOther);
-        }
         if effective_mode.writeback_cache {
             options.push(fuser::MountOption::WritebackCache);
         }
@@ -2448,12 +2449,7 @@ fn start_mount(
                                     writeback_cache_timeout: config
                                         .writeback_cache
                                         .then_some(config.runtime.writeback_cache_timeout_secs),
-                                    sync_writes: config.runtime.mount_options.sync,
-                                    timestamp_policy: config.runtime.mount_options.timestamp_policy,
-                                    suppress_dir_atime: config
-                                        .runtime
-                                        .mount_options
-                                        .suppress_dir_atime,
+                                    mount_options,
                                 },
                             }
                         } else {

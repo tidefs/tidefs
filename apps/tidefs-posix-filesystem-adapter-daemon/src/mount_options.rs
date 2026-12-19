@@ -95,7 +95,7 @@ impl FromStr for TimestampPolicy {
 /// buffered-write toggle.
 /// Unrecognized options are rejected.
 /// Idmapped mounts are explicitly refused (not yet supported).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MountOptions {
     /// Timestamp update policy.
     pub timestamp_policy: TimestampPolicy,
