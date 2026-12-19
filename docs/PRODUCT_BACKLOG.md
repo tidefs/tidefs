@@ -11398,6 +11398,11 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
+**Taken — snajpagent a013, retain final regular-file attributes after local Linux FUSE orphan close.**
+Compare a held `O_PATH` descriptor with ext4 after a writer changes the
+unlinked file and closes. Limit this slice to the lookup-scoped attribute
+handoff on final release. Do not change data I/O, reclaim, or guest behavior.
+
 **Local Linux FUSE preserves held regular-file attributes after unlink.**
 
 Stock `7f116bc858` returned `ESTALE` in writeback mode after the last
