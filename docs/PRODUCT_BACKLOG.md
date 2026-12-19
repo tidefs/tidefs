@@ -32229,10 +32229,13 @@ returned exact bytes, and the final bytes and timestamps survived export and
 read-only reopen. The mounted regression exercises the flag changes in
 `mounted_strictatime_distinguishes_unread_handles_from_reads`.
 
-**Taken — snajpagent a013, retain the configured Linux FUSE root mount source.**
-Compare the kernel-reported mount source from `pool import --foreground --fs-name`
-with read-only and writable replacements under the same Pool owner. Named
-filesystem mounts keep their default source.
+**Managed Linux FUSE root remounts retain `--fs-name`.**
+On `bceee1c7b8`, both root replacements reported `tidefs` instead of the
+configured mount source. The [Linux fixture](../validation/owner-cache-scan/README.md#preserve-the-root-mount-source-on-remount)
+now observes the same source on the initial, read-only replacement, and
+writable replacement roots under one Pool owner. The default root and
+named filesystem attachments still report `tidefs`. This changes the
+source shown in mount tables, not Pool identity or device selection.
 
 **Managed Linux FUSE root remounts retain `dev` and `allow_other`.**
 On `a975f4185a`, a replacement root lost both options. The fixed owner

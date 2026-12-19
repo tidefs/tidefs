@@ -2553,6 +2553,19 @@ The default arm and a named filesystem attached to each Pool must refuse
 both operations. The read-only replacement must refuse creating an ordinary
 file. `--reference` reproduces the option loss on `a975f4185a`.
 
+### Preserve the root mount source on remount
+
+Run this check in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/root_remount_source.py TIDEFSCTL SCRATCH
+```
+
+The fixture checks the source reported by `findmnt` before and after
+read-only and writable replacements under the same Pool owner. It runs once
+with a custom `--fs-name` and once with the default. Named attachments must
+still report `tidefs`. `--reference` checks for the old reset on `bceee1c7b8`.
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`
