@@ -417,7 +417,7 @@ owned|owneroutput)
             "$@" >/dev/full 2>/delivery-error || rc=$?
             $bb cat /delivery-error
             if [ "$rc" -ne 1 ] || ! $bb grep -Fxq "$outcome" /delivery-error ||
-                ! $bb grep -Fq "tidefsctl pool $operation: failed to write stdout: No space left on device" /delivery-error ||
+                ! $bb grep -Fq "tidefsctl $operation: failed to write stdout: No space left on device" /delivery-error ||
                 $bb grep -iq panic /delivery-error; then
                 printf 'Bad %s delivery failure (exit %s)\n' "$operation" "$rc"
                 delivery_failed=1
@@ -425,21 +425,28 @@ owned|owneroutput)
         }
         imported="pool imported read-only by kernel: $p"
         exported="pool exported by kernel: $p"
+        mounted="mounted $target read-only by kernel at /native"
         for format in text json; do
             set --
             if [ "$format" = json ]; then set -- --json; fi
-            lost_receipt import "$imported" kimport "$@"
+            lost_receipt 'pool import' "$imported" kimport "$@"
             refuse 'Device or resource busy' raw_write
-            kmount
+            lost_receipt 'filesystem mount' "tidefsctl filesystem mount: $mounted" kmount "$@"
+            $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
             [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
             $bb umount /native
-            lost_receipt export "$exported" kexport "$@"
+            no_native_mount
+            lost_receipt 'pool export' "$exported" kexport "$@"
             raw_write
             refuse 'No such device' kmount
         done
         [ "$(kimport)" = "$imported" ]
+        [ "$(kmount)" = "$mounted" ]
+        $bb umount /native
         [ "$(kexport)" = "$exported" ]
         [ "$(kimport --json)" = '{"ok":true,"owner":"kernel","pool_name":"nativeqa","read_only":true}' ]
+        [ "$(kmount --json)" = "{\"ok\":true,\"owner\":\"kernel\",\"read_only\":true,\"target\":\"$target\"}" ]
+        $bb umount /native
         [ "$(kexport --json)" = '{"operation":"export","owner_kind":"kernel","pool_name":"nativeqa","state":"Exported"}' ]
         no_native_mount
         $bb rmmod tidefs_posix_vfs
