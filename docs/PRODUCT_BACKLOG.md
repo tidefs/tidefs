@@ -35024,6 +35024,12 @@ same-mount read and named cache-only status waited in both hold locations.
 Locate the status delay separately; this does not qualify an ordinary
 scan or support a mount layout recommendation.
 
+**Taken — locate the named cache-status delay during an inline read (session `1550dd71`).**
+On the existing writable sibling-mount fixture, compare a fresh named
+status request with a watch that resolved the owner before the hold.
+Trace client discovery and reply traffic without changing the owner,
+and distinguish command output delays from Pool sampling delays.
+
 **Compare fixed native and FUSE read-only reopens.**
 The [matched comparison](../validation/owner-cache-scan/README.md#compare-native-and-fuse-read-only-reopens)
 found native ahead on both warm metrics in 15 of 16 pairs, with roughly
