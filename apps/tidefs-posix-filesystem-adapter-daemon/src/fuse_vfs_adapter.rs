@@ -9435,14 +9435,16 @@ impl FuseVfsAdapter {
     pub fn dispatch_statfs(&self, ctx: &RequestCtx, ino: u64) -> Result<StatFs, Errno> {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
         let e = self.engine.lock().unwrap();
-        // Validate inode existence before reporting filesystem stats.
-        e.getattr(InodeId::new(ino), None, ctx)
-            .map_err(|errno| match errno {
-                Errno::ENOENT => Errno::ESTALE,
-                other => other,
-            })?;
-        // Engine statfs is the authoritative source for block counters;
-        // the adapter-local CapacityFacade no longer overrides it.
+        // The local Linux kernel already selected this mount. The node ID
+        // can name an unlinked O_PATH descriptor and is not used to select
+        // its capacity counters. Keep node admission on other carriers.
+        if !self.local_linux_request_flags || self.guest_transport {
+            e.getattr(InodeId::new(ino), None, ctx)
+                .map_err(|errno| match errno {
+                    Errno::ENOENT => Errno::ESTALE,
+                    other => other,
+                })?;
+        }
         e.statfs(ctx)
     }
 
