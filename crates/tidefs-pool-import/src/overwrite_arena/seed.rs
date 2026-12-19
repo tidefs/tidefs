@@ -7,7 +7,7 @@ use super::writer::selection::{inode_row, logical_row, range_row, row};
 use std::{fs::File, io, os::unix::fs::FileExt, path::Path};
 use tidefs_canonical_frame::{
     overwrite_arena::{page::{Tree, SLOT_LIMIT}, root::{Root, TreeRoot},
-        view::{encode_namespace, InodeKey, Name, RetainedView},
+        view::{encode_name_index, encode_name_leaf, InodeKey, Name, NameEdge, RetainedView},
         ArenaRef, Choice, Geometry, Identity, DATA_START, GRAIN_BYTES, SELECTOR_OFFSETS},
     DatasetId, FRAME_BYTES,
 };
@@ -74,8 +74,10 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
 
     let names = [Name { inode: InodeKey(2, 1), name: b"alpha" }, Name { inode: InodeKey(3, 1), name: b"beta" }];
     let mut seed = Seed { file, dataset, next: 0 };
-    let namespace = seed.page(|r, frame| encode_namespace(dataset, r, &names, frame)
-        .map_err(|error| refusal(format!("encode arena seed namespace: {error:?}"))))?;
+    let leaf = seed.page(|r, frame| encode_name_leaf(dataset, r, &names, frame)
+        .map_err(|error| refusal(format!("encode arena seed name leaf: {error:?}"))))?;
+    let namespace = seed.page(|r, frame| encode_name_index(dataset, r, &[NameEdge { first: names[0].name, leaf }], frame)
+        .map_err(|error| refusal(format!("encode arena seed name index: {error:?}"))))?;
     let root = Inode { name: Vec::new(), mode: 0o040755, size: 0,
         uid: rustix::process::geteuid().as_raw(), gid: rustix::process::getegid().as_raw(), nlink: 2,
         data_version: 1, metadata_version: 1, times_ns: [0; 4], subtree_revision: 1 };

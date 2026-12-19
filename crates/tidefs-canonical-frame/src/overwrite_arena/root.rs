@@ -106,7 +106,7 @@ impl Root {
     pub fn encode(self, identity: Identity, geometry: Geometry, choice: Choice, frame: &mut [u8; FRAME_BYTES]) -> Result<ArenaRef, Error> {
         self.validate(choice)?;
         let mut payload = [0; PAYLOAD];
-        payload[..8].copy_from_slice(b"TIDAROT1");
+        payload[..8].copy_from_slice(b"TIDAROT2");
         payload[8..24].copy_from_slice(&identity.member);
         payload[24..40].copy_from_slice(&self.dataset.0);
         payload[40..48].copy_from_slice(&choice.generation.to_le_bytes());
@@ -127,7 +127,7 @@ impl Root {
         let payload = crate::verify(&FrameRef {
             key: frame_key(identity, choice.root), payload_len: PAYLOAD as u32, digest: choice.root.digest,
         }, frame).map_err(Error::Authentication)?;
-        if &payload[..8] != b"TIDAROT1" || payload[8..24] != identity.member
+        if &payload[..8] != b"TIDAROT2" || payload[8..24] != identity.member
             || u64_at(payload, 40) != choice.generation || u64_at(payload, 48) != choice.root.sequence
             || u64_at(payload, 56) != geometry.grains() || payload[64..96] != choice.predecessor
             || u64_at(payload, 96) != geometry.member_bytes()

@@ -5,12 +5,14 @@ use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, 
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result, ROOT_INODE};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
-    overwrite_arena::{page::Tree, root::{Root, TreeRoot}, view::{encode_namespace, verify_namespace, InodeKey, Name, NAME_LIMIT}, ArenaRef, Choice, Geometry, Identity, ARENA_SLOTS, GRAIN_BYTES},
+    overwrite_arena::{page::Tree, root::{Root, TreeRoot}, view::{encode_name_index, encode_name_leaf, verify_name_index, verify_name_range, InodeKey, Name, NameEdge, NAME_LEAF_LIMIT, NAME_LIMIT, NAME_SPLIT}, ArenaRef, Choice, Geometry, Identity, ARENA_SLOTS, GRAIN_BYTES},
     DatasetId, FRAME_BYTES,
 };
 
 const DRAIN_PAGES: usize = FOLD_PAGES + 1;
-const MKDIR_PAGES: usize = 2 * edit::POINT_PAGES + 2;
+// Reserve the possible split without reading a namespace page on the
+// owner turn. The edit uses two name pages, or three if it splits.
+const MKDIR_PAGES: usize = 2 * edit::POINT_PAGES + 4;
 
 #[derive(Debug)]
 pub enum MkdirError { Invalid, Exists, Busy, NoSpace, Unsupported, Io(crate::ImportError) }
@@ -189,18 +191,8 @@ impl Publication {
         let stage_error = |error| refusal(format!("stage arena publication: {error}"));
         let body = match &self.edit {
             Mutation::Mkdir { key, child, before, parent } => {
-                let namespace = root.namespace;
-                plan.read(namespace, &mut frame)?;
-                let mut names: Vec<_> = verify_namespace(root.dataset, namespace, &frame)
-                    .map_err(|error| refusal(format!("verify arena namespace predecessor: {error:?}")))?.collect();
-                let position = names.binary_search_by(|row| row.name.cmp(&child.name))
-                    .err().ok_or_else(|| refusal("arena namespace predecessor already contains name"))?;
-                names.insert(position, Name { inode: *key, name: &child.name });
-                let mut replacement = [0; FRAME_BYTES];
-                root.namespace = encode_namespace(root.dataset, plan.allocate()?, &names, &mut replacement)
-                    .map_err(|error| refusal(format!("encode arena namespace successor: {error:?}")))?;
-                plan.stage(root.namespace, &replacement)?;
-                plan.replaced(namespace);
+                root.namespace = stage_name(&mut plan, root.dataset, root.namespace,
+                    Name { inode: *key, name: &child.name })?;
                 root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
                     Some(before), &inode_row(ROOT_INODE, parent)).map_err(stage_error)?;
                 root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
@@ -445,6 +437,40 @@ fn stage_retirement(plan: &mut Plan<'_>, root: &mut Root, grain: u64, allocation
     root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain,
         Some(&range_row(grain, allocation)), &row::<48>(&[grain])).map_err(error)?;
     Ok(())
+}
+
+fn stage_name(plan: &mut Plan<'_>, dataset: DatasetId, index: ArenaRef, name: Name<'_>) -> Result<ArenaRef> {
+    let error = |e| refusal(format!("stage arena names: {e:?}"));
+    let mut index_frame = [0; FRAME_BYTES];
+    plan.read(index, &mut index_frame)?;
+    let mut edges: Vec<_> = verify_name_index(dataset, index, &index_frame).map_err(error)?.collect();
+    let position = edges.partition_point(|edge| edge.first <= name.name).saturating_sub(1);
+    let old = edges[position];
+    let mut leaf_frame = [0; FRAME_BYTES];
+    plan.read(old.leaf, &mut leaf_frame)?;
+    let mut names: Vec<_> = verify_name_range(dataset, old, edges.get(position + 1).map(|e| e.first),
+        edges.len() > 1, &leaf_frame).map_err(error)?.collect();
+    let insertion = names.binary_search_by(|row| row.name.cmp(name.name)).err()
+        .ok_or_else(|| refusal("arena namespace predecessor already contains name"))?;
+    names.insert(insertion, name);
+    let out = &mut [0; FRAME_BYTES];
+    let mut stage_leaf = |rows: &[Name<'_>]| {
+        let leaf = encode_name_leaf(dataset, plan.allocate()?, rows, out).map_err(error)?;
+        plan.stage(leaf, out)?;
+        Ok::<_, crate::ImportError>(leaf)
+    };
+    if names.len() > NAME_LEAF_LIMIT {
+        let (left, right) = names.split_at(NAME_SPLIT);
+        edges[position] = NameEdge { first: left[0].name, leaf: stage_leaf(left)? };
+        edges.insert(position + 1, NameEdge { first: right[0].name, leaf: stage_leaf(right)? });
+    } else {
+        edges[position] = NameEdge { first: names[0].name, leaf: stage_leaf(&names)? };
+    }
+    let next = encode_name_index(dataset, plan.allocate()?, &edges, out).map_err(error)?;
+    plan.stage(next, out)?;
+    plan.replaced(old.leaf);
+    plan.replaced(index);
+    Ok(next)
 }
 
 fn stage_root(plan: &mut Plan<'_>, choice: &mut Choice, identity: tidefs_canonical_frame::overwrite_arena::Identity, geometry: Geometry, root: Root) -> Result<()> {

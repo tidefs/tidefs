@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Immutable namespace and retained view descriptors for the first carrier.
+//! Exact namespace index, name leaves, and retained-view descriptors.
 use super::{root::{decode_reference, write_reference, TreeRoot}, u64_at, ArenaRef};
 use crate::{DatasetId, FrameKey, FrameRef, Kind, ObjectId, FRAME_BYTES};
 
-pub const NAME_LIMIT: usize = 14;
+pub const NAME_LEAF_LIMIT: usize = 14;
+pub const NAME_SPLIT: usize = NAME_LEAF_LIMIT / 2;
+pub const NAME_INDEX_LIMIT: usize = 12;
+pub const NAME_LIMIT: usize = NAME_INDEX_LIMIT * NAME_SPLIT;
 const NAME_BYTES: usize = 280;
 const NAME_HEADER: usize = 24;
-const NAMESPACE_BYTES: usize = NAME_HEADER + NAME_LIMIT * NAME_BYTES;
+const NAMESPACE_BYTES: usize = NAME_HEADER + NAME_LEAF_LIMIT * NAME_BYTES;
+const EDGE_BYTES: usize = 256 + 56;
+const NAME_INDEX_BYTES: usize = NAME_HEADER + NAME_INDEX_LIMIT * EDGE_BYTES;
 const VIEW_BYTES: usize = 216;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +30,12 @@ pub struct Name<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NameEdge<'a> {
+    pub first: &'a [u8],
+    pub leaf: ArenaRef,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RetainedView {
     pub namespace: ArenaRef,
     pub inode: TreeRoot,
@@ -40,13 +51,14 @@ fn verify<'a>(key: FrameKey, reference: ArenaRef, len: usize, frame: &'a [u8; FR
     crate::verify(&FrameRef { key, payload_len: len as u32, digest: reference.digest }, frame).map_err(Error::Frame)
 }
 
+const NAME_INDEX: &[u8; 16] = b"TIDE:ARENA:NIDX\0";
 const NAMESPACE: &[u8; 16] = b"TIDE:ARENA:NAME\0";
 const VIEW: &[u8; 16] = b"TIDE:ARENA:VIEW\0";
 
-fn checked_names(payload: &[u8], reference: ArenaRef) -> Result<impl Iterator<Item = Name<'_>>, Error> {
+fn checked_names(payload: &[u8], reference: ArenaRef) -> Result<impl ExactSizeIterator<Item = Name<'_>> + DoubleEndedIterator + Clone, Error> {
     let count = u64_at(payload, 16);
     if u64_at(payload, 0) != reference.sequence || payload[8..16] != *b"TIDARNS1"
-        || count == 0 || count > NAME_LIMIT as u64
+        || count == 0 || count > NAME_LEAF_LIMIT as u64
     {
         return Err(Error::Descriptor);
     }
@@ -68,12 +80,12 @@ fn checked_names(payload: &[u8], reference: ArenaRef) -> Result<impl Iterator<It
     Ok(slots.map(|row| Name { inode: InodeKey(u64_at(row, 0), u64_at(row, 8)), name: &row[17..17 + row[16] as usize] }))
 }
 
-pub fn verify_namespace(dataset: DatasetId, reference: ArenaRef, frame: &[u8; FRAME_BYTES]) -> Result<impl Iterator<Item = Name<'_>>, Error> {
+pub fn verify_name_leaf(dataset: DatasetId, reference: ArenaRef, frame: &[u8; FRAME_BYTES]) -> Result<impl ExactSizeIterator<Item = Name<'_>> + DoubleEndedIterator + Clone, Error> {
     checked_names(verify(key(dataset, reference, NAMESPACE), reference, NAMESPACE_BYTES, frame)?, reference)
 }
 
-pub fn encode_namespace(dataset: DatasetId, reference: ArenaRef, names: &[Name<'_>], frame: &mut [u8; FRAME_BYTES]) -> Result<ArenaRef, Error> {
-    if names.len() > NAME_LIMIT { return Err(Error::Descriptor); }
+pub fn encode_name_leaf(dataset: DatasetId, reference: ArenaRef, names: &[Name<'_>], frame: &mut [u8; FRAME_BYTES]) -> Result<ArenaRef, Error> {
+    if names.len() > NAME_LEAF_LIMIT { return Err(Error::Descriptor); }
     let mut payload = [0; NAMESPACE_BYTES];
     payload[..8].copy_from_slice(&reference.sequence.to_le_bytes());
     payload[8..16].copy_from_slice(b"TIDARNS1");
@@ -88,6 +100,64 @@ pub fn encode_namespace(dataset: DatasetId, reference: ArenaRef, names: &[Name<'
     let _ = checked_names(&payload, reference)?;
     let encoded = crate::encode_into(key(dataset, reference, NAMESPACE), &payload, frame).map_err(Error::Frame)?;
     Ok(ArenaRef { digest: encoded.digest, ..reference })
+}
+
+fn checked_index(payload: &[u8], parent: ArenaRef) -> Result<impl ExactSizeIterator<Item = NameEdge<'_>>, Error> {
+    let count = u64_at(payload, 16);
+    if u64_at(payload, 0) != parent.sequence || payload[8..16] != *b"TIDARIX1"
+        || count == 0 || count > NAME_INDEX_LIMIT as u64
+    { return Err(Error::Descriptor); }
+    let end = NAME_HEADER + count as usize * EDGE_BYTES;
+    if payload[end..].iter().any(|&b| b != 0) { return Err(Error::Descriptor); }
+    let rows = payload[NAME_HEADER..end].chunks_exact(EDGE_BYTES);
+    let decode = |row: &'_ [u8]| decode_reference(&row[256..]);
+    let mut previous = None;
+    let mut slots = [0; NAME_INDEX_LIMIT];
+    for (i, row) in rows.clone().enumerate() {
+        let len = row[0] as usize;
+        let first = &row[1..1 + len];
+        let leaf = decode(row);
+        if crate::namespace_wire::valid_name(first).is_err()
+            || row[1 + len..256].iter().any(|&b| b != 0)
+            || previous.is_some_and(|p| p >= first)
+            || !leaf.precedes(parent) || slots[..i].contains(&leaf.slot)
+        { return Err(Error::Descriptor); }
+        previous = Some(first);
+        slots[i] = leaf.slot;
+    }
+    Ok(rows.map(move |row| NameEdge { first: &row[1..1 + row[0] as usize], leaf: decode(row) }))
+}
+
+pub fn verify_name_index(dataset: DatasetId, reference: ArenaRef, frame: &[u8; FRAME_BYTES])
+    -> Result<impl ExactSizeIterator<Item = NameEdge<'_>>, Error> {
+    checked_index(verify(key(dataset, reference, NAME_INDEX), reference, NAME_INDEX_BYTES, frame)?, reference)
+}
+
+pub fn encode_name_index(dataset: DatasetId, reference: ArenaRef, edges: &[NameEdge<'_>], frame: &mut [u8; FRAME_BYTES]) -> Result<ArenaRef, Error> {
+    if edges.len() > NAME_INDEX_LIMIT { return Err(Error::Descriptor); }
+    let mut payload = [0; NAME_INDEX_BYTES];
+    payload[..8].copy_from_slice(&reference.sequence.to_le_bytes());
+    payload[8..16].copy_from_slice(b"TIDARIX1");
+    payload[16..24].copy_from_slice(&(edges.len() as u64).to_le_bytes());
+    for (edge, row) in edges.iter().zip(payload[NAME_HEADER..].chunks_exact_mut(EDGE_BYTES)) {
+        row[0] = u8::try_from(edge.first.len()).map_err(|_| Error::Descriptor)?;
+        row[1..1 + edge.first.len()].copy_from_slice(edge.first);
+        write_reference(&mut row[256..], edge.leaf);
+    }
+    let _ = checked_index(&payload, reference)?;
+    let encoded = crate::encode_into(key(dataset, reference, NAME_INDEX), &payload, frame).map_err(Error::Frame)?;
+    Ok(ArenaRef { digest: encoded.digest, ..reference })
+}
+
+/// The exact index key is the leaf's first name, not merely a hint.
+pub fn verify_name_range<'a>(dataset: DatasetId, edge: NameEdge<'_>, upper: Option<&[u8]>, multiple: bool, frame: &'a [u8; FRAME_BYTES])
+    -> Result<impl ExactSizeIterator<Item = Name<'a>> + DoubleEndedIterator + Clone, Error> {
+    let names = verify_name_leaf(dataset, edge.leaf, frame)?;
+    if multiple && names.len() < NAME_SPLIT { return Err(Error::Descriptor); }
+    if names.clone().next().is_none_or(|first| first.name != edge.first)
+        || names.clone().next_back().is_some_and(|last| upper.is_some_and(|u| last.name >= u))
+    { return Err(Error::Descriptor); }
+    Ok(names)
 }
 
 impl RetainedView {

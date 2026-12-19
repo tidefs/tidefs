@@ -6,7 +6,7 @@ use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
     overwrite_arena::{
         page::{ExpectedPage, Tree}, root::{Root, TreeRoot},
-        view::{verify_namespace, InodeKey, RetainedView},
+        view::{verify_name_index, verify_name_range, InodeKey, RetainedView, NAME_LIMIT},
         ArenaRef, Choice, Geometry, GRAIN_BYTES,
     },
     DatasetId, FRAME_BYTES,
@@ -94,11 +94,20 @@ impl Walk<'_> {
         geometry: Geometry,
     ) -> Result<ViewState> {
         let dataset = self.dataset;
-        let frame = self.fetch(namespace, parent)?;
+        let index = *self.fetch(namespace, parent)?;
+        let edges: Vec<_> = verify_name_index(dataset, namespace, &index)
+            .map_err(|_| Error::Corrupt("invalid arena name index"))?.collect();
         let mut names = BTreeMap::new();
         let mut numbers = BTreeSet::new();
-        for entry in verify_namespace(dataset, namespace, frame).map_err(|_| Error::Corrupt("invalid arena namespace"))? {
-            if !numbers.insert(entry.inode.0) || names.insert(entry.inode, entry.name.to_vec()).is_some() { return Err(Error::Corrupt("namespace aliases an inode")); }
+        for (i, &edge) in edges.iter().enumerate() {
+            let frame = self.fetch(edge.leaf, namespace)?;
+            for entry in verify_name_range(dataset, edge, edges.get(i + 1).map(|e| e.first), edges.len() > 1, frame)
+                .map_err(|_| Error::Corrupt("invalid arena name leaf or range"))? {
+                if names.len() == NAME_LIMIT || !numbers.insert(entry.inode.0) {
+                    return Err(Error::Corrupt("arena namespace capacity or inode alias"));
+                }
+                names.insert(entry.inode, entry.name.to_vec());
+            }
         }
         let mut inodes = BTreeMap::new();
         let mut root_inode = None;
