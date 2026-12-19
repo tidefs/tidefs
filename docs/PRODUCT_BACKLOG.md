@@ -9221,11 +9221,6 @@ combined fix. Sustained performance and an official distribution
 signature are still unqualified. The table includes
 earlier evidence; it does not combine partial passes into release acceptance.
 
-**Taken — session b851, offline-installed named ublk record-header refusal.**
-Use the unchanged named ublk fixture on the stock `15d55f849` package.
-Verify request error versus storage error, unchanged damaged media, and
-exact cold reopen. Do not change the mapper or overlap teardown work.
-
 **Verified existing behavior — named ublk reports damaged indexed record headers as I/O errors.**
 On source `bc0db5086d` in VM 104 with Linux `7.0.0-44-generic`, the fixture
 synced independent target and guard ranges on a singleton, enabled
@@ -9242,7 +9237,9 @@ models authenticated storage failure as `EIO`, distinct from bad-range
 `EINVAL`. The Rust error classification and Linux I/O remain tested trusted
 boundaries, not machine-checked refinement. See the
 [named ublk fixture](../validation/named-ublk-record-header/README.md).
-This does not qualify starting with damaged metadata, repair, absent
+The [offline-installed `15d55f849` QA package](../validation/named-ublk-record-header/README.md#offline-installed-qa-package)
+also passed both damage cases and exact cold reopen on VM102. No mapper
+change was needed. This does not qualify starting with damaged metadata, repair, absent
 members, clustered exports, or physical power loss.
 
 | VM 104 artifact | SHA-256 |

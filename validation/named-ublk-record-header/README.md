@@ -23,3 +23,20 @@ a final cold attachment. Success prints `NAMED-UBLK-RECORD-HEADER-PASS`.
 This covers Linux read error reporting on an attached singleton. It does
 not cover starting with damaged metadata, repair, absent members, clustered
 exports, or physical power loss.
+
+## Offline-installed QA package
+
+An empty disconnected receiver verified all 42 closure paths of the
+[`15d55f849` QA package](../offline-transfer/README.md#installed-fuse-writeback-remount-and-rename-on-15d55f849).
+The unchanged fixture from `f7bffdeef` ran against that installed CLI on
+VM102, Linux `7.0.0-44-generic`, using a disposable loop-backed member.
+Both the unsupported version and unknown kind returned `EIO` without
+modifying the caller's buffer. The guard range remained exact and the
+full damaged member stayed unchanged during the reads. Restoring each
+field recovered the original member hash, and the final cold attachment
+returned both exact ranges. The fixture and wrapper exited 0.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Unchanged fixture | `ee0ab6a1389130e2d81e6125778a851b15d68ca58bdc2cdd117e276bd00af955` |
+| Installed evidence (21 entries) | `824eea72d1e520791cf6c06df3e875922855a70acd03bcebc1cbcd96c7ced7d0` |
