@@ -713,6 +713,23 @@ Rocq 9.3 compiled and checked both the intent-credit and new fold models
 These are Linux/KVM and injected I/O failures. They do not measure natural
 near-full media, physical power loss or OpenZFS parity.
 
+The exact `96fdbadbc9493c7cdbae2d1bed6ea7b0a03e088b` QA package installed
+into an empty disconnected Nix store (42 paths). A second disconnected
+install supplied the CLI, kernel and VFS module for twelve KVM boots.
+All three handbacks passed the mounted write, stale-key retirement and
+both cold-reader checks. Full `fsync` and the injected failure at the
+first normal selector reproduced the prepared fold and a byte-identical
+retry. The source-stage and offline rebuild agreed on the workspace and
+both module outputs; this was a same-guest rebuild with a preloaded pinned
+kernel, not an independent release rebuild.
+
+| Exact QA artifact | SHA-256 |
+| --- | --- |
+| Archive of the integrated commit | `61551e64ded7738eed7e2d6c80b3a5ed48694088cc3228e662dada4a35236481` |
+| QA bundle manifest | `9a0f5bb61f85b02a333e16f2b84be0fea0266f8426e1452f61f8dce591a93663` |
+| Package check-list | `bbe3f121e95f4ffdec2c7f3d59da9748d5910f7aeb4731e9b2e72c9dd516353e` |
+| Installed handbacks and full-sync recovery check-list | `acf73538d5f08109aa937ec66d2c2fd26f598fc94b335a0f1bd5a8c500fff2f9` |
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh

@@ -17132,10 +17132,10 @@ owned extent up to one 128 KiB grain while keeping the 4 KiB range and
 32-row limits. The [mounted overwrite tests](../validation/ordinary-native-vfs/README.md#native-one-chunk-overwrite-fold)
 cover all three FUSE retirement states, clearing and reuse, exact replay
 of a prepared full sync, and pre-cleanup `ENOSPC` one byte short of the
-combined quote. The current evidence uses a candidate native module and
-previously installed CLI and kernel. The next steps are the exact packaged
-retest and a matched OpenZFS file comparison through full sync and reuse.
-Do not enable native EOF intent production on this evidence.
+combined quote. The exact disconnected `96fdbadbc` package repeated the
+three handbacks and interrupted full-sync recovery. The matched OpenZFS
+file comparison through full sync and reuse remains open. Do not enable
+native EOF intent production on this evidence.
 
 **Taken — session b851, matched mounted one-chunk overwrite comparison.**
 Compare native VFS against an OpenZFS file, not a zvol, on the same guest
