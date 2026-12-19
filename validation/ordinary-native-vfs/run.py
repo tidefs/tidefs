@@ -1573,6 +1573,9 @@ def native_cross_rename(fill, replace, link=None):
             fault = f'blkdebug:{cfg}:{arm}'
         observed, live_victim, pinned = run(arm, 'crossfault' if armed else 'crosslive', label, fault)
         assert live_victim == victim and pinned == int(replace and not armed)
+        if replace and armed:
+            console = evidence / f'{tag}-{label}.console'
+            assert console.read_text(errors='replace').splitlines().count('M3:cross-victim-writer-fenced') == 1
         stage = selectors(arm)
         witness = stage[2]
         assert u64(witness, 0) == gen + 1 and u64(witness, 8) > birth

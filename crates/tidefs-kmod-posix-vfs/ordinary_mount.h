@@ -42,7 +42,8 @@ int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t
 
 int tidefs_ordinary_rename(const void *mount, u64 parent, u64 destination, u64 child, u64 victim,
                            const u8 *from, size_t from_len, const u8 *to, size_t to_len,
-                           s64 stamp, struct tidefs_ordinary_attr *child_attr,
+                           s64 stamp, bool victim_write_access,
+                           struct tidefs_ordinary_attr *child_attr,
                            struct tidefs_ordinary_attr *parent_attr,
                            struct tidefs_ordinary_attr *destination_attr,
                            struct tidefs_ordinary_attr *victim_attr);
@@ -684,15 +685,12 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 	if (victim && !S_ISREG(victim->i_mode))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
-	if (victim && atomic_read(&victim->i_writecount) > 0) {
-		rc = -EOPNOTSUPP;
-		goto unlock;
-	}
 	rc = tidefs_ordinary_rename(view->state, old_dir->i_ino, new_dir->i_ino,
 				   source->i_ino,
 				   victim ? victim->i_ino : 0,
 				   from->d_name.name, from->d_name.len,
 				   to->d_name.name, to->d_name.len, ktime_get_real_ns(),
+				   victim && atomic_read(&victim->i_writecount) > 0,
 				   &child, &parent, &destination, &displaced);
 	if (!rc) {
 		if (victim) {
@@ -710,7 +708,6 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 		inode_set_mtime_to_ts(old_dir, ns_to_timespec64(parent.times[1]));
 		inode_set_ctime_to_ts(old_dir, ns_to_timespec64(parent.times[2]));
 	}
-unlock:
 	mutex_unlock(&view->io);
 	return rc;
 }

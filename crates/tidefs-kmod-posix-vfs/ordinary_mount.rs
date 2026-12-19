@@ -1236,6 +1236,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
     to: *const u8,
     to_len: usize,
     stamp: i64,
+    victim_write_access: bool,
     child_attr: *mut namespace::Attr,
     parent_attr: *mut namespace::Attr,
     destination_attr: *mut namespace::Attr,
@@ -1263,7 +1264,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                         victim,
                         stamp,
                         false,
-                        false,
+                        victim_write_access,
                     )
                 })
                 .transpose()?;

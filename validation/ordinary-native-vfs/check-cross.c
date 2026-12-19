@@ -303,7 +303,10 @@ int main(int argc, char **argv)
     if (link)
         return check_link(da, same ? da : db, held, file, pa, same ? pa : pb, live, fault, after);
     if (replace && !after) {
-        victim = openat(db, "destination", O_RDONLY);
+        /* The fault arm stays linked; use an admitted overwrite profile so
+         * pwrite checks the fence rather than the ordinary write flags. */
+        int flags = fault ? O_RDWR | O_DSYNC : live ? O_RDWR : O_RDONLY;
+        victim = openat(db, "destination", flags);
         expect(victim >= 0 && original_victim(victim, &old_victim, 1));
         expect(old_victim.st_ino != file.st_ino);
         fprintf(stderr, "M3:cross-victim=%ju\n", (uintmax_t)old_victim.st_ino);
@@ -317,6 +320,11 @@ int main(int argc, char **argv)
             expect(rc == -1 && (err == EIO || err == EUCLEAN));
             expect(fsync(da) == -1 && errno == EIO);
             expect(fsync(db) == -1 && errno == EIO);
+            if (replace) {
+                expect(pwrite(victim, "!", 1, 0) == -1 && errno == EIO);
+                expect(fsync(victim) == -1 && errno == EIO);
+                fputs("M3:cross-victim-writer-fenced\n", stderr);
+            }
             return 0;
         }
         expect(rc == 0 && payload(held));
@@ -324,6 +332,15 @@ int main(int argc, char **argv)
         expect(pa.st_size == a.st_size + 1 && pb.st_size + !replace == b.st_size);
         if (replace) {
             expect(original_victim(victim, &tmp, 0) && tmp.st_ino == old_victim.st_ino);
+            const char changed[] = {'!', 'i', 0, 0, 0, 0, 'X'};
+            char bytes[16];
+            expect(pwrite(victim, "!", 1, 0) == 1 && ftruncate(victim, 2) == 0);
+            expect(pwrite(victim, "X", 1, 6) == 1 && fdatasync(victim) == 0 && fsync(victim) == 0);
+            expect(pread(victim, bytes, sizeof(bytes), 0) == sizeof(changed));
+            expect(memcmp(changed, bytes, sizeof(changed)) == 0);
+            expect(fstat(victim, &tmp) == 0 && tmp.st_ino == old_victim.st_ino && tmp.st_nlink == 0);
+            int named = openat(db, "destination", O_RDONLY);
+            expect(named >= 0 && payload(named) && close(named) == 0);
             fputs("M3:cross-victim-pin-verified\n", stderr);
         }
         expect(pa.st_nlink == a.st_nlink && pb.st_nlink == b.st_nlink);

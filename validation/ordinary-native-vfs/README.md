@@ -1371,6 +1371,43 @@ Boots, trace, inputs and member images SHA-256:
 Extracted CLI/module and kernel checklist SHA-256:
 `2d01c39d03259128407aa61ae3621fa84c2e23bd1802b06ac32f58f30e4f2c2a`.
 
+#### Hold a writer across native replacement rename
+
+On the exact `2259ce6ea` runtime, an ordinary native replacement over a
+clean one-link regular file with an `O_RDWR` handle returned
+`EOPNOTSUPP`. Both same-directory and cross-directory cases kept the
+original source and victim identities, bytes and full member. Cold native
+VFS and FUSE agreed. On stock ext4, both replacements succeeded; both
+old descriptors still referred to the victim with zero links.
+
+Rebuilding only the VFS module and using the same installed CLI and Linux
+7.3.8 kernel matched ext4 in both replacements. After syncing the parent
+directories, an overwrite, shrink, write after a gap, `fdatasync` and
+`fsync` on the victim changed the old descriptor's view but not the new
+name or any member byte. A second held descriptor saw the detached bytes.
+After a VM cut, both read-only carriers found the moved source at the
+destination, the old source name absent and both parent sentinels intact.
+
+The `--cross-rename-only` regression also checked vacant and replacement
+moves on inline and indexed directories. With a first-normal-selector
+write error the rename, both directory syncs and the victim's admitted
+`O_DSYNC` overwrite and `fsync` returned `EIO`. The two normal selectors
+stayed at the predecessor until recovery; damaged staged media refused
+repair, and an intact repair recovered the exact successor through both
+carriers. The first fault fixture attempted a plain overwrite while the
+file was still linked and hit the write-profile refusal instead of the
+fence; the corrected run used the admitted profile. No publication or
+recovery order changed. Pending ranges, victims with additional links,
+and detached append and mappings are outside this result.
+
+| VM102 evidence | SHA-256 |
+| --- | --- |
+| Exact-package baseline, `native-replace-held-fixture.AJsyq6/baseline-fixed` | `8fdefb5f4d06cb60da71ed86602f901ead7296800fe2bb81d3251743318c6cbd` |
+| Candidate live checks, `native-replace-held-fixture.AJsyq6/candidate` | `4623e0fb0e6c172ae297d33ee5b460916ee19a7a477b670455da409c2e0944d9` |
+| Selector and handback regression, `native-replace-held-regression-retry.BiZ96f` | `868caac845d81c0c30be65f8a87aaf54fa8e4de2f2a87aea912b6390fe64a09f` |
+| Module stage, `native-replace-held-build-retry.nokU6A` | `ac8df7e883b4ed8e2655a8f87a76c033297f6c7dd0dda070974deec93242fbb6` |
+| Namespace suite log, same stage | `3b1bf28896943bb32280e008a97c731f9bf9062b1e908d83597c9bb4e2101140` |
+
 #### Hold a writer across the last native unlink
 
 On the exact `c96ff5bd4` install, use a small file written and fully synced

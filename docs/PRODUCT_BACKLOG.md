@@ -15443,13 +15443,15 @@ local FUSE regular-file lookup and final-release attributes in Strict
 and Writeback. This is not a full POSIX or performance pass, an
 independent rebuild, or a release signature.
 
-**Taken — session b851, ordinary native replacement with a clean held writer.**
-Compare the ordinary same- and cross-directory regular-file replacement with
-ext4. Reuse the native detached pin only after installed verification; prove
-that writes to the victim cannot affect the source now named at the destination
-or the cold graph. Use the existing native member fault and handback fixtures.
-Do not change the format, shared raw selection, rename publication order,
-FUSE-origin rename, or the pending-range path owned separately.
+**M3 ordinary native replacement keeps a clean displaced writer.**
+The [native replacement tests](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-native-replacement-rename)
+cover regular files with one link in the existing same- and cross-directory
+rename lane. Detached writes remain private and the destination keeps the
+moved source. First-selector write errors still fence; cold readers only
+see the state selected by the unchanged recovery protocol. No change to
+pending ranges, shared raw selection, or FUSE-origin rename. The new
+module passed with the previous installed CLI and kernel; package and
+performance acceptance are still open.
 
 **M3 ordinary native last unlink keeps a clean held writer.**
 The [installed baseline and candidate checks](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)
@@ -15458,9 +15460,8 @@ unlink keeps the old inode writable through existing descriptors without
 publishing their later edits. After same-name recreation and a VM cut,
 cold native and FUSE both see only the replacement. The write and size
 change use a bounded per-mount memory budget. An unapplied range head
-still refuses removal without changing the member; replacing a name
-with a held writer, detached `O_APPEND`, writable mappings, exact-package
-validation and performance remain open.
+still refuses removal without changing the member. Detached `O_APPEND`,
+writable mappings and performance remain open.
 
 **M3 native VFS removes the last link to a regular file.** The bounded
 writer removes the directory edge, inode, allocation bit and selected
