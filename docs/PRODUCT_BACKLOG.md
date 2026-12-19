@@ -47072,13 +47072,12 @@ performance targets remain open.
 | #2764 | The mounted filesystem owner now handles `snapshot hold`, `holds` and `release`. The FUSE acceptance test checks two owner stops, read-only inspection, and refusal to destroy until the last hold is released. This covers the mounted filesystem catalog, not volume snapshots. |
 | #2777 | Receipt-backed mounted reclaim landed in `fce0ae59`/`ad008cbc`. The landed tests removed an obsolete receipt while preserving the live and retained off-primary data; ordinary two-member FUSE also preserved live and snapshot bytes across export and read-only reopen. Keep both checks in the local filesystem journey. |
 
-**Taken — session three, join the three raw 2+1 dependency readbacks.** Keep
-ordinary local FUSE member flushes in order on shared backing. After every
-member has synced, let admitted Pool workers verify different member frames.
-All reads must finish before the Pool uses or discards the batch. Keep strict
-shard and receipt checking, the full dependency barrier and root selection.
-Compare the ordinary mounted workload, not just worker time. This does not
-claim detached append, named admission, or member selection.
+**Not shipped — joining three raw 2+1 dependency readbacks.** The
+[optimized mounted comparison](../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#join-member-readbacks)
+found less than 1% median movement in throughput and p95 in both series.
+The 24 recovery checks passed, including failures on each member in Strict
+and Writeback. Keep the serial path. The whole-transaction gap to RAIDZ1
+remains; moving only the frame scans did not close it.
 
 **Filesystem destroy preserves admitted sibling writes.** `365f324ce` uses
 the protected catalog publisher for an unmounted leaf filesystem. It prices

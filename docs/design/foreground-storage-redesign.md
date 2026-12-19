@@ -8,7 +8,12 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
-### Join complete raw 2+1 dependency readbacks
+### Keep the raw 2+1 dependency readback on the owner
+
+The [matched result](../../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#join-member-readbacks)
+missed the gate below. Keep the serial path. The next write design has to
+change the unit of ownership or the persistence rounds of a complete
+transaction, not move another isolated verifier.
 
 The [optimized mounted write baseline](../../validation/performance/hosted-ec/OPTIMIZED-WRITE.md)
 puts almost all owner CPU on one thread. Use one immutable dependency batch

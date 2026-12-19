@@ -118,3 +118,52 @@ that error only after the explicit cut.
 | Candidate stage trace log | `8397271ca296086724affccf2bff75cd3dba1c154d1d8594134b76456212b7cd` |
 | Matched series 1 / 2 | `2ba3d88df73cf1333d43e1956a2d8206ea00c672000624a971700eea86daa6c1` / `1d998849b6b2dcd284f01c2661f88f748f7ecde27af6f3972d3ec7531e94eec6` |
 | Stock / candidate FUSE fault logs | `9a415e2a36b74ce0c3a1b1641ad4fab5a5da89684a06e85aad92e5ed6e0c0abf` / `08edb350643081ec52420be55833f93d3437938cb34ec1f95319275aea6e4509` |
+
+## Join member readbacks
+
+Keep the serial path. The trial left every member flush in order. On a
+complete direct raw 2+1 roster, the owner used the existing worker budget
+to scan two member readbacks beside its own. It joined every scan even
+after error, reported the first failure in roster order, and kept all
+strict payload and receipt checking, the full dependency barrier and root
+selection on the owner. It did not change writes or the on-media layout.
+
+Use the same eight-client workload, carrier and optimized build options
+as above. In each series, rotate three runs per role. The second series
+uses the same candidate binary with zero extra workers for the serial
+control. Each of the 18 cases verified 8 MiB twice after export and
+read-only reopen.
+
+| Series | Role | Durable MiB/s (runs) | Median MiB/s | p95 ms (runs) | Median p95 ms | Median export and reopen ms |
+| --- | --- | --- | ---: | --- | ---: | ---: |
+| 1 | Unmodified | 66.80 / 65.37 / 66.84 | 66.80 | 119.51 / 122.09 / 119.53 | 119.53 | 122.22 |
+| 1 | Parallel | 68.47 / 66.58 / 64.75 | 66.58 | 116.55 / 119.91 / 123.27 | 119.91 | 122.57 |
+| 1 | RAIDZ1 | 761.03 / 767.70 / 786.40 | 767.70 | 10.27 / 10.23 / 10.00 | 10.23 | 103.38 |
+| 2 | Serial | 66.73 / 62.75 / 67.37 | 66.73 | 119.60 / 127.31 / 118.44 | 119.60 | 122.66 |
+| 2 | Parallel | 68.25 / 66.39 / 67.10 | 67.10 | 116.99 / 120.26 / 118.90 | 118.90 | 122.54 |
+| 2 | RAIDZ1 | 650.35 / 920.21 / 797.94 | 797.94 | 12.13 / 8.47 / 9.87 | 9.87 | 99.50 |
+
+Both comparisons moved the two mounted medians by less than 1%, short
+of the trial's 10% gate. Some rows also exceeded 5% variation. Neither
+runtime nor proof changed on `master`.
+
+A separate test varied Strict and Writeback, and ran the unmodified path,
+the candidate without credit, and the admitted candidate. Each ran one
+healthy case and three cases that changed a byte in the post-barrier
+read buffer of one member. The affected file sync, its retry and a later
+create returned `EIO` in all 18 fault cases. By the time the first sync
+returned, all three member reads had completed, including an independently
+held peer. The fixture saw three thread IDs with credit and one without.
+After owner `SIGKILL`, the healthy cases recovered the entire 128 KiB;
+affected cases recovered the prior empty file. All 24 recovered the
+independent guard and left all three members unchanged during read-only
+reopen and export. This does not test physical power loss. A private Rocq
+model checked the join, refusal order and all-success gate; it did not
+verify Rust, thread scheduling or device I/O.
+
+| VM104 artifact | SHA-256 |
+| --- | --- |
+| Candidate optimized CLI | `a5af42bc3329367bf6471637fc4635c9000c4206c46fc58183216d9c45e73cb6` |
+| Candidate source delta from `4fba7798b4` | `8d0fb108f506e7d6af2ee3ac6848d7d93a9cf5e256632abf262a56528e8017e5` |
+| Rotated series 1 / 2 | `44f3bab1f32a6305efc6351be3f34e8b8e7196b9b23834c7b2cf17c317f91aeb` / `c57cf51b4351be63d4cf4d1f3757cfa4b446794168c2803148f3e2f800abc2d8` |
+| Recovery matrix | `6fe36620355e7393cca9165d94ebc6596050c396251aca1f018b6383141616a9` |
