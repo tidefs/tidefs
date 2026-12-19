@@ -4094,6 +4094,15 @@ Linux QA verified that a mounted filesystem survived refusal, and that
 completed deletions remained visible after export without changing a sibling.
 Offline destroy and text output are unchanged.
 
+**Taken — a013: refuse equivalent spellings of an occupied mountpoint before FUSE starts.**
+Canonicalize an explicit userspace filesystem mount path before checking the
+Linux mount table. A trailing slash or extra leading slash currently bypasses
+the early occupied-mount check, briefly mounts TideFS over the existing
+filesystem, then fails during carrier capture. Verify no FUSE mount syscall,
+unchanged existing mount identity, and the same refusal for equivalent path
+spellings. Keep ordinary empty-directory mounts and kernel-owner routing
+unchanged.
+
 **Live filesystem mount and unmount retain their text confirmations when stdout fails.**
 If writing or flushing the confirmation fails, the CLI exits 1 and prints
 the owner's original confirmation on stderr. Linux verified the mount and
