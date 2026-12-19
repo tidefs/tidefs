@@ -34910,6 +34910,10 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — overlap cached source prefetch with large reply copying (`1550dd71`).**
+Trial bounded source hints in the ordinary FUSE scratch path. Match
+the stock and tiled controls before considering a runtime cutover.
+
 **Locate the cost on the source side of the warm reply copy.**
 Reading the [source before copying](../validation/owner-cache-scan/README.md#separate-source-reads-from-scratch-writes)
 shortened the copy but shifted the cost earlier. Touching scratch left
