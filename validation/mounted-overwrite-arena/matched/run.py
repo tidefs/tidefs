@@ -83,7 +83,7 @@ def make_initrd(opts):
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
         checked('cc', '-static', '-pthread', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
-    if opts.mode in ('cuts', 'successor'):
+    if opts.mode in ('cuts', 'successor', 'pipe-smoke', 'pipe-matrix'):
         checked('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', HERE / 'cut.c',
                 '-o', root / 'bin/arena-cut.so', '-ldl')
     archive = opts.artifacts / 'root.cpio'
@@ -187,11 +187,85 @@ def verify_successor(opts, archive):
         disk.unlink()
 
 
+def steal_ticks():
+    fields = Path('/proc/stat').read_text().splitlines()[0].split()
+    assert fields[0] == 'cpu' and len(fields) >= 9
+    ticks = list(map(int, fields[1:9]))
+    return ticks[7], sum(ticks)
+
+
+def pipeline_row(text, arm, turns, active, census):
+    pairs = [list(map(int, x.split())) for x in re.findall(r'^BENCH-PAIR ([ 0-9]+)$', text, re.M)]
+    assert [row[0] for row in pairs] == list(range(1, turns + 1))
+    for _, a, end, offer, wrote, b, done, _ in pairs:
+        assert 0 < a < end <= done
+        if active == 2:
+            assert 0 < offer < wrote <= b < done and end <= b
+        else:
+            assert (offer, wrote, b) == (0, 0, 0)
+    (start, closed), = re.findall(r'^BENCH-BOUNDS (\d+) (\d+)$', text, re.M)
+    begin, = re.findall(r'^BENCH-SETTLE-begin (\d+)$', text, re.M)
+    end, = re.findall(r'^BENCH-SETTLE-end (\d+)$', text, re.M)
+    start, closed, begin, end = map(int, (start, closed, begin, end))
+    assert end >= begin >= closed >= pairs[-1][6] > start
+    before, after = [list(map(int, x.split())) for x in
+                     re.findall(r'^BENCH-IO-(?:before|after) +([ 0-9]+)$', text, re.M)]
+    assert len(before) == len(after) == 17 and after[6] > before[6] and after[15] > before[15]
+    rank = math.ceil(.95 * turns) - 1
+    result = dict(settled_s=(end - start) / 1e9, app_close_s=(closed - start) / 1e9,
+                  final_settle_s=(end - begin) / 1e9, useful_mib_s=turns * active * .125 * 1e9 / (end - start),
+                  first_sync_p95_ms=sorted(x[2] - x[1] for x in pairs)[rank] / 1e6,
+                  eagain=sum(x[-1] for x in pairs), write_sectors=after[6] - before[6],
+                  read_sectors=after[2] - before[2], flushes=after[15] - before[15])
+    if active == 2:
+        result.update(second_sync_p95_ms=sorted(x[6] - x[5] for x in pairs)[rank] / 1e6,
+                      offers_during_first=sum(x[1] <= x[3] < x[2] for x in pairs))
+    if census:
+        bodies = [tuple(map(int, x.split())) for x in re.findall(r'^BENCH-BODY (\d+ \d+)$', text, re.M)]
+        assert sorted(i for i, _ in bodies) == list(range(1, turns + 1)), bodies
+        assert all(pairs[i-1][3] <= time <= pairs[i-1][4] for i, time in bodies), bodies
+        result['bodies_during_first'] = sum(pairs[i-1][1] <= time < pairs[i-1][2] for i, time in bodies)
+    if arm != 'zfs':
+        (old, new), = re.findall(r'^BENCH-SELECT (\d+) (\d+)$', text, re.M)
+        debt, = re.findall(r'^BENCH-DEBT (\d+ \d+ \d+)$', text, re.M)
+        result.update(selections=int(new)-int(old), debt=list(map(int, debt.split())))
+        assert sum(result['debt']) == 16 and result['debt'][1] == 4
+        result['equal_selections'] = result['selections'] == turns * (2 if active == 2 else 1)
+    return result
+
+
+def pipeline_trials(opts, archive):
+    rotated = [('four', 'next', 'zfs'), ('next', 'zfs', 'four'), ('zfs', 'four', 'next')]
+    if opts.mode == 'pipe-smoke':
+        runs = [('smoke', arm, 2, 1, False) for arm in rotated[0]]
+        runs += [('smoke', 'next', 2, 1, True), ('smoke', 'four', 4, 1, False)]
+    else:
+        runs = [(r, arm, 2, 32, False) for r, arms in enumerate(rotated) for arm in arms]
+        runs += [('census', arm, 2, 32, True) for arm in ('four', 'next')]
+        runs += [('control', arm, active, 16, False) for active in (1, 4) for arm in ('four', 'next')]
+    for r, arm, active, turns, census in runs:
+        disk = opts.artifacts / f'{r}-{arm}-{active}-{int(census)}.member'
+        create_disk(disk, arm)
+        steal0, total0 = steal_ticks()
+        live = boot(opts, archive, disk, disk.with_suffix('.run'), arm, 'census' if census else 'pipeline', turns, active)
+        steal1, total1 = steal_ticks()
+        row = pipeline_row(live, arm, turns, active, census)
+        cold = boot(opts, archive, disk, disk.with_suffix('.cold'), arm, 'pipeline-cold', turns, active)
+        if arm == 'zfs':
+            assert cold.splitlines().count('BENCH-EXACT') == 2, cold[-8000:]
+            assert 'errors: No known data errors' in cold and 'with 0 errors' in cold, cold[-8000:]
+        else:
+            assert {'BENCH-EXACT', 'BENCH-RETAINED'}.issubset(cold.splitlines()), cold[-8000:]
+        print(json.dumps(row | dict(round=r, arm=arm, active=active, turns=turns, census=census,
+                                   steal_pct=100*(steal1-steal0)/(total1-total0), verified=True)), flush=True)
+        disk.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor', 'pipe-smoke', 'pipe-matrix'), required=True)
     parser.add_argument('--active', type=int, choices=(1, 4), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
@@ -201,6 +275,10 @@ def main():
     archive = make_initrd(opts)
     print(json.dumps({'initrd_sha256': image_hash(archive), 'modules': str(opts.modules),
                       'userspace': str(opts.userspace)}), flush=True)
+    if opts.mode in ('pipe-smoke', 'pipe-matrix'):
+        assert opts.active == 4  # Individual runs select their work shape.
+        pipeline_trials(opts, archive)
+        return
     if opts.mode == 'successor':
         assert opts.active == 4
         verify_successor(opts, archive)

@@ -16,7 +16,7 @@ umask 022
 phase= arm= turns= active= cut=
 for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; bench_active=*) active=${word#*=} ;; bench_cut=*) cut=${word#*=} ;; esac; done
 [ "$(uname -r)" = 7.3.8 ]
-[ "$active" = 1 ] || [ "$active" = 4 ]
+case "$active" in 1|2|4) ;; *) exit 2 ;; esac
 for link in /sys/class/net/*; do
     [ ! -e "$link/device" ] || { echo "unexpected guest network device: $link"; exit 2; }
 done
@@ -42,6 +42,9 @@ two|four|next)
             LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_BODY="$body" \
                 TIDEFS_ARENA_QA_READY=/run/body.ready TIDEFS_ARENA_QA_RELEASE=/run/body.release \
                 tidefs-arena-host "$lane" /run/sockets /run/locks 5 4 &
+        elif [ "$lane" = write ] && [ "$phase" = census ]; then
+            LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_BODY=census \
+                tidefs-arena-host "$lane" /run/sockets /run/locks 5 4 2>/tmp/workers.log &
         else
             tidefs-arena-host "$lane" /run/sockets /run/locks 5 4 &
         fi
@@ -186,7 +189,7 @@ successor-cold)
     workload retained "$member" 0 4
     settle cold
     ;;
-run)
+run|pipeline|census)
     if [ "$arm" = zfs ]; then
         zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt -O atime=off \
             -O compression=off -O sync=standard -O recordsize=128K "$zpool_name" /dev/vda1
@@ -201,10 +204,12 @@ run)
         initial=$(workload selector "$member" 0 "$active")
     fi
     $bb cat /sys/block/vda/stat > /tmp/io-before
-    workload bench /mnt "$turns" "$active" > /tmp/bench.log
+    verb=bench
+    [ "$phase" = run ] || verb=pipeline
+    workload "$verb" /mnt "$turns" "$active" > /tmp/bench.log
     # Outside the one-turn timing sample, verify the barrier rather than
     # allowing teardown to select the pending cut on behalf of syncfs.
-    if [ "$arm" != zfs ] && [ "$turns" = 1 ]; then
+    if [ "$phase" = run ] && [ "$arm" != zfs ] && [ "$turns" = 1 ]; then
         expected=1
         if [ "$arm" = two ] && [ "$active" = 4 ]; then expected=2; fi
         [ "$(workload selector "$member" 0 "$active")" = "$((initial + expected))" ]
@@ -217,10 +222,12 @@ run)
     if [ "$arm" != zfs ]; then
         $bb mount -t ext4 -o ro,noload,noatime /dev/vda1 /backing
         final=$(workload selector "$member" 0 "$active")
+        [ "$phase" = run ] || workload debt "$member" 0 "$active"
         $bb umount /backing
         printf 'BENCH-SELECT %s %s\n' "$initial" "$final"
     fi
     $bb cat /tmp/bench.log /tmp/settle.log
+    [ "$phase" != census ] || $bb cat /tmp/workers.log
     printf 'BENCH-IO-before '; $bb cat /tmp/io-before
     printf 'BENCH-IO-after '; $bb cat /tmp/io-after
     ;;
@@ -251,9 +258,11 @@ cut)
     $bb umount /backing
     ;;
 
-cold)
+cold|pipeline-cold)
     mount_fs cold
-    workload verify /mnt "$turns" "$active"
+    verify=verify
+    [ "$phase" = cold ] || verify=verify-pipeline
+    workload "$verify" /mnt "$turns" "$active"
     if [ "$arm" = zfs ]; then
         $bb mkdir /snapshot
         $bb mount -i -t zfs -o ro "$zpool_name@seed" /snapshot

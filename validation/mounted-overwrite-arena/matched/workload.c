@@ -49,7 +49,9 @@ static void leaf(char out[256], unsigned turn)
     check(snprintf(out + 252, 4, "%03u", turn) == 3, "child name");
 }
 
-static void verify(const char *path, unsigned turns, unsigned active)
+static void pipeline_data(unsigned char *, unsigned, unsigned);
+
+static void verify(const char *path, unsigned turns, unsigned active, unsigned children)
 {
     DIR *dir = opendir(path);
     check(dir != NULL, "open directory for verification");
@@ -58,11 +60,12 @@ static void verify(const char *path, unsigned turns, unsigned active)
         int fd = openat(root, files[i], O_RDONLY | O_CLOEXEC);
         struct stat st;
         check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == WIDTH, "exact file size");
-        data(body, i < active ? turns : 0, i);
+        if (!children) pipeline_data(body, i < active ? turns : 0, i);
+        else data(body, i < active ? turns : 0, i);
         check(pread(fd, got, sizeof got, 0) == sizeof got && !memcmp(got, body, sizeof got), "exact file bytes");
         check(!close(fd), "close verified file");
     }
-    for (unsigned i = 1; i <= turns; i++) {
+    for (unsigned i = 1; i <= children; i++) {
         char name[256];
         struct stat st;
         leaf(name, i);
@@ -75,7 +78,7 @@ static void verify(const char *path, unsigned turns, unsigned active)
     while ((entry = readdir(dir))) {
         if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) entries++;
     }
-    check(!errno && entries == turns + FILES, "exact directory contents");
+    check(!errno && entries == children + FILES, "exact directory contents");
     check(!closedir(dir), "close verified directory");
     puts("BENCH-EXACT");
 }
@@ -113,9 +116,135 @@ static void *writer(void *arg)
     return NULL;
 }
 
+struct pair {
+    pthread_barrier_t start, finish;
+    int fd;
+    unsigned turns, retries;
+    uint64_t offered, written;
+};
+
+static void pipeline_data(unsigned char *bytes, unsigned turn, unsigned file)
+{
+    data(bytes, turn, file);
+    if (turn && file == 1) {
+        memcpy(bytes, "NEXTBODY", 8);
+        bytes[8] = (unsigned char)turn;
+    }
+}
+
+static unsigned overwrite(int fd, const unsigned char *bytes, uint64_t start)
+{
+    unsigned retries = 0;
+    uint64_t deadline = start + UINT64_C(10000000000);
+    for (;;) {
+        ssize_t n = pwrite(fd, bytes, WIDTH, 0);
+        if (n == WIDTH) return retries;
+        check(n < 0 && errno == EAGAIN && now() < deadline, "pipeline overwrite");
+        retries++;
+        struct timespec delay = { .tv_nsec = 250000 };
+        check(!nanosleep(&delay, NULL), "pipeline pressure retry");
+    }
+}
+
+static void *second_writer(void *arg)
+{
+    struct pair *pair = arg;
+    _Alignas(4096) unsigned char bytes[WIDTH];
+    for (unsigned t = 1; t <= pair->turns; t++) {
+        pipeline_data(bytes, t, 1);
+        arrive(&pair->start);
+        struct timespec delay = { .tv_nsec = 1000000 };
+        check(!nanosleep(&delay, NULL), "offset the second offer");
+        pair->offered = now();
+        pair->retries = overwrite(pair->fd, bytes, pair->offered);
+        pair->written = now();
+        arrive(&pair->finish);
+    }
+    return NULL;
+}
+
+static void pipeline(const char *path, unsigned turns, unsigned active, int crossing)
+{
+    int root = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    check(root >= 0 && turns > 0, "open pipeline directory");
+    int fds[FILES];
+    for (unsigned i = 0; i < active; i++) {
+        fds[i] = openat(root, files[i], O_RDWR | O_CLOEXEC);
+        check(fds[i] >= 0, "open pipeline file");
+    }
+    struct pair pair = {.turns = turns};
+    pthread_t second;
+    if (crossing) {
+        pair.fd = fds[1];
+        check(!pthread_barrier_init(&pair.start, NULL, 2) && !pthread_barrier_init(&pair.finish, NULL, 2), "pipeline gates");
+        check(!pthread_create(&second, NULL, second_writer, &pair), "start second writer");
+    }
+    uint64_t samples[TURNS][7];
+    uint64_t start = now();
+    for (unsigned t = 1; t <= turns; t++) {
+        unsigned retries = 0;
+        for (unsigned i = 0; i < (crossing ? 1u : active); i++) {
+            pipeline_data(body, t, i);
+            retries += overwrite(fds[i], body, now());
+        }
+        if (crossing) arrive(&pair.start);
+        uint64_t before = now();
+        check(!syncfs(root), "pipeline first syncfs");
+        uint64_t after = now();
+        uint64_t later = 0;
+        if (crossing) {
+            arrive(&pair.finish);
+            later = now();
+            check(!syncfs(root), "pipeline second syncfs");
+        }
+        uint64_t *row = samples[t - 1];
+        row[0] = before; row[1] = after; row[2] = pair.offered; row[3] = pair.written;
+        row[4] = later; row[5] = now(); row[6] = retries + pair.retries;
+    }
+    if (crossing) {
+        check(!pthread_join(second, NULL), "join second writer");
+        check(!pthread_barrier_destroy(&pair.start) && !pthread_barrier_destroy(&pair.finish), "close pipeline gates");
+    }
+    for (unsigned i = 0; i < active; i++) check(!close(fds[i]), "close pipeline file");
+    check(!close(root), "close pipeline directory");
+    printf("BENCH-BOUNDS %" PRIu64 " %" PRIu64 "\n", start, now());
+    for (unsigned t = 0; t < turns; t++) {
+        printf("BENCH-PAIR %u", t + 1);
+        for (unsigned i = 0; i < 7; i++) printf(" %" PRIu64, samples[t][i]);
+        puts("");
+    }
+}
+
+static uint64_t word(const unsigned char *bytes)
+{
+    uint64_t n = 0;
+    for (unsigned b = 0; b < 8; b++) n |= (uint64_t)bytes[b] << (8 * b);
+    return n;
+}
+
+// Diagnostic reader for the sixteen-grain fixture's verified single leaf.
+static void debt(int fd, const unsigned char *selector)
+{
+    unsigned char root[4096], leaf[4096];
+    uint64_t slot = word(selector + 48);
+    check(slot < 16384 && pread(fd, root, sizeof root, (1 << 20) + 4096 * slot) == sizeof root &&
+          !memcmp(root + 64, "TIDAROT2", 8) && word(root + 64 + 56) == 16, "pipeline root geometry");
+    slot = word(root + 64 + 160 + 2 * 64);
+    check(slot < 16384 && pread(fd, leaf, sizeof leaf, (1 << 20) + 4096 * slot) == sizeof leaf &&
+          !memcmp(leaf + 64, "\1\0\2\0\0\0\20\0", 8), "pipeline physical leaf");
+    unsigned counts[3] = {0};
+    for (unsigned g = 0; g < 16; g++) {
+        const unsigned char *row = leaf + 128 + 48 * g;
+        uint64_t state = word(row + 8);
+        check(word(row) == g && state <= 2, "pipeline allocation state");
+        counts[state]++;
+    }
+    printf("BENCH-DEBT %u %u %u\n", counts[0], counts[1], counts[2]);
+}
+
 int main(int argc, char **argv)
 {
-    check(argc == 5 && (!strcmp(argv[4], "1") || !strcmp(argv[4], "4")),
+    check(argc == 5 && (!strcmp(argv[4], "1") || !strcmp(argv[4], "2") || !strcmp(argv[4], "4")),
           "workload {seed|bench|verify|allocate|selector|retained|copies} PATH TURNS ACTIVE");
     unsigned active = (unsigned)(argv[4][0] - '0');
     const char *mode = argv[1], *path = argv[2];
@@ -150,8 +279,12 @@ int main(int argc, char **argv)
         puts("BENCH-EXACT");
         return 0;
     }
-    if (!strcmp(mode, "verify")) { verify(path, turns, active); return 0; }
-    if (!strcmp(mode, "retained") || !strcmp(mode, "selector") || !strcmp(mode, "allocate") || !strcmp(mode, "copies")) {
+    if (!strcmp(mode, "verify") || !strcmp(mode, "verify-pipeline")) {
+        verify(path, turns, active, !strcmp(mode, "verify") ? turns : 0);
+        return 0;
+    }
+    if (!strcmp(mode, "pipeline")) { pipeline(path, turns, active, active == 2); return 0; }
+    if (!strcmp(mode, "retained") || !strcmp(mode, "selector") || !strcmp(mode, "allocate") || !strcmp(mode, "copies") || !strcmp(mode, "debt")) {
         int fd = open(path, !strcmp(mode, "allocate") ? O_RDWR | O_NOFOLLOW : O_RDONLY | O_NOFOLLOW);
         struct stat st;
         check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > (65 << 20) + FILES * WIDTH, "exact regular arena member");
@@ -172,7 +305,10 @@ int main(int argc, char **argv)
                 for (unsigned b = 0; b < 8; b++) generations[i] |= (uint64_t)copies[i][40 + b] << (8 * b);
                 check(generations[i] > 0, "selector generation");
             }
-            if (!strcmp(mode, "copies")) {
+            if (!strcmp(mode, "debt")) {
+                check(!memcmp(copies[0], copies[1], 4096) && !memcmp(copies[1], copies[2], 4096), "settled copies agree");
+                debt(fd, copies[0]);
+            } else if (!strcmp(mode, "copies")) {
                 printf("BENCH-COPIES %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
                        generations[0], generations[1], generations[2]);
             } else {

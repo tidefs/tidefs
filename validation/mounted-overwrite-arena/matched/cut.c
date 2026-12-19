@@ -2,10 +2,12 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FRAME 4096
@@ -62,7 +64,14 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     int successor = body && member && count == (128u << 10) && offset >= (65 << 20)
         && ((const unsigned char *)buf)[0] == 0xb7 && selected_member(fd, member);
     if (successor && !strcmp(body, "hold")) park();
+    struct timespec start;
+    int census = body && !strcmp(body, "census") && member && count == (128u << 10)
+        && offset >= (65 << 20) && !memcmp(buf, "NEXTBODY", 8) && selected_member(fd, member);
+    if (census && clock_gettime(CLOCK_MONOTONIC, &start)) _exit(196);
     ssize_t written = real(fd, buf, count, offset);
+    if (census && written == (ssize_t)count)
+        dprintf(STDERR_FILENO, "BENCH-BODY %u %" PRIu64 "\n", ((const unsigned char *)buf)[8],
+                (uint64_t)start.tv_sec * 1000000000 + start.tv_nsec);
     if (successor && !strcmp(body, "observe") && written == (ssize_t)count) {
         int ready = open(getenv("TIDEFS_ARENA_QA_READY"), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
         if (ready < 0 || close(ready)) _exit(195);
