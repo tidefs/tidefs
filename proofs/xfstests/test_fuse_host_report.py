@@ -28,6 +28,9 @@ printf '%s\0' "$TEST_LIST" "$JSON_OUT" "$TIMEOUT_SEC" "$PER_TEST_TIMEOUT_SEC" \
   "$KERNEL_IMG" "$KERNEL_VMLINUX" "$MODULE_DIR" "$TRACE_XFSTESTS" "$KEEP_TMP" >"$SETTINGS_FILE"
 '''
 PREFIX = 'TIDEFS_FUSE_XFSTESTS_'
+# Run the actual deadline assignment without starting the VM. Keep its fake
+# clock local so it cannot change the publication timestamp below.
+DEADLINE = next(line for line in SOURCE.splitlines() if line.strip().startswith('DEADLINE=$(('))
 
 
 def replay_command(command, workspace, settings):
@@ -58,7 +61,8 @@ DONE = 'TIDEFS_FUSE_XFSTESTS_DONE\n'
 
 
 def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False,
-          expected_detail=None, auto_timeout=False, requested='generic/009', output_name='validation.json'):
+          expected_detail=None, auto_timeout=False, requested='generic/009', output_name='validation.json',
+          launch_overrides=None, explicit_timeout='30', effective_timeout=None):
     with tempfile.TemporaryDirectory() as work:
         workspace = Path(work).resolve()
         original = b'kernel_version=fixture\n' + (serial.encode() if isinstance(serial, str) else serial)
@@ -79,10 +83,11 @@ def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_pa
         if literal_paths:
             overrides.update(MODULE_DIR="/fixture/module 'tree' λ", TMPDIR=str(workspace / 'scratch space'),
                              CRASH_BIN='/fixture/crash "debug"\\name')
+        overrides.update(launch_overrides or {})
         env.update({PREFIX + key: value for key, value in overrides.items()})
         args = ['--tests', requested, '--output', str(output)]
         if not auto_timeout:
-            args += ['--timeout', '30']
+            args += ['--timeout', explicit_timeout]
         if literal_paths:
             args += ['--trace-xfstests', '--keep-tmp']
         launcher = 'set -euo pipefail\n' + CONFIG + CAPTURE_SETTINGS
@@ -94,6 +99,7 @@ QEMU_RC=$FIXTURE_QEMU_RC
 QEMU_TIMED_OUT=$FIXTURE_QEMU_TIMED_OUT
 HAS_KVM=0
 '''
+        harness += '(date() { echo 1000; }; ' + DEADLINE + '; printf "deadline=%s\\n" "$DEADLINE")\n'
         result = subprocess.run(['bash', '-s', '--', *args], env=env,
                                 cwd=workspace, input=(launcher + harness + REPORT).encode(),
                                 capture_output=True, timeout=10)
@@ -109,7 +115,11 @@ HAS_KVM=0
         before = original_settings.read_bytes().decode().split('\0')[:-1]
         after = replayed_settings.read_bytes().decode().split('\0')[:-1]
         assert before == after, (label, before, after)
-        assert before[2] == ('1474' if auto_timeout else '30'), (label, before)
+        seconds = effective_timeout if effective_timeout is not None else (1474 if auto_timeout else 30)
+        assert before[2:7] == list(map(str, (seconds, 113, 701, 512, 128))), (label, before)
+        assert f'deadline={1000 + seconds}'.encode() in result.stdout.splitlines(), (label, result.stdout)
+        for artifact in (report, manifest):
+            assert (artifact['qemu_memory_mb'], artifact['store_image_mb']) == (512, 128), (label, artifact)
         assert len(report['rows']) == len(want_rows), (label, report)
         actual = {row['test_name']: next(iter(row['outcome'])) for row in report['rows']}
         assert actual == want_rows, (label, actual, want_rows)
@@ -162,6 +172,24 @@ def check_reserved_output(name, *, crashdump=False, existing=False):
             assert not out.exists(), name
 
 
+def check_invalid_setting(setting, value):
+    with tempfile.TemporaryDirectory() as work:
+        settings = Path(work) / 'passed-preflight'
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        env.update(LC_ALL='C', SETTINGS_FILE=str(settings))
+        env[PREFIX + setting] = value
+        launcher = 'set -euo pipefail\n' + CONFIG + CAPTURE_SETTINGS
+        result = subprocess.run(['bash', '-s'], env=env, input=launcher.encode(),
+                                cwd=work, capture_output=True, timeout=10)
+        assert result.returncode == 2, (setting, value, result)
+        assert (PREFIX + setting).encode() in result.stderr, (setting, value, result)
+        assert not settings.exists(), (setting, value, result)
+
+
+check_invalid_setting('PER_TEST_TIMEOUT', '05x')
+check_invalid_setting('QEMU_MEMORY_MB', '000')
+check_invalid_setting('STORE_IMAGE_MB', '09223372036854775808')
+
 for name in ('qemu-boot.log', 'SUMMARY.md', 'validation-manifest.json',
              'qemu-guest-memory.elf', 'crash-analysis.txt', 'crash.cmds',
              'qmp-dump-timeout.log', 'QEMU-BOOT.LOG', 'QmP-Dump-Post-Exit.LOG'):
@@ -176,6 +204,16 @@ check('clean skip', ACTIVE + SKIP + DONE, 0, False, 0, {ROW: 'skip'})
 check('auto-expanded timeout', ACTIVE + PASS + 'TIDEFS-ROW PASS: xfstests_generic/013\n' + DONE,
       0, False, 0, {ROW: 'pass', 'xfstests_generic/013': 'pass'}, auto_timeout=True,
       requested='generic/009 generic/013')
+padded = dict(TIMEOUT='0005', PER_TEST_TIMEOUT='000113', GENERIC_013_TIMEOUT='0701',
+              QEMU_MEMORY_MB='0512', STORE_IMAGE_MB='0128')
+check('padded explicit timeout and guest geometry', ACTIVE + PASS + DONE,
+      0, False, 0, {ROW: 'pass'}, launch_overrides=padded,
+      explicit_timeout='0300', effective_timeout=300)
+check('decimal auto-expansion with padded row budgets',
+      ACTIVE + PASS + 'TIDEFS-ROW PASS: xfstests_generic/013\n' + DONE,
+      0, False, 0, {ROW: 'pass', 'xfstests_generic/013': 'pass'},
+      launch_overrides=padded, auto_timeout=True, requested='generic/009 generic/013')
+
 check('failed VM after verified row', ACTIVE + PASS + DONE, 23, False, 2, {ROW: 'pass', 'qemu_exit': 'blocked'})
 check('timeout after verified row despite zero exit', ACTIVE + PASS + DONE, 0, True, 2,
       {ROW: 'pass', 'qemu_timeout': 'blocked'})
@@ -212,4 +250,4 @@ check('UTF-8 diagnostic', (ACTIVE + FAIL.replace('mismatch', diagnostic) + PASS 
 check('byte-truncated diagnostic after a pass',
       (ACTIVE + PASS + f'TIDEFS-ROW FAIL: {ROW} -- ' + diagnostic).encode() + b'\xe2\x82\n' + DONE.encode(),
       0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic + '\ufffd')
-print('FUSE host report: row outcomes, guest completion, rerun settings, output names, and diagnostic bytes checked')
+print('FUSE host report: row outcomes, guest completion, decimal settings, output names, rerun settings, and diagnostic bytes checked')

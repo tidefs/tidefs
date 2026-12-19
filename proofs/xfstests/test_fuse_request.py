@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE = (ROOT / 'nix/vm/fuse-xfstests-validation.nix').read_text()
 DEFAULT = next(line.strip() for line in SOURCE.splitlines() if line.strip().startswith('DEFAULT_TESTS='))
 START = SOURCE.index('    KEEP_TMP=0\n')
-END = SOURCE.index('    case "$TIMEOUT_SEC"', START)
+END = SOURCE.index('    # Normalize positive decimal settings', START)
 HOST = SOURCE[START:END].replace("''${", '${')
 
 
