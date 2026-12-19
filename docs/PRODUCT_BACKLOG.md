@@ -49869,7 +49869,13 @@ synced guard write, unwritten file grant and retained snapshot. The
 [carrier regression](../validation/named-ublk-geometry/README.md#retire-a-selected-21-volume-release)
 distinguishes this from a logical delete with no raw retirement. It does
 not yet recover append space for consecutive discards.
-The full 2+1 refill gate remains open. See the
+The full 2+1 refill gate remains open. Session three owns the shared raw
+inventory page layout and the matching Store and native checkpoint readers
+and writers (`store/raw_inventory*`, `store/raw_span*`, and
+`kmod/src/ordinary/{checkpoint,rollover}.rs`). This does not claim native VFS
+namespace edits, replica receipt policy, or foreground ingest admission.
+Keep the existing selector and recovery reserve; qualify the format through
+both writer/readers before enabling it. See the
 [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 for the placement result and the boundary of the runtime fix.
 
