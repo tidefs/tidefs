@@ -232,6 +232,45 @@ revisits hit in each build. Compared with the pre-shift baseline, reclaim
 cut refills by just 56 KiB while adding one eviction and six fill
 refusals.
 
+### Count misses after a cold copy returns
+
+Keep the existing second-window refusal at the dataset byte limit.
+An experimental exchange saved six window misses but increased total
+owner-cache misses from 22 to 145 in both build orders.
+
+On Linux `7.0.0-44-generic`, we paired the stock release build
+(`tidefs/tidefs@9ad6aa0168`) with the same build plus the exchange. At
+3,824 bytes of local headroom, the trial could keep a second 8 KiB
+body window by replacing one 8 KiB complete copy at the clock head.
+The head had to be unreferenced. The exchange kept the 16,773,392-byte
+charge and used no sibling credit. First reads of new windows did not
+fill. A warm 8 KiB head and a cold 4 KiB head both kept the stock
+behavior.
+
+| Phase in the cold 8 KiB case | Stock misses | Trial misses |
+| --- | ---: | ---: |
+| Read both windows twice | 4 | 4 |
+| Alternate between the windows | 4 | 0 |
+| Read 12 new windows once | 12 | 12 |
+| Reread the evicted file and the rest of the original set in clock order | 0 | 129 |
+| Alternate between the windows again | 2 | 0 |
+| Total | 22 | 145 |
+
+The returning file's refill displaced the first larger copy; reading
+the remaining 128 files in order continued the chain. The trial
+filled 16,769,024 bytes instead of 8,192, including the initial window
+fill. These are owner-cache fill bytes, not physical read bytes. The
+one-pass windows filled nothing in either build. All 1,884 reads after
+warmup and 266 file checks after read-only reimport matched. No runtime
+change shipped.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock build | `99f49e3e253841510882ff2c7fe0c8577e252066953d7dff2d371bc16beaa4b7` |
+| Trial build | `6e67ce479dabaa03a760fac11450d78b5aa8cbb8b034863e7cc45380030cc4a0` |
+| Forward run | `88cddf120bf2fb4006f72ff72b0e8fbab4fae2acc141aafbd8dd8b13d84b5b29` |
+| Reverse run | `93176e7169a46945f62fc693479b5127ad07279b99ed1f4a0475c33fb5b549b0` |
+
 ### Distinguish a local window refusal from a read failure
 
 In both mixed-read runs, all fill refusals occurred on the first pass,

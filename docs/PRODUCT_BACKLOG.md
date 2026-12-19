@@ -35672,11 +35672,12 @@ member. Test whether the owner cache can avoid repeat member reads
 under mixed pressure. Keep one-pass scan bypass and measure physical
 I/O separately.
 
-**Taken — fund a repeated window from one cold local copy (`1550dd71`).**
-Compare the existing refusal with exchanging a same-width cold copy at
-the head of this dataset's cache. Require fewer owner misses after
-counting the cold file's return, with unchanged charge at the exchange
-and no one-pass or warm-copy eviction.
+**Keep the local-room refusal for a second window.**
+In the [mounted comparison](../validation/mounted-ram-admission/README.md#count-misses-after-a-cold-copy-returns),
+an equal-byte exchange saved six window misses but caused 129 misses
+when the evicted file and its neighbors returned. Keep the existing
+policy. Evaluate the return of displaced files before changing how
+whole-file copies and windows share the dataset budget.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm

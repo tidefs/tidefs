@@ -34,22 +34,15 @@ check for repeat misses under mixed pressure before changing the
 one-pass scan policy. The guest trace does not measure storage wait on
 a physical member or CPU time lost to host preemption.
 
-### Pay for a repeated window with one cold local copy
+### Keep the second-window refusal at the byte limit
 
-Keep the first-miss rule. On a confirmed repeat that cannot extend a
-same-width window for lack of local room, compare preserving the
-current copy with keeping both ranges. Look only at the clock head:
-one unreferenced complete copy of the same size can pay the whole
-extension. Do not search, age other entries, or spend sibling credit.
-Skip this exchange during scan protection. Prepare the replacement
-before removing the donor. The dataset keeps the same payload and
-table charge, and the change does not affect the selected view or
-the on-disk state.
-
-Use the mounted byte-limit fixture with a same-width cold, warm, and
-wrong-width head. Include first misses, a one-pass tail, and the
-donor's return in the totals. Reject if this moves as many misses as
-it saves or evicts a warm file, or if the first read changes residency.
+An [equal-byte exchange](../../validation/mounted-ram-admission/README.md#count-misses-after-a-cold-copy-returns)
+kept two repeated windows without raising the charge, but lost more
+hits than it gained. The returning 8 KiB file could refill by evicting
+a larger clock-head copy. Rereading the remaining files in clock order
+then displaced the next copy on each refill. Keep the existing
+refusal. A future policy must account for the return of displaced
+files, not just the initial exchange or the window hit rate.
 
 ### Keep the raw 2+1 dependency readback on the owner
 
