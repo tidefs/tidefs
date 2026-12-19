@@ -156,6 +156,38 @@ All 16 gapped-pair revisits per build missed. Both overwrite and truncate
 checks passed, and all 16 files matched after read-only reimport. These
 are owner-cache counts, not latency or device I/O measurements.
 
+### Compare the same refill under dataset pressure
+
+Run the pressure fixture with the same two builds. Repeat with `--reverse`
+to reverse the build and entrant order.
+
+```sh
+python3 -B validation/mounted-ram-admission/overlap-pressure.py BEFORE AFTER SCRATCH
+```
+
+The fixture starts each trial with 127 cached 128 KiB files and the
+adjacent 16 KiB pair under a 16 MiB dataset limit. The initial charge is
+16,674,064 bytes, including tables. After the edge refill, read a new
+whole file, revisit the oldest resident file, revisit the preferred
+window, then read the new file again. The fixture checks bytes and samples
+the mounted owner's counters after each read.
+
+| New file | Fits without eviction | Misses, before → after | Refill KiB, before → after | Whole-file evictions, before → after |
+|---:|---|---:|---:|---:|
+| 96 KiB | Both builds | 4 → 3 | 112 → 104 | 0 → 0 |
+| 104 KiB | Before build only | 4 → 4 | 120 → 240 | 0 → 2 |
+| 112 KiB | Neither build | 5 → 4 | 256 → 248 | 2 → 2 |
+
+Each row repeated four times per build on Linux `7.0.0-44-generic` in
+ABBA and BAAB order. The before build is `tidefs/tidefs@cf3d06cf02`.
+The after build adds the read-cache change shipped in
+`tidefs/tidefs@e0de111761`, with no other runtime changes. All 1,048
+file checks matched after read-only reimport. At the 104 KiB boundary,
+the new file displaced a 128 KiB file. Revisiting that file displaced
+another. The saved 8 KiB window refill did not offset the 128 KiB
+whole-file refill. Miss count alone hid that cost. This test measures
+owner-cache activity, not latency or physical I/O.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE
