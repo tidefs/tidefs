@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Disposable same-host reference. No service units or host Ceph configuration.
 set -euo pipefail
-[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens || $4 == --writable-read-shapes || $4 == --owner-cache-scan || $4 == --owner-cache-overlap || $4 == --owner-cache-overlap-reverse || $4 == --owner-cache-ceph-budget || $4 == --owner-cache-ceph-budget-reverse || $4 == --owner-cache-warm-advice || $4 == --owner-cache-warm-advice-reverse || $4 == --fixed-warm-reopens || $4 == --held-warm-reopens || $4 == --held-warm-reopens-reverse || $4 == --mapped-cross-advice ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
+[[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens || $4 == --writable-read-shapes || $4 == --owner-cache-scan || $4 == --owner-cache-overlap || $4 == --owner-cache-overlap-reverse || $4 == --owner-cache-ceph-budget || $4 == --owner-cache-ceph-budget-reverse || $4 == --owner-cache-ceph-budget-paced || $4 == --owner-cache-ceph-budget-paced-reverse || $4 == --owner-cache-warm-advice || $4 == --owner-cache-warm-advice-reverse || $4 == --fixed-warm-reopens || $4 == --held-warm-reopens || $4 == --held-warm-reopens-reverse || $4 == --mapped-cross-advice ) ) ) && $(id -u) == 0 && $1 == /* && $2 == /* ]]
 [[ $3 =~ ^[1-8]$ && -x $1 && -d $2 ]]
 [[ $(readlink /proc/self/ns/net) != "$(readlink /proc/1/ns/net)" ]]
 [[ $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]]
@@ -134,6 +134,7 @@ elif [[ ${4:-} == --owner-cache-scan || ${4:-} == --owner-cache-overlap* || ${4:
     args=()
     if [[ $4 == --owner-cache-overlap* ]]; then args+=(--overlap); fi
     if [[ $4 == --owner-cache-ceph-budget* ]]; then args+=(--ceph-budget); fi
+    if [[ $4 == --owner-cache-ceph-budget-paced* ]]; then args+=(--paced-process); fi
     if [[ $4 == --owner-cache-warm-advice* ]]; then args+=(--warm-page-advice); fi
     if [[ $4 == *-reverse ]]; then args+=(--reverse); fi
     python3 -B "${probe%/*}/../owner-cache-scan/rotated.py" "$tidefs" "$d" --rounds "$rounds" "${args[@]}"

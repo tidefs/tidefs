@@ -1733,6 +1733,53 @@ not a total-memory, physical-I/O, or distributed performance comparison.
 | Forward run | `2ca3a7f378a3700987be68796b920d4c106ebd2032ff63af29490a53a2216800` |
 | Reverse run | `4b6bff41cbd4670bc7fc57b4de0c9776087b4cd3be64fcc29e95eda81f953d89` |
 
+### Offer warm and scan reads at a fixed pace
+
+Use the [same five mounted arms](#compare-cephfsfuse-at-two-object-cache-limits)
+and the same files, with 300 warm reads/s and 100 scan reads/s. The
+warm reader and scanner run in separate processes, with no interpreter
+lock shared between them. Each process offers 128 KiB reads against a
+common monotonic clock. It issues one read at a time and keeps late
+reads in order rather than dropping them. Repeat with
+`--owner-cache-ceph-budget-paced-reverse`.
+
+```sh
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 3 --owner-cache-ceph-budget-paced
+```
+
+On December 19, 2026, we reused the previous comparison's builds and
+settings. We ran three trials in each order with the host's idle CPU
+burner paused. Guest CPU steal was below 0.8% in each measured trial.
+Across both orders, 68,580 warm reads and 11,430 scan reads returned
+exact bytes, and all 5,080 file checks matched after reimport or remount.
+
+Each cell is the median of three trials per order (forward / reverse).
+The scheduled p95 measures from the planned issue time to `pread`
+completion, including delay before entering the syscall. The scan was
+rate-limited, so these runs do not rank maximum scan throughput.
+
+| Carrier | Warm `pread` p95 at idle (ms) | Warm `pread` p95 during scan (ms) | Scheduled warm p95 during scan (ms) |
+| --- | ---: | ---: | ---: |
+| TideFS (16 MiB dataset limit) | 0.48 / 0.55 | 1.19 / 1.27 | 1.39 / 1.50 |
+| OpenZFS (default ARC) | 0.26 / 0.26 | 0.45 / 0.40 | 0.59 / 0.54 |
+| Kernel CephFS | 1.35 / 1.39 | 1.86 / 1.87 | 2.06 / 2.03 |
+| CephFS/FUSE (200 MiB) | 1.03 / 1.02 | 1.10 / 1.08 | 1.26 / 1.29 |
+| CephFS/FUSE (16 MiB) | 0.98 / 0.95 | 2.56 / 2.54 | 4.87 / 2.87 |
+
+TideFS served all 1,143 warm reads per scan trial as owner-cache hits
+and bypassed all 381 scan fills. Despite that, both OpenZFS and
+CephFS/FUSE at 200 MiB had lower p95 during the scan. TideFS completed
+8–21 warm reads per scan trial after the next scheduled slot, compared
+with 0–4 for OpenZFS and 26–85 for CephFS/FUSE at 16 MiB. The smaller
+CephFS/FUSE cache sent 1,520 OSD read operations per scan trial versus
+381 with the default object cache. The settings still do not match
+total memory, and the OSD counts do not measure physical device reads.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Forward run | `d7441ba6607406808c5d491a5c263ea1002a8eae76faae022054c4beb31bb9a2` |
+| Reverse run | `d1bbf6174d53d403a1126add707d0236d20d773501d71d74d9765f1f4bb0130e` |
+
 ### Compare the same and sibling FUSE receivers during a scan
 
 Moving the scan to the sibling mount lowered overlapping warm-read

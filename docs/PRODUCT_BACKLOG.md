@@ -35559,9 +35559,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — compare warm reads with a paced scan in a separate process (`1550dd71`).**
-Use the same offered request schedule on the five mounted arms and
-record both latency and how closely each process kept its schedule.
+**Compare warm reads with a paced scan in a separate process.**
+At 300 warm and 100 scan reads/s, TideFS served every warm read as an
+owner-cache hit. OpenZFS and the 200 MiB CephFS/FUSE client still had
+lower warm p95 during the scan in both orders. The benchmark records
+how late each reader ran as well as time inside `pread`.
 
 **Compare the CephFS/FUSE object cache at the TideFS dataset limit.**
 The 16 MiB client sent 887–899 object reads during concurrent scans

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import importlib.util
 import json
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import random
@@ -36,6 +37,8 @@ OVERLAP_MODES = ('idle', 'same-pool')
 WARM_ADVICE_MODES = ('discard-warm', 'keep-warm')
 HOT_PASSES = 9
 WARM_INTERVAL_NS = 2_000_000
+PACED_SCAN_HZ = 100
+PACED_WARM_HZ = 300
 
 
 def verify(root):
@@ -76,13 +79,79 @@ def cpu_ticks():
     return sum(ticks), ticks[7]
 
 
-def measure_overlap(root, carrier, trial, mode, stats):
+def offer(origin, index, rate):
+    return origin + index * 1_000_000_000 // rate
+
+
+def paced_reads(readers, bodies, indices, origin, rate):
+    intervals = []
+    for slot, i in enumerate(indices):
+        delay = offer(origin, slot, rate) - perf_counter_ns()
+        if delay > 0:
+            sleep(delay / 1e9)
+        intervals.append(checked_pread(readers[i], bodies[i]))
+    return intervals
+
+
+def paced_scanner(connection, unused, readers, bodies):
+    unused.close()
+    with connection:
+        connection.send(os.getpid())
+        origin = connection.recv()
+        reads = paced_reads(readers, bodies, range(scan.HOT, len(bodies)), origin, PACED_SCAN_HZ)
+        # Do not serialize results while the warm process is still reading.
+        connection.recv()
+        connection.send(reads)
+
+
+def paced_pair(readers, bodies, hot, count):
+    if not count:
+        origin = perf_counter_ns()
+        return origin, paced_reads(readers, bodies, hot, origin, PACED_WARM_HZ), [], None
+    # Fork before starting the clocks. Warm and cold files have separate
+    # open descriptors, and pread never changes the file offset.
+    ctx = get_context('fork')
+    parent, child = ctx.Pipe()
+    with parent, child:
+        peer = ctx.Process(target=paced_scanner, args=(child, parent, readers, bodies))
+        peer.start()
+        child.close()
+        try:
+            assert parent.poll(15), 'scanner startup timed out'
+            process_id = parent.recv()
+            assert process_id == peer.pid and process_id != os.getpid()
+            origin = perf_counter_ns() + 50_000_000
+            parent.send(origin)
+            warm = paced_reads(readers, bodies, hot, origin, PACED_WARM_HZ)
+            parent.send(None)
+            assert parent.poll(30), 'scanner completion timed out'
+            cold = parent.recv()
+            peer.join(10)
+            assert peer.exitcode == 0, peer.exitcode
+        finally:
+            if peer.is_alive():
+                peer.kill()
+                peer.join(10)
+            assert not peer.is_alive(), peer.pid
+            peer.close()
+    return origin, warm, cold, process_id
+
+
+def schedule_stats(intervals, origin, rate):
+    issued = [(offer(origin, i, rate), begin) for i, (begin, _) in enumerate(intervals)]
+    completions = [(due, finish) for (due, _), (_, finish) in zip(issued, intervals, strict=True)]
+    assert all(begin >= due for due, begin in issued)
+    late = sum(finish > offer(origin, i + 1, rate) for i, (_, finish) in enumerate(intervals))
+    return dict(rate_hz=rate, late_slots=late, issue_delay=latency(issued), completion=latency(completions))
+
+
+def measure_overlap(root, carrier, trial, mode, stats, paced_process=False):
     count = 0 if mode == 'idle' else scan.MAX_SCAN
     paced = mode in WARM_ADVICE_MODES
     bodies = [scan.data(i) for i in range(scan.HOT + count)]
     hot = list(range(scan.HOT))
     random.Random(420 + trial).shuffle(hot)
-    gate = Barrier(2, timeout=30) if count else None
+    gate = Barrier(2, timeout=30) if count and not paced_process else None
     with ExitStack() as stack:
         readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
                    for i in range(len(bodies))]
@@ -109,7 +178,12 @@ def measure_overlap(root, carrier, trial, mode, stats):
                 intervals.append(checked_pread(readers[i], bodies[i], discard=mode == 'discard-warm'))
             return intervals, start, perf_counter_ns() - start
 
-        if gate is None:
+        if paced_process:
+            origin, warm, cold, peer_pid = paced_pair(readers, bodies, hot * HOT_PASSES, count)
+            assert (len(warm), len(cold)) == (len(hot) * HOT_PASSES, count)
+            warm_ns = warm[-1][1] - origin
+            scan_ns = cold[-1][1] - origin if cold else 0
+        elif gate is None:
             warm, warm_start, warm_ns = read(hot * HOT_PASSES)
             cold, scan_ns = [], 0
         else:
@@ -124,7 +198,7 @@ def measure_overlap(root, carrier, trial, mode, stats):
     both = overlap(warm, cold)
     cold_both = overlap(cold, warm)
     minimum_overlap = 32 if paced else scan.HOT
-    assert not count or min(len(both), len(cold_both)) >= minimum_overlap, (
+    assert not count or paced_process or min(len(both), len(cold_both)) >= minimum_overlap, (
         carrier, trial, mode, len(both), len(cold_both))
     counters = {key: after[key] - before[key] for key in after
                 if key not in ('size', 'c', 'c_min', 'c_max', 'whole_files', 'windows', 'two_chance_bytes',
@@ -141,7 +215,14 @@ def measure_overlap(root, carrier, trial, mode, stats):
             assert counters['hit_bytes'] >= len(warm) * scan.WIDTH - scan.WIDTH, counters
         assert not any(counters[k] for k in ('fills', 'evictions', 'sibling_grants')), counters
     schedule = {}
-    if paced:
+    if paced_process:
+        if cold:
+            assert max(warm[0][0], cold[0][0]) < min(warm[-1][1], cold[-1][1]), (warm, cold)
+        schedule['warm_process'] = os.getpid()
+        schedule['scan_process'] = peer_pid
+        schedule['warm_schedule'] = schedule_stats(warm, origin, PACED_WARM_HZ)
+        schedule['scan_schedule'] = schedule_stats(cold, origin, PACED_SCAN_HZ) if cold else None
+    elif paced:
         # Use the common launch schedule, including accumulated lateness and advice.
         schedule['warm_interval_ns'] = WARM_INTERVAL_NS
         schedule['warm_scheduled'] = latency([
@@ -155,7 +236,7 @@ def measure_overlap(root, carrier, trial, mode, stats):
                           counters=counters, before=before, after=after, **schedule)), flush=True)
 
 
-def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget):
+def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -189,7 +270,7 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget):
 
                 def measure(root, carrier, stats):
                     if overlap_modes:
-                        measure_overlap(root / 'scan', carrier, trial, mode, stats)
+                        measure_overlap(root / 'scan', carrier, trial, mode, stats, paced_process)
                     else:
                         scan.measure(root / 'scan', carrier, trial, mode, stats,
                                      verify_protection=carrier == 'tidefs', verify_reuse=False)
@@ -254,10 +335,13 @@ if __name__ == '__main__':
     group.add_argument('--warm-page-advice', action='store_const', const=WARM_ADVICE_MODES, dest='overlap_modes',
                        help='pace warm reads during a scan with and without warm page discard')
     parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
+    parser.add_argument('--paced-process', action='store_true', help='pace warm and scan reads in separate processes')
     args = parser.parse_args()
     modes = OVERLAP_MODES if args.ceph_budget else args.overlap_modes
+    if args.paced_process and modes != OVERLAP_MODES:
+        parser.error('--paced-process requires --overlap or --ceph-budget')
     if args.reverse and not modes:
         parser.error('--reverse requires --overlap, --ceph-budget, or --warm-page-advice')
     assert __debug__
     run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
-        args.rounds, modes, args.reverse, args.ceph_budget)
+        args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process)
