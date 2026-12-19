@@ -17105,11 +17105,14 @@ before writes. A settled clear cannot replay any remaining old rows.
 The disconnected QA install of `3db1ca2de` repeated the nine injected
 write failures and matched all five first-failure images to the native reads.
 
-Session b851 retains the producer and native writable fold work. Before
-adding a producer, qualify torn writes and remaining same-member handoffs,
-including logical key reuse and natural space pressure, then compare sustained
-append/fold against equal-durability OpenZFS. Nothing here changes the wire or
-lets FUSE finish selecting an uncovered graph.
+**Taken — session b851, recover a torn selector in the installed EOF cover.**
+First cover a torn witness with two old normals and a torn first normal
+beside its intact old mate and same-receipt clear witness. Require the exact
+currently selected cover and preserve the choice selected by ordinary read.
+Do not change generic selector election, block admission or the wire.
+Before adding a producer, qualify remaining same-member handoffs, including
+logical key reuse and natural space pressure, then compare sustained append
+and fold against equal-durability OpenZFS. Native writable fold stays private.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

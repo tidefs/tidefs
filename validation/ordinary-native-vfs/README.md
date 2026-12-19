@@ -511,6 +511,21 @@ Package check-list SHA-256
 installed carrier checks
 `c4768a30fef2e11babdf509f06459f6c48137c329ee6c0bb760f2a557d15b101`.
 
+### Deliberately torn selector copies
+
+On scratch copies of the installed `3db1ca2de` fault outputs, the test
+replaced the first 112 bytes of a 216-byte selector with the corresponding
+bytes from the already persisted same-receipt clear. No new choice was
+encoded. All four cold FUSE mounts preserved the exact bytes, layout, times
+and whole-member hash. A torn witness with two old normals and a torn first
+normal with an old mate and clear witness both refused writable import
+without a member write or sync. With a clear first normal and torn lagging
+normal, or a clear witness and both normals torn, the unbound import
+admitted a new synced write and recovered it cold. These are synthetic copy
+tears, not observed physical write granularity or power-loss evidence.
+Installed check-list SHA-256
+`016c888c06d11428f97cbc344b846875f8949c0fccafec1de1aebdedf07cb6a7`.
+
 ## Private covering-fold and selector-clear trial
 
 Starting from `5570a8873`, the trial folded two already selected 4 KiB
