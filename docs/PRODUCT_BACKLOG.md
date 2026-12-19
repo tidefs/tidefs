@@ -26227,6 +26227,12 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, distinguish short-file recovery refusals.**
+Use a disposable singleton image and the existing paired read-only trial.
+Test a well-formed newer placement receipt for a selected chunk and
+combine it with an earlier selected body failure. No runtime promotion,
+publication change, scrub change, or live Pool work.
+
 **Not shipped — bounded cross-file strict recovery.**
 [Two-file pairing](design/foreground-storage-redesign.md#pair-strict-recovery-checks-for-two-short-files)
 kept exact live and snapshot recovery on the tested singleton images.
