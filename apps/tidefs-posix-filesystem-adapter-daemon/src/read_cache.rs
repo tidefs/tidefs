@@ -1709,6 +1709,32 @@ impl ReadCacheEntry {
         Some(pages[cold])
     }
 
+    // At an overlapping outer edge, keep the full preferred window and
+    // the incoming range in the same four pages. Never join across a gap.
+    fn slide_adjacent_pair(&mut self, page: u32, data: &[u8]) -> bool {
+        const WIDTH: usize = 2 * PAGE_BYTES;
+        if data.len() != WIDTH || self.bytes.len() != 2 * WIDTH {
+            return false;
+        }
+        let Some(lower) = self.lower_page() else { return false; };
+        if lower.checked_add(2) != Some(self.page) {
+            return false;
+        }
+        let (right, high, new_lower) = match self.layout {
+            CopyLayout::PairPreferHigher if self.page.checked_add(1) == Some(page) =>
+                (true, page, lower + 1),
+            CopyLayout::PairPreferLower if page.checked_add(1) == Some(lower) =>
+                (false, lower + 1, page),
+            _ => return false,
+        };
+        let (keep_at, fill_at) = if right { (0, WIDTH) } else { (WIDTH, 0) };
+        self.bytes.copy_within(PAGE_BYTES..3 * PAGE_BYTES, keep_at);
+        self.bytes[fill_at..fill_at + WIDTH].copy_from_slice(data);
+        self.page = high;
+        self.back_pages = if new_lower == 0 { 0 } else { 2 };
+        true
+    }
+
     // Both halves have already been paid for. Preserve the most recently
     // served one and move it only if the new range crosses it.
     fn replace_partner(&mut self, page: u32, data: &[u8]) -> Option<bool> {
@@ -2475,6 +2501,9 @@ impl ReadCache {
             }
             (page.max(entry.page), 0, at, CopyLayout::PageAndBody)
         } else if paired {
+            if entry.slide_adjacent_pair(page, data) {
+                return Ok(Some(FillFunding::Local));
+            }
             let cycle = self.window_misses.iter().flatten().any(|hint| {
                 hint.cycle && hint.ino == ino && hint.generation == generation
                     && hint.body == page && hint.size.get() as usize == len
@@ -4218,6 +4247,27 @@ mod tests {
             cache.invalidate(1);
             assert_eq!(cache.used_bytes(), 0);
             assert_eq!(cache.sample().residency.windows, 0);
+        }
+    }
+
+    #[test]
+    fn adjacent_pair_slides_without_growing_or_claiming_eof() {
+        let body: Vec<u8> = (0..6).flat_map(|byte| [byte; PAGE_BYTES]).collect();
+        let window = |page: usize| &body[page * PAGE_BYTES..(page + 2) * PAGE_BYTES];
+        for (incoming, preferred, first) in [(0, 1_u32, 0), (4, 3, 2)] {
+            let mut cache = ReadCache::with_byte_limit(1, 4 * PAGE_BYTES);
+            cache.fill(1, Some(1), window(1), 7);
+            cache.fill(1, Some(3), window(3), 7);
+            assert_eq!(cache.get_through_eof(1, u64::from(preferred) * WINDOW_UNIT, 8192, 7)
+                .as_deref(), Some(window(preferred as usize)));
+            cache.fill(1, Some(incoming), window(incoming as usize), 7);
+            assert_eq!(cache.used_bytes(), 4 * PAGE_BYTES);
+            assert_eq!(cache.order, [1]);
+            let base = first * PAGE_BYTES;
+            assert_eq!(cache.get_through_eof(1, base as u64, 16384, 7).as_deref(),
+                       Some(&body[base..base + 4 * PAGE_BYTES]));
+            assert!(cache.get_through_eof(1, base as u64, 16385, 7).is_none());
+            assert!(cache.get_through_eof(1, base as u64, 4096, 8).is_none());
         }
     }
 

@@ -35409,10 +35409,10 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — compare refills at the edge of adjacent cached windows (`1550dd71`).**
-Check whether a repeated overlapping read discards a recently used
-window. Compare exact mounted hits and charges before changing how the
-owner replaces it.
+**Keep the preferred window on an overlapping edge refill.**
+Reuse the charged span when an 8 KiB refill overlaps the preferred
+half of an adjacent pair. Two mounted runs turned 16 revisit misses
+into hits at unchanged refill charge. Gapped pairs kept the old behavior.
 
 **Keep a short EOF tail when the last full page fills.**
 Replace the paid page in place when the new page joins the tail in the

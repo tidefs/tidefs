@@ -1447,6 +1447,17 @@ Keep the tail and its charge; no allocation or new budget credit is
 needed. Other fills follow ordinary replacement. Inode invalidation
 still removes both ranges and revokes pending tickets.
 
+### Keep the preferred window on an overlapping edge refill
+
+Two adjacent 8 KiB windows may hold four pages in one inode entry. If a
+same-generation refill starts one 4 KiB page past the start of the upper
+window or before the start of the lower window, keep the full window on
+that edge if it was the most recently served half. Move two retained
+pages within the existing allocation and copy the verified refill into
+the other two pages. Discard only the page at the opposite edge. The two
+windows stay contiguous and retain the same charge. This does not prove
+EOF. Gaps, other widths, and a different generation use normal refill.
+
 ### Report pinned manifest metadata by Pool
 
 Share the existing capped manifest slot with writable child workers.

@@ -250,6 +250,32 @@ Qed.
 Print Assumptions replace_before_tail_keeps_charge_and_exact_suffix.
 Print Assumptions replace_before_tail_refuses_wrong_generation_or_gap.
 
+(* Two adjacent two-page windows. A same-generation refill straddles the
+   preferred window's outer edge. The new span keeps that whole window. *)
+Definition slide_pair (fresh adjacent preferred right : bool)
+    (old : list (list nat)) (refill : list (list nat)) :=
+  if fresh && adjacent && preferred then
+    Some (if right then firstn 2 (skipn 1 old) ++ refill
+          else refill ++ firstn 2 (skipn 1 old))
+  else None.
+
+Theorem slide_pair_keeps_verified_pages_and_charge right x a b c d :
+  exists next,
+    slide_pair true true true right (if right then [x; a; b; c] else [b; c; d; x])
+        (if right then [c; d] else [a; b]) = Some next /\
+    next = [a; b; c; d] /\
+    length next = 4 /\
+    firstn 2 (skipn 1 next) = [b; c].
+Proof. destruct right; exists [a; b; c; d]; repeat split. Qed.
+
+Theorem slide_pair_needs_fresh_adjacent_preference fresh adjacent preferred right old refill :
+  fresh = false \/ adjacent = false \/ preferred = false ->
+  slide_pair fresh adjacent preferred right old refill = None.
+Proof. destruct fresh, adjacent, preferred; cbn; intuition discriminate. Qed.
+
+Print Assumptions slide_pair_keeps_verified_pages_and_charge.
+Print Assumptions slide_pair_needs_fresh_adjacent_preference.
+
 Theorem stale_or_crossing_window_misses window current base offset size :
   generation window < current \/ offset < base \/
   length (bytes window) < offset - base + size ->

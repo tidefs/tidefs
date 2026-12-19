@@ -132,6 +132,30 @@ Both sparse extensions invalidated the old tail, and all 18 file checks
 after read-only reimport returned exact bytes. This measures cache hits
 and charge, not latency or device I/O.
 
+## Check an overlapping refill at the edge of two cached windows
+
+In the same private Linux FUSE setup, run:
+
+```sh
+python3 -B validation/mounted-ram-admission/overlap-pair.py BEFORE SCRATCH --after AFTER
+```
+
+Repeat with `--reverse`. The fixture warms two adjacent
+8 KiB windows, reads the preferred window once, and refills across its
+outer edge. It checks the next read's bytes and owner counters, plus the
+Pool charge. Repeat in both directions and with a gap between the old
+windows. After each comparison, overwrite across a page boundary,
+truncate into the shifted span, and check exact bytes on read-only
+reimport.
+
+In two Linux `7.0.0-44-generic` runs, all 16 preferred-window revisits
+hit with the change. The prior build missed all 16 and refilled 128 KiB
+in total on those revisits. The change kept the 16 KiB pair within its
+existing charge; the prior build released 8 KiB at each edge refill.
+All 16 gapped-pair revisits per build missed. Both overwrite and truncate
+checks passed, and all 16 files matched after read-only reimport. These
+are owner-cache counts, not latency or device I/O measurements.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE
