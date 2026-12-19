@@ -215,6 +215,36 @@ Check list SHA-256:
 QA-disk copy manifest SHA-256:
 `826309eb280c693b57ccf056a55ca7954e4db433f66507643016346709980de7`.
 
+### Stock `837133f1f` retained views after native writes and selector errors
+
+The exact offline `837133f1f9399619a0ba1ac12d70bfb579d8d2a4` CLI,
+Linux 7.3.8 kernel and byte-matched native block module ran the archived
+retained-view profiles. The 64 MiB member already had a clone and a
+snapshot when the native writer attempted admission. It refused while
+the ublk owner was live. After export it acquired the grant and completed
+12,288 synced 4 KiB overwrites; both span selectors settled at generation
+8. A fresh native reader verified all 2,048 live blocks after QEMU was
+killed after the block flush. A separate ublk boot verified the live
+volume, the existing clone and a fresh clone made from the snapshot.
+
+Each fault arm independently returned `EIO` on a rollover selector write
+(sector 536 or 544). The writer fenced after 896 acknowledgments in each
+arm. After the VM stop, the host checked the expected selector state and
+fresh ublk verified the exact acknowledged prefix and both retained
+views. These are virtual cuts and device errors, not an electrical-loss
+or latency result.
+
+Run the retained-cut and retained-fault profiles in **separate artifact
+directories**. The first combined invocation completed the cut profile
+but refused to overwrite its existing `ordinary-native-retained-reopen`
+console during the fault profile. That refusal was retained; the fault
+profile then completed in a new directory without changing the fixture.
+
+| Guest artifact | SHA-256 |
+| --- | --- |
+| Cut and fault check-list | `519a01ee98980b7f7653f974f50a0ee616fc1351d0374b9092773d35e38cbc70` |
+| Exact CLI, kernel and module check-list | `907e7b09f71921f7f6ba00b852624cb1977ede2bb8dfab7435372096ca1b5c37` |
+
 ## Sustain mounted ext4 on ordinary ublk
 
 Use `--profile ordinary-ublk-ext4-reuse-cut --ext4-tools /usr/sbin` with
