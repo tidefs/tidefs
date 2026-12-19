@@ -496,6 +496,21 @@ power-loss tests. Unrecognized selector splits with an active EOF prefix
 still refuse writable FUSE. No sustained throughput or installed release is
 qualified by these checks.
 
+The exact `3db1ca2de` package rebuilt and matched the three TideFS outputs
+in the same QA guest. The selected pinned kernel was Linux 7.3.8. The bundle
+refused an unsigned manifest and a wrong revision pin, then imported all 42
+store paths into an empty disconnected receiver with an ephemeral QA signer.
+The installed FUSE CLI and adapter repeated all six no-write refusal cases,
+five first-failure cases and four second-failure cases. The recovered file and
+new synced successor reopened exactly. The five installed first-failure
+images are byte-for-byte identical to the native read inputs above, and the
+installed kernel and module hashes match those used for the native reads.
+This does not constitute a separate operator rebuild or a physical cut.
+Package check-list SHA-256
+`178155a1d93896eeff98c742cd5007494c77e9965fac7964f3cbe1f4bc3e3803`;
+installed carrier checks
+`c4768a30fef2e11babdf509f06459f6c48137c329ee6c0bb760f2a557d15b101`.
+
 ## Private covering-fold and selector-clear trial
 
 Starting from `5570a8873`, the trial folded two already selected 4 KiB

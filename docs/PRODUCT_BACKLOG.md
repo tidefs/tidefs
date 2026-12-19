@@ -17102,6 +17102,8 @@ exact selected cover. The native reader and FUSE both reopen the tested
 failures without rewriting the member. An uncovered append, unselected
 prepared graph, wrong named dataset or wrong installed cover still refuses
 before writes. A settled clear cannot replay any remaining old rows.
+The disconnected QA install of `3db1ca2de` repeated the nine injected
+write failures and matched all five first-failure images to the native reads.
 
 Session b851 retains the producer and native writable fold work. Before
 adding a producer, qualify torn writes and remaining same-member handoffs,
