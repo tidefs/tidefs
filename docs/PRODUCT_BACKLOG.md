@@ -17878,12 +17878,18 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
-**Taken — exact installed ordinary cross-directory rename.** Run the
-unmodified `--cross-rename-only` profile on disconnected-installed
-`837133f1f`. Include vacant and replacement names, held victim identity,
-inline and indexed seed directories, a first normal selector write error,
-and exact read-only and writable recovery through native VFS and FUSE.
-This does not take FUSE-origin rename or change the shared publisher.
+**Exact installed `837133f1f` ordinary cross-directory rename.** All
+four vacant/replacement and inline/indexed cases passed in 44 disconnected
+KVM boots. Both acknowledged replacements preserved the victim's old inode
+and bytes through its open descriptor. A first-normal-selector write error
+left the two old normal choices and the successor witness; cold read-only
+native VFS observed the exact predecessor without changing those choices.
+Writable recovery refused a damaged staged dependency without moving the
+selectors, and settled the intact witness. Native and FUSE both reopened
+the exact successor in the acknowledged and recovered arms. This is ordinary
+native VFS, not a FUSE-origin rename, a performance result, or a physical
+power cut. Evidence: `exact-837133f1f-native-cross.yDxz8g`, check-list
+SHA-256 `52004e9c32273ca98091d588f63a047cc0b5f530242c073b61a4c949cd15447a`.
 
 **Checked native two-path staging when the shared ancestor splits.**
 `NativeMoveSplitJoin.v` charges up to two pages per changed level and one
