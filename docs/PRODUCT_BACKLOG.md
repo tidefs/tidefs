@@ -35221,6 +35221,11 @@ replies and full Linux listener queues. The [watch checks](../validation/owner-c
 verified both causes, incomplete samples, and recovery with the same
 import. One-shot JSON and the owner protocol did not change.
 
+**Taken — show host admission in the live cache watch (`1550dd71`).**
+Publish the serving import's host admission decision without taking the
+governor accounting lock on each activity poll. Verify that a free slot
+does not relabel an already bypassed import.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
