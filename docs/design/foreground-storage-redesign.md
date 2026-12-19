@@ -7673,7 +7673,11 @@ first; don't infer that all opcodes take an `EINTR` reply. Settle a
 repeated interrupt without repeating the original reply. Keep any
 unmatched retry bounded: immediate `EAGAIN` for an original trapped in
 the local FIFO can put the same interrupt back ahead of the work that
-would resolve it.
+would resolve it. The
+[queued READ cut](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#cancel-one-unstarted-read-without-releasing-a-loan)
+verified exact cancellation when one slot remained free. Both active
+loans and the order of the surviving frames were unchanged. This does
+not give an interrupt a way past a full queue.
 
 Retain deliberate backpressure for an ordinary request that cannot fit
 or safely progress. Do not discard one or make a successful read depend

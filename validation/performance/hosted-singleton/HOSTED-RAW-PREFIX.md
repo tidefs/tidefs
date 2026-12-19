@@ -1758,6 +1758,40 @@ separate interrupt lane. Keep the runtime off `master`.
 | Interrupted, terminal | `cb2f06783293df570127decd4b60ca98722428c2166aa56b0f6cfd47e9407bd9` |
 | Interrupted, deadline | `76271f020ad8f4abe432fe3bb308d57ce02f537077c9d40de2e6b3fb42d29b10` |
 
+### Cancel one unstarted read without releasing a loan
+
+Two shared READ workers were held in actual member reads. The same mount
+then received a dirty-file `fsync()` and two more reads. With one of four
+FIFO slots still free, Linux delivered an interrupt for the first queued
+read. The receiver replied `EINTR` once to that read's original unique,
+while both worker holds remained in place. No additional member read
+started and the selector regions were unchanged. The control did not
+reply to the target while it was queued. It handled the requeued interrupt
+after the READ started.
+
+Only the exact unstarted READ was removed. The older `fsync` and surviving
+read kept their order. After releasing the second worker, the peer Pool
+read exact bytes on it while the first worker stayed held. After releasing
+both, the barrier and survivor returned in order. Both Pools passed scrub
+and exact cold reopen, including the synced replacement on the first Pool.
+
+Rocq checked exact removal and the four-frame bound. The model assumes a
+validated native session and unique, and unstarted requests without provider
+custody. With a full FIFO, the receiver still stops reading `/dev/fuse`;
+this trial does not guarantee delivery of an interrupt in that state. It
+changes neither write cancellation nor guest transport. Keep the runtime
+on its experiment branch; this is a causality test, not a latency comparison.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Control runtime | `9bd86c521cc3e2950eb738a0ddfa6ab448bbbec8` |
+| Candidate runtime and proof | `d7456379f4747da63bcf584339d0c724f89ca256` |
+| Fixture on `experiment/native-deferred-read-cancel` | `161e94f061c70e7bb6e9d6135642506e0513507f` |
+| Candidate Linux CLI | `c12e10efb8aa2d9fc52f4663868464e6b187bbcc3f7152efcf8b890a692e6560` |
+| Control | `f639f14a38bca31002ee01830d03173b381beacd066d3b67b346904b0ccf81a7` |
+| Candidate | `e59db137dfa5f194f7e23f74199d485bd70f3a5ac80e28ab61be657ef0da50f0` |
+| Candidate repeat | `1e87fa58012fdcc508a96bdc401e5362ae9e693873e1e7aaf7f77c9c47adda08` |
+
 ## Compare the LZ4 paths with OpenZFS
 
 A short disposable Linux comparison on December 18–19, 2026 tested the
