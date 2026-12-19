@@ -58585,6 +58585,12 @@ Writeback `524f124c3d290bc2f17c229aa37c16cabf2cfc289f0fbde2d09c27ae4194931f`.
 The checked `SnapshotReclaimPublication` model covers plan bounds and
 protected links, not Rust refinement or physical power loss.
 
+**Taken — session b851, offline-installed ordinary volume turnover on 11df69af9.**
+Use the already exercised raw-mirror fixture from the same package used
+for the M2 cuts, with mounted Strict and Writeback, a held delete target,
+and cold preservation of the untouched sibling volume and snapshot.
+This covers ordinary named create/delete, not clone, rename, resize or timing.
+
 **Landed — mounted volume removal reuses bounded history on complete raw mirrors.**
 Before a due, quiescent history turn, the mounted owner checks the typed
 volume root and its bounded release plan. Runtime checks that same root
