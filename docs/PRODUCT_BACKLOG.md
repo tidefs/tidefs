@@ -11463,6 +11463,12 @@ revision `ebb354ecfb9d2bfa29ae3be696e4a8890d110628` and integrated revision
 The integrated model was checked separately. QA149 evidence bundle SHA-256:
 `3bea811a34085c4ec75f0e167189047401c8efbb241272d64297d7ea52a37594`.
 
+**Taken — a013: local Linux FUSE access checks after last ordinary close.**
+After unlink or rmdir, keep the final access ACL and matching attributes
+when the last ordinary handle closes and an `O_PATH` lookup still refers
+to the inode. Verify added and removed ACLs against ext4. No changes to
+ACL admission, rename, storage reclaim, guest or native mounts.
+
 **Local Linux FUSE keeps access checks tied to a detached descriptor.**
 On Linux 6.8, stock TideFS returned `ENOENT` for `faccessat2(F_OK,
 AT_EMPTY_PATH)` after `unlink` or `rmdir` left only an `O_PATH`
