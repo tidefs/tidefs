@@ -3336,12 +3336,64 @@ struct NativeSuccessorRequest {
 }
 
 #[cfg(target_os = "linux")]
-struct NativeCleanRead {
-    unique: u64,
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NativeReadKey {
     ino: u64,
+    fh: u64,
+    offset: i64,
+    size: u32,
+    flags: i32,
+    lock_owner: Option<u64>,
+    uid: u32,
+    gid: u32,
+}
+
+#[cfg(target_os = "linux")]
+struct NativeCleanRead {
+    key: NativeReadKey,
     work: Box<dyn tidefs_vfs_engine::ParkedFileRead>,
-    // Interrupt consumes reply authority, not the provider loan.
-    reply: Option<ReplyData>,
+    // One leader and four exact repeats. A withdrawn reply retains its
+    // unique until the loan retires, and never opens a new admission slot.
+    replies: [Option<(u64, Option<ReplyData>)>; 5],
+}
+
+#[cfg(target_os = "linux")]
+impl NativeCleanRead {
+    fn new(key: NativeReadKey, work: Box<dyn tidefs_vfs_engine::ParkedFileRead>, unique: u64, reply: ReplyData) -> Self {
+        Self { key, work, replies: [Some((unique, Some(reply))), None, None, None, None] }
+    }
+
+    fn has_live_reply(&self) -> bool {
+        self.replies.iter().flatten().any(|(_, reply)| reply.is_some())
+    }
+
+    fn first_unique(&self) -> u64 {
+        self.replies[0].as_ref().expect("leader remains until retirement").0
+    }
+
+    fn try_join(&mut self, key: NativeReadKey, unique: u64, reply: &dyn Fn() -> ReplyData) -> bool {
+        if self.key != key || !self.has_live_reply() || std::time::Instant::now() >= self.work.completion().1 {
+            return false;
+        }
+        let Some(slot) = self.replies.iter_mut().find(|slot| slot.is_none()) else { return false; };
+        *slot = Some((unique, Some(reply())));
+        true
+    }
+
+    fn settle(self, result: Result<Vec<u8>, Errno>) {
+        let Self { work, replies, .. } = self;
+        // If terminal retirement is uncertain, fence before releasing the
+        // raw pin, reporting completion, or resuming an ordinary frame.
+        drop(work);
+        for (_, reply) in replies.into_iter().flatten() {
+            if let Some(reply) = reply {
+                match &result {
+                    Ok(bytes) => reply.data(bytes),
+                    Err(errno) => reply.reply_errno(*errno),
+                }
+            }
+        }
+    }
 }
 
 /// FUSE filesystem adapter backed by a `VfsEngine`.
@@ -10498,6 +10550,7 @@ impl Filesystem for FuseVfsAdapter {
             }
             false
         };
+        let key = NativeReadKey { ino, fh, offset, size, flags, lock_owner, uid: req.uid(), gid: req.gid() };
         let slot_index = if let Some(sync) = &self.native_sync {
             if sync.dirty.inode.get() == ino {
                 return refused("same-inode");
@@ -10510,7 +10563,18 @@ impl Filesystem for FuseVfsAdapter {
             if !self.overlap_native_reads || self.guest_transport || flags & libc::O_DIRECT == 0 {
                 return refused("no-parked-write");
             }
-            if self.native_clean_reads.iter().flatten().any(|read| read.ino == ino) {
+            if let Some(read) = self.native_clean_reads.iter_mut().flatten().find(|read| read.key.ino == ino) {
+                // The native receiver calls this only before any ordinary
+                // deferred frame. RELEASE and mutations therefore cannot
+                // have changed the leader's exact handle or selected view.
+                if self.governor.global_backpressure() == BackpressureSignal::None
+                    && read.try_join(key, req.unique(), reply)
+                {
+                    if trace {
+                        eprintln!("qa-native-read-joined {} {}", read.first_unique(), req.unique());
+                    }
+                    return true;
+                }
                 return refused("same-inode-as-read");
             }
             let Some(index) = self.native_clean_reads.iter().position(Option::is_none) else {
@@ -10525,9 +10589,7 @@ impl Filesystem for FuseVfsAdapter {
         if trace {
             eprintln!("qa-native-read-decision posted");
         }
-        self.native_clean_reads[slot_index] = Some(NativeCleanRead {
-            unique: req.unique(), ino, work, reply: Some(reply()),
-        });
+        self.native_clean_reads[slot_index] = Some(NativeCleanRead::new(key, work, req.unique(), reply()));
         true
     }
 
@@ -10564,10 +10626,10 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn interrupt_native_read(&mut self, unique: u64) -> bool {
-        let Some(read) = self.native_clean_reads.iter_mut().flatten().find(|read| read.unique == unique) else {
-            return false;
-        };
-        let Some(reply) = read.reply.take() else { return false; };
+        let Some((_, reply)) = self.native_clean_reads.iter_mut().flatten()
+            .flat_map(|read| read.replies.iter_mut().flatten()).find(|(target, _)| *target == unique)
+        else { return false; };
+        let Some(reply) = reply.take() else { return true; };
         if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
             eprintln!("qa-native-read-interrupted {unique}");
         }
@@ -10614,13 +10676,13 @@ impl Filesystem for FuseVfsAdapter {
     fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
         for (slot, is_ready) in self.native_clean_reads.iter_mut().zip(ready.reads) {
             let Some(read) = slot.as_mut() else { continue; };
-            if read.reply.is_none() {
+            if !read.has_live_reply() {
                 // On an unsettled timeout or protocol error, Drop still fences
                 // raw reuse before releasing the pin. An interrupt alone never does.
                 let drained = is_ready.then(|| read.work.try_discard());
                 if !matches!(drained, Some(Ok(false)) | None) || std::time::Instant::now() >= read.work.completion().1 {
                     if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
-                        eprintln!("qa-native-read-drained {} {drained:?}", read.unique);
+                        eprintln!("qa-native-read-drained {} {drained:?}", read.first_unique());
                     }
                     *slot = None;
                 }
@@ -10634,15 +10696,7 @@ impl Filesystem for FuseVfsAdapter {
                 None
             };
             if let Some(result) = result {
-                let NativeCleanRead { work, reply, .. } = slot.take().expect("posted clean read");
-                // On an unconfirmed retirement, dropping the operation fences
-                // reuse before the read pin releases. Do it before resuming WRITE.
-                drop(work);
-                let reply = reply.expect("live posted clean read");
-                match result {
-                    Ok(bytes) => reply.data(&bytes),
-                    Err(errno) => reply.reply_errno(errno),
-                }
+                slot.take().expect("posted clean read").settle(result);
             }
         }
         if let Some(body) = self.native_successor.as_mut() {
@@ -10801,9 +10855,8 @@ impl Filesystem for FuseVfsAdapter {
             if let Some(request) = self.native_successor.take().and_then(|work| work.request) {
                 request.reply.reply_errno(Errno::EIO);
             }
-            for NativeCleanRead { work, reply, .. } in self.native_clean_reads.iter_mut().filter_map(Option::take) {
-                drop(work);
-                if let Some(reply) = reply { reply.reply_errno(Errno::EINTR); }
+            for read in self.native_clean_reads.iter_mut().filter_map(Option::take) {
+                read.settle(Err(Errno::EINTR));
             }
             if self.native_sync.is_some() {
                 self.settle_native_sync(Err(Errno::EINTR));
@@ -11235,9 +11288,8 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if self.park_native_read && !self.guest_transport && flags & libc::O_DIRECT != 0 {
             if let Ok(work) = self.prepare_native_shared_read(ino, fh, offset, size, lock_owner) {
-                self.native_clean_reads[0] = Some(NativeCleanRead {
-                    unique: req.unique(), ino, work, reply: Some(reply),
-                });
+                let key = NativeReadKey { ino, fh, offset, size, flags, lock_owner, uid: req.uid(), gid: req.gid() };
+                self.native_clean_reads[0] = Some(NativeCleanRead::new(key, work, req.unique(), reply));
                 return;
             }
         }
