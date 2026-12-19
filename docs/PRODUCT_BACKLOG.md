@@ -17088,6 +17088,13 @@ only the named, checked covering root may permit clear and physical
 retirement. Native one-row fold now has a checked first synchronous
 slot reuse, including retry after only the old head is retired. Do not
 infer multi-row or FUSE reuse, or funding from a naturally full member.
+
+Session b851 continues with writable FUSE recovery of an already selected
+cover on one retained raw member. First check a settled cover without
+allowing writes for a prepared graph, a wrong dataset, or an unverified
+stop. Before enabling the path, check cold recovery of its own interrupted
+clear and retirement. Neither a read-only probe nor a writable block open
+may gain generic mutation authority from this work.
 Before adding a producer, qualify the remaining retirement and same-member
 handoff cuts and run the sustained equal-durability append/fold comparison.
 
