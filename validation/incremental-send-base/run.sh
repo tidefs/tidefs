@@ -94,17 +94,23 @@ cmp live.vfs offline.vfs
 python3 - "$after" <<'PY'
 from pathlib import Path
 import sys
-base = Path('base.vfs').read_bytes()[12:188]
+header_bytes = 12
+# encode_committed_root_summary includes all four 32-byte fields, including
+# intent coverage. The incremental base follows the full current summary.
+summary_bytes = 208
+start = header_bytes + summary_bytes
+base = Path('base.vfs').read_bytes()[header_bytes:start]
+assert len(base) == summary_bytes
 for name in ('live.vfs', 'offline.vfs'):
     stream = Path(name).read_bytes()
-    assert stream[:8] == b'VFSSEND1' and stream[188:364] == base, name
+    assert stream[:8] == b'VFSSEND1' and stream[start:start + summary_bytes] == base, name
     assert sys.argv[1].encode() in stream, name
     print(name, 'exact baseline summary and changed payload')
 stream = Path('live.vfs2').read_bytes()
 assert stream[:8] == b'VFSSEND2' and int.from_bytes(stream[10:12], 'little') & 1
 assert stream[44:60] == base[8:24] and sys.argv[1].encode() in stream
 PY
-reject 'invalid hex' "€a" --devices "$member"
+reject 'invalid --from-root' "€a" --devices "$member"
 start destroy
 "$ctl" snapshot destroy "$name@base"
 reject 'from_root not found in live owner committed roots' "$base"
