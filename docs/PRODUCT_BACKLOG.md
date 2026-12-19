@@ -53,6 +53,12 @@ custody recovers exact live and snapshot bytes. See the
 [matched Linux test](../validation/pack-power/README.md#refuse-cold-open-with-missing-selected-packs).
 This does not close the durable-write timing gate.
 
+**Taken — session b851, offline-installed Pool administration on 77e1bc9b5.**
+Build the next stock QA package for the two newly landed administration
+fixes. Verify the standalone scanner's explicit scope and the native
+owner's confirmed import/export outcome when stdout fails, using the
+installed binaries. No change to ownership, discovery or the format.
+
 **Fixed — standalone Pool scans stay on the requested device list.**
 `tidefs-pool-scan scan` enumerates devices only when `--devices` is omitted.
 Explicit scans report paths they could not open instead of dropping them;
