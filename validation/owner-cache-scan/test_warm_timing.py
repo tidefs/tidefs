@@ -2,7 +2,7 @@
 """Check scheduler attribution at trace and syscall boundaries."""
 
 import unittest
-from warm_read_delivery import attribute
+from warm_read_delivery import attribute, slow_read_stages
 from warm_timing import Timeline, fuse_intervals
 
 
@@ -44,6 +44,13 @@ class TimelineTest(unittest.TestCase):
 
 
 class DeliveryTest(unittest.TestCase):
+    def test_tail_ranks_whole_reads_once_and_keeps_each_read_together(self):
+        rows = [(24, dict(queue=10, daemon=14))] * 19
+        rows += [(30, dict(queue=20, daemon=10)), (32, dict(queue=16, daemon=16))]
+        self.assertEqual(slow_read_stages(rows), dict(
+            reads=2, application_sum_ns=62, stage_sum_ns=dict(queue=36, daemon=26),
+            largest_stage=dict(queue=1, tie=1)))
+
     def test_select_foreground_overlap_with_other_reply_in_trace(self):
         trace = (
             '# entries-in-buffer/entries-written: 11/11\n'

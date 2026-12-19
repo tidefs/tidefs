@@ -4,7 +4,7 @@
 
 import argparse
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import ExitStack, nullcontext
 import importlib.util
 import json
@@ -22,10 +22,25 @@ spec = importlib.util.spec_from_file_location('warm_xattr_stages', Path(__file__
                                                / 'local-read-progress' / 'warm-xattr-stages.py')
 stage = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stage)
-FILES = 32
 
 
-def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None, competitor=None):
+def slow_read_stages(rows):
+    # Rank by the reader's elapsed time, not by each stage separately.
+    count = (len(rows) + 19) // 20
+    slow = sorted(rows, key=lambda row: row[0], reverse=True)[:count]
+    totals = Counter()
+    largest = Counter()
+    for _, stages in slow:
+        totals.update(stages)
+        longest = max(stages.values())
+        names = [name for name, value in stages.items() if value == longest]
+        largest[names[0] if len(names) == 1 else 'tie'] += 1
+    return dict(reads=count, application_sum_ns=sum(elapsed for elapsed, _ in slow),
+                stage_sum_ns=dict(totals), largest_stage=dict(largest))
+
+
+def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None, competitor=None,
+              tail=False):
     sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
@@ -97,15 +112,20 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None, comp
         wait = dispatch_wait(foreground, cold, schedules, subset)
     samples = defaultdict(list)
     selected = defaultdict(list)
+    tail_rows = []
     for _, start, stop, sent, received, reply, end in foreground:
         intervals = dict(before_send=max(0, sent - start), send_to_daemon=received - sent,
                          daemon_receive_to_reply=reply - received, reply_to_completion=end - reply,
                          completion_to_return=max(0, stop - end))
+        if tail:
+            tail_rows.append((stop - start, intervals))
         for name, elapsed in intervals.items():
             samples[name].append(elapsed)
             if subset is not None and (start, stop) in subset:
                 selected[name].append(elapsed)
     result = dict(requests=len(foreground), stages={name: summary(values) for name, values in samples.items()})
+    if tail:
+        result['slowest_five_percent'] = slow_read_stages(tail_rows)
     if subset is not None:
         assert all(len(values) == len(subset) for values in selected.values()) and (selected or not subset)
         result['overlap_stages'] = {name: summary(values) for name, values in selected.items()}
@@ -184,14 +204,14 @@ def measure(pool, bodies, round_index):
                                owner_probe_sum_ns=delta['hit_probe_ns'],
                                guest_steal_ticks=stolen_after - stolen, guest_cpu_ticks=ticks_after - ticks)
                     if traced:
-                        row.update(attribute(raw, calls, caller, channels, kernel_warm))
+                        row.update(attribute(raw, calls, caller, channels, kernel_warm, tail=not kernel_warm))
                     print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds):
+def run(cli, scratch, rounds, files):
     scan.require_private_runtime()
     scan.configure('one')
-    bodies = [scan.data(i) for i in range(FILES)]
+    bodies = [scan.data(i) for i in range(files)]
     with tempfile.TemporaryDirectory(prefix='warm-read-delivery-', dir=scratch) as root:
         pool = scan.Pool(cli, Path(root) / 'pool', b's')
         try:
@@ -213,6 +233,7 @@ if __name__ == '__main__':
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', choices=range(1, 9), type=int, default=6)
+    parser.add_argument('--files', choices=(32, 112), type=int, default=32)
     args = parser.parse_args()
     assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.files)

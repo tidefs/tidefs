@@ -593,6 +593,48 @@ This points away from cache lookup as the first target for closing the
 warm-read gap. It does not show a speedup or qualify an OpenZFS or Ceph
 comparison.
 
+#### Attribute the slowest warm hits with less host contention
+
+Run the same fixture with `--files 112 --rounds 8`. For each traced
+owner-hit pass, the fixture ranks the 112 exact reads by application
+elapsed time and reports the stages of the six slowest. It also counts
+how often each stage was the largest interval on those same reads.
+This compares stages from the same requests, not independent p95s.
+
+Two batches on Linux `7.0.0-44-generic` used the release build at
+`tidefs/tidefs@a3507f9e2a`. They verified 3,584 owner hits, 3,584 Linux
+page hits, and all 112 files after read-only reimport in each batch.
+The trace matched 1,792 owner hits. Observed guest steal was zero in
+both traced owner arms and 0–1.9% across their untraced controls.
+
+| Application p95 (median of eight passes) | First | Repeat |
+| --- | ---: | ---: |
+| Owner hit, untraced | 470 µs | 475 µs |
+| Owner hit, traced | 462 µs | 503 µs |
+| Linux page hit, untraced | 299 µs | 249 µs |
+
+| Stage | Share of summed time for the slowest reads, first / repeat |
+| --- | ---: |
+| `pread` start to FUSE send | 21.8% / 25.6% |
+| FUSE send to daemon receive | 13.9% / 10.7% |
+| Daemon receive to reply submission | 44.1% / 44.9% |
+| Reply submission to FUSE completion | 6.2% / 5.6% |
+| FUSE completion to `pread` return | 14.0% / 13.2% |
+
+Daemon receive-to-reply was the largest single interval on 45 of 48
+slow reads in the first batch and 44 of 48 in the repeat. Across all
+traced owner hits, the probe counter averaged 173 and 165 µs per hit.
+It includes handle resolution, the cache lock and lookup, and copying
+the data. The counter does not identify which step was slow on a given
+read. The next comparison should isolate one cost in that interval
+before changing cache policy. This is not a trace-overhead estimate or
+a new comparison against OpenZFS or CephFS.
+
+| JSONL evidence | SHA-256 |
+| --- | --- |
+| First batch | `b98d220bfc6ece20d9759917f42abf064db52ed6ff49ac37c35d2fcda9601873` |
+| Repeat | `84faebd782270071a2697a0691d478449edc2937d1b26e4ae03340d4ae84d06c` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`

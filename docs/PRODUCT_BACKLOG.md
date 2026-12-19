@@ -34879,10 +34879,12 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — locate the slowest warm owner reads (`1550dd71`).**
-Use the mounted delivery trace to attribute the same slow application
-reads to their FUSE and daemon intervals. Do not rank stages by
-unrelated percentiles. Use the result to select the next latency trial.
+**Locate the slowest warm owner reads.**
+In both [low-steal mounted batches](../validation/owner-cache-scan/README.md#attribute-the-slowest-warm-hits-with-less-host-contention),
+daemon receive-to-reply was the largest single interval on 89 of 96
+slow reads. It accounted for 44–45% of their summed elapsed time.
+Isolate handle resolution, lock and lookup, or reply copying before
+changing cache policy; the trace does not distinguish those steps.
 
 **Measure FUSE delivery separately from warm owner read processing.**
 The [mounted trace](../validation/owner-cache-scan/README.md#separate-warm-read-delivery-from-daemon-processing)
