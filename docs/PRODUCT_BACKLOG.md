@@ -643,13 +643,16 @@ and cache-only still accept valid replies without that marker. Full status,
 both cache reports, and the watch passed against a real FUSE owner. No
 owner sampling, watch behavior, or signed release changed.
 
-**Taken — a013: remove killed offline snapshot extraction stage files.**
-Check the Linux `snapshot extract --devices --output` carrier. Where the
-destination supports unnamed staging, an owner-process cut before publication
-must leave neither a final file nor staging entries. Retry must still publish
-only complete bytes and refuse an occupied destination. Retain the named
-fallback on unsupported filesystems; live extraction and snapshot send are
-outside this slice.
+**Killed offline extraction leaves no output entries on ext4.** In the
+[Linux process-cut test](../validation/snapshot-archive-restore/README.md#offline-single-file-extraction-after-a-killed-process),
+`acf60ee350` left a named partial stage after the first write. With
+`89a2a3532b` the stage had no name, and killing the extractor left neither
+staging entries nor a final file. Explicit `pool export --devices` still
+clears the dead process's claim. Retry recovered exact sparse bytes without
+changing the member or replacing a file created during staging. An injected
+`EOPNOTSUPP` verified the named fallback; that path can still leave staging
+entries after a kill. Live extraction, send, and power-loss behavior are
+unchanged or untested by this check.
 
 ## Delivery order
 
