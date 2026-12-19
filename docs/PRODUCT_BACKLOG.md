@@ -26400,12 +26400,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, one arena successor during publication.**
-On the disposable buffered arena, test whether one funded disjoint body
-can run on the shared WRITE lane while the prior cut publishes. Keep
-that body outside the old sync frontier and its live view until the
-prior cut completes. Check exact cold state and equal end-to-end work.
-No change to the stock mounted layout or the persistence protocol.
+**Measured — one later body can overlap an arena publication.**
+The [mounted successor trial](design/foreground-storage-redesign.md#place-one-successor-outside-a-sealed-cut)
+let the older `syncfs` finish while the later WRITE worker remained held.
+An unselected successor stayed out of cold recovery. Keep the runtime
+experimental until an equal-work pipeline comparison measures settled
+throughput and latency. The existing persistence protocol is unchanged.
 
 **Measured — four arena grants halve selections under concurrent demand.**
 The [wider-cut trial](design/foreground-storage-redesign.md#fund-four-distinct-writes-in-one-cut)

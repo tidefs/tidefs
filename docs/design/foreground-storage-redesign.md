@@ -4914,6 +4914,45 @@ body fenced the entire cut and cold import chose the unchanged predecessor.
 | Linux arena tests | `1b57ad8632094ea264c755c2f295126ad8c8c5d92d68fee8da99d2d308c6e7fb` |
 | Rocq `ArenaFourGrantCut` and `ArenaPublicationCuts` | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
 
+##### Place one successor outside a sealed cut
+
+The four-grant control rejects ordinary writes while the buffered cut
+publishes. The prototype lets one disjoint overwrite reach the shared
+WRITE lane if the old cut already owns all dependencies of the waiting
+syncs and the successor fits the existing grain, page, row and WRITE
+slot budgets. It does not add a queue or grow the cut. The old cut
+still owns the only publisher and uses the same two barriers. A
+successor cannot return bytes or acknowledge WRITE before collection of
+the old cut. A later sync can cover the successor.
+
+On disposable Linux FUSE, the matched control returned `EAGAIN` for the
+second write while the first `syncfs` held the witness. The prototype
+sent the second write to its worker during the hold. A same-inode
+write and an additional successor were refused; the second file did
+not return either version while the write was held. Releasing only the
+old publisher completed the first `syncfs` at generation 4 while the
+second write stayed held. After releasing it, a later `syncfs` selected
+generation 5. Both arms reopened with both exact edits and all retained
+seed grains.
+
+In a separate process cut, the successor completed its member write
+while the selector copies were 3/3/4. Both clients failed after owner
+loss. Cold reopen returned all four old files and the retained seed
+bytes. The guest kernel and backing cache survived; this is not a
+power-loss test. The matched control and ordering trials used the same
+binary with different mount options. Held trials prove ordering, not
+speed. Compare successive cuts with useful work offered across the
+barrier, include final settlement, and keep the lone-writer and fully
+charged cut as negative controls. The runtime remains experimental.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture, `experiment/arena-one-successor` | `27472af643178f95dc77671298c10d7e8cf87e54` |
+| Runtime | `9b1bbb2e86093f2aa7cddd3e8a9156360f6c3c3f` |
+| Linux arena mount | `0a686b8acb64299551d6d34103b78ca089990203b8d8d1266f3a68e9d0d96609` |
+| Mounted control, ordering and process cut | `b54e8ff9449bacb4d60d07bc3a499bb5aed4c48b873fe7e0be7c6e11087aaad1` |
+| Rocq `ArenaSuccessorCut`, compiled and checked | `fff22885420b155386de0ada66ac55fea6d0d13ff197423b96ebde5983972407` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
