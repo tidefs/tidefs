@@ -1413,6 +1413,8 @@ impl VfsLocalFileSystem {
                 if error == Errno::EROFS && matches!(request.command,
                     LivePoolAdminCommand::SnapshotBookmarkCreate
                         | LivePoolAdminCommand::SnapshotBookmarkDelete
+                        | LivePoolAdminCommand::SnapshotHold
+                        | LivePoolAdminCommand::SnapshotRelease
                 ) {
                     // This command is implemented. Preserve the refusal from
                     // the selected mount instead of letting dispatch call it unsupported.

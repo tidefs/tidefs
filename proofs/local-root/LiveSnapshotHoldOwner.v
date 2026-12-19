@@ -128,3 +128,30 @@ Qed.
 
 Print Assumptions live_release_preserves_hold_on_unverified_root.
 Print Assumptions live_release_requires_verified_root_to_decrement.
+
+(* Exact mount routing happens first. On that mount, the mutation guard
+   must refuse edits without turning a read-only mount into an unsupported
+   command. Inspection follows its existing retained-root check. *)
+Inductive HoldMutationGuard := WritableMount | ReadOnlyMount | FencedMount.
+Inductive HoldAdmission := InspectRetainedRoot | EditRetainedRoot | RefuseReadOnly | RefuseFenced.
+
+Definition admit_mounted_hold operation guard :=
+  match operation, guard with
+  | InspectHolds, _ => InspectRetainedRoot
+  | _, WritableMount => EditRetainedRoot
+  | _, ReadOnlyMount => RefuseReadOnly
+  | _, FencedMount => RefuseFenced
+  end.
+
+Theorem readonly_hold_cannot_edit_or_prevent_inspection :
+  admit_mounted_hold Hold ReadOnlyMount = RefuseReadOnly /\
+  admit_mounted_hold Release ReadOnlyMount = RefuseReadOnly /\
+  admit_mounted_hold InspectHolds ReadOnlyMount = InspectRetainedRoot.
+Proof. repeat split. Qed.
+
+Theorem hold_edit_requires_writable_mount operation guard :
+  admit_mounted_hold operation guard = EditRetainedRoot -> guard = WritableMount.
+Proof. destruct operation, guard; cbn; congruence. Qed.
+
+Print Assumptions readonly_hold_cannot_edit_or_prevent_inspection.
+Print Assumptions hold_edit_requires_writable_mount.
