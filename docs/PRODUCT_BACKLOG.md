@@ -31994,11 +31994,13 @@ The existing read-cache fixture passed its fixed read-only checks, then
 failed the same writable-import assertion on both builds. Named child
 mounts, kernel-only cached atime, and shared-mapping durability are unchanged.
 
-**Taken — session b851, writable FUSE cache lifecycle failure.**
-Reproduce the read-cache fixture's writable-import assertion on the
-stock offline-installed `09e2e0674` runtime. Diagnose the first
-inconsistent observation against the live owner and the actual FUSE
-request. Keep root mount-policy work, atime and writeback out of scope.
+**Not reproduced — installed FUSE writable-import cache assertion.**
+The [installed check](../validation/owner-cache-scan/README.md#preserve-fixed-page-retention-on-root-remount)
+passed on Linux `7.0.0-44-generic`: eight owner reads in each phase on a
+writable Pool, none on the fixed read-only Pool, exact bytes after cold
+import. The separate cache lifecycle rows also passed, including a
+detached child with a live reader. The Linux `6.8.0-147-generic`
+assertion above remains unexplained. No cache or atime policy changed.
 
 **Open — kernel-only reads can leave `strictatime` unchanged on Linux FUSE.**
 On both builds above, a warmed `pread` on a read-write descriptor and a

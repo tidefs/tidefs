@@ -2158,6 +2158,26 @@ root and its read-only replacement each still sent eight owner reads.
 The changed bytes matched after fresh read-only import. This validates
 request elimination and authority selection, not throughput.
 
+The offline-installed stock QA package `09e2e0674` also passed on VM102
+with `7.0.0-44-generic`. Both fixed phases recorded zero owner reads
+across eight reopens. On the writable Pool the root recorded eight
+hits; its read-only replacement recorded eight misses and fills.
+Cold import returned the exact changed bytes. This does not explain the
+writable-import assertion previously observed on `6.8.0-147-generic`,
+or qualify the later atime change: this package predates it.
+
+The same CLI passed both rows of `cache_lifecycle.py`, including
+`--detached-drain`: the detached child's open descriptor still read
+exact bytes, retirement preserved the Pool totals, the other Pool's
+counts were unchanged, and cold imports started with new import IDs
+and empty counters. All 42 closure paths verified in each disconnected
+installation. Evidence indices on VM102:
+
+| Installed check | SHA-256 |
+| --- | --- |
+| Root remount retention | `1f284c3adb489d5b7989d2d2361ccbce1c7cddea480d11845c3b5ad8e55eb662` |
+| Cache lifecycle and detached drain | `69905c379849ea0f2ea05b2b98682ed4e17097093ddade88ff56ed54498d41ca` |
+
 The adapter test for the exclusive-open guard holds the handle table
 lock during an ordinary open of a file the caller cannot read. The
 old adapter waited for the lock; the new adapter returned `EACCES`
