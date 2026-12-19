@@ -35032,6 +35032,11 @@ skips the refused sample at its usual cadence, keeps its import ID,
 and stops on a successor import or a closed output pipe. One-shot
 status still reports the refusal.
 
+**Taken — show retired read-cache activity in detailed status (`1550dd71`).**
+Expose the existing closed-mount contribution separately in full and
+cache-only status. Keep the aggregate, live dataset rows, and narrow
+activity-watch response unchanged. Check drain, remount, and reimport.
+
 **Watch one live cache import from a single CLI process.**
 `pool status POOL --cache-activity-only --json --watch-ms N` emits
 JSON lines without joining counter series across imports. In the
