@@ -139,3 +139,28 @@ Proof.
   split; [exact Alias|unfold symlink_target; now rewrite Alias].
 Qed.
 Print Assumptions symlink_alias_survives_source_unlink.
+
+Inductive LocalLinkKind := Regular | Symlink | Fifo | Socket | Directory | Device | Whiteout.
+Definition local_link_allowed kind :=
+  match kind with
+  | Regular | Symlink | Fifo | Socket => true
+  | Directory | Device | Whiteout => false
+  end.
+
+Theorem local_link_admission kind :
+  local_link_allowed kind = true <->
+    kind = Regular \/ kind = Symlink \/ kind = Fifo \/ kind = Socket.
+Proof. destruct kind; cbn; intuition discriminate. Qed.
+
+(* The namespace entry carries the existing inode, never a new endpoint. *)
+Theorem local_link_alias_keeps_inode_kind (kinds : nat -> LocalLinkKind) d src dst after i :
+  lookup src d = Some i -> local_link_allowed (kinds i) = true ->
+  step d (Link src dst) = (OK, after) ->
+  lookup dst after = Some i /\ option_map kinds (lookup dst after) = Some (kinds i).
+Proof.
+  intros Source _ LinkStep.
+  rewrite (link_names d src dst after dst LinkStep), Nat.eqb_refl, Source.
+  auto.
+Qed.
+Print Assumptions local_link_admission.
+Print Assumptions local_link_alias_keeps_inode_kind.

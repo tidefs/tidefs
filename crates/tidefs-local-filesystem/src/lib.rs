@@ -13268,10 +13268,13 @@ impl PoolDatasetOwner {
 
         self.flush_write_buffer(inode_id)?;
         let source_record = self.inode(inode_id)?.clone();
-        if !matches!(source_record.kind(), NodeKind::File | NodeKind::Symlink) {
+        if !matches!(
+            source_record.kind(),
+            NodeKind::File | NodeKind::Symlink | NodeKind::Fifo | NodeKind::Socket
+        ) {
             return Err(FileSystemError::Unsupported {
                 operation: "hard link",
-                reason: "hard links require a regular file or symlink",
+                reason: "hard links require a regular file, symlink, FIFO, or socket",
             });
         }
         self.begin_mutation("create hard link")?;
