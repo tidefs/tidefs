@@ -26326,19 +26326,19 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, one arena selection for a ready directory edit and file bodies.**
-Use the selected arena's existing publisher. A Linux `mkdir` may include
-already-completed, disjoint writes; it must not wait for them. Verify one
-selector advance, exact old-or-new recovery and eager lone progress.
-This does not claim sequential `syncfs` batching or the ordinary raw Pool
-checkpoint.
+**Measured — one arena selection for a ready split and two file bodies.**
+The [mounted mixed trial](design/foreground-storage-redesign.md#publish-a-ready-directory-split-and-two-overwrites-together)
+selected three ready calls once. Process cuts recovered the exact old or
+new set. Damage to one prepared body prevented all three acknowledgements.
+The runtime stays off `master`; sequential `syncfs`, power loss and matched
+throughput remain unqualified.
 
 **Measured — namespace split admission alongside two arena write grants.**
 The [allocator and mounted cases](design/foreground-storage-redesign.md#keep-both-overwrite-grants-funded-during-a-split)
 kept both writes funded during the directory edit. The allocator refused
 one page short and accepted the exact fit. The mounted writers completed
 after the split, with exact cold recovery. The experiment stays off
-`master`; one mixed `syncfs` publication remains open.
+`master`.
 
 **Measured — full-length name splits in the selected arena.**
 The [mounted trial](design/foreground-storage-redesign.md#reserve-one-local-split-for-full-length-names)

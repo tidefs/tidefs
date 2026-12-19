@@ -4480,10 +4480,7 @@ existing process-cut and cross-Pool progress cases pass on the same build.
 
 This test uses three publications. It does not show one `syncfs` selecting
 the directory and both writes, measure publication latency, or cover
-physical power loss. For a mixed publication, preserve the same grants
-and choose one root only after both bodies and the namespace edit are
-ready. The recovery test must distinguish all-old from all-new and reject
-partial selection.
+physical power loss.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -4493,6 +4490,51 @@ partial selection.
 | Linux mount binary | `5b4daad84b5bef6bc3bbbb0fc940acbf4384406358dd0661d804e2601ed42a5f` |
 | Mounted namespace cases | `0991028c67abfcf7cfe1102f104459f8b47bfa932f16c5ed1002ef2f458a96f5` |
 | Allocator and mounted regressions | `456f18f1a9b9566c5e173a124cda19336e60c3af205ad78e827b49da4d36cb10` |
+
+##### Publish a ready directory split and two overwrites together
+
+On the selected arena mount, `mkdir` checks for exact write completions
+without blocking. It includes up to two already-placed disjoint writes
+under one selecting root. An unfinished write keeps its grant and takes
+its own turn later. The ordinary single-write and directory-only paths
+still publish without waiting for another request.
+
+The publisher stages the directory and file edits against one predecessor.
+It checks the staged metadata and reads back both placed bodies after the
+witness barrier, before writing either normal selector copy. The owner
+replies to the included calls only after collecting the selected result.
+At the 170-page admission boundary, the two-body split without eligible
+retirement reserves 112 staging pages. Each write contributes 45 edit
+pages, and `mkdir` contributes up to 22 including their shared root.
+The 169-page case refuses admission and both grants still finish alone.
+
+The mounted case parks the `mkdir` request at FUSE ingress until both
+host WRITE replies are available. The gate selects a reproducible ordering;
+it neither sends nor collects the replies. The acknowledged case advanced
+the selector once for all three calls. Killing the owner after the witness
+barrier recovered the old namespace and both old bodies. Killing it after
+the first normal copy recovered the split and both new bodies. Damaging
+the second body after the witness barrier kept both normal copies old
+and returned errors to all three calls. A damaged winning name leaf
+made cold import refuse without changing the selectors. The retained seed
+stayed intact. The same build passed the lone-write and separate-Pool
+progress regressions.
+
+This establishes mixed selection for a specific readiness ordering.
+It does not establish how often normal workloads hit the ordering or
+measure throughput. A sequential client still gets acknowledgements
+before calling `syncfs`. Qualify visibility and durability for that
+ordinary sequence before comparing it with matched OpenZFS. The cuts in
+this trial kill a process, not the host or its page cache.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Checked model, `ArenaMixed.v` | `39fdf061c9f0e53c8cebfd20ff4b8be65d7268ca` |
+| Runtime, experiment only | `47b8af28ef01156cf631d8b69954e0760d1dd87b` |
+| Tests, `experiment/selected-arena-mixed` | `35032db614e9351f707aba5d01f27274dc342bc3` |
+| Linux mount binary | `6cd4f92d5d545b83fc1352c33c4da984d54919644a7bfb978ccd41f3149cd926` |
+| Mounted mixed acknowledgement and fault cases | `1ca3d5104d72582f3c9b0ade5180a1948d433c10eedff7741319a4209aac9693` |
+| Allocator and mounted regressions | `45a99594feaa8ce5e22171e97e94a3856645f12f3f42236bfe3a76031a25ae61` |
 
 #### Replace a pending same-range overwrite before placing it
 
