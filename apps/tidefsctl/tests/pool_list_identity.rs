@@ -1702,6 +1702,63 @@ fn scoped_live_inventory_refuses_a_late_complete_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_snapshot_holds_refuses_a_late_complete_reply() {
+    for args in [
+        &["snapshot", "holds", "exact"][..],
+        &["snapshot", "holds", "exact", "saved"][..],
+        &["snapshot", "holds", "exact/named@saved"][..],
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let owner = serve_owner(
+            root.path(),
+            "exact",
+            EXACT,
+            LivePoolAdminCommand::SnapshotHolds,
+            LivePoolAdminOutput::Human,
+            |mut stream| {
+                stream.write_all(b" ").unwrap();
+                thread::sleep(Duration::from_secs(3));
+                stream.write_all(b" ").unwrap();
+                // A per-read timeout would accept this otherwise valid report.
+                // A single budget closes the CLI side before the last byte.
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(3250)))
+                    .unwrap();
+                match stream.read(&mut [0]) {
+                    Ok(0) => (),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        let response = LivePoolAdminResponse::ok_text("no snapshot holds");
+                        writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+                    }
+                    other => {
+                        panic!("expected a closed or waiting snapshot holds client, got {other:?}")
+                    }
+                }
+            },
+        );
+        let output = run_command(root.path(), args, false);
+        owner.join().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("did not finish its snapshot holds reply within five seconds"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("request identified pool uuid {EXACT}")),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_preserves_live_rows_after_an_incomplete_reply_times_out() {
     const STALLED: &str = "00000000000000000000000000000002";
     let root = tempfile::tempdir().unwrap();
