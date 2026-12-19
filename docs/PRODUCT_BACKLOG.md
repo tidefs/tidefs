@@ -24822,12 +24822,13 @@ After uncovering the mount, both produce the same bytes as before the cover.
 Same-mount output and offline send still work. This is an admission check,
 not a pin against later external changes to the Linux mount namespace.
 
-**Taken — a013: refuse directory-only snapshot file output paths.**
-Validate the final component of the original path before resolving or
-routing output. Linux stock `snapshot extract -o new-file/.` creates
-`new-file` even though the path supplied by the caller requires a directory.
-Cover mounted extraction and both replication file formats without changing
-valid relative paths, stdout, or existing-destination protection.
+**Snapshot file output rejects directory-only paths.** On Linux FUSE, live
+extract and both send formats previously accepted `new-file/.` and published
+`new-file` instead. The CLI now checks the original final component before
+resolving or routing it. The mounted regression also checks trailing `/` and
+`/..`, an explicit-member send, and valid output paths including an interior
+`./`. Existing destinations remain protected. Same-mount extraction and
+ordinary offline extraction and send still work.
 
 **Local snapshot file output requires an existing parent directory.**
 On Linux, send and extract report a missing, dangling, or non-directory parent
