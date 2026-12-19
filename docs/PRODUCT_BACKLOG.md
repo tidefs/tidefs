@@ -24380,12 +24380,14 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, check registered receive storage for ordinary FUSE WRITE.**
-Test whether a real Linux `/dev/fuse` request can put its payload directly
-in bounded host-registered storage with no owner-side payload copy. Check
-WRITE and control request framing, a second mount, and slot lifetime. This
-is a carrier test; it does not change write authority, publication, native
-replay, reclaim, or worker routing on `master`.
+**Verified — Linux FUSE can receive a write into a shared slot.**
+[Two receive layouts](design/foreground-storage-redesign.md#receive-a-fuse-write-directly-into-a-shared-slot)
+delivered exact kernel WRITE bytes to a second process without an owner-side
+payload copy. On each fixture run the peer mount finished while the first
+slot stayed held. Use contiguous receive first to preserve the TideFS
+parser. Integration still needs provable slot custody, bounded control
+progress under WRITE saturation, exact recovery and matched performance.
+The fixture did not run TideFS or publish data. No runtime change.
 
 **Verified — retain fresh receipt validation at writable FUSE activation.**
 The [six mounted cases](design/foreground-storage-redesign.md#prepare-the-serving-projection-before-granting-write-authority)

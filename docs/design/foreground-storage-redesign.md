@@ -14561,6 +14561,80 @@ executor or blocking another Pool's control/completion reserve. Compare
 registered shared buffers and any kernel-direct data plumbing on real
 members before choosing the transport. Cancellation is not terminal release.
 
+#### Receive a FUSE write directly into a shared slot
+
+The current receiver at the pinned revision reads into one aligned
+session buffer. `Request::from_receive_buffer` borrows that buffer for
+synchronous dispatch. Parking an ordinary WRITE and then receiving into
+the same buffer would overwrite its input. The earlier per-leaf worker
+trial made a second payload image before handing it off. Change custody
+at the receive boundary before trying another per-write transport.
+
+A small Linux FUSE fixture received into a pre-mapped memory file. In one
+mode it passed the whole shared slot to `readv(/dev/fuse)`. In the other
+it put the 80-byte WRITE prefix in private memory and the payload in the
+shared mapping. A separate process read that mapping and compared every
+payload byte against the expected application input. It received only
+request identity, offset and length over the control channel. The owner
+made no userspace payload copy on either path. The kernel still transferred
+the bytes into userspace; this was not end-to-end zero-copy or an
+`io_uring` registered-buffer test.
+
+| Receive layout | Exact requests per run | Peer under a held slot |
+| --- | ---: | --- |
+| Whole request in shared slot | 6 / 532,480 payload bytes | B finished before A released |
+| Private prefix, shared tail | 6 / 532,480 payload bytes | B finished before A released |
+
+Each mode used two new mounts and one 256 KiB slot per owner. The
+applications issued 128 KiB, 4 KiB and 128 KiB writes on each mount. The
+fixture also completed INIT, LOOKUP, GETATTR, OPEN, FLUSH, FSYNC and
+RELEASE. Both modes repeated on fresh mounts. The first attempt did not
+negotiate `FUSE_MAX_PAGES`; the kernel split the 128 KiB application write,
+which failed the fixture's single-request check. The passing case negotiated
+64 request pages, a 128 KiB maximum write and ABI 7.31. The 80-byte split
+and request geometry are for this negotiated Linux case, not a general
+parser rule. A non-WRITE request longer than the prefix would also put
+its tail in shared storage. This fixture used direct FUSE handles, did
+not run TideFS or a worker scheduler, and acknowledged sync without
+member I/O. It establishes neither durability nor a speedup.
+
+Prototype the whole-slot receive first. It preserves the parser's
+contiguous input and does not make the kernel's WRITE prefix layout a
+new dispatch contract. Keep Pool or node credit for the whole slot before
+receive. Expose data to the WRITE service only after the owner validates
+request type, exact length, handle and offset. A read-only mapping for
+the worker does not make the owner's mapping immutable. While a worker or
+pending completion retains a slot, do not receive into it again. Bind that
+lease to the owner incarnation and slot use, and release it only after
+terminal drain and consumption or discard. Keep FUSE replies, dirty state,
+placement and ordered publication with the Pool owner. A registered slot
+or matching ticket cannot authorize a member write.
+
+The receiver cannot know the next opcode before consuming it. Test a
+charged receive reserve that can still service control and completion
+under full WRITE occupancy. If that receive takes a WRITE instead, it
+must take the same admission path or give a verified refusal; it cannot
+silently acknowledge, drop or copy the request to an unbounded queue.
+Reject the design if exhausting the data slots can strand interrupt,
+release, sync or export, or if reclaiming the receive buffer can overwrite
+an accepted request. Inspect longer control messages, short or malformed
+requests, same-mount progress, two real Pool owners, and loss of the owner
+or worker at each slot transition. Check exact data and acknowledgement
+on the unchanged publication path through cold reopen. Then compare
+untraced copies, resident bytes, throughput and p95 on buffered and direct
+TideFS writes, through sync, against the same-build receive path and matched
+OpenZFS. Do not select split receive unless a measured improvement pays
+for the additional framing and control handling.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| TideFS receive source audited | `26c3131c98019db2a0c26ce7aea0b24ed261b17a` |
+| Fixture on Linux 7.0.0-44-generic | `b17cb23bcf18e11154d3fa025fb11c45a8a50a7b114f913ac676466fdfd9b9c0` |
+| Mounted outcomes | `f93ae254d0c27ca6ebbd7cc0ee3ccb3515ffee299c771f5937b14c6873da41b8` |
+| Independent repeat | `b984612ffaa4cd844bbdbfaec5850a77baf5bbc96949cbabd7b7cc4bfc6de511` |
+
+#### Retain the checked frame and receipt through publication
+
 Keep frame preparation distinct from writing. The mounted first-chunk
 trial sends a sealed input and an empty result buffer to the shared frame
 lane, with no member descriptor or import lock. The Pool continuation
