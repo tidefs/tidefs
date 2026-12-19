@@ -9551,11 +9551,13 @@ A distinct writer then verified the original two blocks, synced a third,
 read all three back, and returned its grant. The [test](../validation/clustered-ublk-cut/README.md#refuse-an-incompatible-writer-before-acquisition)
 does not cover failures after preflight or change the drain requirement.
 
-**Taken — session b851, offline-installed clustered ublk reboot return on 77e1bc9b5.**
-Run the archived original and expired-enrollment ublk writer reboot cases
-using the installed CLI and packaged kernel. Require the exact old grant
-and successor bytes; keep this QA separate from physical M5 and from
-unrelated cluster reconfiguration or TLS changes.
+**Verified offline from the `77e1bc9b5` QA package — clustered ublk writer reboot return.**
+The [installed original and expired-enrollment rows](../validation/offline-transfer/README.md#installed-clustered-ublk-writer-reboot-return-on-77e1bc9b5)
+kept a competing writer fenced after the owner reboot. After quorum
+returned, the original writer's reboot command (with reissued enrollment
+in the expiry row) returned the exact grant; a different ublk writer
+verified both prior blocks and one new block. These were same-host VM
+cuts, not independent power/storage fencing.
 
 **Fixed — return a stopped managed ublk writer grant after its enrollment expires.**
 On [VM 104](../validation/clustered-ublk-cut/README.md#recover-after-the-original-ublk-node-reboots),

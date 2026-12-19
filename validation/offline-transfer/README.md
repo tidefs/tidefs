@@ -4403,6 +4403,34 @@ this is not evidence for the standalone scanner. The signer was a
 disposable QA key. These selective local histories do not qualify physical
 power loss, complete M3, or performance.
 
+### Installed clustered ublk writer reboot return on `77e1bc9b5`
+
+A fresh disconnected receiver installed the same signed QA bundle as the
+[local handoffs](#installed-native-pool-administration-and-handoffs-on-77e1bc9b5).
+It matched all 42 closure paths and used its installed CLI and packaged
+Linux `7.3.8` with ublk built in. Both cases used the archived
+[writer reboot fixture](../clustered-ublk-cut/README.md#recover-after-the-original-ublk-node-reboots)
+from `543c8f736` with no overlay. Each case recorded ten distinct Linux
+boots with three separate voter VMs, each with its own 192 MiB member and
+journal. The original holder reopened its unchanged ext4 state disk.
+
+The reboot command refused in the original kernel and with a lone voter.
+A competing writer received `Busy` after the original holder VM was cut.
+In the expiry case the original expired leaf and wrong-key and wrong-role
+reissues refused; the fixture advanced only the restarted guests' clocks.
+With quorum restored, the reboot command returned grant 1 at index 8 in
+both cases. A lost stdout report did not undo the return; retries recovered
+the same index without opening a device. A distinct managed ublk writer
+read the two original 4 KiB blocks, synced a third, verified all three,
+and returned its grant. Each case required one successor write RPC.
+
+Both rows and the wrapper exited zero. No test loop or global `/nix` mount
+remained. The 39-entry check list in
+`77e1bc9b5-installed-ublk-reboot.Z94qTm` has SHA-256
+`f6a80787e01a41d443f683fbd089fd68b13699ae3294bac0b15583f324a074dd`.
+The voters and holders shared one physical host. These cases do not
+qualify independent power and storage fencing or performance.
+
 ### Installed ordinary mounted mirror volume turnover on `11df69af9`
 
 A fresh disconnected receiver imported the signed QA bundle for
