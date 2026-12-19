@@ -26365,6 +26365,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, locate latency in the buffered mixed arena turn.**
+Use the block-backed fixture to separate host placement, publication
+stages, member barriers and final owner reply. Compare the diagnostic
+build with tracing off; leave durability order and production code
+unchanged.
+
 **Measured — one mixed arena selection cuts flushes but trails OpenZFS.**
 The [block-backed comparison](design/foreground-storage-redesign.md#compare-the-mixed-turn-with-openzfs)
 measured 1.79 MiB/s settled for buffered arena, 1.38 for eager arena,
