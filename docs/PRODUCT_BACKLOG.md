@@ -24506,13 +24506,12 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, decouple hosted first writes from an empty Store group.**
-The Store declined before posting because the intent transaction was open
-and the commit group was nonempty. The private fallback restored exact
-results for 24 writes, but only two used the shared provider. Keep the
-prototype private. Require repeated hosted completion across ordinary
-commit-group turnover on each Pool before timing.
-See [repeated hosted admission](design/foreground-storage-redesign.md#require-repeated-hosted-write-admission-before-timing).
+**Verified in a private prototype — hosted first writes through open Store groups.**
+Each of two Pool owners routed and synced 24 first writes through the same
+provider. Cold imports recovered every file. Selector cuts and
+preselection refusals preserved the exact root with the Store group open.
+Keep the runtime private pending an optimized, trace-off comparison with
+a working matched OpenZFS reference. See [the open-group append](design/foreground-storage-redesign.md#append-hosted-data-without-closing-the-store-group).
 
 **Verified in a private prototype — hosted first-chunk selector cuts.**
 Owner loss before either selector changed recovered the predecessor. One

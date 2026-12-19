@@ -15121,6 +15121,64 @@ single-WRITE and selector-cut results within their scopes.
 | Fallback CLI and provider | `34e0fd97700b65541214dca4479e9f75b055dd7c272fdc5e281738c7757da2b5`, `816a6dfaea80cd3ac6f3ba6a4471da8b203e168f5db13150fbfe74cbeb7f1e03` |
 | Fallback trace and exact read-only reopen | `1aa3a6465b18f465e057498c298908b14c265f2634c12c933cd19537719a1944` |
 
+#### Append hosted data without closing the Store group
+
+Reserve a body and placement receipt as an unselected physical append.
+The private prototype shares the physical eligibility predicate used by
+exact raw deletion. It still requires a direct raw member, a reusable
+append cursor, selectors that need no repair, and room in the current window without
+sealing a span. It retains the other singleton, key, generation, and
+admission checks. The provider writes and verifies the exact reserved
+range. Only the owner installs the pair, and it rechecks the live gate,
+epoch, cursor, sequence, and key absence first. The pair does not replace
+any named data or put anything in the ordinary Store intent log.
+
+The raw member has no independent durable Store intent-log sidecar. The
+Store group still owns its commit anchor and accounting, and the filesystem
+root still owns file visibility at recovery. The private overlay does not
+change `can_reuse_dependency_barrier`. Installing the pair advances two
+record births without closing the group or passing a Store dependency
+barrier. The private `HostedOpenGroupPrefix.v` model checks that separation
+assuming verified persistence and exact replay; it does not prove either
+assumption.
+
+The four mounted short runs routed and synced all 24 first writes across
+both transport variants and one or two Pool owners. In a separate
+receipt-only run, each of two active owners routed 24 of 24 first writes
+through the same provider. The provider received each body once and both
+read-only imports matched all bytes and guards. Each WRITE installed two
+records and left the group and intent-open flags unchanged. At reservation,
+47 of the 48 requests in that run saw a nonempty group with an open intent
+transaction. The runs used one shared execution credit and one shared
+residency credit, one READ worker and two WRITE workers. They test routing
+and recovery, not same-mount worker overlap or queue saturation.
+
+Mounted process-loss tests confirmed the exact publication boundary with
+the Store group open when the body was reserved and installed. With no
+new selector copy, import recovered the empty target even after the
+provider had made the body and receipt stable. With one or two new
+verified copies, import recovered the full target, including when `fsync`
+had not replied. Separate prefix and manifest refusals returned `EIO`,
+left both selector copies unchanged from the provider offer, and fenced
+the owner. Earlier synced data and the predecessor snapshot survived all
+cuts. A fresh writable import accepted a new synced write, which survived
+another owner loss. These are process-loss tests, not power-loss or
+multi-member tests.
+
+Next run the optimized carrier without tracing on equivalent disposable
+members with a working OpenZFS reference. Independently confirm routing
+for the timed workload. Keep the prototype off `master` until the
+performance, same-mount progress, and integration gates pass.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Incremental overlay | `4451104f231ece77b1b208f8f66ab10b4a8cac26d1f8398c4b099e0693a1cd3d` |
+| Mounted CLI and provider | `081031dcd87aa37d6246c47281b8096bea0858a102091e1e3634ec7d29746af1`, `816a6dfaea80cd3ac6f3ba6a4471da8b203e168f5db13150fbfe74cbeb7f1e03` |
+| Short routing runs and repeated two-owner run | `03f6b4fc1655ba39815e24b9b697555a4ac29e16e7f2a0d2540050cb8f159973`, `3fb6df3164db53aca2fd33e3809a5df58ae68b27380a550033d3b3ae6e0e067f` |
+| Zero, one, and two copies without `fsync` acknowledgement | `95c53f2198da2844d8951412a784901a53e5c7c06f14a36a32c30b82f3a593b4`, `3ebf1f7cfa308435602b5563dfb198d07f2ae212a43481e6e50edc7b14efe5bb`, `a71e8872f324d1c540af281dc31d5d5475d751aca1c7e8d849505d0d3a5d2e92` |
+| Acknowledged control | `469706930906822f92560d0993be98f172617a29ed87350da2540cb978ba804d` |
+| Refusal after prefix install and after manifest seal | `ed3784ebf4395466cce4ee6f039921ecf5b2580d69d40cf9c2e23e6a07735f29`, `391c35a158423ec8b77236f2767d222716b6c340d9f82dd42e8ff95349ab7e59` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk
