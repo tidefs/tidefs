@@ -26255,19 +26255,16 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, repeat four-chunk recovery on independent images.**
-Compare the same binary and same image through the first verified read.
-Separate clean export from owner loss. Keep runtime changes private.
-
 **Not shipped — bounded cross-file strict recovery.**
 [Two-file pairing](design/foreground-storage-redesign.md#pair-strict-recovery-checks-for-two-short-files)
-kept exact live and snapshot recovery on the tested singleton images.
-With four chunks per file, median readiness fell 25.6% and time through
-first full read fell 10.6% in six mixed pairs. The one-chunk result did
-not separate from the controls. The [mounted refusal tests](design/foreground-storage-redesign.md#preserve-the-earlier-refusal-across-a-short-file-pair)
+kept exact live and snapshot recovery. The [mounted refusal tests](design/foreground-storage-redesign.md#preserve-the-earlier-refusal-across-a-short-file-pair)
 rejected a valid receipt for the wrong generation and preserved the
-first error across a file boundary. Keep the prototype private pending
-independent performance repeats and a matched ready-through-read result.
+first error across a file boundary. The first four-chunk image showed a
+10.6% lower median time through the first verified read. The
+[independent-image repeat](design/foreground-storage-redesign.md#repeat-short-file-recovery-on-independent-images)
+won eight of 16 through-read comparisons and added owner read syscalls.
+Keep the prototype private. Change what is read and verified before
+trying a wider recovery window. The matched OpenZFS gate remains open.
 
 **Measured — ordinary reopen checks short files one at a time.**
 The [mounted recovery census](design/foreground-storage-redesign.md#bound-recovery-verification-across-short-files)

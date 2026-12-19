@@ -14760,14 +14760,10 @@ from 18.5% lower to 10.6% higher. All mixed pairs recorded zero guest
 steal; the first serial/serial control did not. Keep that control visible;
 steal is not a correction factor for elapsed application time.
 
-Retain the four-chunk readiness result as a lead. The follow-up below
-checks a distinguishable cross-file refusal and a valid but mismatched
-receipt. Repeat performance on independent images and separate
-clean-export from owner-loss cases before considering promotion. Member I/O counts, planning time, and actual peak
-staged bytes remain unmeasured; the bounds above are admission limits.
-A same-image result must transfer to the ready-through-read endpoint
-against matched OpenZFS. Do not widen the worker count or weaken the
-serial verifier to chase the mount-only number.
+The follow-up below tests a valid but mismatched receipt and establishes
+first-error order for that cut. The independent-image repeat did not
+reproduce a reliable gain through the first full read. Do not widen the
+worker count or weaken the serial verifier to chase the mount-only number.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -14819,6 +14815,95 @@ power-loss, or foreground scheduling claim follows from this test.
 | Offline fixture binary | `ad434c8093b8474e2797fe1dc0d636a80840cd9fc85e0a771fbf123af3782285` |
 | Mounted driver | `b89fb07495203b46207214e634b7a5d09a7c43e33e7219d0a9df8b81bf1326eb` |
 | Mounted refusal log | `4c381405f21cd9075593224c9f4525055a2ef9559dc90d7dbe86701af2d8c0f2` |
+
+### Repeat short-file recovery on independent images
+
+Pairing did not reduce time through the first verified read reliably
+across independent images. Keep the two-file runtime trial private.
+
+Four independently seeded 512 MiB singleton images each held 16 files
+with four 128 KiB chunks per file, plus a guard and a snapshot. After two
+acknowledged overwrites, the writer was exported, killed, killed, or
+exported, in image order. On each image the same binary ran two serial
+(`SS`), two paired (`PP`), and four mixed controls (`SP` or `PS`). Each
+control has two mounts; the table preserves their execution order.
+Readiness and through-read start at the import launch. Through-read ends
+at the exact live namespace, block-count and content check. Host caches
+were warm; every mount had a fresh FUSE owner. The benchmark burner was
+paused during each timed window, restarted before diagnostic mounts,
+and independently checked after each window.
+
+| Image and closure | Order | Ready (ms) | Through-read (ms) | Guest steal (%) |
+| --- | --- | ---: | ---: | ---: |
+| 1 export | SS | 80.78 / 253.10 | 149.72 / 390.95 | 8.33 / 30.92 |
+| 1 export | SP | 111.72 / 215.79 | 340.23 / 557.42 | 30.00 / 30.73 |
+| 1 export | PS | 108.52 / 96.96 | 526.43 / 226.61 | 26.42 / 18.12 |
+| 1 export | PS | 140.14 / 160.21 | 367.65 / 783.05 | 29.55 / 30.74 |
+| 1 export | SP | 49.69 / 46.00 | 106.13 / 113.12 | 1.61 / 0.00 |
+| 1 export | PP | 54.68 / 49.11 | 124.99 / 95.21 | 2.67 / 0.00 |
+| 2 kill | SS | 61.15 / 66.75 | 134.49 / 135.80 | 5.95 / 2.44 |
+| 2 kill | SP | 54.67 / 53.42 | 121.50 / 118.88 | 2.78 / 2.82 |
+| 2 kill | PS | 56.68 / 69.75 | 128.56 / 137.13 | 3.80 / 2.41 |
+| 2 kill | PS | 56.75 / 52.99 | 121.53 / 107.83 | 1.39 / 1.56 |
+| 2 kill | SP | 77.96 / 63.36 | 169.72 / 448.29 | 0.98 / 25.86 |
+| 2 kill | PP | 40.61 / 54.73 | 88.31 / 151.67 | 0.00 / 2.17 |
+| 3 kill | PP | 51.81 / 56.06 | 124.35 / 126.48 | 9.76 / 2.67 |
+| 3 kill | PS | 55.86 / 77.18 | 141.81 / 374.68 | 2.33 / 13.67 |
+| 3 kill | SP | 59.76 / 55.84 | 122.37 / 122.98 | 14.63 / 7.69 |
+| 3 kill | SP | 103.88 / 178.98 | 675.59 / 423.97 | 33.10 / 28.92 |
+| 3 kill | PS | 224.73 / 75.85 | 381.57 / 140.09 | 28.99 / 1.20 |
+| 3 kill | SS | 75.88 / 75.71 | 144.35 / 146.93 | 4.40 / 1.15 |
+| 4 export | PP | 53.19 / 48.01 | 112.32 / 103.21 | 15.38 / 1.61 |
+| 4 export | PS | 42.47 / 56.61 | 95.00 / 115.12 | 0.00 / 1.47 |
+| 4 export | SP | 57.94 / 54.08 | 122.91 / 105.66 | 0.00 / 0.00 |
+| 4 export | SP | 54.63 / 51.90 | 113.47 / 115.10 | 1.49 / 1.49 |
+| 4 export | PS | 50.94 / 69.41 | 114.19 / 126.88 | 1.49 / 0.00 |
+| 4 export | SS | 55.96 / 48.75 | 110.13 / 111.20 | 1.54 / 0.00 |
+
+| Image and closure | Mixed-pair median readiness change | Mixed-pair median through-read change | Pairing wins through-read |
+| --- | ---: | ---: | ---: |
+| 1 export | +2.3% | +35.2% | 1/4 |
+| 2 kill | −10.5% | +5.3% | 2/4 |
+| 3 kill | +32.9% | −18.4% | 2/4 |
+| 4 export | −15.8% | −12.0% | 3/4 |
+
+Pairing won 11 of 16 readiness comparisons and 8 of 16 through-read
+comparisons. The second clean-export image retained an apparent gain;
+the first did not. Same-mode through-read changes ranged from 23.8%
+lower to 161.1% higher. Even among the ten mixed pairs with less than
+2 percentage points of steal difference, pairing lost four through-read
+comparisons. Keep all pairs in the result. Steal identifies differences
+in guest scheduling; it does not adjust elapsed wall time or explain all
+same-mode variation.
+
+All 48 timed mounts and eight diagnostic mounts verified exact live
+data. Both modes recovered exact snapshot data on every image in the
+diagnostic mounts. The paired route accepted all eight pairs in each of
+its diagnostic mounts. No read-only reopen changed the member image.
+
+In the separate diagnostic mounts, pairing added 53–92 owner read
+syscalls by readiness and 728–1,724 KiB of owner resident high-water
+memory. Owner read characters differed by less than 5 KiB against about
+12.4 MB in each arm, and neither arm recorded storage read bytes in its
+process counters. These counters include owner activity outside member
+reads. They are not measurements of member operations, planning time,
+or the actual high-water mark of staged payloads.
+
+Stop tuning the pair window. It changes how recovery schedules work but
+keeps the first foreground read separate and does not remove a material
+amount of reading in the measured mounts. Revisit recovery only with a
+mechanism that removes repeated work while keeping the selected root,
+layout, receipt and body checks exact. A matched OpenZFS comparison
+remains a whole-path gate for candidates that beat the serial baseline;
+this trial did not reach it.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime, unchanged | `6fbce4c55c29514ba708f523e8833b45c7c709b6` |
+| Same-build binary | `eb8e9fcd42a44becc5675d0c500b6f8201ad7500db20ea305e6d4e0b920b5f33` |
+| Mounted driver | `feac6adeab867fbd397d21ef8279cc17fd2102fcfe1e51aacd347b6f33cb5576` |
+| Timer and restore controller | `ee4e9884b4da2b780ae89cf98403c17e95194a61b962f6e55da886343c11e02c` |
+| Repeat log | `14816ccc9c31e814f68cb76106c7b7c3684fffc3089f9d5075e672ed0cf5c9a6` |
 
 ### Reuse the verified compact checksum on recovery waves
 
