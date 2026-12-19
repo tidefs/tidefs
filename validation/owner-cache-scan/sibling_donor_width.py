@@ -10,12 +10,15 @@ import os
 from pathlib import Path
 import subprocess as sp
 import tempfile
+from time import clock_gettime_ns, monotonic_ns
 from uuid import UUID
 
 from cache_lifecycle import ROOT, scan, status, unmount
 from cache_watch import digest
+from concurrent_warm import cpu_steal, process_cpu_clock
 from interleaved import advised
 from run import PAYLOAD_LIMIT as LIMIT, mounted
+from warm_timing import summary
 
 PAYLOAD = LIMIT // 2 - (24 << 10)
 WIDTHS = dict(wide=96 << 10, narrow=64 << 10)
@@ -52,10 +55,14 @@ def diff(old, new):
 def probe(f):
     fd = f.fileno()
     os.posix_fadvise(fd, 0, len(TARGET), os.POSIX_FADV_DONTNEED)
-    assert os.pread(fd, len(TARGET), 0) == TARGET
+    start = monotonic_ns()
+    got = os.pread(fd, len(TARGET), 0)
+    spent = monotonic_ns() - start
+    assert got == TARGET
+    return spent
 
 
-def measure(pool, layout, donors, ids, trial):
+def measure(pool, layout, donors, ids, trial, retry_samples):
     with ExitStack() as first, ExitStack() as second:
         width = WIDTHS[layout]
         for donor, fds in zip(donors, (first, second)):
@@ -75,13 +82,19 @@ def measure(pool, layout, donors, ids, trial):
             assert diff(before, initial) == dict.fromkeys(KEYS, 0) | dict(
                 misses=1, refused_fills=1, pressure_deferrals=1), diff(before, initial)
             assert first_rows.keys() == rows.keys() and before['retained_bytes'] == initial['retained_bytes']
-            for _ in range(16):
-                probe(f)
+            clock = process_cpu_clock(pool.owner.pid)
+            steal, ticks = cpu_steal()['cpu']
+            cpu = clock_gettime_ns(clock)
+            start = monotonic_ns()
+            intervals = [probe(f) for _ in range(retry_samples)]
+            wall = monotonic_ns() - start
+            cpu = clock_gettime_ns(clock) - cpu
+            end_steal, end_ticks = cpu_steal()['cpu']
             after, final_rows = current(pool)
             active = diff(before, after)
             if layout == 'wide':
                 credit = active['sibling_grant_bytes']
-                assert active == dict.fromkeys(KEYS, 0) | dict(hits=15, misses=2, fills=1, refused_fills=1,
+                assert active == dict.fromkeys(KEYS, 0) | dict(hits=retry_samples - 1, misses=2, fills=1, refused_fills=1,
                     evictions=1, sibling_evictions=1, pressure_deferrals=1, sibling_grants=1,
                     sibling_grant_bytes=credit), active
                 assert len(TARGET) <= credit <= width, credit
@@ -89,10 +102,13 @@ def measure(pool, layout, donors, ids, trial):
                 assert before['retained_bytes'] + credit - width == after['retained_bytes']
             else:
                 assert active['hits'] == active['sibling_grants'] == active['evictions'] == active['fills'] == 0, active
-                assert active['misses'] == active['refused_fills'] == 17 and active['pressure_retry_failures'] > 0, active
+                assert active['misses'] == active['refused_fills'] == 1 + retry_samples, active
+                assert active['pressure_retry_failures'] == retry_samples, active
                 assert before['retained_bytes'] == after['retained_bytes'], (before, after)
             print(json.dumps(dict(trial=trial, layout=layout, donor_width=width, charges=charges,
-                                  free=free, before_detach=active)), flush=True)
+                                  free=free, before_detach=active, timed_reads=retry_samples,
+                                  pread=summary(intervals), wall_ns=wall, owner_cpu_ns=cpu,
+                                  guest_steal_ticks=end_steal - steal, guest_cpu_ticks=end_ticks - ticks)), flush=True)
             first.close()
             unmount(pool, f'{pool.name}/{donors[0].name}')
             assert not mounted(donors[0]), donors[0]
@@ -107,7 +123,7 @@ def measure(pool, layout, donors, ids, trial):
             print(json.dumps(dict(trial=trial, layout=layout, after_detach=recovery)), flush=True)
 
 
-def run(cli, scratch, *, pilot):
+def run(cli, scratch, *, pilot, retry_samples):
     scan.require_private_runtime()
     scan.configure('one')
     with tempfile.TemporaryDirectory(prefix='sibling-donor-width-', dir=scratch) as root:
@@ -138,7 +154,7 @@ def run(cli, scratch, *, pilot):
                     if not mounted(donor):
                         pool.ctl('fs', 'mount', f'{pool.name}/{donor.name}', donor)
                     assert mounted(donor)
-                measure(pool, layout, donors, ids, i)
+                measure(pool, layout, donors, ids, i, retry_samples)
                 pool.export()
             sealed = digest(pool.member)
             pool.mount('verify', '--read-only', '--options', 'noatime')
@@ -164,6 +180,8 @@ if __name__ == '__main__':
     p.add_argument('cli', type=Path)
     p.add_argument('scratch', type=Path)
     p.add_argument('--pilot', action='store_true')
+    p.add_argument('--retry-samples', type=int, choices=(16, 512), default=16)
     args = p.parse_args()
     assert __debug__ and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), pilot=args.pilot)
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), pilot=args.pilot,
+        retry_samples=args.retry_samples)

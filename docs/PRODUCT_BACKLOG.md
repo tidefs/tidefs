@@ -34830,11 +34830,12 @@ set still filled the cache on return. The finite bypass applies only
 when one equal-sized complete victim funds the new copy without growing
 the tables. The broader mixed-size case remains outside this rule.
 
-**Taken — avoid unused payload work on refused sibling refills (`1550dd71`).**
-Consider a donor before reserving the replacement buffer. Preserve the
-rule that reservation failure cannot transfer credit or discard a copy.
-Check refused retries, successful file and page funding, and the cost of
-the change on the mounted owner.
+**Keep payload reservation outside the Pool budget lock.**
+Moving the reservation after donor selection removed work from refused
+retries but did not lower owner CPU or p95 consistently in the
+[mounted comparison](../validation/owner-cache-scan/README.md#delay-sibling-refill-reservation-until-donor-selection).
+Keep the current refill path and reuse the timing fixture for changes to
+donor search or budget accounting.
 
 **Keep single-entry sibling donation.**
 The [mounted trial](../validation/owner-cache-scan/README.md#two-entry-donation-trial)

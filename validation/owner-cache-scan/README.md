@@ -3476,6 +3476,48 @@ admission and displacement at the configured budget, not physical I/O
 or throughput. It does not evaluate a multi-entry policy or rank other
 filesystems.
 
+#### Delay sibling refill reservation until donor selection
+
+Run the sibling donor-width fixture with `--retry-samples 512` to
+capture `pread` p95, owner CPU time, and guest CPU steal. The fixture
+primes two donor mounts and measures 512 reads after the first refusal
+in each arm. The requester asks for a complete 92 KiB file. A 64 KiB
+donor cannot fund it; a 96 KiB donor can.
+
+On Linux `7.0.0-44-generic`, the trial used the shipped policy at
+`tidefs/tidefs@a3507f9e2a` and a prototype built from that revision
+with the same release settings. The prototype reserved the buffer
+only after finding a fundable donor, before transferring credit. It
+copied the payload after unlocking the donor, budget, and mount
+registry. This avoided a reservation and a 92 KiB copy on each narrow
+retry, but added allocation under the budget lock on a successful grant.
+
+Both builds matched all 8,192 timed reads and 3,420 read-only reimport
+file checks across two runs per build. Charges and admission counters
+matched across builds. In each narrow arm, all 512 retries refused
+funding and neither donor lost a copy. In each wide arm, the first
+retry received a 94,396-byte grant and the next 511 reads hit the owner
+cache. Guest CPU steal ranged from 0% to 1.30% across timed arms.
+
+| Narrow layout | Owner µs/read, baseline → prototype | `pread` p95 (µs), baseline → prototype |
+| --- | ---: | ---: |
+| Baseline first, pair 1 | 500 → 413 | 789 → 566 |
+| Baseline first, pair 2 | 471 → 425 | 666 → 609 |
+| Prototype first, pair 1 | 419 → 482 | 586 → 823 |
+| Prototype first, pair 2 | 413 → 436 | 577 → 591 |
+
+The wide control also gave mixed results: `pread` p95 ranged from 145
+to 202 µs on the baseline and 149 to 209 µs on the prototype. The trial
+does not establish a repeatable saving or isolate the cost of the new
+lock scope. Keep the reservation outside the budget lock.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Baseline, first order | `9eb6d37b12ca4d0d2bd974928430bb127b6e0da46a158b5a27e87fe3752abf4c` |
+| Prototype, first order | `8b50737170c49afd4d3ea33228bfb2724e5ec9e3b2c84573bb15fbf9d3054f67` |
+| Prototype, reverse order | `f09870d4939839e359262c3a920caf662e3f5567fbcc177ffc78bbd579d4b1b6` |
+| Baseline, reverse order | `c84cc1769a84733513b5de11c243e9db73f0f96728a71732a1df8d6c3550a937` |
+
 #### Two-entry donation trial
 
 The December 18, 2026 trial compared the shipped single-entry policy at
