@@ -46863,10 +46863,13 @@ It refused five wrong-device cases and recovered after two VM cuts. The
 exact exercised initramfs and kernel are retained; no physical media was
 used or authorized.
 
-**Taken — session b851, same-package clustered guests on `11df69af9`.**
-Use the installed bundle from the raw-erasure and native-block checks to
-run the six existing clustered virtiofs and vhost-user-blk rows. Verify
-reply-loss, minority and grant outcomes; no physical fencing is claimed.
+**Installed same-host clustered guests passed on `11df69af9`.**
+All six [guest rows](../validation/offline-transfer/README.md#installed-same-host-clustered-guests-on-11df69af9)
+passed from the same package as the native-block checks. Virtiofs recovered
+the exact committed edit without another publication; guest block resolved
+the lost reply by receipt and handed exact blocks to host ublk and back.
+Minority and stopped-owner checks preserved the writer fence. These are
+same-host cuts, not independent-site fencing.
 
 **Installed same-host clustered native block passed on `11df69af9`.**
 The [installed block checks](../validation/offline-transfer/README.md#installed-same-host-clustered-native-block-on-11df69af9)

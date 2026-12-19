@@ -4027,6 +4027,30 @@ record its serial, firmware, WWID and ext4 UUID, and verify independent console
 capture and power removal to both host and drive. The VM rehearsal does not
 qualify those dependencies, and this QA pin is not a selected release.
 
+### Installed same-host clustered guests on `11df69af9`
+
+A fresh offline receiver used the same QA bundle as the native-block run.
+It verified the installed CLI, x86 Linux 7.3.8 kernel and modules, and
+virtiofs worker. The voter VMs used the packaged x86 kernel; the actual
+guests used the separately pinned ARM64 kernel and BusyBox, with its
+pinned virtiofs module for the filesystem rows.
+
+| Row | Observed result |
+| --- | --- |
+| Virtiofs cold | The guest kept its inode through durable overwrite, resize and rename. A minority returned `EIO`; the guest recovered and host FUSE received the exact bytes. All three journals and members agreed. |
+| Virtiofs retry | The leader died before the edit reply arrived. Guest `fsync` recovered the exact edit without another commit or publication; all three journals and members agreed. |
+| vhost-user-blk leader cut | Two data submissions and a receipt lookup recovered the two flushed blocks and the hole. Host ublk wrote and synced a third block; a new guest read all three and the hole. |
+| vhost-user-blk minority | The minority write returned `EIO`, and the healed majority retained the faulted writer grant. |
+| Virtiofs recall | The pending write did not finish before guest stop. Recall returned the drained grant, and the successor kept exact bytes. |
+| Virtiofs stopped with committed reply lost | A committed edit reply was withheld and the guest stopped. The outstanding grant remained and fenced the successor. |
+
+All six rows exited zero. Logs and input hashes are in
+`11df69af9-installed-cluster-guests.Pp50u3`; check list SHA-256:
+`c8a14b0bd9e2585ecfebbaefe216325cc7622e8c3f8d25d3a634efa7b77cc71c`.
+The nested voter VMs and process voters shared one physical host. These
+checks do not qualify independent power or media cuts, physical fencing,
+or performance.
+
 ### Installed same-host clustered native block on `11df69af9`
 
 A fresh offline receiver used the same signed QA bundle as the raw-erasure
