@@ -38771,11 +38771,14 @@ failing adjacent replacement row. The [separate unmount gate](../validation/loca
 still requires refusal before detach. This is a fixture correction, not
 a change to unmount behavior or evidence for a new package.
 
-**Taken — session b851, installed pending-rebuild status.**
-Use the existing private-copy swap and sync-error mounted cases on
-stock `be9dd2b85`. While holding candidate data sync, `device status`
-must report pending and zero published objects. Keep the candidate
-identity, valid reads and the exact cold writable successor in scope.
+**Installed check — pending mirror rebuild status on `be9dd2b85`.**
+The [mounted rows](../validation/missing-mirror-rebuild/README.md#installed-pending-rebuild-status-on-be9dd2b85)
+passed with either member absent. While the candidate barrier was held,
+`device status` reported the replacement pending with zero objects rebuilt;
+pre-opened and fresh direct reads completed with exact bytes. Both refusal
+causes retained the same pending status and candidate identity. Cold retry
+completed the rebuild, and a fresh writable owner verified the member
+identities, retained bytes, and a new durable write. No physical cut.
 
 **Taken — session b851, foreground reads during local mirror rebuild.**
 The installed `220dd99e4` bundle reproduces a copy-long read stall. The

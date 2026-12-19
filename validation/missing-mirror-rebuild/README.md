@@ -406,3 +406,34 @@ remain outside this focused fix; raw recovery reads still serialize.
 | `handoff3-floor/checks.sha256` | `142432ee6b6a82d384f197c5f0865dfc30d03e19e99c9fe51b8d41d663219e0c` |
 | `handoff3-selector-fix8/checks.sha256` | `650a5122e2676f332180a78c487277e26207741b16e5fa6f43e5230bd6a59c9a` |
 | `handoff3-selector-second8/checks.sha256` | `e69e68584a8993547e4d012e76eb14e4a40defb614b1ced827bb046470d0f6d9` |
+
+### Installed pending rebuild status on be9dd2b85
+
+A fresh disconnected receiver verified all 42 paths of the
+[`be9dd2b85` QA package](../offline-transfer/README.md#installed-managed-fuse-root-remount-on-be9dd2b85).
+On Linux `7.0.0-44-generic`, the unchanged `foreground.py` fixture used
+`--direct-reads --hold --require-progress --private-copy-refusal` for
+both `swap` and `sync-error`, with each choice of missing member. This
+used scratch regular files on VM102, not a physical rebuild bench.
+
+All four rows passed. With the candidate payload barrier held,
+`device status` returned `pending`, `complete=false` and
+`objects_rebuilt=0` through the live owner. Both a pre-opened direct
+reader and a fresh lookup/open/read completed with exact bytes before
+release. The refusal kept the same pending status and preserved the
+survivor and the original candidate bytes observed during the hold.
+Cold retry used the same replacement GUID and verified every rebuild
+receipt. A fresh writable import reported `Online` and `ReadWrite`
+with the expected member identities, checked the live file and retained
+snapshot, passed scrub and recovered the first synced new file on a
+fresh read-only import. This checks honest progress and exact recovery;
+it does not establish a performance target or physical persistence.
+
+The first wrapper passed a file path where the fixture requires an
+existing log directory. All four attempts stopped at fixture preflight,
+before mounting. The corrected wrapper used the same package and fixture.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Fixture manifest | `7d5d8aca54685fbdf1091424305ed3f0bcfbbb6cc19b0d28b1928297452d3671` |
+| Installed evidence (37 entries) | `23f3a56a3674940c96c39a50ac54e05c9d36100608c0956821628b702e15af45` |
