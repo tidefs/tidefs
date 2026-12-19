@@ -1489,6 +1489,50 @@ separate-process TideFS penalty.
 | First run | `5935c11acf4fc335d4677097dfb14cae373dc71912460c223601c275eaae6661` |
 | Reverse run | `51b5189b644c4aab8170fbe12a589a79ed780435c5c2dad1154ca8f63524d4be` |
 
+### Check refill pricing at the byte limit
+
+Run the byte-limit fixture in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/refill_pricing.py TIDEFSCTL SCRATCH
+python3 -B validation/owner-cache-scan/refill_pricing.py TIDEFSCTL SCRATCH --reverse
+```
+
+The trial remembers the first eligible entry at each warmer level
+while pricing zero-chance victims. If that entry alone meets both
+the byte and slot limits, the planner can skip the next queue walk.
+Otherwise it walks the original queue at that level. Funding and
+the mutating eviction pass stay unchanged.
+
+Two six-round comparisons ran on Linux `7.0.0-44-generic`. The second
+comparison reversed both the build order and the workload order. The
+stock release used the runtime of `tidefs/tidefs@5fd770b8f9`; the trial
+changed only refill pricing. The four runs checked 1,560 refills,
+103,656 warm hits, and 1,584 evictions. The fixture checked the bytes,
+matched exact cache charges and activity between builds, and tested
+that the last fill hit and a known victim missed. It verified all
+415 files after a fresh read-only import in each run. Guest CPU steal
+stayed below 0.22%.
+
+The table gives median trial-to-stock ratios paired by round. Each
+round measures 32 refills per single-victim workload and one refill
+in the two-victim control.
+
+| Workload | `pread` p50, first / reverse | `pread` p95, first / reverse |
+| --- | ---: | ---: |
+| Zero-chance residents | 1.03 / 0.99 | 1.07 / 0.90 |
+| One-chance residents | 1.04 / 0.93 | 0.61 / 1.15 |
+| Two victims for one refill | 1.00 / 0.97 | N/A |
+
+The single-victim p95 improvement did not repeat in the reversed run.
+Keep the existing planner. These are elapsed mounted-read times, not
+measurements of time spent inside the pricing function.
+
+| Evidence | First SHA-256 | Reverse SHA-256 |
+| --- | --- | --- |
+| Stock | `b12c10f099ffbbb8e6ee0f2106f27b0c9098d345bc25aa492e8935d21f5a4762` | `ffad8857b472b43314d293f995d5bc0d0f0bd9ff45b07749af636e6f58631106` |
+| Trial | `2215644d68867257cb954a48a9e3b6174b0906b1823a84395c2fe08e33769cf8` | `ce648391c8b5e8705070d03df7863f779e1a4adbacd55fc82e73f66d414201ee` |
+
 ### Compare foreground reads during a scan
 
 OpenZFS served the warm reader faster than TideFS in both runs, even
