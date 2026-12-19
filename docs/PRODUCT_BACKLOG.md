@@ -35727,10 +35727,17 @@ one Pool released 122,888 bytes from the refreshed entry and kept two
 windows, including the changed bytes. The other Pool's reservation,
 cache charge, and activity stayed unchanged during pressure.
 
-**Taken — snajpagent, weigh overwrite refresh against competing reads.**
-Compare the shipped header and body refresh with eviction on the same
-local FUSE replay. Measure read traffic with cold and warm backing and
-check the cost of retaining the already-paid entry near the dataset cap.
+**Measure overwrite refresh against competing reads.**
+In the [cold and warm backing replay](../validation/mounted-ram-admission/README.md#measure-backing-reads-and-admission-after-an-overwrite),
+the first post-commit window pass went from nine misses to nine hits.
+With room for four new complete files, both builds filled them on
+first access and refresh cut cold guest reads across both build
+orders. With 115,432 bytes free, refresh delayed all four fills by
+one pass. If competing reads came first, the refreshed entry went
+unused before eviction and the extra misses requested 512 KiB.
+Do not extend retention to other layouts on first-pass evidence
+alone. Test any pressure-specific change against both continuations
+and a one-pass scan before changing admission.
 
 **Refresh a cached header and packed body after overwrite.**
 The [paired local FUSE check](../validation/mounted-ram-admission/README.md#check-a-cached-header-and-body-after-an-overwrite)

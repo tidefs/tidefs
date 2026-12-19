@@ -1380,6 +1380,67 @@ the entry on both builds. The fixture checks written bytes, EOF, and
 the entire file after read-only reimport. It does not measure storage I/O
 or latency.
 
+### Measure backing reads and admission after an overwrite
+
+With room in the dataset, refresh avoided both nine-read window
+miss passes without delaying fills for other files. At the limit,
+the refreshed entry saved the first pass, but the four competing
+files needed a second pass to enter the cache.
+
+Run `header-body-backing.py BASELINE CANDIDATE SCRATCH` in the same
+[private Linux runtime](#verify-on-linux-fuse), with `SCRATCH` on guest
+ext4. Compare the owner cache from `tidefs/tidefs@5a6162f958` with
+`tidefs/tidefs@84ffc03c40`. Use `--anchors 119` and `--anchors 123`
+with each of `--backing ext4-cold` and `--backing ext4-warm`. Run the
+123-anchor cold case with `--arrivals-first` too. Repeat each case with
+`--candidate-first` to reverse the build order.
+
+Each pair starts both builds from copies of one exported 256 MiB Pool
+member. Prime a 4 KiB header, eight sparse 64 KiB windows and the
+specified number of complete 128 KiB files to two chances under the
+16 MiB dataset limit. Overwrite nine bytes in one body window and
+`fsync`. Read the windows, make three passes over four new 128 KiB
+files, then revisit the original complete files in shuffled order,
+the new files, and the windows. The `--arrivals-first` control skips
+the immediate window return. All buffered requests ask the FUSE
+kernel page cache to discard the target range; the fixture checks the
+owner received every measured read. It also checks EOF and all files
+in the test workload after read-only reimport.
+
+Before each measured pass, sync only the disposable backing member.
+For `ext4-cold`, request a discard and check that none of its 65,536
+pages remain resident. For `ext4-warm`, read the entire member and
+check that all pages are resident. Collect the owner's
+`/proc/PID/io` read bytes and the guest partition's read bytes during
+each pass. Both counters can include background I/O; neither measures
+physical device traffic at the host.
+
+On Linux 7.0.0-44, all 10,896 reads on 20 writable imports,
+20 EOF checks, and 2,528 file checks after read-only reimport matched.
+Refresh kept 528,392 charged bytes that eviction released. The first
+owner read pass after commit went from nine misses to nine hits in
+each tested layout and build order. On cold backing, guest partition
+reads in that pass fell from 1.03–2.66 MiB to 0–32 KiB.
+
+| Workload | Change in bytes requested on owner misses, all measured passes | Change in guest partition reads, cold backing |
+| --- | ---: | ---: |
+| 119 original files, 639,720 bytes free | −1,056,768 B | −2.22 and −3.08 MiB |
+| 123 original files, 115,432 bytes free | −4,096 B | −1.50 and +1.96 MiB |
+| 123 original files, competing reads first | +524,288 B | +2.21 and +2.86 MiB |
+
+With 123 original files, the first competitor pass bypassed four
+fills on the refresh build. The second pass evicted the refreshed
+entry and admitted all four files; the baseline admitted them on
+the first pass. Return reads of the complete files hit on both
+builds, and both missed the final window pass. When competing reads
+came first, nothing used the refreshed entry before eviction.
+
+Warm backing reproduced the admission behavior with zero bytes in
+both backing counters throughout the measured passes. Cold passes
+with only owner hits sometimes still recorded backing reads. The
+cold totals include that traffic and don't isolate the extra I/O
+from the delayed fills. These runs didn't measure latency.
+
 ### Check packed window retention after an overwrite
 
 Run `writable-retain.py BASELINE CANDIDATE SCRATCH --rounds 4` in the
