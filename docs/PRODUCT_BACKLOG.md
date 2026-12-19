@@ -9219,13 +9219,30 @@ combined fix. Sustained performance and an official distribution
 signature are still unqualified. The table includes
 earlier evidence; it does not combine partial passes into release acceptance.
 
-**Taken — session three: named ublk read of a damaged indexed record header.**
-Check an ordinary named volume whose selected data was valid at attach but
-whose backing record's version or kind is subsequently unreadable as a
-supported header. A valid in-bounds request must report storage `EIO`,
-not request `EINVAL` or a partial read. Verify a separate synced guard,
-unchanged read-only media, and exact reopen after restoring the header.
-This does not claim teardown, transport, or recovery of an absent member.
+**Verified existing behavior — named ublk reports damaged indexed record headers as I/O errors.**
+On source `bc0db5086d` in VM 104 with Linux `7.0.0-44-generic`, the fixture
+synced independent target and guard ranges on a singleton, enabled
+`access.readonly`, and attached a fresh named ublk device. Changing only the selected target
+record's version or kind after attachment made each in-bounds read return
+`EIO` without copying bytes. The guard remained exact, reads did not change
+the damaged member, restoring each header returned the member to its
+original digest, and a final cold attachment read both ranges exactly.
+
+A private mapper widening for those two store errors produced the same
+result and was rejected as non-causal; the stock path already preserves the
+storage failure. The assumption-free `NamedVolumeCompletion` Rocq theorem
+models authenticated storage failure as `EIO`, distinct from bad-range
+`EINVAL`. The Rust error classification and Linux I/O remain tested trusted
+boundaries, not machine-checked refinement. See the
+[named ublk fixture](../validation/named-ublk-record-header/README.md).
+This does not qualify starting with damaged metadata, repair, absent
+members, clustered exports, or physical power loss.
+
+| VM 104 artifact | SHA-256 |
+| --- | --- |
+| Optimized CLI | `618fe4343b20481e3037b6e37248ec407c3e60e87fef1d3dc91997a25dcb4373` |
+| Fixture | `ee0ab6a1389130e2d81e6125778a851b15d68ca58bdc2cdd117e276bd00af955` |
+| Result log | `2a96c6538665207ff83b289152207c23b92ba43703e4e5e59b4da99b016ce266` |
 
 **Taken — session four: local ublk corrupt-read teardown and reattach.**
 Reproduce the installed shutdown timeout with the original verify-to-corrupt
