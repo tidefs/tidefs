@@ -15,7 +15,7 @@ import tempfile
 import time
 
 
-def run(cli, row, control, profile, cold):
+def run(cli, row, control, profile, cold, loss, older_writer):
     point = row / 'mount'
     point.mkdir()
     name = 'qaecbody' + secrets.token_hex(4)
@@ -27,8 +27,8 @@ def run(cli, row, control, profile, cold):
     members = []
     owner = None
 
-    def ctl(*args):
-        result = sp.run([cli, 'pool', *args], env=env, timeout=30,
+    def ctl(*args, binary=cli):
+        result = sp.run([binary, 'pool', *args], env=env, timeout=30,
                         stdout=sp.PIPE, stderr=sp.STDOUT)
         assert result.returncode == 0, (args, result.stdout.decode())
         return result.stdout
@@ -37,12 +37,13 @@ def run(cli, row, control, profile, cold):
         return sp.run(['findmnt', '-rn', '-M', point], timeout=5,
                       stdout=sp.DEVNULL).returncode == 0
 
-    def start(phase, ro=False, refuse=False):
+    def start(phase, ro=False, refuse=False, absent=(), binary=cli, rebuild=False):
         nonlocal owner
         with (row / f'{phase}.log').open('xb') as log:
-            owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
+            owner = sp.Popen([binary, 'pool', 'import', name, '--foreground', '--mountpoint', point,
                               '--options', 'noatime', '--coherency', profile, *(['--read-only'] if ro else []),
-                              '--devices', *members], env=env, stdin=sp.DEVNULL,
+                              *(['--rebuild-only'] if rebuild else []),
+                              '--devices', *(m for i, m in enumerate(members) if i not in absent)], env=env, stdin=sp.DEVNULL,
                              stdout=log, stderr=sp.STDOUT)
         until = time.monotonic() + 30
         while time.monotonic() < until:
@@ -50,8 +51,10 @@ def run(cli, row, control, profile, cold):
             if status is not None:
                 detail = (row / f'{phase}.log').read_text()
                 assert refuse and status != 0 and not mounted(), detail
-                assert 'open store:' in detail and any(cause in detail for cause in (
+                assert (loss or 'open store:' in detail) and any(cause in detail for cause in (
                     'erasure', 'checksum mismatch', 'integrity trailer', 'placement receipt',
+                    'resolve every receipt target', 'missing', 'full replication', 'topology',
+                    'selectors changed', 'not enough', 'requires at least', 'rebuild',
                 )), detail
                 return
             if mounted():
@@ -60,9 +63,9 @@ def run(cli, row, control, profile, cold):
             time.sleep(.025)
         raise AssertionError((row / f'{phase}.log').read_text())
 
-    def stop():
+    def stop(binary=cli):
         nonlocal owner
-        ctl('export', name)
+        ctl('export', name, binary=binary)
         assert owner.wait(timeout=30) == 0
         owner = None
 
@@ -83,14 +86,16 @@ def run(cli, row, control, profile, cold):
         finally:
             os.close(fd)
 
-    def scrub(clean):
+    def scrub(clean, incomplete=False):
         report = sp.run([cli, 'pool', 'scrub', name, '--json'], env=env, timeout=30,
                         capture_output=True)
         assert report.returncode == (0 if clean else 1), report.stderr
         data = json.loads(report.stdout)
         assert data['state_source'] == 'live-owner' and data['pass'] is clean, data
         assert not data['repair_attempted'] and not data['repair_writeback'], data
-        if not clean:
+        if incomplete:
+            assert 'requires the missing erasure Pool member' in data['scan_error'], data
+        elif not clean:
             assert data['blocks_unreadable'] + data['blocks_corrupt'] > 0, data
 
     def shard_record(logical):
@@ -128,7 +133,7 @@ def run(cli, row, control, profile, cold):
         assert len(rows) == 1, rows
         return rows[0]
 
-    def receipt_byte():
+    def receipt_byte(member=None):
         # The fixture has exactly one full file chunk. Distinguish its three
         # identical copies from smaller metadata/manifest receipts.
         found = []
@@ -145,7 +150,7 @@ def run(cli, row, control, profile, cold):
                 assert len(current) == 1, (image, current)
                 found.extend(current)
         assert len({receipt for *_, receipt in found}) == 1
-        return found[0][:3]
+        return next(x[:3] for x in found if member is None or x[0] == member)
 
     def change(site, original, new):
         member, offset, byte = site
@@ -205,6 +210,96 @@ def run(cli, row, control, profile, cold):
         assert hashes() == pristine
         print('RESTORED-COLD-EXACT', flush=True)
 
+    def check_member_loss(first, second, pristine):
+        data = (members.index(first[0]), members.index(second[0]))
+        parity, = set(range(3)).difference(data)
+        for slot, member in enumerate((*data, parity)):
+            role = ('data-a', 'data-b', 'parity')[slot]
+            start(role, ro=True, refuse=control, absent=(member,))
+            if not control:
+                unchanged(exact)
+                unchanged(lambda: scrub(False, incomplete=True))
+                try:
+                    (point / 'cannot-write').touch()
+                except OSError as err:
+                    assert err.errno == errno.EROFS, err
+                else:
+                    raise AssertionError('degraded read-only mount accepted a write')
+                stop()
+            assert hashes() == pristine
+            print(f'MEMBER-{role}-' + ('REFUSED' if control else 'EXACT-FUSE-SCRUB-INCOMPLETE'), flush=True)
+        if control:
+            return
+
+        unchanged(lambda: start('absent-writer', refuse=True, absent=(parity,)))
+        unchanged(lambda: start('two-absent', ro=True, refuse=True, absent=data))
+        for absent in ((parity,), data):
+            unchanged(lambda: start(f'rebuild-{len(absent)}-absent', ro=True, refuse=True,
+                                    absent=absent, rebuild=True))
+        # The checked file shard here definitely survives the omission.
+        for phase, fault in [('absent-plus-body', first),
+                             ('absent-plus-receipt', receipt_byte(first[0]))]:
+            change(fault, 0, 1)
+            unchanged(lambda: start(phase, ro=True, refuse=True, absent=(parity,)))
+            change(fault, 1, 0)
+            assert hashes() == pristine
+
+        # One torn witness on a survivor must not look like a clean export.
+        def site(dev, offset):
+            fd = os.open(dev, os.O_RDONLY | os.O_CLOEXEC)
+            try:
+                return dev, offset, os.pread(fd, 1, offset)[0]
+            finally:
+                os.close(fd)
+
+        export_offset = 274432 - 1024
+        seal = site(first[0], export_offset)
+        assert seal[-1] == ord('T')
+        change(seal, 0, 1)
+        unchanged(lambda: start('torn-export-witness', ro=True, refuse=True, absent=(parity,)))
+        change(seal, 1, 0)
+        selector = site(first[0], 274432 + 2 * 4096)
+        change(selector, 0, 1)
+        unchanged(lambda: start('torn-selector', ro=True, refuse=True, absent=(parity,)))
+        change(selector, 1, 0)
+        assert hashes() == pristine
+        print('MISSING-PLUS-FAULTS-REFUSED-UNCHANGED', flush=True)
+
+        start('restored', ro=True)
+        unchanged(exact)
+        unchanged(lambda: scrub(True))
+        stop()
+        assert hashes() == pristine
+        print('COMPLETE-ROSTER-RESTORED-EXACT', flush=True)
+        if older_writer is None:
+            return
+        def witness_bytes():
+            with open(first[0], 'rb', buffering=0) as f:
+                f.seek(export_offset)
+                return f.read(96)
+
+        old_witness = witness_bytes()
+        successor = b'committed after the clean export witness'
+        start('older-writer', binary=older_writer)
+        with (point / 'successor').open('xb') as f:
+            assert f.write(successor) == len(successor)
+            f.flush()
+            os.fsync(f.fileno())
+        fd = os.open(point, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        stop(older_writer)
+        assert witness_bytes() == old_witness
+        unchanged(lambda: start('stale-export-witness', ro=True, refuse=True, absent=(parity,)))
+        start('newer-full-roster', ro=True)
+        unchanged(exact)
+        unchanged(lambda: scrub(True))
+        assert (point / 'successor').read_bytes() == successor
+        stop()
+        print('STALE-EXPORT-WITNESS-REFUSED-NEWER-ROOT-EXACT', flush=True)
+
     try:
         for image in images:
             with image.open('xb') as backing:
@@ -228,6 +323,9 @@ def run(cli, row, control, profile, cold):
         assert first[0] != second[0], (first, second)
         receipt = receipt_byte()
         pristine = hashes()
+        if loss:
+            check_member_loss(first, second, pristine)
+            return
         if cold:
             check_cold(first, second, trailer, receipt, pristine)
             return
@@ -285,9 +383,11 @@ def main():
     parser.add_argument('profile', choices=('strict', 'writeback'))
     parser.add_argument('--control', action='store_true')
     parser.add_argument('--cold', action='store_true', help='damage the body before read-only import')
+    parser.add_argument('--member-loss', action='store_true', help='omit members on cold read-only import')
+    parser.add_argument('--older-writer', type=lambda path: Path(path).resolve(strict=True))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='mounted-ec-body-', dir=args.work) as temp:
-        run(args.cli.resolve(strict=True), Path(temp), args.control, args.profile, args.cold)
+        run(args.cli.resolve(strict=True), Path(temp), args.control, args.profile, args.cold, args.member_loss, args.older_writer)
 
 
 if __name__ == '__main__':

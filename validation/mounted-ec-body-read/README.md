@@ -91,3 +91,50 @@ writes measured 10.34, 8.84, and 251.57 MiB/s. This does not qualify performance
 | Writeback control | `5c653c47d324dbdae574c0d47fc30ae5a69284f13e634b33049af6ae856ff962` |
 | Writeback candidate | `9dc1c4e4bc14ac8d5371f75e95530087b816d0c42dc154be4f2860ed6a15dad3` |
 | Healthy comparison log | `1aa6c836efac2fe8ef1de3f4680946054d7f79f2689eebc2ccc47234d8222d0b` |
+
+## Clean mounted export with one member absent
+
+Use `--member-loss` in the same private namespace. The runner explicitly
+omits each loop member from the cold import command, one at a time: each of
+the file's two data-shard members and its parity member. It checks every
+4 KiB direct read of the 128 KiB file, rejects a write, and requires scrub
+to report incomplete protection without repair. The read-only path leaves
+all three full-media digests unchanged. Two omissions, writable admission,
+rebuild, and an additional bad survivor body, receipt, witness, or selector
+must refuse. Restoring the original full roster restores an exact cold
+mount and a clean scrub. With `--control`, all three omissions must refuse.
+
+Add `--older-writer /path/to/previous/tidefsctl` on the candidate run. This
+writes and syncs a successor through a complete older mounted owner that
+does not know how to clear the witness. The witness bytes remain present;
+the next subset import must refuse and the complete roster must read the
+successor. This does not model physically disconnecting a member, a later
+writer bypassing the receipt allocator, or loss of writes reported durable.
+
+VM104 (Linux `7.0.0-44-generic`) passed Strict and Writeback for both builds,
+including the candidate's existing complete-roster hot and cold faults.
+The healthy comparison alternated the same 16 x 128 KiB writes plus file
+and directory syncs across four clients, using fresh aligned members,
+followed by export, read-only reopen, and exact 2 MiB cold and warm passes.
+OpenZFS used RAIDZ1, BLAKE3, no compression, standard sync and flushes enabled.
+These are medians of three runs per build on the same VM; the export time
+includes mount polling, and the first read is not a cache-disabled test.
+
+| Role | Export + reopen (ms) | Write + fsync (MiB/s) | Write p95 (ms) | First read (MiB/s) | First read p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS control | 120.77 | 10.53 | 48.48 | 178.96 | 3.48 |
+| TideFS candidate | 121.69 | 10.58 | 47.44 | 163.32 | 3.51 |
+| OpenZFS 2.4.1 RAIDZ1 | 108.61 | 247.32 | 2.07 | 848.94 | 1.03 |
+
+Candidate export + reopen was 122.34, 121.03, and 121.69 ms. One run
+also showed a broad warm-read/write slowdown; the first-read median was
+8.7% lower than the control. This comparison does not establish a speedup,
+clear the first-read regression signal, or qualify release performance.
+
+| Member-loss fixture artifact | SHA-256 |
+| --- | --- |
+| Previous CLI | `7733d13484503d137b4aaa1bb5664333cd3cf3cbccf43a759c5b4f654c7777a2` |
+| Candidate CLI | `d738b1b9e8fa58b1361f7dc2117ae2fdf7480524014620df5fafd79984335e10` |
+| Runner | `c6ae1334c06b1700fbacce1585a7ffd152aa5a8b5851472e87cfb9a71c92fb19` |
+| Strict and Writeback sweep | `c9379d7aedad2d1c327bc016f1cb7f4289eea5179aa681a1cd8e8ef37622b2b5` |
+| Healthy comparison log | `bb229a635340784a0b3225b36e0fc8f7bc700158aa258fe85db44a21448c9b8b` |
