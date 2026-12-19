@@ -25507,9 +25507,10 @@ fenced `fsync` and retained the provider's import claim until release.
 Keep the runtime private. The [intake contract](design/foreground-storage-redesign.md#keep-read-loans-out-of-the-exclusive-owner-turn)
 separates immutable READ loans from the exclusive owner turn. The
 [private exact-repeat trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#share-one-immutable-read-across-exact-repeats)
-shared one loan across five callers. It did not fix the cutoff for
-unrelated frames. Keep conflict ordering and the deadline fence. Mounted
-and cross-Pool codec routing remain open.
+shared one loan across five callers. The [resident `GETATTR` trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#answer-resident-getattr-during-a-parked-read)
+answered six clean stats without queueing behind the payload. Dirty or
+unclassified work can still fill the queue. Keep conflict ordering and
+the deadline fence. Mounted and cross-Pool codec routing remain open.
 A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause

@@ -7268,7 +7268,12 @@ The [exact-repeat trial](../../validation/performance/hosted-singleton/HOSTED-RA
 absorbed four followers into one READ loan without copying a deferred
 frame or lending another member descriptor. A sixth read stayed in the
 ordinary queue. No younger read joined across an older `fsync`. This
-handles the identical-range case; the blanket owner turn remains.
+handles the identical-range case; the blanket owner turn remains. The
+[resident `GETATTR` trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#answer-resident-getattr-during-a-parked-read)
+showed that a different operation can drain without taking another
+worker credit. It declined a dirty inode and kept later clean requests
+behind that refusal. Keep that distinction between a bounded projection
+and an operation that may refill or touch media.
 
 **Next trial.** Separate the READ loan from the exclusive owner turn.
 Keep one native receiver and the existing shared READ and WRITE pools.

@@ -1427,6 +1427,46 @@ private pending wider admission and matched performance tests.
 | Older `fsync` control | `0be543b55dcdf5e3425f92c229bace074059b2ab59fc4c7724a5fff88a7e39ef` |
 | Deadline fence | `d76face4981386429bb0b9911875a4021565b2b82ca97bae413759845abe762b` |
 
+### Answer resident GETATTR during a parked READ
+
+In two disposable Linux runs, six `fstat` calls returned the same
+attributes as ordinary dispatch while a different inode's payload read
+was held. Each call reached the native receiver and returned before the
+next call. The calls did not occupy deferred frames or submit member I/O.
+TideFS then received the exact interrupt and returned `EINTR` before
+release. On the preceding binary, four of those calls filled the
+queue. The interrupt did not reach the owner during the hold.
+
+The private path uses the current dataset's resident inode cache or its
+live inode table under a nonblocking Pool lock. It retains the normal
+session access check and attribute projection, including allocation
+accounting. It declines dirty inodes, refills, and tentative publication.
+A separate run sent a dirty-inode `fstat` first. The dirty request queued,
+and a younger clean `fstat` did not overtake it. Both calls completed
+after release. This test covers handle-based `GETATTR`, not lookup or
+other path traversal.
+
+The peer Pool returned exact data through the other shared READ worker.
+No selector changed during the hold. After the deliberate sync in the
+dirty-inode arm, cold reopen recovered the replacement bytes. The other
+arms recovered the original bytes. Both Pools passed scrub. The same
+binary also passed the [deadline fence](#fence-an-interrupted-payload-read-that-outlives-its-deadline)
+with a waiting `fsync`: it returned `EIO` and retained provider import
+custody until release. The runtime remains private. The receive loop
+still stops at capacity when ordinary work cannot drain.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `88b4e23bd86f9c83446483058516410545ad7de1` |
+| Linux CLI | `94eae96854d9455ac1d78e7e8b72afb935e7b396ebdfb8d901b041909a630774` |
+| Mounted fixture | `9b83d51c2865c22ff4da26933b5f2ba8d8367e49cd66d749a84d92aa1edfd6ed` |
+| Resident run | `983223cf8615f91255ce7e4654fa6da5b10130ab12906ab5f4244e754302beaa` |
+| Resident repeat | `b0a836a6857998cdbfc27d24380ea03fcf5ded63174397d8d63eca64345dccd6` |
+| Preceding binary | `251c785af068f9fafe39367d01c76686a7fb90c0f5db237e6fa51073b9dddf75` |
+| Dirty-inode order | `1fbb5cf31e8b092022eacd0544c970e84e73be0efd4cd33573018c636afdb1f1` |
+| Dirty-inode repeat | `b4d6a19eb3a0b62b023478f9debd59bf694a1155d9435cb6a99b27c61526ed58` |
+| Deadline fence | `1fe99cecdab8e19bd07b0f791a8c9da716ea8f9be74a53537ce7b62184664b05` |
+
 ## Compare the LZ4 paths with OpenZFS
 
 A short disposable Linux comparison on December 18–19, 2026 tested the
