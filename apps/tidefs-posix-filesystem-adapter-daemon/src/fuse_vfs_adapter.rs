@@ -762,6 +762,16 @@ impl DentryInvalidationState {
 
 type RemovedSymlinkTargets = Arc<Mutex<BTreeMap<u64, Vec<u8>>>>;
 
+const ACCESS_ACL_NAME: &[u8] = b"system.posix_acl_access";
+const MAX_ACCESS_ACL_BYTES: usize = 4 + 8 * tidefs_posix_acl::MAX_ACL_ENTRIES as usize;
+
+enum RemovedAccessAcl {
+    Absent,
+    Value(Vec<u8>),
+}
+
+type RemovedAccessAcls = Arc<Mutex<BTreeMap<u64, RemovedAccessAcl>>>;
+
 /// Cloneable live-owner entry point for operations that replace the mounted
 /// dataset generation.  It owns the adapter projections that the engine alone
 /// cannot invalidate after snapshot rollback.
@@ -785,6 +795,7 @@ pub struct DatasetReplacementHandle {
     dentry_invalidations: Arc<Mutex<DentryInvalidationState>>,
     forget_refcounts: Arc<Mutex<BTreeMap<u64, u64>>>,
     removed_symlink_targets: RemovedSymlinkTargets,
+    removed_access_acls: RemovedAccessAcls,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     kernel_cache_invalidator: Arc<Mutex<Option<Arc<dyn KernelCacheInvalidator>>>>,
 }
@@ -1118,6 +1129,7 @@ impl DatasetReplacementHandle {
         if response.as_ref().is_ok_and(|response| response.exit_code == 0) {
             observations.clear_observations();
             self.removed_symlink_targets.lock().unwrap().clear();
+            self.removed_access_acls.lock().unwrap().clear();
         }
         drop(observations);
         // Drop clean cache pages again after the attempted state replacement.
@@ -3339,6 +3351,7 @@ pub struct FuseVfsAdapter {
     // Last-unlinked local symlinks keep bounded target bytes until FORGET.
     // Like removed_lookup_attrs, this does not retain an on-disk inode.
     removed_symlink_targets: RemovedSymlinkTargets,
+    removed_access_acls: RemovedAccessAcls,
     block_volume: Mutex<Option<Box<dyn BlockVolumeWriteTarget + Send>>>,
     /// Non-authoritative file and window cache with a byte limit.
     /// Checked before VFS engine reads; filled on miss.
@@ -3478,6 +3491,7 @@ impl FuseVfsAdapter {
             lookup_counts: None,
             removed_lookup_attrs: Mutex::new(BTreeMap::new()),
             removed_symlink_targets: Arc::new(Mutex::new(BTreeMap::new())),
+            removed_access_acls: Arc::new(Mutex::new(BTreeMap::new())),
             block_volume: Mutex::new(None),
             page_cache: Arc::new(Mutex::new(ReadCache::mounted())),
             retain_payload: true,
@@ -3556,6 +3570,7 @@ impl FuseVfsAdapter {
             dentry_invalidations: Arc::clone(&self.dentry_invalidations),
             forget_refcounts: Arc::clone(&self.forget_refcounts),
             removed_symlink_targets: Arc::clone(&self.removed_symlink_targets),
+            removed_access_acls: Arc::clone(&self.removed_access_acls),
             file_handles: Arc::clone(&self.file_handles),
             kernel_cache_invalidator: Arc::clone(&self.kernel_cache_invalidator),
         }
@@ -5088,6 +5103,50 @@ impl FuseVfsAdapter {
             > 0
     }
 
+    fn capture_removed_access_acl(
+        &self,
+        engine: &dyn VfsEngineStatFs,
+        attr: &InodeAttr,
+    ) -> Option<RemovedAccessAcl> {
+        let ino = attr.inode_id.get();
+        if !self.local_linux_request_flags || self.guest_transport || !self.has_forget_refcount(ino)
+        {
+            return None;
+        }
+        // A live engine handle can change an orphan after removal. Do not
+        // save an ACL that could then describe an earlier generation.
+        let has_open_handle = match attr.kind {
+            NodeKind::File => self.file_handles.lock().unwrap().open_ref_count(ino) != 0,
+            NodeKind::Dir => self
+                .dir_handles
+                .lock()
+                .unwrap()
+                .handles
+                .values()
+                .any(|dh| dh.inode_id == attr.inode_id),
+            _ => return None,
+        };
+        if has_open_handle {
+            return None;
+        }
+        match engine.getxattr(attr.inode_id, ACCESS_ACL_NAME, &Self::system_request_ctx()) {
+            Ok(value) if value.len() <= MAX_ACCESS_ACL_BYTES => {
+                Some(RemovedAccessAcl::Value(value))
+            }
+            Err(Errno::ENODATA) => Some(RemovedAccessAcl::Absent),
+            _ => None,
+        }
+    }
+
+    fn remember_removed_access_acl(&self, ino: u64, acl: Option<RemovedAccessAcl>) {
+        if let Some(acl) = acl {
+            let refs = self.forget_refcounts.lock().unwrap();
+            if refs.contains_key(&ino) {
+                self.removed_access_acls.lock().unwrap().insert(ino, acl);
+            }
+        }
+    }
+
     fn remember_removed_lookup_attr(&self, attr: InodeAttr) {
         let ino = attr.inode_id.get();
         if ino == 1 || !self.has_forget_refcount(ino) {
@@ -5205,6 +5264,11 @@ impl FuseVfsAdapter {
         } else {
             None
         };
+        let removed_acl = if child_attr.posix.nlink == 1 {
+            self.capture_removed_access_acl(&**e, &child_attr)
+        } else {
+            None
+        };
         let result = dispatch_unlink_batch(
             &**e as &dyn tidefs_vfs_engine::VfsEngine,
             &[UnlinkBatchRequest {
@@ -5218,6 +5282,7 @@ impl FuseVfsAdapter {
         .unwrap();
 
         result?;
+        self.remember_removed_access_acl(ino, removed_acl);
         if let Some(target) = target {
             // Commit the lookup projection under the same lock as its
             // expiry. The actual unlink remains owned by the engine.
@@ -5262,6 +5327,7 @@ impl FuseVfsAdapter {
         // Resolve the removed directory's inode before rmdir: needed both
         // for negative-cache invalidation.
         let removed_attr = child_attr;
+        let removed_acl = self.capture_removed_access_acl(&**e, &removed_attr);
         // Capacity tracking for freed space is handled by the engine's
         // CapacityAuthority during rmdir dispatch.
 
@@ -5278,6 +5344,7 @@ impl FuseVfsAdapter {
         .unwrap();
 
         result?;
+        self.remember_removed_access_acl(removed_attr.inode_id.get(), removed_acl);
         self.invalidate_inode_metadata_local(parent);
         drop(e);
 
@@ -9429,7 +9496,26 @@ impl FuseVfsAdapter {
         name: &[u8],
     ) -> Result<Vec<u8>, Errno> {
         let e = self.engine.lock().unwrap();
-        e.getxattr(InodeId::new(ino), name, ctx)
+        match e.getxattr(InodeId::new(ino), name, ctx) {
+            Err(Errno::ENOENT)
+                if name == ACCESS_ACL_NAME
+                    && self.local_linux_request_flags
+                    && !self.guest_transport =>
+            {
+                // Linux default_permissions may ask for the ACL while
+                // resolving faccessat2(AT_EMPTY_PATH) on a held O_PATH fd.
+                let refs = self.forget_refcounts.lock().unwrap();
+                if !refs.contains_key(&ino) {
+                    return Err(Errno::ENOENT);
+                }
+                match self.removed_access_acls.lock().unwrap().get(&ino) {
+                    Some(RemovedAccessAcl::Value(value)) => Ok(value.clone()),
+                    Some(RemovedAccessAcl::Absent) => Err(Errno::ENODATA),
+                    None => Err(Errno::ENOENT),
+                }
+            }
+            result => result,
+        }
     }
 
     /// Dispatch `listxattr` through the VFS engine.
@@ -9924,6 +10010,7 @@ impl FuseVfsAdapter {
                 if *count == 0 {
                     refs.remove(&ino);
                     self.removed_symlink_targets.lock().unwrap().remove(&ino);
+                    self.removed_access_acls.lock().unwrap().remove(&ino);
                     true
                 } else {
                     false
@@ -9953,6 +10040,7 @@ impl FuseVfsAdapter {
         let zero_inos: Vec<u64> = refs.keys().copied().collect();
         refs.clear();
         self.removed_symlink_targets.lock().unwrap().clear();
+        self.removed_access_acls.lock().unwrap().clear();
         drop(refs);
         let mut wb = self.writeback_cache.lock().unwrap();
         for ino in zero_inos {
@@ -29406,6 +29494,55 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn held_access_acl_expires_at_last_forget_and_drain() {
+        let fixture = adapter_fixture();
+        let adapter = fixture.adapter.with_local_linux_request_flags();
+        let ctx = root_ctx();
+        let dir = adapter
+            .dispatch_mkdir(&ctx, 1, b"with-lookup", 0o700)
+            .unwrap();
+        let ino = dir.inode_id.get();
+        adapter.bump_forget_refcount(ino);
+        adapter.bump_forget_refcount(ino);
+        adapter.dispatch_rmdir(&ctx, 1, b"with-lookup").unwrap();
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, ino, ACCESS_ACL_NAME),
+            Err(Errno::ENODATA)
+        );
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, ino, b"user.unknown"),
+            Err(Errno::ENOENT)
+        );
+        assert!(!adapter.dispatch_forget(ino, 1));
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, ino, ACCESS_ACL_NAME),
+            Err(Errno::ENODATA)
+        );
+        assert!(adapter.dispatch_forget(ino, 1));
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, ino, ACCESS_ACL_NAME),
+            Err(Errno::ENOENT)
+        );
+        assert!(adapter.removed_access_acls.lock().unwrap().is_empty());
+
+        let dir = adapter
+            .dispatch_mkdir(&ctx, 1, b"without-lookup", 0o700)
+            .unwrap();
+        adapter.dispatch_rmdir(&ctx, 1, b"without-lookup").unwrap();
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, dir.inode_id.get(), ACCESS_ACL_NAME),
+            Err(Errno::ENOENT)
+        );
+        assert!(adapter.removed_access_acls.lock().unwrap().is_empty());
+
+        let dir = adapter.dispatch_mkdir(&ctx, 1, b"drained", 0o700).unwrap();
+        adapter.bump_forget_refcount(dir.inode_id.get());
+        adapter.dispatch_rmdir(&ctx, 1, b"drained").unwrap();
+        adapter.drain_all_forget_refs();
+        assert!(adapter.removed_access_acls.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn held_symlink_readlink_expires_at_last_forget() {
         let fixture = adapter_fixture();
