@@ -14514,6 +14514,13 @@ again; cover wrong key, wrong kind, live custody and unchanged media.
 Do not substitute the canonical validation format or claim writable VFS or
 independent Pool import from a read-only mount.
 
+**Taken — exact installed ordinary read-only repeat.** Run the ordinary
+native VFS `--read-only-admission-only` and `--live-read-damage-only`
+profiles on the already disconnected-installed `837133f1f`. Include
+inline, indexed and sparse cold proof through host FUSE, held custody,
+and read refusal after controlled damage with no member writes. Do not
+change the shared native reader, receipt or arena publisher.
+
 **Shared filesystem root decoder.** `tidefs/tidefs@e268deab6d2fb6865b8c6f0bfa3dee73cdaea2f1`
 reads the existing authenticated root envelope without allocating or changing
 its layout. Framing tests covered every truncated length, both old lengths
