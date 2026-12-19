@@ -1341,6 +1341,60 @@ not identify the cause of the higher p95.
 | Trial, reverse run | `f6c41603228e460451d29cc49c703c0f7d2586c81ea4ee3fab362a37f1ce1ea9` |
 | Stock, reverse run | `4e6149721f8b37aac77a0ad25f1bf6503d11b89b23571d8bb90691d362476301` |
 
+### Locate warm-read delay during a cross-Pool scan
+
+Run the workload in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/cross_pool_delay.py TIDEFSCTL SCRATCH
+python3 -B validation/owner-cache-scan/cross_pool_delay.py TIDEFSCTL SCRATCH --reverse
+```
+
+Keep both watches off. Compare the warm reader alone with the same
+reader during a cold scan on a separate writable FUSE owner. Run both
+workloads with and without tracing, rotate the four arms, and reverse
+their order in the second run. Join the warm `pread` to its FUSE
+request, daemon receive, and reply submission. Trace the reader and
+the thread that completes the request. The fixture rejects dropped
+events and ambiguous replies rather than guessing which request ran.
+
+Two four-round runs on Linux `7.0.0-44-generic` used the release CLI
+with the runtime of `tidefs/tidefs@5fd770b8f9`. The fixture verified
+109,728 warm reads and 18,288 cold reads. It matched every warm read to
+the expected owner's hit count and bytes, and joined 54,864 warm FUSE
+requests. Of those, 24,920 overlapped a cold `pread`. The warm owner
+retained 16,657,680 charged bytes without filling or evicting any
+copies during the measured reads. Each run checked 1,270 files after
+read-only reimport. Guest CPU steal was 0.15% in each run.
+
+The table gives the median of four per-round p95s in µs. Cells list
+first run / reverse run. Do not add percentiles from separate stages.
+
+| Interval | Warm reader alone | Cold scan on another Pool |
+| --- | ---: | ---: |
+| Untraced warm `pread`, all reads | 539 / 546 | 592 / 615 |
+| Traced warm `pread`, all reads | 590 / 541 | 686 / 629 |
+| Traced warm `pread`, overlapping reads | N/A | 683 / 633 |
+| FUSE send to daemon receive | 96 / 104 | 69 / 67 (overlap) |
+| Daemon receive to reply submission | 295 / 275 | 343 / 320 (overlap) |
+| FUSE completion to `pread` return | 78 / 74 | 150 / 141 (overlap) |
+
+The median paired untraced `pread` p95 rose 11% and 12%, higher in
+seven of eight rounds. The traced p95 rose 24% and 16%, so use the
+untraced readings for the size of the slowdown. Unlike the same-owner
+scan, FUSE send-to-receive did not grow. The reply thread spent an
+average of 227 / 217 µs scheduled on a CPU inside the FUSE interval
+without the scan, and 272 / 251 µs on overlapping reads. It averaged
+about 8 µs ready but off CPU in both conditions. This trace does not
+identify the cause of the extra time on CPU or trace member I/O. It
+does not justify a scheduling or cache policy change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `8ce58426893878c8c795bd3d05ab18ea7f9ab40819cce5805e812104a6dc420c` |
+| First run | `ca0b6cda8b05c65fdbf9a625030046a7501efc201919696d992f981471aeb9b6` |
+| Reverse run | `247ac519d66e5f8e385f8963edfde56d0ac5983b27935cf2439df8359b9fb01f` |
+
 ### Compare foreground reads during a scan
 
 OpenZFS served the warm reader faster than TideFS in both runs, even

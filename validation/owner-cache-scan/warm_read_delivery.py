@@ -70,8 +70,9 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None, comp
             fd = stage.FD.search(extra)
             assert fd and int(fd[1], 0) in channel_fds, extra
             writes[tid].append(stamp)
-        elif competitor is not None and name in ('sched_switch', 'sched_wakeup'):
-            schedules.append((int(tid), stamp, name, extra))
+        elif name in ('sched_switch', 'sched_wakeup'):
+            if competitor is not None:
+                schedules.append((int(tid), stamp, name, extra))
         else:
             raise AssertionError(name)
     if kernel_warm:

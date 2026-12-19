@@ -35299,9 +35299,11 @@ The [mounted retry trial](../validation/owner-cache-scan/README.md#retry-a-busy-
 reduced incomplete samples, but raised median paired foreground p95 in
 both runs with a watch on the reading Pool. Do not retry by default.
 
-**Taken — locate warm-read delay during a cross-Pool scan (`1550dd71`).**
-Trace warm FUSE request stages with both watches off. Compare the same
-read workload with and without trace collection.
+**Locate warm-read delay during a cross-Pool scan.**
+The [paired traces](../validation/owner-cache-scan/README.md#locate-warm-read-delay-during-a-cross-pool-scan)
+found more time from daemon receive to reply and after FUSE completion,
+with no increase in send-to-receive time. The untraced slowdown was
+smaller. Keep the existing scheduling and cache policy.
 
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
