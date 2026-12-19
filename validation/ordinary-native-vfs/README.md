@@ -783,6 +783,35 @@ missed the gate: 0.363× reference throughput and 2.854× group p95.
 | Exact capacity prefix and cold controls | `4119a56d8ff6c4cbc8f88cb678e725698d28a6393deedae3b4958ae43bafadbb` |
 | Separate paired 128 KiB batched row | `97aa89a78fe06824c45b9e3d2ccaa6032959c87411ee3bc52c9ec262976f2229` |
 
+### Private span replenishment trial
+
+Do not enable this candidate. On the stock 7.3.8 kernel with the installed
+`96fdbadbc` CLI and a candidate native module, replenishing before the next
+range completed all 96 and 320 fully synced writes on separate 128 MiB
+members. The 320-write native-only run moved from span generation 1 to 4.
+A separate member initialized with the ordinary FUSE root allowed both
+native and FUSE to verify all 320 writes, EOF, mode, owner, link count and
+exact nanosecond mtime/ctime without changing the member.
+
+Two targeted virtual I/O failures exercised the first span move, not a
+physical power cut. At sector 536, neither span selector moved. At sector
+544, only the first moved. In both cases the live writer returned `EIO`
+and fenced, the three Pool receipt copies stayed identical to their
+predecessor bytes, and both cold mounts returned the last 57 writes and
+identical metadata. Writable native retry succeeded in the first case;
+it refused the valid split with `EOPNOTSUPP` and no member changes in the
+second. Before the native failure could be treated as a lost write, the
+comparison verified the successful uncut write 58 against the same seed.
+Do not replace the refusal with choosing the older span, and do not call
+read-only survival writable recovery. The existing native split-span
+admission and its interaction with the shared checkpoint work need a
+separate recovery result before integrating this change.
+
+| Private evidence check-list | SHA-256 |
+| --- | --- |
+| Native 96- and 320-write completion | `33b5339f1ef695981bb2e08ea42c62c9a28482334b19a5dd3d2a9bc0393a6bd4` |
+| Native and FUSE before and after the two selector faults | `00a25567be38ce8b5cdd7898484e62052f2ac1dec734c02e3b93636dab947e46` |
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
