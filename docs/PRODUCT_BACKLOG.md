@@ -46932,6 +46932,12 @@ and write returned `EIO`; a committed write with a lost reply reopened
 without a second data submission. Independent power and storage fencing
 is still untested by this fixture.
 
+**Taken — session b851, check the installed clean-export recovery model on 11df69af9.**
+Bind the only changed proof module since the prior inspected package to the
+exact archive and existing installed omission histories. Do not rerun or
+expand the omission cases, or treat the clean-export witness as evidence
+for recovery from an interrupted erasure decision.
+
 **Offline-installed raw 2+1 absent-member recovery passed on `11df69af9`.**
 The [installed control and candidate](../validation/offline-transfer/README.md#installed-raw-erasure-recovery-with-one-member-absent-on-11df69af9)
 ran the same fixture in Strict and Writeback. The candidate returned the
