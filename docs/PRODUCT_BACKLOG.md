@@ -17145,14 +17145,15 @@ production on this evidence.
 
 **Taken — session b851, sustained native file overwrite.** The
 [matched file test](../validation/ordinary-native-vfs/README.md#matched-openzfs-file-comparison)
-missed on the 4 KiB control and both 8 KiB shapes. The 128 KiB seed fit,
-but the full-sync sequence returned `ENOSPC` on a 4 KiB write. First
-locate the exact accepted prefix, quote boundary and member space left;
-check whether the batching case reaches the same boundary. Separate the
-whole-root re-admission, immutable extent copy, and publication waits
-before proposing a faster path. Preserve the same file, backing capacity,
-durability and cold reads in the next comparison. Coordinate any common
-page turnover with its owner; this claim does not take it over, the EOF
+missed on the 4 KiB control, both 8 KiB shapes and the 128 KiB batched
+row. Full sync on every 128 KiB-file overwrite refused write 58 at the
+initial span with 119 MiB still beyond the stop. Exact acknowledged
+bytes survived. Diagnose the cost of the obsolete whole-grain copies
+and repeated selected-root readmission; check safe replenishment before
+admitting the next overwrite, using the existing raw transition, not
+larger media or an increased scan bound. Preserve file bytes, metadata,
+EOF, backing capacity and durability in the next comparison. Coordinate
+shared page turnover with its owner; this does not take it over, the EOF
 producer, FUSE mixed `syncfs`, or named block throughput. Stock install
 and matched-kernel comparison remain distinct.
 

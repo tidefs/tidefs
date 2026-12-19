@@ -740,7 +740,7 @@ same cache policy. The workload used 4 KiB `pwrite` with `O_DSYNC`,
 `fdatasync` after each write, and full `fsync` after each group. Throughput
 includes all three calls; group p95 includes full sync. The reference
 used an ordinary file with `sync=standard`, 128 KiB recordsize, and
-compression off, not a zvol. All 21 complete runs returned exact bytes and
+compression off, not a zvol. All 27 complete runs returned exact bytes and
 EOF after a post-acknowledgement KVM process kill and a fresh boot. Native
 verification used a read-only mount and left the member unchanged; OpenZFS
 reopened writable to permit log replay before the cold check.
@@ -752,6 +752,7 @@ Medians of three runs per arm. Group p95 is reported in milliseconds.
 | 4 KiB | 120 | 40 | 1.445 | 3.002 | 112.942 | 56.975 |
 | 8 KiB | 96 | 1 | 0.297 | 3.074 | 16.158 | 1.305 |
 | 8 KiB | 360 | 40 | 1.338 | 2.762 | 135.531 | 62.695 |
+| 128 KiB | 360 | 40 | 1.083 | 2.981 | 164.024 | 57.461 |
 
 All completed shapes miss the OpenZFS gate. The spread for several metrics
 exceeds 5%, but even the fastest native run is slower than the slowest
@@ -761,14 +762,26 @@ builds. At 8 KiB, TideFS's median per-run p95 for the explicit `fsync`
 alone was 9.953 ms when called every write and 15.644 ms when called after
 40 writes; neither number identifies the underlying cost on its own.
 
-The 128 KiB native seed and reopen succeeded, but the first run with a
-full sync per operation stopped with `ENOSPC` on the `pwrite`. It did not
-reach the acknowledgement/kill marker and supplies no timing result. Do
-not substitute a larger backing member or discard the failed case. The
-first result set, including the failed member and consoles, has check-list
-SHA-256 `da6e72b6cfd5507bb304cfcf3a81190b2b11f1d5bf939d99d4404bb25f7dc779`.
-The staged executable/kernel check-list is
-`342b454190406c564d64e82cf4ed583488426dd39253e47dda2e62324e40b0db`.
+The 128 KiB native run with a full sync per operation stopped on write
+58 after acknowledging and fully syncing writes 1–57. A repeat checked
+the entire file live after the refusal and cold after killing the VM.
+The three receipt copies were identical and unbound. The raw append stop
+was 8,658,498, leaving just 25,021 bytes below the initial span's fixed
+cap at 8,683,519, but 125,559,230 bytes to the end of the actual member.
+The log had 58 complete chunk frames: one seed and one per full sync.
+The next full fold alone needs a 131,116-byte chunk body. This is a
+funding refusal at the initial span, not a full backing member. A
+separate capacity run with a full sync every 40 writes completed all
+384 writes with an exact final bound prefix after the VM kill. The
+separate paired 360-write 128 KiB row completed in all six runs and
+missed the gate: 0.363× reference throughput and 2.854× group p95.
+
+| Evidence check-list | SHA-256 |
+| --- | --- |
+| Matched kernel and executables | `342b454190406c564d64e82cf4ed583488426dd39253e47dda2e62324e40b0db` |
+| First timing run, including incomplete 128 KiB row | `da6e72b6cfd5507bb304cfcf3a81190b2b11f1d5bf939d99d4404bb25f7dc779` |
+| Exact capacity prefix and cold controls | `4119a56d8ff6c4cbc8f88cb678e725698d28a6393deedae3b4958ae43bafadbb` |
+| Separate paired 128 KiB batched row | `97aa89a78fe06824c45b9e3d2ccaa6032959c87411ee3bc52c9ec262976f2229` |
 
 ## Same-member read-only prefix
 
