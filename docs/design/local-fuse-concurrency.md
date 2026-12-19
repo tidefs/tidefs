@@ -182,6 +182,38 @@ separately held member requests and a concurrent warm hit, exact data
 after release, a one-credit control, and a matched ordinary stream. This
 is not an attempt to speed up an isolated warm request.
 
+### Separate dispatch from Pool ownership in the progress test
+
+A cold read can keep its FUSE receiver from taking the next request.
+A sibling dataset mount has another receiver, but shares the Pool
+owner. Use that split to determine which boundary a warm read needs
+to cross. Do not add a worker or change cache admission for this test.
+
+On one writable local Pool, warm a file on the root mount and a file
+on a sibling mount. Hold an ordinary inline buffered read at its
+member transfer. Drop the clean Linux pages for each warm descriptor
+and let both readers try their cached files before releasing the
+member. Alternate which mount serves the cold read. Without a hold,
+both readers must get exact bytes and record owner-cache hits. Under
+the hold, count progress only if a reader returns exact bytes while
+the cold request is still pending. Require both warm reads to return
+after release and distinguish kernel page hits from owner hits.
+
+Sample `pool status --cache-only --json` during the hold. Report
+separately whether the owner responds, whether each mount was sampled,
+and whether the sample belongs to the same import. A refused or partial
+sample cannot certify cache activity. Compare the final complete
+counters and charges after release. Export and verify the data on a
+fresh read-only import. Keep file size, cache and worker limits, member,
+and byte checks the same for both mounts.
+
+If the sibling read completes while the same-mount read waits, a
+separate receiver is sufficient for that tested hit. If both wait, do
+not recommend splitting mounts as a workaround; locate the shared
+dependency first. A forced hold tests progress, not the throughput or
+tail cost of mounting more datasets. Even a positive result needs an
+unheld scan comparison before recommending a layout change.
+
 ### Keep warm hits moving beside small fixed reads
 
 An aligned buffered 4 KiB miss on a fixed local read-only mount
