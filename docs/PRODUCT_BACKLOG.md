@@ -26164,6 +26164,13 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, build one allocation leaf per arena overwrite.**
+On the private sparse arena's mounted carrier, apply the old-row update
+and new-row insert together when the physical root is a leaf with room.
+Keep exact predecessor checks, the existing split path, admission funding,
+and both persistence barriers. Measure avoided staging and compare with
+the identical unmodified carrier. No ordinary import or format change.
+
 **Measured — selected arena allocation rows need not count free space.**
 The [mounted sparse arena](design/foreground-storage-redesign.md#record-occupied-arena-grains-only)
 started with two physical rows at both 32 and 262,144 grains. The wide run
