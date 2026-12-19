@@ -32183,6 +32183,11 @@ At 3 ms, reads missed deadlines with and without scrub. All 36 arms
 reopened exactly. Guest block counts show real submissions, not queue
 isolation or a safe rebake budget. No runtime change.
 
+**Taken — snajpagent, mixed service during read-only mounted scrub.**
+Compare the held-wave prototype with its exact stock parent using paced
+fresh opens and exact reads, without holding a worker. Require a viable
+foreground-only control and count both read and scrub completions.
+
 **Dropping the scrub owner lock let a fresh open and read finish.**
 In [three mounted pairs](../validation/mounted-scrub-workers/README.md#release-the-owner-during-a-pinned-read-only-wave),
 all candidate fresh opens and exact 256 KiB direct reads completed before
