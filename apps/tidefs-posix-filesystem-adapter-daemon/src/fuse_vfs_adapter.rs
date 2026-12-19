@@ -10730,12 +10730,14 @@ impl Filesystem for FuseVfsAdapter {
         match self.dispatch_mkdir(&ctx, parent, name.as_bytes(), mode) {
             Ok(attr) => {
                 let fa = file_attr_from_inode_attr(&attr);
-                reply.entry_with_ttls(
-                    &self.dentry_policy.positive_entry_ttl,
-                    &self.dentry_policy.positive_attr_ttl,
-                    &fa,
-                    attr.generation.get(),
-                );
+                let entry_ttl = &self.dentry_policy.positive_entry_ttl;
+                let attr_ttl = &self.dentry_policy.positive_attr_ttl;
+                let generation = attr.generation.get();
+                if self.local_linux_request_flags && !self.guest_transport {
+                    self.reply_lookup_entry(reply, entry_ttl, attr_ttl, &fa, generation);
+                } else {
+                    reply.entry_with_ttls(entry_ttl, attr_ttl, &fa, generation);
+                }
             }
             Err(errno) => reply.reply_errno(errno),
         }

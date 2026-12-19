@@ -55,3 +55,25 @@ Proof. intro Retired. unfold reopen_directory. now rewrite Retired. Qed.
 
 Print Assumptions reopen_after_name_reuse.
 Print Assumptions reopen_retired_directory_refuses.
+
+(* On the local Linux carrier a delivered MKDIR entry holds one kernel
+   lookup even if the kernel does not issue a separate LOOKUP. *)
+Definition mkdir_lookup_count (local_linux guest delivered : bool) (old : nat) :=
+  if local_linux && negb guest && delivered then S old else old.
+
+Lemma delivered_local_mkdir_retains_on_rmdir old :
+  rmdir true true (mkdir_lookup_count true false true 0) old =
+  (None, Some (Directory (identity old) 0 nil)).
+Proof. reflexivity. Qed.
+
+Lemma unsent_mkdir_never_adds_lookup local_linux guest old :
+  mkdir_lookup_count local_linux guest false old = old.
+Proof. now destruct local_linux, guest. Qed.
+
+Lemma guest_mkdir_lookup_unchanged local_linux delivered old :
+  mkdir_lookup_count local_linux true delivered old = old.
+Proof. now destruct local_linux, delivered. Qed.
+
+Print Assumptions delivered_local_mkdir_retains_on_rmdir.
+Print Assumptions unsent_mkdir_never_adds_lookup.
+Print Assumptions guest_mkdir_lookup_unchanged.
