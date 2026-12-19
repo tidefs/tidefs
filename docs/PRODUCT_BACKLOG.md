@@ -11463,10 +11463,21 @@ revision `ebb354ecfb9d2bfa29ae3be696e4a8890d110628` and integrated revision
 The integrated model was checked separately. QA149 evidence bundle SHA-256:
 `3bea811a34085c4ec75f0e167189047401c8efbb241272d64297d7ea52a37594`.
 
-**Taken — a013: local Linux FUSE existence checks on detached descriptors.**
-Match ext4 for `faccessat2(F_OK, AT_EMPTY_PATH)` on a held `O_PATH`
-regular file or directory after removing its name. Keep permissions,
-metadata edits, reclaimed data, guest mounts and native mounts out of scope.
+**Local Linux FUSE keeps access checks tied to a detached descriptor.**
+On Linux 6.8, stock TideFS returned `ENOENT` for `faccessat2(F_OK,
+AT_EMPTY_PATH)` after `unlink` or `rmdir` left only an `O_PATH`
+descriptor. The kernel was asking FUSE for the access ACL, not for an
+`ACCESS` reply. With the fix, strict and writeback mounts matched ext4:
+`F_OK` succeeded, `W_OK` used the original mode or named-user ACL, and
+reusing the pathname did not change either decision. The old pathname
+returned `ENOENT` before reuse.
+
+The adapter saves the exact access ACL or known absence at removal, only
+for a referenced regular file or directory without an open engine handle.
+It does not treat an unreadable ACL as absent. The final `FORGET`, mount
+drain, or snapshot rollback drops the copy. The Rocq kernel check, 21
+focused adapter tests, five adjacent mounted fixtures, and Clippy passed.
+Metadata setters, other xattrs, guest and native mounts are unchanged.
 
 **Local Linux FUSE preserves held regular-file attributes after unlink.**
 
