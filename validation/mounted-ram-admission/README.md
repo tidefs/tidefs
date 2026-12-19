@@ -385,6 +385,43 @@ mounts and 624 checks after read-only reimport were byte-exact.
 Keep the stock policy. Paying for the extra slots without evicting an
 entry at insertion did not protect the later wide arrivals.
 
+#### Test a fixed reserve for wider arrivals
+
+A private trial held back 392 KiB (three 128 KiB copies plus 8 KiB) after
+charging each extra short file and any table growth. The gate did not
+reserve memory from the Pool or change how ordinary fills paid for space.
+To compare that trial with stock in both build orders for each read order,
+including a six-arrival continuation in the roomy layout, run:
+
+```sh
+python3 -B validation/mounted-ram-admission/short-slot-compete.py STOCK TRIAL SCRATCH --extend-roomy --both-build-orders
+```
+
+The trial left 525,296 free bytes after admitting all 48 short files in
+the roomy layout and declined all extra short fills in the two tighter
+layouts. With three wide arrivals, the tighter layouts matched stock on
+every sampled cache counter and residency value. The roomy layout saved
+256 KiB of requested misses after priming, with no anchor or wide-file
+return misses.
+
+With six arrivals, the trial evicted 112 KiB rather than 4 KiB to admit
+the fifth file and 128 KiB rather than 44 KiB to admit the sixth. Both
+builds still hit every anchor and wide arrival on both return passes.
+The last short-file pass missed all 48 on stock and 45 to 48 in the
+trial. The trial saved 64 to 76 KiB of requested misses after priming,
+so the longer burst reduced the benefit rather than reversing it.
+
+Both pair orders reproduced every sampled cache counter and residency
+value within each read order. All 73,816 reads on 32 Linux FUSE mounts
+and all 315 checks after read-only reimport were byte-exact. No windows
+or sibling grants entered the comparison. The trial passed 146 focused
+Rust cache tests. These measurements do not show storage I/O or latency.
+
+Keep the stock policy. A fixed byte floor does not preserve the later
+replacement path. It also does not preserve scan history: the trial's
+fourth-burst hits left enough allowance to bypass the first wide arrival
+once in the roomy layout, where stock filled it on the first read.
+
 ### Count misses after a cold copy returns
 
 Keep the existing second-window refusal at the dataset byte limit.
