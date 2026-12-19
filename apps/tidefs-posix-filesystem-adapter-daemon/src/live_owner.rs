@@ -37,6 +37,8 @@ use tidefs_block_volume_adapter_daemon::ublk_control_open::{
     NamedUblkError, QueueWaker, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
+#[cfg(target_os = "linux")]
+use tidefs_local_filesystem::vfs_engine_impl::check_live_automatic_filesystem_create;
 use tidefs_local_filesystem::SharedPoolDatasetOwner;
 use tidefs_local_object_store::pool::{PoolHealth, PoolMemberStatus, PoolTopologyStatus};
 use tidefs_vfs_engine::{
@@ -5465,13 +5467,8 @@ fn create_dataset_request(
                 "automatic filesystem mounting requires all filesystems to close cleanly: {error}"
             ));
         }
-        // Check the exact catalog spelling before creating mount directories.
-        // The writer still checks for duplicates when it publishes the entry.
-        if dataset != "root" && mounts.primary.borrow().dataset_catalog().contains(dataset) {
-            return LivePoolAdminResponse::error(
-                1,
-                format!("filesystem create: object '{dataset}' already exists in the catalog"),
-            );
+        if let Err(response) = check_live_automatic_filesystem_create(request, &mounts.primary) {
+            return response;
         }
         let mountpoint = match mounts.automatic_mountpoint(dataset, AutomaticMountPurpose::Create) {
             Ok(Some(path)) => path,

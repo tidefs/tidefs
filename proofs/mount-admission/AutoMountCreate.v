@@ -253,6 +253,29 @@ Theorem new_catalog_entry_has_recoverable_parent valid leaf_synced needs_ancesto
   valid = true /\ leaf_synced = true /\ (needs_ancestor = true -> ancestor_synced = true).
 Proof. destruct valid, leaf_synced, needs_ancestor, ancestor_synced; cbn; intros H; inversion H; auto. Qed.
 
+(* Validation is read-only. Only a validated request enters the namespace
+   preparation phase, which may write even if a later barrier or create fails. *)
+Inductive auto_create : bool -> bool -> bool -> bool -> bool -> Prop :=
+| InvalidBeforeNamespace : forall ready, auto_create false ready false false false
+| AfterValidation : forall ready wrote selected mounted,
+    named_create ready selected mounted ->
+    auto_create true ready wrote selected mounted.
+
+Theorem invalid_auto_create_does_not_write_namespace ready wrote selected mounted :
+  auto_create false ready wrote selected mounted ->
+  wrote = false /\ selected = false /\ mounted = false.
+Proof. intros H; inversion H; auto. Qed.
+
+Theorem admitted_auto_create_selects_only_after_parent_barriers
+    valid leaf_synced needs_ancestor ancestor_synced wrote mounted :
+  auto_create true (parent_namespace_ready valid leaf_synced needs_ancestor ancestor_synced)
+    wrote true mounted ->
+  valid = true /\ leaf_synced = true /\ (needs_ancestor = true -> ancestor_synced = true).
+Proof. intro H; inversion H; eauto using new_catalog_entry_has_recoverable_parent. Qed.
+
+Print Assumptions invalid_auto_create_does_not_write_namespace.
+Print Assumptions admitted_auto_create_selects_only_after_parent_barriers.
+
 (* Restore can check the same existing directories in either mode, but
    only writable restore may create a missing directory. Explicit attach
    uses an existing host directory instead of this namespace preparation. *)

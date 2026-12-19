@@ -1741,141 +1741,18 @@ impl VfsLocalFileSystem {
         wants_json: bool,
         units: ByteUnits,
     ) -> LivePoolAdminResponse {
-        let name = match live_admin_arg(args, "name") {
-            Ok(value) => value,
-            Err(err) => return live_admin_error(2, err),
+        let create = match LiveDatasetCreate::parse(pool, args) {
+            Ok(create) => create,
+            Err(response) => return response,
         };
-        let parent = live_admin_arg(args, "parent").unwrap_or("root");
-        let sync = live_admin_arg(args, "sync").unwrap_or("local");
-        let dataset_type = match live_dataset_type_arg(args) {
-            Ok(value) => value,
-            Err(err) => return live_admin_error(1, err),
-        };
-        let properties = match live_property_set_from_request(args) {
-            Ok(value) => value,
-            Err(err) => return live_admin_error(1, err),
-        };
-        let features = match live_feature_names_from_request(args) {
-            Ok(value) => value,
-            Err(err) => return live_admin_error(1, err),
-        };
-        let mountpoint = live_admin_optional_arg(args, "mountpoint");
-        let capacity = args.get("size").and_then(Value::as_u64);
-        let object_label = dataset_type.to_string();
-
-        if dataset_type == DatasetType::Snapshot {
-            return live_admin_error(
-                1,
-                "snapshot create: snapshots must be created by the owning filesystem or volume engine",
-            );
-        }
-        if mountpoint.is_some() {
-            return live_admin_error(
-                1,
-                match dataset_type {
-                    DatasetType::Filesystem => "filesystem create: --mountpoint is not available; mount the filesystem explicitly with 'filesystem mount <pool>/<name> <mountpoint>'",
-                    DatasetType::Volume => "volume create: --mountpoint is not valid for a block volume",
-                    DatasetType::Snapshot => unreachable!(),
-                },
-            );
-        }
-        if !features.is_empty() {
-            return live_admin_error(
-                1,
-                match dataset_type {
-                    DatasetType::Filesystem => "filesystem create: feature flags are not available until the named filesystem engine consumes them",
-                    DatasetType::Volume => "volume create: feature flags are not available until the volume engine consumes them",
-                    DatasetType::Snapshot => unreachable!(),
-                },
-            );
-        }
-
-        let sync_guarantee = match parse_sync_guarantee(sync) {
-            Some(value) => value,
-            None => {
-                return live_admin_error(
-                    1,
-                    format!(
-                        "{object_label} create: invalid sync value {sync}; expected local, remote-copy, or full-redundancy"
-                    ),
-                )
-            }
-        };
-        if sync_guarantee != SyncGuarantee::Local {
-            return live_admin_error(
-                1,
-                format!("{object_label} create: local creation supports only --sync local; clustered guarantees require committed cluster ownership"),
-            );
-        }
-        let capacity = match (dataset_type, capacity) {
-            (DatasetType::Filesystem, None) => None,
-            (DatasetType::Filesystem, Some(_)) => {
-                return live_admin_error(
-                    1,
-                    "filesystem create: --size is valid only for block volumes",
-                )
-            }
-            (DatasetType::Volume, Some(capacity)) if capacity > 0 && capacity % 4096 == 0 => {
-                Some(capacity)
-            }
-            (DatasetType::Volume, Some(_)) => {
-                return live_admin_error(
-                    1,
-                    "volume create: size must be nonzero and aligned to 4096 bytes",
-                )
-            }
-            (DatasetType::Volume, None) => {
-                return live_admin_error(1, "volume create: --size <bytes> is required")
-            }
-            (DatasetType::Snapshot, _) => unreachable!(),
-        };
-
-        // A bare child and an explicitly qualified child can both name
-        // `root` as their parent. Only the original target distinguishes
-        // `pool/child` from the exact catalog path `pool/root/child`.
-        let full_path = if let Some(target) = live_admin_optional_arg(args, "target") {
-            let Some((target_pool, path)) = target.split_once('/') else {
-                return live_admin_error(2, "dataset create requires a child of the pool");
-            };
-            let (target_parent, target_name) = path.rsplit_once('/').unwrap_or(("root", path));
-            if target_pool != pool || (target_parent, target_name) != (parent, name) {
-                return live_admin_error(
-                    2,
-                    "dataset create target does not match pool, parent and name",
-                );
-            }
-            path.to_string()
-        } else if parent == "root" {
-            name.to_string()
-        } else {
-            format!("{parent}/{name}")
-        };
-        if full_path == "root" {
-            return live_admin_error(
-                1,
-                format!("{object_label} create: 'root' filesystem cannot be re-created"),
-            );
-        }
         let mut fs = self.fs.borrow_mut();
-        if let Err(error) = fs.dataset_catalog().check_creation_parent(&full_path) {
-            use tidefs_dataset_lifecycle::CatalogError;
-            let reason = match error {
-                CatalogError::ParentNotFound | CatalogError::ParentNotFilesystem => {
-                    format!("parent object '{parent}' is not a filesystem in the catalog")
-                }
-                other => other.to_string(),
-            };
-            return live_admin_error(1, format!("{object_label} create: {reason}"));
+        if let Err(response) = create.check_catalog(&fs) {
+            return response;
         }
-        if fs.dataset_catalog().contains(&full_path) {
-            return live_admin_error(
-                1,
-                format!(
-                    "{object_label} create: object '{full_path}' already exists in the catalog"
-                ),
-            );
-        }
-
+        let LiveDatasetCreate {
+            parent, full_path, dataset_type, properties, sync_guarantee, capacity,
+        } = create;
+        let object_label = dataset_type.to_string();
         let dataset_id = match fs.pool_runtime().next_named_dataset_id() {
             Ok(id) => id,
             Err(error) => return live_admin_error(1, format!("{object_label} create: {error}")),
@@ -6578,6 +6455,171 @@ fn live_dataset_type_filter_arg(args: &Value) -> Result<Option<DatasetType>, Str
         )),
         None => Ok(None),
     }
+}
+
+struct LiveDatasetCreate<'a> {
+    parent: &'a str,
+    full_path: String,
+    dataset_type: DatasetType,
+    properties: PropertySet,
+    sync_guarantee: SyncGuarantee,
+    capacity: Option<u64>,
+}
+
+impl<'a> LiveDatasetCreate<'a> {
+    fn parse(pool: &str, args: &'a Value) -> Result<Self, LivePoolAdminResponse> {
+        let name = live_admin_arg(args, "name")
+            .map_err(|error| live_admin_error(2, error))?;
+        let parent = live_admin_arg(args, "parent").unwrap_or("root");
+        let sync = live_admin_arg(args, "sync").unwrap_or("local");
+        let dataset_type = live_dataset_type_arg(args)
+            .map_err(|error| live_admin_error(1, error))?;
+        let properties = live_property_set_from_request(args)
+            .map_err(|error| live_admin_error(1, error))?;
+        let features = live_feature_names_from_request(args)
+            .map_err(|error| live_admin_error(1, error))?;
+        let mountpoint = live_admin_optional_arg(args, "mountpoint");
+        let capacity = args.get("size").and_then(Value::as_u64);
+        let object_label = dataset_type.to_string();
+
+        if dataset_type == DatasetType::Snapshot {
+            return Err(live_admin_error(
+                1,
+                "snapshot create: snapshots must be created by the owning filesystem or volume engine",
+            ));
+        }
+        if mountpoint.is_some() {
+            return Err(live_admin_error(
+                1,
+                match dataset_type {
+                    DatasetType::Filesystem => "filesystem create: --mountpoint is not available; mount the filesystem explicitly with 'filesystem mount <pool>/<name> <mountpoint>'",
+                    DatasetType::Volume => "volume create: --mountpoint is not valid for a block volume",
+                    DatasetType::Snapshot => unreachable!(),
+                },
+            ));
+        }
+        if !features.is_empty() {
+            return Err(live_admin_error(
+                1,
+                match dataset_type {
+                    DatasetType::Filesystem => "filesystem create: feature flags are not available until the named filesystem engine consumes them",
+                    DatasetType::Volume => "volume create: feature flags are not available until the volume engine consumes them",
+                    DatasetType::Snapshot => unreachable!(),
+                },
+            ));
+        }
+
+        let sync_guarantee = match parse_sync_guarantee(sync) {
+            Some(value) => value,
+            None => {
+                return Err(live_admin_error(
+                    1,
+                    format!(
+                        "{object_label} create: invalid sync value {sync}; expected local, remote-copy, or full-redundancy"
+                    ),
+                ))
+            }
+        };
+        if sync_guarantee != SyncGuarantee::Local {
+            return Err(live_admin_error(
+                1,
+                format!("{object_label} create: local creation supports only --sync local; clustered guarantees require committed cluster ownership"),
+            ));
+        }
+        let capacity = match (dataset_type, capacity) {
+            (DatasetType::Filesystem, None) => None,
+            (DatasetType::Filesystem, Some(_)) => {
+                return Err(live_admin_error(
+                    1,
+                    "filesystem create: --size is valid only for block volumes",
+                ))
+            }
+            (DatasetType::Volume, Some(capacity)) if capacity > 0 && capacity % 4096 == 0 => {
+                Some(capacity)
+            }
+            (DatasetType::Volume, Some(_)) => {
+                return Err(live_admin_error(
+                    1,
+                    "volume create: size must be nonzero and aligned to 4096 bytes",
+                ))
+            }
+            (DatasetType::Volume, None) => {
+                return Err(live_admin_error(1, "volume create: --size <bytes> is required"))
+            }
+            (DatasetType::Snapshot, _) => unreachable!(),
+        };
+
+        // A bare child and an explicitly qualified child can both name
+        // `root` as their parent. Only the original target distinguishes
+        // `pool/child` from the exact catalog path `pool/root/child`.
+        let full_path = if let Some(target) = live_admin_optional_arg(args, "target") {
+            let Some((target_pool, path)) = target.split_once('/') else {
+                return Err(live_admin_error(2, "dataset create requires a child of the pool"));
+            };
+            let (target_parent, target_name) = path.rsplit_once('/').unwrap_or(("root", path));
+            if target_pool != pool || (target_parent, target_name) != (parent, name) {
+                return Err(live_admin_error(
+                    2,
+                    "dataset create target does not match pool, parent and name",
+                ));
+            }
+            path.to_string()
+        } else if parent == "root" {
+            name.to_string()
+        } else {
+            format!("{parent}/{name}")
+        };
+        if full_path == "root" {
+            return Err(live_admin_error(
+                1,
+                format!("{object_label} create: 'root' filesystem cannot be re-created"),
+            ));
+        }
+        Ok(Self {
+            parent, full_path, dataset_type, properties, sync_guarantee, capacity,
+        })
+    }
+
+    fn check_catalog(&self, fs: &PoolDatasetOwner) -> Result<(), LivePoolAdminResponse> {
+        let Self { parent, full_path, dataset_type, .. } = self;
+        let catalog = fs.dataset_catalog();
+        if let Err(error) = catalog.check_creation_parent(full_path) {
+            use tidefs_dataset_lifecycle::CatalogError;
+            let reason = match error {
+                CatalogError::ParentNotFound | CatalogError::ParentNotFilesystem => {
+                    format!("parent object '{parent}' is not a filesystem in the catalog")
+                }
+                other => other.to_string(),
+            };
+            return Err(live_admin_error(1, format!("{dataset_type} create: {reason}")));
+        }
+        if catalog.contains(full_path) {
+            return Err(live_admin_error(
+                1,
+                format!("{dataset_type} create: object '{full_path}' already exists in the catalog"),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// Check a local automatic create before writing to its parent's mounted namespace.
+/// The engine checks again at publication; do not hold its lock or the Pool
+/// writer across the intervening FUSE directory operations.
+#[cfg(target_os = "linux")]
+pub fn check_live_automatic_filesystem_create(
+    request: &LivePoolAdminRequest,
+    owner: &SharedPoolDatasetOwner,
+) -> Result<(), LivePoolAdminResponse> {
+    let args = live_admin_args_to_json(&request.args);
+    let create = LiveDatasetCreate::parse(&request.pool, &args)?;
+    tidefs_pool_runtime::DatasetCreateProperties::check(create.properties.to_key_value_blob())
+        .map_err(|error| live_admin_error(1, format!("filesystem create: {error}")))?;
+    let fs = owner.borrow();
+    fs.ensure_mutation_allowed("create Pool filesystem")
+        .map_err(|error| live_admin_error(1, format!("filesystem create: {error}")))?;
+    create.check_catalog(&fs)
 }
 
 fn live_property_set_from_request(args: &Value) -> Result<PropertySet, String> {
