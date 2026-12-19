@@ -654,6 +654,13 @@ changing the member or replacing a file created during staging. An injected
 entries after a kill. Live extraction, send, and power-loss behavior are
 unchanged or untested by this check.
 
+**Taken — a013: local FUSE writeback zero range over a shared mapping.**
+Check Linux `FALLOC_FL_ZERO_RANGE` on an open shared mapping containing
+unsynced writes. The zero-range call must finish and expose zeroes only
+in its requested range; after sync and owner loss, the adjacent writes
+and selected EOF must also survive. Scope: the ordinary local FUSE root
+with kernel writeback. Native, guest, and cache accounting are separate.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
