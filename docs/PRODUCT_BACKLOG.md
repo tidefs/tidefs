@@ -11398,6 +11398,12 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
+**Taken — snajpagent a013, filesystem statistics through detached descriptors on local Linux FUSE.**
+Check `fstatvfs` on a descriptor that outlives its pathname against ext4.
+Keep filesystem statistics on the selected mounted engine and preserve its
+capacity error handling. Guest and native dispatch, inode retention, and
+capacity policy are outside this work.
+
 **Local Linux FUSE keeps unlinked symlink targets readable on held descriptors.**
 The [mounted fixture](../validation/fuse-zero-range-growth/README.md#unlinked-symlink-targets-on-held-descriptors)
 matched ext4 on Linux 6.8.0-147 in strict and kernel writeback modes. Stock
