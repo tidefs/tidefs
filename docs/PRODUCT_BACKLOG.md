@@ -47679,6 +47679,14 @@ damage. Writable import and the extra damage cases in the
 refused without changing members. Missing-member import, power loss, and
 performance parity remain unqualified.
 
+**Taken — session b851, local guest reset and handback on `837133f1f`.**
+Repeat the local eight-row virtiofs and vhost-user-blk matrix from the
+same 42-path QA package used for the guarded M2 rehearsal and native
+VFS/block recovery. Use the existing separately pinned ARM64 guest,
+record held requests and successor behavior, and verify host handback.
+Do not repeat or claim the clustered rows, independent fencing, physical
+power loss or performance acceptance in this check.
+
 **Installed local guest reset and handback passed on `a060acde5`.**
 The [eight guest cases](../validation/offline-transfer/README.md#installed-local-guest-reset-and-handback-on-a060acde5)
 covered x86 and ARM64 virtiofs and x86 vhost-user-blk on the exact
