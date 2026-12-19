@@ -46898,6 +46898,12 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
+**Taken — session b851, offline-installed FUSE file sync on 09e2e0674.**
+Build the stock QA package and exercise the archived shared-mapping and
+read-only sync rows with its installed CLI. Compare the old package's
+cold failure with the candidate. Keep the writable member-barrier fault
+and the two kernel-cache settings; do not change production semantics.
+
 **Delivered — local read-only file sync preserves handle and fence checks.**
 The FUSE adapter now takes the engine's read-only sync path before
 capturing dirty work. On VM104, stock returned `EROFS` on valid file
