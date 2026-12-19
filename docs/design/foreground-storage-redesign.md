@@ -4855,6 +4855,65 @@ remaining time to either barrier or to the host WRITE round trip.
 | Matrix log | `935a813d848382c9c26eed76416fe79442e120d0e5a85f11a662f065ebdfaa13` |
 | Mounted cut and refusal log | `9be736fc6c3e5dc8c32622d0b1bf6a0d336690a680a0ab2b43c3fcc5e54847eb` |
 
+##### Fund four distinct writes in one cut
+
+Four grants cut the number of publications in half and removed all
+application retries in this workload. Median settled throughput improved
+31%, but the wider cut moved more work into `syncfs` and still trailed
+OpenZFS. Do not treat a larger window as a substitute for reducing the
+cost of a selected cut.
+
+The disposable carrier kept the two-grant default. In both arena arms
+one Pool owner held the publisher and charged each write one whole grain,
+one retirement row, and up to 64 metadata pages. The four-grant arm spent
+at most 512 KiB on accepted body inputs. Both used the same five host
+WRITE workers with at most four jobs from one Pool. An explicit barrier
+closed the grants already admitted; no timer waited for more writers.
+Verification of the full group still ran between the two persistence waits.
+
+We rotated three rounds on the same Linux 7.3.8 guest setup. Each of the
+64 turns made one 255-byte directory, released four client threads to
+write one 128 KiB body each on held descriptors, joined the writes, and
+called `syncfs`. Time goes through export. Both arena arms used 16 grains
+in the ext4 backing file. OpenZFS 2.4.5 used the virtual member directly;
+this matches the application and sync boundary, not the storage layout.
+
+| Median across three four-writer runs | Two grants | Four grants | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Settled throughput (MiB/s) | 3.142 | 4.127 | 9.996 |
+| Turn p95 (ms) | 353.43 | 329.79 | 87.75 |
+| Write phase p95 (ms) | 249.52 | 96.80 | 9.47 |
+| `syncfs` p95 (ms) | 112.96 | 245.20 | 85.28 |
+| Sectors written (512 B) | 76,400 | 71,912 | 72,360 |
+| Device flushes | 285 | 154 | 80 |
+| Arena selections | 128 | 64 | — |
+
+The two-grant arm retried 2,406 to 3,275 writes per run after `EAGAIN`;
+those retries count in wall time. It had already selected the first pair
+when `syncfs` arrived, so its barrier latency excludes that selection.
+The four-grant arm was faster in each round despite higher barrier p95
+in each round. With one active writer, both arena modes selected exactly
+64 times and neither retried. Median settled rates were 1.49 and
+1.70 MiB/s, with barrier p95 of 106 and 109 ms; the paired timings varied.
+The selector count establishes no fill requirement, not a latency bound.
+
+All 18 runs reopened in fresh guests with exact live names, modes and
+bytes, and with exact original retained bytes. OpenZFS also passed scrub.
+At the four-grant witness cut, selectors 3/3/4 recovered the entire old
+turn. After the first normal copy, 4/3/4 recovered the entire new turn.
+In both cuts the blocked `syncfs` failed when the owner was killed. These
+are process cuts, not tests of power loss. A separate Linux test refused
+the fourth grant with one page missing; after funding it, damage to its
+body fenced the entire cut and cold import chose the unchanged predecessor.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and fixture, `experiment/arena-four-grant-cut` | `4519b043b0b4b9c44121f4d60d48b469245f7af2` |
+| `validation/mounted-overwrite-arena/matched/four-grant-results.jsonl` | `00b643ccb7e0463d85ff39a092ebbf760e2bcfa1ad176e3beb99382dd99ec18a` |
+| Mounted process cut log | `4b94356351904c8606eb4146d4bc78e6ceb2b0d25318bf422b2845dc73baa249` |
+| Linux arena tests | `1b57ad8632094ea264c755c2f295126ad8c8c5d92d68fee8da99d2d308c6e7fb` |
+| Rocq `ArenaFourGrantCut` and `ArenaPublicationCuts` | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
