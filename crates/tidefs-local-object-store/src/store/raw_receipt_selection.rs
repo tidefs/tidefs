@@ -13,7 +13,7 @@ fn read_receipt_copies(file: &File, path: &Path) -> Result<ReceiptCopies> {
     let mut copies = [[0; LEN]; 3];
     for (bytes, at) in copies.iter_mut().zip(OFFSETS) {
         RawPositionedIo::SingleAttempt.read_at(file, bytes, at)
-            .map_err(|source| io_error("read ingest reclaim receipt selector", path, source))?;
+            .map_err(|source| io_error("read raw receipt selector copies", path, source))?;
     }
     Ok(copies)
 }
@@ -71,6 +71,13 @@ pub(super) struct Selection {
     repair_mask: u8,
     intent_repair: Option<super::raw_receipt_wire::IntentRepair>,
     witnessed_suffix: Option<super::raw_receipt_wire::WitnessedSuffix>,
+}
+
+/// Exact, fully read copies for a narrow covered EOF restore. Holding this
+/// evidence does not grant writes; the retained Pool checks the cover first.
+pub(super) struct TornEofClear {
+    copies: ReceiptCopies,
+    slot: usize,
 }
 
 /// The witness write alone does not permit the bounded normal publication.
@@ -287,6 +294,61 @@ impl Selection {
         self.intent_repair
     }
 
+    /// Recognize only a damaged clear copy next to the exact selected old
+    /// mate(s). A failed read or unknown damaged bytes are not a repair target.
+    /// A second partial write during restore can leave any old/new byte mix.
+    pub(super) fn observe_torn_eof_clear(self, file: &File, path: &Path) -> Result<Option<TornEofClear>> {
+        if !self.needs_repair() || self.intent_repair.is_some() {
+            return Ok(None);
+        }
+        let Some(bound) = self.choice.intent else { return Ok(None); };
+        let Some(clear) = self.choice.after_intent_fold(bound.dataset, bound.coverage_digest()) else {
+            return Ok(None);
+        };
+        let copies = read_receipt_copies(file, path)?;
+        let old_bytes = self.choice.encode(self.id);
+        let clear_bytes = clear.encode(self.id);
+        let first = clear.first_normal();
+        let slot = if copies[first ^ 1] == old_bytes && copies[first] == old_bytes {
+            WITNESS
+        } else if copies[first ^ 1] == old_bytes && copies[WITNESS] == clear_bytes {
+            first
+        } else {
+            return Ok(None);
+        };
+        let damaged = copies[slot];
+        if Choice::decode(damaged, self.id).is_some()
+            || (0..LEN).any(|i| damaged[i] != old_bytes[i] && damaged[i] != clear_bytes[i])
+        {
+            return Ok(None);
+        }
+        Ok(Some(TornEofClear { copies, slot }))
+    }
+
+    /// Restore the single damaged copy to the already chosen bound. Preserve
+    /// its intact normal mate and any clear witness throughout this barrier.
+    pub(super) fn restore_torn_eof_clear(
+        &mut self, file: &File, path: &Path, observed: TornEofClear,
+    ) -> Result<()> {
+        if read_receipt_copies(file, path)? != observed.copies {
+            return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
+        }
+        let bytes = self.choice.encode(self.id);
+        let io = RawPositionedIo::SingleAttempt;
+        Self::write_choice(file, path, observed.slot, &bytes, io)?;
+        io.sync_data(file).map_err(|source| io_error("sync restored EOF selector", path, source))?;
+        let mut expected = observed.copies;
+        expected[observed.slot] = bytes;
+        if read_receipt_copies(file, path)? != expected {
+            return Err(invalid(CHECKPOINT_RECEIPT_SELECTION_CHANGED));
+        }
+        let copies = expected.map(|bytes| Choice::decode(bytes, self.id));
+        self.intent_repair = super::raw_receipt_wire::IntentRepair::decode(&copies);
+        self.repair_mask = if observed.slot == WITNESS { 0 } else { 1 << WITNESS };
+        self.witnessed_suffix = None;
+        Ok(())
+    }
+
     pub(super) fn repair_authenticated_intent(
         &mut self, file: &File, path: &Path,
         dataset: [u8; 16], root_tag: [u8; 32], coverage: [u8; 32],
@@ -460,7 +522,7 @@ mod tests {
         file.write_all_at(&[0], OFFSETS[WITNESS]).unwrap();
         let inspect = || observe_reclaim_receipt(file, path, id, Some(expected));
         assert!(matches!(inspect(), Err(StoreError::Io {
-            operation: "read ingest reclaim receipt selector", ..
+            operation: "read raw receipt selector copies", ..
         })));
         file.set_len(OFFSETS[WITNESS] + LEN as u64).unwrap();
         let observed = inspect().unwrap();

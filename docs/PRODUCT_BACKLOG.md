@@ -17110,14 +17110,16 @@ before writes. A settled clear cannot replay any remaining old rows.
 The disconnected QA install of `3db1ca2de` repeated the nine injected
 write failures and matched all five first-failure images to the native reads.
 
-**Taken — session b851, recover a torn selector in the installed EOF cover.**
-First cover a torn witness with two old normals and a torn first normal
-beside its intact old mate and same-receipt clear witness. Require the exact
-currently selected cover and preserve the choice selected by ordinary read.
-Do not change generic selector election, block admission or the wire.
-Before adding a producer, qualify remaining same-member handoffs, including
-logical key reuse and natural space pressure, then compare sustained append
-and fold against equal-durability OpenZFS. Native writable fold stays private.
+The [torn-selector retry](../validation/ordinary-native-vfs/README.md#deliberately-torn-selector-copies)
+now restores a single damaged witness or first normal under the exact
+installed cover. Both refusals reproduced on the installed predecessor now
+recover in FUSE; bytes outside the two exact encodings still cause refusal
+without a member write. Native read-only observation is unchanged. No wire,
+selector-election or block admission change.
+
+Session b851 retains remaining same-member handoffs before an EOF producer,
+including logical key reuse, natural space pressure, and sustained append and
+fold against equal-durability OpenZFS. Native writable fold stays private.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

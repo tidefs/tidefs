@@ -145,3 +145,59 @@ Print Assumptions interrupted_clear_needs_verified_same_cover.
 Print Assumptions witness_does_not_authorize_retirement.
 Print Assumptions one_normal_clear_preserves_selected_choice.
 Print Assumptions retired_prefix_cannot_be_replayed.
+
+(* A damaged copy is eligible only when its fully read bytes belong to
+   the two exact encodings of the chosen bound and its same-receipt clear.
+   Unknown damaged bytes and unreadable copies are not repair targets.
+   Restoring just that copy preserves the old normal choice. A witness
+   is never promoted by repair; a subsequent clear uses the usual path. *)
+Inductive TornCopies := TornWitness | TornFirstNormal | OtherTear.
+Definition observed_torn (copies : TornCopies) : option ClearCopies :=
+  match copies with
+  | TornWitness => Some AllBound
+  | TornFirstNormal => Some WitnessClear
+  | OtherTear => None
+  end.
+
+Definition repair_torn (copies : TornCopies) (view : option View)
+  exact_old_and_clear exact_damage exact_readback held writable_dataset zero_stop funded
+  : option ClearCopies :=
+  if exact_old_and_clear && exact_damage && exact_readback && held && writable_dataset
+    && zero_stop && funded then
+    match view with
+    | Some ReadInstalled => observed_torn copies
+    | _ => None
+    end
+  else None.
+
+Theorem no_torn_repair_without_current_cover copies view old damage fresh held writable stop funded next :
+  repair_torn copies view old damage fresh held writable stop funded = Some next ->
+  view = Some ReadInstalled /\ old = true /\ damage = true /\ fresh = true /\ held = true /\
+  writable = true /\ stop = true /\ funded = true.
+Proof.
+  unfold repair_torn. destruct (old && damage && fresh && held && writable && stop && funded) eqn:H;
+    try discriminate. destruct view as [[]|]; try discriminate.
+  repeat rewrite andb_true_iff in H. destruct H as [[[[[[A B] C] D] E] F] G]. now subst.
+Qed.
+
+Theorem repaired_torn_role_keeps_bound copies view old damage fresh held writable stop funded next :
+  repair_torn copies view old damage fresh held writable stop funded = Some next ->
+  (copies = TornWitness /\ next = AllBound \/ copies = TornFirstNormal /\ next = WitnessClear)
+  /\ resumes_bound_prefix next = true.
+Proof.
+  unfold repair_torn. destruct (old && damage && fresh && held && writable && stop && funded);
+    try discriminate. destruct view as [[]|]; try discriminate.
+  destruct copies; simpl; intros H; inversion H; auto.
+Qed.
+
+Theorem torn_repair_cannot_change_receipt copies view old damage fresh held writable stop funded next :
+  repair_torn copies view old damage fresh held writable stop funded = Some next ->
+  next <> AllClear /\ next <> FirstNormalClear.
+Proof.
+  intros H. apply repaired_torn_role_keeps_bound in H.
+  destruct H as [[[-> ->]|[-> ->]] _]; split; discriminate.
+Qed.
+
+Print Assumptions no_torn_repair_without_current_cover.
+Print Assumptions repaired_torn_role_keeps_bound.
+Print Assumptions torn_repair_cannot_change_receipt.

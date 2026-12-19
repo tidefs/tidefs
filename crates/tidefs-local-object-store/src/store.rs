@@ -8935,9 +8935,11 @@ impl LocalObjectStore {
         if !choice.needs_repair() {
             return self.raw_replacement_predecessor_locations(key);
         }
-        let repair = choice.intent_repair()?;
-        if repair.next.intent.is_some() || repair.old.intent.is_none()
-            || self.raw_span.is_none_or(|span| span.strict_barrier_has_work(self.current_offset))
+        let eligible_repair = match choice.intent_repair() {
+            Some(repair) => repair.next.intent.is_none() && repair.old.intent.is_some(),
+            None => choice.observe_torn_eof_clear(&self.current_file, &self.root).ok().flatten().is_some(),
+        };
+        if !eligible_repair || self.raw_span.is_none_or(|span| span.strict_barrier_has_work(self.current_offset))
         {
             return None;
         }
@@ -10313,7 +10315,6 @@ impl LocalObjectStore {
         let bound = self.eof_handoff_bound().ok_or_else(refused)?;
         let repair = choice.intent_repair();
         if !self.read_only || self.raw_span_transition_uncertain || self.options.replica_count() != 0
-            || choice.needs_repair() != repair.is_some()
             || repair.is_some_and(|repair| repair.next.intent.is_some())
             || self.has_ingest_workspace_hold()
             || self.contains_key(ObjectKey::from_bytes32(crate::pool_keys_wire::REBAKE_ATTEMPT_KEY))
@@ -10366,14 +10367,20 @@ impl LocalObjectStore {
         head_frame.extend_from_slice(&[0; RECORD_HEADER_LEN]);
         children.extend_from_slice(&[0; RECORD_HEADER_LEN]);
         let once = RawPositionedIo::SingleAttempt;
-        if repair.is_none() {
+        let torn = if repair.is_some() { None } else if choice.needs_repair() {
+            Some(choice.observe_torn_eof_clear(&self.current_file, &self.root)?.ok_or_else(refused)?)
+        } else {
             choice.verify_checkpoint_predecessor(&self.current_file, &self.root)?;
-        }
+            None
+        };
         span.verify_settled_selectors(&self.current_file, &self.root)?;
         self.verify_block_device_tail_terminator_with_read(self.current_offset, once)?;
         let result = (|| {
             let selection = self.raw_receipt_selection.as_mut().expect("checked receipt selection");
-            if repair.is_some() {
+            if let Some(torn) = torn {
+                selection.restore_torn_eof_clear(&self.current_file, &self.root, torn)?;
+            }
+            if selection.intent_repair().is_some() {
                 // The repair method rechecks all three exact role bytes.
                 // A prepared clear goes back to the selected bound; a
                 // selected clear recovers unbound without publishing again.

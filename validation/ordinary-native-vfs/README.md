@@ -526,6 +526,39 @@ tears, not observed physical write granularity or power-loss evidence.
 Installed check-list SHA-256
 `016c888c06d11428f97cbc344b846875f8949c0fccafec1de1aebdedf07cb6a7`.
 
+The FUSE retry recognizes those two still-bound outcomes only under the
+same retained singleton claim and verified installed cover. It reads all
+three selector copies successfully. Each byte of the damaged copy must come
+from the exact selected bound or its exact same-receipt clear. Other bytes
+and read errors do not authorize repair. It rechecks all bytes, restores only
+the damaged role to the old bound, then syncs and reads back the three copies
+before continuing through the existing clear. The old normal mate stays
+intact; neither a torn copy nor a witness can select a different receipt.
+This does not change ordinary selector election or teach the block owner to
+recover a filesystem prefix.
+
+The Linux 7.0.0-44 FUSE build from `a9eb5c982` plus this change recovered all
+four original inputs, synced a new file, and read it cold. The two still-bound
+rows retired exactly five records under the original receipt. Changing one
+byte outside the matching encodings in each of those two rows preserved the
+cold read but refused writable import before any member write or sync. Three
+injected `EIO` cases—either restore write, or the witness write after restoring
+the first normal—left labels untouched; each cold read and final writable
+retry passed. The existing intact-copy failure matrix also passed. Four native
+Linux 7.3.8 read-only boots on the same torn inputs returned the exact 8 KiB
+and left each image unchanged. This used the retained native reader, not a
+new native writer. Rocq checked `OrdinaryAppendCoverRetire.v` under the exact
+copy, claim and sync assumptions. The focused build and Clippy passed.
+
+FUSE recovery check-list SHA-256
+`6c75dd3f712487359f030cf01b126cd8f01c325befe79d22c3bb66956792a43b`;
+intact regression `f075fa860369936b6bfac49741bbcb1b0a99f67ee709829bd95aa7a53fe071a7`;
+native reads `6da1f8b62c50619a19378aada9c8d9ce8df108bc24c02f316da6a656bd8f390f`.
+The two repaired tears were constructed on disposable copies. They do not
+qualify physical power loss, durability of arbitrary corruption, or an EOF
+producer. The tested empty receiver above installed the predecessor, not this
+retry change.
+
 ## Private covering-fold and selector-clear trial
 
 Starting from `5570a8873`, the trial folded two already selected 4 KiB
