@@ -422,6 +422,35 @@ replacement path. It also does not preserve scan history: the trial's
 fourth-burst hits left enough allowance to bypass the first wide arrival
 once in the roomy layout, where stock filled it on the first read.
 
+#### Keep short-repeat copies apart from the eviction queue
+
+A private trial saved 48 fourth-pass misses (192 KiB requested) in the
+roomy layout and 20 (80 KiB requested) in the tight layout. It kept the
+extra 4 KiB copies outside the ordinary eviction queue, paid 194 KiB
+and 82 KiB respectively including the index, and spent the same mixed
+scan allowance on each extra hit as stock spent on a bypass. The trial
+released the full extra charge before admitting the first 128 KiB
+arrival. All sampled wide-file fills, evictions, return reads and
+residency then matched stock.
+
+The paired run used `short-slot-compete.py STOCK TRIAL SCRATCH --layouts
+roomy tight` on Linux `7.0.0-44-generic`. Each read order ran once per
+layout, with stock first for linear and trial first for shuffled. All
+18,424 reads on eight FUSE mounts and 312 checks after read-only
+reimport matched. This measured requested miss bytes, not storage I/O
+or latency.
+
+Do not ship the trial. A separate mounted overwrite check showed that
+the bounded write publication path left all 48 provisional copies
+charged after `fsync`; the following ordinary miss and fill released
+them instead. All 7,176 reads and 312 checks after read-only reimport
+matched in that check, so it exposed a missing invalidation rather than
+a stale reply. Any successor must retire or refresh copies at write
+publication, not just at explicit invalidation. It must also let a
+sibling reclaim the extra charge before an ordinary admission fails at
+the shared budget, without aging or evicting ordinary entries. The
+single-mount comparison does not establish that property.
+
 ### Count misses after a cold copy returns
 
 Keep the existing second-window refusal at the dataset byte limit.

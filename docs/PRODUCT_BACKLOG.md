@@ -36070,10 +36070,12 @@ dataset budget unused. Test any reuse signal against the matching
 one-pass scan and the switch between two sets that each fit. Keep the
 current policy until a candidate passes those controls.
 
-**Taken — snajpagent, try revocable short-repeat copies off the clock.**
-Test whether a short hit can spend the same scan allowance as a stock
-bypass while a later ordinary fill sees stock's queue and byte budget.
-Own only this read-cache trial and its mounted comparison.
+**Require write coherence and Pool-level revocation for extra short copies.**
+The [off-queue trial](../validation/mounted-ram-admission/README.md#keep-short-repeat-copies-apart-from-the-eviction-queue)
+saved short misses without changing sampled wide-file admission on one
+mount. The ordinary bounded write did not retire the extra copies, and
+local release before the next fill cannot protect a sibling at the
+shared limit. Keep the existing policy.
 
 **Keep stock admission instead of a fixed short-repeat reserve.**
 The [mounted reserve trial](../validation/mounted-ram-admission/README.md#test-a-fixed-reserve-for-wider-arrivals)
