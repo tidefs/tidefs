@@ -58,7 +58,7 @@ DONE = 'TIDEFS_FUSE_XFSTESTS_DONE\n'
 
 
 def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False,
-          expected_detail=None, auto_timeout=False):
+          expected_detail=None, auto_timeout=False, requested='generic/009'):
     with tempfile.TemporaryDirectory() as work:
         workspace = Path(work).resolve()
         original = b'kernel_version=fixture\n' + (serial.encode() if isinstance(serial, str) else serial)
@@ -80,7 +80,6 @@ def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_pa
             overrides.update(MODULE_DIR="/fixture/module 'tree' λ", TMPDIR=str(workspace / 'scratch space'),
                              CRASH_BIN='/fixture/crash "debug"\\name')
         env.update({PREFIX + key: value for key, value in overrides.items()})
-        requested = 'generic/009 generic/013' if auto_timeout else 'generic/009'
         args = ['--tests', requested, '--output', str(output)]
         if not auto_timeout:
             args += ['--timeout', '30']
@@ -140,7 +139,8 @@ HAS_KVM=0
 check('clean completion', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'})
 check('clean skip', ACTIVE + SKIP + DONE, 0, False, 0, {ROW: 'skip'})
 check('auto-expanded timeout', ACTIVE + PASS + 'TIDEFS-ROW PASS: xfstests_generic/013\n' + DONE,
-      0, False, 0, {ROW: 'pass', 'xfstests_generic/013': 'pass'}, auto_timeout=True)
+      0, False, 0, {ROW: 'pass', 'xfstests_generic/013': 'pass'}, auto_timeout=True,
+      requested='generic/009 generic/013')
 check('failed VM after verified row', ACTIVE + PASS + DONE, 23, False, 2, {ROW: 'pass', 'qemu_exit': 'blocked'})
 check('timeout after verified row despite zero exit', ACTIVE + PASS + DONE, 0, True, 2,
       {ROW: 'pass', 'qemu_timeout': 'blocked'})
@@ -148,6 +148,20 @@ check('timeout before any row started', '', 143, True, 2,
       {ROW: 'blocked', 'harness_no_validation_rows': 'blocked', 'qemu_timeout': 'blocked'})
 check('timeout during unfinished row', ACTIVE, 143, True, 1,
       {ROW: 'fail', 'harness_no_validation_rows': 'blocked', 'qemu_timeout': 'blocked'})
+no_row_timeout = {ROW: 'blocked', 'harness_no_validation_rows': 'blocked', 'qemu_timeout': 'blocked'}
+check('start text inside a diagnostic is not evidence', 'test said: ' + ACTIVE, 143, True, 2,
+      no_row_timeout)
+check('start text with trailing words is not evidence', ACTIVE.rstrip() + ' warning\n', 143, True, 2,
+      no_row_timeout)
+check('unrequested start alone is not evidence', '=== Running generic/013 ===\n', 143, True, 2,
+      no_row_timeout)
+check('serial CRLF and unrequested start preserve latest requested start',
+      ACTIVE.replace('\n', '\r\n') + '=== Running generic/013 ===\n', 143, True, 1,
+      {ROW: 'fail', 'harness_no_validation_rows': 'blocked', 'qemu_timeout': 'blocked'})
+check('timeout after latest requested verdict does not blame earlier row',
+      ACTIVE + '=== Running generic/013 ===\nTIDEFS-ROW PASS: xfstests_generic/013\n',
+      143, True, 2, {ROW: 'blocked', 'xfstests_generic/013': 'pass', 'qemu_timeout': 'blocked'},
+      requested='generic/009 generic/013')
 check('row failure survives VM failure', ACTIVE + FAIL, 23, False, 1, {ROW: 'fail', 'qemu_exit': 'blocked'})
 check('clean exit without completion', ACTIVE + PASS, 0, False, 2,
       {ROW: 'pass', 'guest_completion': 'blocked'})
