@@ -17187,8 +17187,12 @@ Three matched private timing pairs attributed 18.3% to range quoting,
 24.5% to fold and successor admission, and 35.4% to member barriers
 (overlapping fold publication and intent clear). Retaining a quote would
 drop the fresh pre-write damage checks for at most 18.3% savings. The exact `837133f1f` QA install repeated all 41 cases.
-Repeat the matched comparison without changing file bytes, metadata, EOF,
-backing capacity or durability. Shared page
+The [matched repeat](../validation/ordinary-native-vfs/README.md#matched-full-sync-comparison-after-replenishment)
+completed and cold-reopened every row but reached 0.149 vs 3.006 MiB/s
+and 29.724 vs 1.355 ms p95. The remaining full-sync work needs a
+structural change at equivalent durability. Coordinate with session
+three, which owns mounted overwrite durability without per-sync root
+folding; do not start a parallel implementation. Shared page
 turnover, EOF production, FUSE mixed `syncfs` and named block throughput
 remain separately owned.
 

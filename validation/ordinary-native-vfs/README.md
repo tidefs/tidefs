@@ -974,6 +974,37 @@ a release signer, or physical power-cut equipment.
 | Exact package and offline install check-list | `6c2ed31fded2f2faedfb5e84fdc60400a888e21f1cfb6ec12442fc5491e7e602` |
 | Installed mounted check-list | `075f83ec2eedecb522fa57e49a30f13f5324508cc6820d904243350a7ec93394` |
 
+### Matched full-sync comparison after replenishment
+
+The previous 128 KiB-file row did not produce a timing result because
+write 58 returned ENOSPC. The repeat used the same pinned OpenZFS 2.4.5
+reference, shared Linux 7.3.8 comparison kernel, 128 MiB member, two vCPUs
+and 768 MiB RAM. Its TideFS CLI came from the exact offline build; its
+native module was built from the same commit against the comparison
+kernel rather than taken from the stock install. Both native arms seeded
+the canonical root and the named filesystem before the timed interval.
+Each round issued 96 noncompressible 4 KiB `O_DSYNC` overwrites,
+`fdatasync()` and full `fsync()` after each write. Three native/OpenZFS
+pairs ran sequentially, reversing order in the middle pair. All six
+completed and a cold reopen after each hard VM stop verified exact bytes.
+
+| Carrier | Median MiB/s | Median run p95 write + fdatasync (ms) | Median run p95 full fsync (ms) | Median run p95 whole cycle (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Native TideFS, `837133f1f` | 0.149 | 10.697 | 19.887 | 29.724 |
+| OpenZFS 2.4.5 | 3.006 | 1.354 | 0.001240 | 1.355 |
+
+TideFS sustained 4.95% of the reference rate, with 21.93 times the
+cycle p95. Each individual pair missed both limits, even though the
+reference varied between runs. This is a capacity fix, not performance
+qualification. The earlier failed row is retained; there is no pre-fix
+throughput number for the complete row. Cold metadata and recovery for
+the exact stock install are measured separately above.
+
+Matched evidence check-list SHA-256:
+`3f17fb8ffecfe5d7189388f3f196eb4021cf4b799deab202046f1693075950c3`.
+Comparison inputs check-list SHA-256:
+`e4c6616a613f2bcc4b6b4632e5f465e83a299e0427b69fb7deb570836ef4dcda`.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
