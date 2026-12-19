@@ -34896,6 +34896,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — compare copy routines for warm reply scratch (`1550dd71`).**
+Match the source and scratch alignment before changing the mounted path.
+Only trial a different routine on the mount if the same-buffer control
+shows a repeatable advantage.
+
 **Locate the cost of preparing a warm reply.**
 In the [mounted probe breakdown](../validation/owner-cache-scan/README.md#separate-scratch-copying-from-lookup-on-warm-hits),
 all 7,168 diagnostic hits reused reply scratch. Copying 128 KiB accounted
