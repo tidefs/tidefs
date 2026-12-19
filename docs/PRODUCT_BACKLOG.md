@@ -14514,12 +14514,20 @@ again; cover wrong key, wrong kind, live custody and unchanged media.
 Do not substitute the canonical validation format or claim writable VFS or
 independent Pool import from a read-only mount.
 
-**Taken — exact installed ordinary read-only repeat.** Run the ordinary
-native VFS `--read-only-admission-only` and `--live-read-damage-only`
-profiles on the already disconnected-installed `837133f1f`. Include
-inline, indexed and sparse cold proof through host FUSE, held custody,
-and read refusal after controlled damage with no member writes. Do not
-change the shared native reader, receipt or arena publisher.
+**Exact installed `837133f1f` ordinary read-only repeat.** The unchanged
+fixture passed 20 cold admission and handoff boots and nine live-read
+damage or control boots on the disconnected package. The ordinary inline,
+indexed and sparse members reopened through native VFS and host FUSE.
+The native mount kept exclusive read custody and refused wrong credentials,
+objects and mount access. All ten damaged selected records refused cold
+admission. Four mounted frame-component damage cases and one sparse
+later-batch case returned the fixture's exact `EUCLEAN` without publishing
+the affected bytes; unrelated verified reads still worked in the sparse
+case. Read-only attempts preserved whole-member hashes; after restoration,
+exact rereads succeeded. This does not qualify writable recovery or
+physical power loss. Evidence: `exact-837133f1f-native-readonly.mVBcL5`,
+check-list SHA-256
+`667900b1d73ba449dfa6599a38a475ba39e583c66ecb49ae7182efc4794afcb3`.
 
 **Shared filesystem root decoder.** `tidefs/tidefs@e268deab6d2fb6865b8c6f0bfa3dee73cdaea2f1`
 reads the existing authenticated root envelope without allocating or changing
