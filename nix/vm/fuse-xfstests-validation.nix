@@ -234,6 +234,11 @@ EOF
       min_timeout_sec=600
       for requested_test in $TEST_LIST; do
         row_timeout_sec=$(xfstests_timeout_for_host "$requested_test")
+        # Bash uses signed 64-bit arithmetic on the supported hosts.
+        if [ "$row_timeout_sec" -gt "$((9223372036854775807 - min_timeout_sec - 30))" ]; then
+          printf 'ERROR: automatic QEMU timeout exceeds shell integer range at %s; reduce row timeouts or set --timeout explicitly\n' "$requested_test" >&2
+          exit 2
+        fi
         min_timeout_sec=$((min_timeout_sec + row_timeout_sec + 30))
       done
       if [ "$TIMEOUT_SEC" -lt "$min_timeout_sec" ]; then
@@ -2043,7 +2048,8 @@ CRASHCMDS
     QEMU_RC=0
     QEMU_TIMED_OUT=0
     DUMPED_FOR_PANIC=0
-    DEADLINE=$(( $(date +%s) + TIMEOUT_SEC ))
+    # Adding a valid large timeout to the epoch time can overflow Bash.
+    QEMU_STARTED_AT=$(date +%s)
     while kill -0 "$QEMU_PID" 2>/dev/null; do
       if [ "$CRASHDUMP_MODE" = "1" ] && [ "$DUMPED_FOR_PANIC" -eq 0 ] \
          && grep -aE 'Kernel panic|Oops:|BUG:|WARNING:' "$VAL_LOG" >/dev/null 2>&1; then
@@ -2052,7 +2058,7 @@ CRASHCMDS
         analyze_guest_crashdump
       fi
       now=$(date +%s)
-      if [ "$now" -ge "$DEADLINE" ]; then
+      if [ "$((now - QEMU_STARTED_AT))" -ge "$TIMEOUT_SEC" ]; then
         echo "  QEMU timeout after ''${TIMEOUT_SEC}s"
         QEMU_TIMED_OUT=1
         capture_guest_crashdump "timeout"

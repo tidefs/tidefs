@@ -28,9 +28,11 @@ printf '%s\0' "$TEST_LIST" "$JSON_OUT" "$TIMEOUT_SEC" "$PER_TEST_TIMEOUT_SEC" \
   "$KERNEL_IMG" "$KERNEL_VMLINUX" "$MODULE_DIR" "$TRACE_XFSTESTS" "$KEEP_TMP" >"$SETTINGS_FILE"
 '''
 PREFIX = 'TIDEFS_FUSE_XFSTESTS_'
-# Run the actual deadline assignment without starting the VM. Keep its fake
-# clock local so it cannot change the publication timestamp below.
-DEADLINE = next(line for line in SOURCE.splitlines() if line.strip().startswith('DEADLINE=$(('))
+# Run the host's actual timeout comparison without starting the VM. Keep
+# the fake clock local so it cannot change the publication timestamp below.
+START_CLOCK = next(line for line in SOURCE.splitlines() if line.strip().startswith('QEMU_STARTED_AT='))
+TIMEOUT_CHECK = next(line for line in SOURCE.splitlines() if line.strip().startswith('if [ "$((now - QEMU_STARTED_AT))"'))
+SHELL_MAX = 2**63 - 1
 
 
 def replay_command(command, workspace, settings):
@@ -101,7 +103,8 @@ QEMU_RC=$FIXTURE_QEMU_RC
 QEMU_TIMED_OUT=$FIXTURE_QEMU_TIMED_OUT
 HAS_KVM=0
 '''
-        harness += '(date() { echo 1000; }; ' + DEADLINE + '; printf "deadline=%s\\n" "$DEADLINE")\n'
+        harness += ('(date() { echo 1000; }; ' + START_CLOCK + '\nnow=1000\n' + TIMEOUT_CHECK
+                    + '\n  echo "expired at launch"; exit 3\nfi)\n')
         result = subprocess.run(['bash', '-s', '--', *args], env=env,
                                 cwd=workspace, input=(launcher + harness + REPORT).encode(),
                                 capture_output=True, timeout=10)
@@ -118,8 +121,7 @@ HAS_KVM=0
         after = replayed_settings.read_bytes().decode().split('\0')[:-1]
         assert before == after, (label, before, after)
         seconds = effective_timeout if effective_timeout is not None else (1474 if auto_timeout else 30)
-        assert before[2:7] == list(map(str, (seconds, 113, 701, 512, 128))), (label, before)
-        assert f'deadline={1000 + seconds}'.encode() in result.stdout.splitlines(), (label, result.stdout)
+        assert before[2:7] == list(map(str, (seconds, int(overrides['PER_TEST_TIMEOUT']), 701, 512, 128))), (label, before)
         for artifact in (report, manifest):
             assert (artifact['qemu_memory_mb'], artifact['store_image_mb']) == (512, 128), (label, artifact)
         assert len(report['rows']) == len(want_rows), (label, report)
@@ -246,6 +248,35 @@ check_invalid_setting('PER_TEST_TIMEOUT', '05x')
 check_invalid_setting('QEMU_MEMORY_MB', '000')
 check_invalid_setting('STORE_IMAGE_MB', '09223372036854775808')
 
+
+def check_overflow(per_test, tests, offending):
+    with tempfile.TemporaryDirectory() as work:
+        settings = Path(work) / 'passed-preflight'
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        env.update(LC_ALL='C', SETTINGS_FILE=str(settings))
+        env[PREFIX + 'PER_TEST_TIMEOUT'] = str(per_test)
+        result = subprocess.run(['bash', '-s', '--', '--tests', tests], env=env,
+                                input=('set -euo pipefail\n' + CONFIG + CAPTURE_SETTINGS).encode(),
+                                cwd=work, capture_output=True, timeout=10)
+        assert result.returncode == 2, result
+        assert f'automatic QEMU timeout exceeds shell integer range at {offending}'.encode() in result.stderr, result
+        assert not settings.exists(), result
+
+
+def check_elapsed(now, budget, expired):
+    script = f'set -euo pipefail\ndate() {{ echo 1000; }}\n{START_CLOCK}\nnow={now}\nTIMEOUT_SEC={budget}\n'
+    script += TIMEOUT_CHECK + '\n  exit 17\nfi\n'
+    result = subprocess.run(['bash', '-s'], input=script, text=True, capture_output=True, timeout=10)
+    assert result.returncode == (17 if expired else 0), (now, budget, result)
+
+
+check_overflow(SHELL_MAX - 629, 'generic/009', 'generic/009')
+check_overflow(SHELL_MAX - 630, 'generic/009 generic/010', 'generic/010')
+for now, expired in ((999, False), (1000, False), (1029, False), (1030, True), (1031, True)):
+    check_elapsed(now, 30, expired)
+check_elapsed(1000, SHELL_MAX, False)
+check_elapsed(SHELL_MAX, SHELL_MAX, False)
+
 for name in ('qemu-boot.log', 'SUMMARY.md', 'validation-manifest.json',
              'qemu-guest-memory.elf', 'crash-analysis.txt', 'crash.cmds',
              'qmp-dump-timeout.log', 'QEMU-BOOT.LOG', 'QmP-Dump-Post-Exit.LOG'):
@@ -264,6 +295,12 @@ check('replace an existing report', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pa
 check('nearby output name', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'},
       output_name='qemu-boot.log.json')
 check('clean skip', ACTIVE + SKIP + DONE, 0, False, 0, {ROW: 'skip'})
+check('explicit shell-limit timeout suppresses automatic expansion', ACTIVE + PASS + DONE,
+      0, False, 0, {ROW: 'pass'}, launch_overrides={'PER_TEST_TIMEOUT': str(SHELL_MAX)},
+      explicit_timeout=str(SHELL_MAX), effective_timeout=SHELL_MAX)
+check('automatic timeout exactly at shell limit', ACTIVE + PASS + DONE,
+      0, False, 0, {ROW: 'pass'}, launch_overrides={'PER_TEST_TIMEOUT': str(SHELL_MAX - 630)},
+      auto_timeout=True, effective_timeout=SHELL_MAX)
 check('auto-expanded timeout', ACTIVE + PASS + 'TIDEFS-ROW PASS: xfstests_generic/013\n' + DONE,
       0, False, 0, {ROW: 'pass', 'xfstests_generic/013': 'pass'}, auto_timeout=True,
       requested='generic/009 generic/013')
@@ -313,4 +350,4 @@ check('UTF-8 diagnostic', (ACTIVE + FAIL.replace('mismatch', diagnostic) + PASS 
 check('byte-truncated diagnostic after a pass',
       (ACTIVE + PASS + f'TIDEFS-ROW FAIL: {ROW} -- ' + diagnostic).encode() + b'\xe2\x82\n' + DONE.encode(),
       0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic + '\ufffd')
-print('FUSE host report: row outcomes, guest completion, decimal settings, output paths, rerun settings, and diagnostic bytes checked')
+print('FUSE host report: row outcomes, guest completion, decimal settings, timeout limits, output paths, rerun settings, and diagnostic bytes checked')

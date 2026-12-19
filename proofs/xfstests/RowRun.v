@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat Bool.
+From Stdlib Require Import List PeanoNat Bool Lia.
 Import ListNotations.
 
 (* Upstream check v2023.05.14, one section. `try` includes tests that
@@ -482,6 +482,35 @@ Qed.
 
 Print Assumptions canonical_setting_preserves_decimal_value.
 Print Assumptions canonical_setting_starts_nonzero.
+
+(* Subtract the accumulated budget and per-row overhead from the shell
+   limit before adding a positive row timeout. *)
+Definition fuse_budget_add limit accumulated overhead row :=
+  if row <=? limit - accumulated - overhead
+  then Some (accumulated + row + overhead)
+  else None.
+
+Theorem fuse_budget_add_exact_or_refused limit accumulated overhead row :
+  row > 0 ->
+  (fuse_budget_add limit accumulated overhead row = Some (accumulated + row + overhead)
+    <-> accumulated + row + overhead <= limit) /\
+  (fuse_budget_add limit accumulated overhead row = None
+    <-> limit < accumulated + row + overhead).
+Proof.
+  intros Positive. unfold fuse_budget_add.
+  destruct (row <=? limit - accumulated - overhead) eqn:Bound.
+  - apply Nat.leb_le in Bound. split; split; try reflexivity; try discriminate; lia.
+  - apply Nat.leb_gt in Bound. split; split; try reflexivity; try discriminate; lia.
+Qed.
+
+(* With a positive timeout, a clock earlier than the start has not reached
+   it. Using elapsed time avoids constructing an absolute deadline. *)
+Theorem fuse_elapsed_timeout_matches_deadline started now budget :
+  budget > 0 -> (budget <= now - started <-> started + budget <= now).
+Proof. lia. Qed.
+
+Print Assumptions fuse_budget_add_exact_or_refused.
+Print Assumptions fuse_elapsed_timeout_matches_deadline.
 
 (* Reject directory destinations before launch. The primary write has one
    exact destination; if it is now a directory, it yields no receipt. *)
