@@ -35901,6 +35901,11 @@ reads in seven hit passes came from background reclaim. Each payload
 miss issued five small foreground reads and one file-body read. Use
 untraced completion timings before changing either path.
 
+**Taken — measure mounted cache-hit latency during idle reclaim (`1550dd71`).**
+Compare identical warm reads with and without reclaim work on a private
+singleton. Check live cache residency and reclaim progress; leave queue
+authority, reclaim page turnover, and normal durability unchanged.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
