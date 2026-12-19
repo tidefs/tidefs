@@ -40,10 +40,35 @@ struct Job {
     reply: ReplyData,
 }
 
+struct Buffered {
+    mapping: usize,
+    bytes: Box<[u8]>,
+}
+
+impl Buffered {
+    fn width(&self) -> usize {
+        self.bytes.len() / GRAIN_BYTES as usize
+    }
+
+    fn read(&self, mapping: usize, start: u64, count: u64) -> Option<&[u8]> {
+        let grain = mapping.checked_sub(self.mapping)?;
+        if grain >= self.width() {
+            return None;
+        }
+        let start = grain * GRAIN_BYTES as usize + start as usize;
+        Some(&self.bytes[start..start + count as usize])
+    }
+}
+
+enum WriteReply {
+    Durable(ReplyWrite),
+    Buffered(Buffered),
+}
+
 struct WriteJob {
     ino: u64,
     count: u32,
-    reply: ReplyWrite,
+    reply: WriteReply,
     phase: WritePhase,
     sync: [Option<ReplyEmpty>; MAX_SYNC_WAITERS],
     timing: Timing,
@@ -65,6 +90,8 @@ struct Mount {
     writes: VecDeque<WriteJob>,
     write_limit: usize,
     checkpoint_group: bool,
+    buffered: bool,
+    parked: [Option<Buffered>; 2],
     control: Option<Control<Publication, io::Result<Completed>>>,
     trace: Option<Trace>,
 }
@@ -121,20 +148,50 @@ impl Mount {
             } else {
                 reply.error(libc::EAGAIN);
             }
+        } else if let Some(parked) = &self.parked[(ino - 2) as usize] {
+            let reader = self.reader.as_mut().expect("compact owner");
+            match reader.submit_write(&self.sockets, parked.mapping, &parked.bytes, false) {
+                Ok(Some(body)) => {
+                    let buffered = self.parked[(ino - 2) as usize].take().expect("funded edit");
+                    let mut sync = std::array::from_fn(|_| None);
+                    sync[0] = Some(reply);
+                    self.writes.push_back(WriteJob {
+                        ino,
+                        count: buffered.bytes.len() as u32,
+                        reply: WriteReply::Buffered(buffered),
+                        phase: WritePhase::Body(body),
+                        sync,
+                        timing: Timing::default(),
+                    });
+                }
+                Ok(None) => reply.error(libc::EAGAIN),
+                Err(error) => {
+                    eprintln!("compact funded WRITE drain: {error}");
+                    self.fence();
+                    reply.error(libc::EIO);
+                }
+            }
         } else {
             reply.ok();
         }
     }
 
     fn settle_write(job: WriteJob, error: Option<i32>) {
-        if let Some(errno) = error {
-            job.reply.error(errno);
-            for sync in job.sync.into_iter().flatten() {
-                sync.error(errno);
+        if let WriteReply::Durable(reply) = job.reply {
+            if let Some(errno) = error {
+                reply.error(errno);
+            } else {
+                reply.written(job.count);
             }
-        } else {
-            job.reply.written(job.count);
-            for sync in job.sync.into_iter().flatten() {
+        }
+        Self::settle_syncs(job.sync, error);
+    }
+
+    fn settle_syncs(syncs: [Option<ReplyEmpty>; MAX_SYNC_WAITERS], error: Option<i32>) {
+        for sync in syncs.into_iter().flatten() {
+            if let Some(errno) = error {
+                sync.error(errno);
+            } else {
                 sync.ok();
             }
         }
@@ -162,6 +219,11 @@ impl Mount {
                     job.phase = WritePhase::Ready(placement);
                 }
                 Some(WriteResult::Busy) => {
+                    if matches!(self.writes[i].reply, WriteReply::Buffered(_)) {
+                        // This already acknowledged edit held prepaid credit.
+                        // Do not burn further sequence numbers retrying it.
+                        return Err(io::Error::other("prepaid buffered WRITE refused"));
+                    }
                     self.reader
                         .as_mut()
                         .expect("compact owner")
@@ -339,7 +401,9 @@ impl Filesystem for Mount {
         let Some(reader) = self.reader.take() else {
             return Ok(());
         };
-        let in_flight = !self.writes.is_empty() || self.reads.iter().any(Option::is_some);
+        let in_flight = self.parked.iter().any(Option::is_some)
+            || !self.writes.is_empty()
+            || self.reads.iter().any(Option::is_some);
         if let Some(control) = self.control.as_mut() {
             control.stop().map_err(|_| libc::EIO)?;
         }
@@ -479,10 +543,6 @@ impl Filesystem for Mount {
             reply.error(libc::EBADF);
             return;
         }
-        if self.writes.iter().any(|job| job.ino == ino) {
-            reply.error(libc::EAGAIN);
-            return;
-        }
         let Ok(offset) = u64::try_from(offset) else {
             reply.error(libc::EINVAL);
             return;
@@ -492,16 +552,29 @@ impl Filesystem for Mount {
             reply.data(&[]);
             return;
         }
-        let Some(slot) = self.reads.iter_mut().find(|slot| slot.is_none()) else {
-            reply.error(libc::EAGAIN);
-            return;
-        };
         let start = offset % GRAIN_BYTES;
         let count = u64::from(size).min(len - offset).min(GRAIN_BYTES - start);
         let mapping = if ino == 2 {
             (offset / GRAIN_BYTES) as usize
         } else {
             2
+        };
+        let posted = self.writes.iter().find(|job| job.ino == ino);
+        let live = self.parked[(ino - 2) as usize].as_ref().or_else(|| match &posted?.reply {
+            WriteReply::Buffered(buffered) => Some(buffered),
+            WriteReply::Durable(_) => None,
+        });
+        if let Some(bytes) = live.and_then(|dirty| dirty.read(mapping, start, count)) {
+            reply.data(bytes);
+            return;
+        }
+        if posted.is_some() {
+            reply.error(libc::EAGAIN);
+            return;
+        }
+        let Some(slot) = self.reads.iter_mut().find(|slot| slot.is_none()) else {
+            reply.error(libc::EAGAIN);
+            return;
         };
         match self
             .reader
@@ -530,7 +603,7 @@ impl Filesystem for Mount {
         offset: i64,
         data: &[u8],
         write_flags: u32,
-        _: i32,
+        request_flags: i32,
         _: Option<u64>,
         reply: ReplyWrite,
     ) {
@@ -542,10 +615,11 @@ impl Filesystem for Mount {
             reply.error(libc::EROFS);
             return;
         }
-        if self
-            .handle(ino, fh)
-            .is_none_or(|flags| flags & libc::O_ACCMODE == libc::O_RDONLY)
-        {
+        let Some(open_flags) = self.handle(ino, fh) else {
+            reply.error(libc::EBADF);
+            return;
+        };
+        if open_flags & libc::O_ACCMODE == libc::O_RDONLY {
             reply.error(libc::EBADF);
             return;
         }
@@ -575,6 +649,34 @@ impl Filesystem for Mount {
         } else {
             2
         };
+        let synchronous = (open_flags | request_flags)
+            & (libc::O_DIRECT | libc::O_SYNC | libc::O_DSYNC | libc::O_APPEND) != 0;
+        if self.buffered && !synchronous {
+            let index = (ino - 2) as usize;
+            if let Some(parked) = &mut self.parked[index] {
+                if parked.mapping != mapping || parked.bytes.len() != data.len() {
+                    reply.error(libc::EAGAIN);
+                    return;
+                }
+                parked.bytes.copy_from_slice(data);
+            } else {
+                let parked = std::array::from_fn(|i| self.parked[i].as_ref().map_or(0, Buffered::width));
+                let reader = self.reader.as_ref().expect("compact owner");
+                if let Err(error) = reader.fund_buffered(mapping, data.len() / GRAIN_BYTES as usize, parked) {
+                    reply.error(error.raw_os_error().unwrap_or(libc::EIO));
+                    return;
+                }
+                self.parked[index] = Some(Buffered { mapping, bytes: data.into() });
+            }
+            reply.written(count as u32);
+            return;
+        }
+        if self.parked.iter().any(Option::is_some) {
+            // An uncharged direct/synchronous edit must not consume a
+            // parked edit's funded turn. Leave both views unchanged.
+            reply.error(libc::EAGAIN);
+            return;
+        }
         let timing = Timing {
             submit: trace::now_if(self.trace.is_some()),
             ..Timing::default()
@@ -588,7 +690,7 @@ impl Filesystem for Mount {
             Ok(Some(body)) => self.writes.push_back(WriteJob {
                 ino,
                 count: count as u32,
-                reply,
+                reply: WriteReply::Durable(reply),
                 timing: if self.trace.is_some() {
                     Timing {
                         host: body.trace_fields(),
@@ -651,6 +753,10 @@ pub fn run(
     if checkpoint_group && std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE").is_some() {
         return Err("single-write timing cannot measure a checkpoint group".into());
     }
+    let buffered = writable && std::env::var_os("TIDEFS_COMPACT_QA_FUNDED_BUFFER").is_some();
+    if buffered && (!overlap || !prepaid || std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE").is_some()) {
+        return Err("compact buffering requires the untraced prepaid mount".into());
+    }
     let trace = writable
         .then(|| std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE"))
         .flatten()
@@ -677,6 +783,8 @@ pub fn run(
         writes: VecDeque::with_capacity(MAX_WRITE_FLIGHTS),
         write_limit: if overlap { MAX_WRITE_FLIGHTS } else { 1 },
         checkpoint_group,
+        buffered,
+        parked: [None, None],
         control,
         trace,
     };

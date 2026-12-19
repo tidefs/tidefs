@@ -277,6 +277,40 @@ impl Reader {
         })
     }
 
+    /// Quote one additional parked edit on the owner's selected view. The
+    /// mount serializes admissions, charges each inode only once, and allows
+    /// no uncharged WRITE to consume a parked edit's space. Posted births
+    /// still spend space even if their worker or publisher has not replied.
+    pub fn fund_buffered(
+        &self,
+        mapping: usize,
+        width: usize,
+        parked: [usize; 2],
+    ) -> io::Result<()> {
+        let w = self.writer.as_ref().expect("writable compact claim");
+        let grant = w.prepaid.as_ref().expect("funded WRITE startup grant");
+        let posted: usize = w.pending.iter().map(|job| job.births.iter().count()).sum();
+        let jobs = parked.iter().filter(|&&n| n != 0).count();
+        let grains = parked.iter().sum::<usize>();
+        if !grant.fits(w.pending.len() + jobs, posted + grains, width) {
+            return Err(rustix::io::Errno::AGAIN.into());
+        }
+        if w.frontier.checked_add((grains + width + jobs + 1) as u64).is_none()
+            || w.head.generation.checked_add((w.pending.len() + jobs + 1) as u64).is_none()
+            || self.live.inodes[usize::from(mapping == 2)].version.checked_add(1).is_none()
+        {
+            return Err(rustix::io::Errno::OVERFLOW.into());
+        }
+        let free = self.live.allocations[..self.member.geometry.grains() as usize]
+            .iter()
+            .filter(|row| **row == Allocation::default())
+            .count();
+        if posted + grains + width > free {
+            return Err(rustix::io::Errno::NOSPC.into());
+        }
+        Ok(())
+    }
+
     /// None is bounded local pressure, before sending any body.
     pub fn submit_write(
         &mut self,
