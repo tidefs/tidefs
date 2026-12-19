@@ -4595,6 +4595,47 @@ sizes and satisfy the same acknowledgement and durability contract.
 | Linux mount binary | `6cd4f92d5d545b83fc1352c33c4da984d54919644a7bfb978ccd41f3149cd926` |
 | Sequential count and reopen cases | `37021dc6dbe341d05ddbfc0c5eb5abd276c7010112d69c2579c62c72db13be86` |
 
+##### Read a placed body before selection
+
+The selected arena owner now exposes an ordinary write to live readers
+only after collecting its exact placement. The existing host READ lane
+reads and verifies that physical birth. It does not read from a mount
+cache or from the write request's buffer. An issued write still refuses
+same-range reads. A synchronous open or synchronous WRITE flag keeps the
+placed body hidden until selection.
+
+The write grant keeps the grain allocated. A read pin holds the exact
+birth through completion, including across selection of that birth.
+The owner refuses to discard an exposed body and fences a failed
+publication rather than reverting the live mapping. Retained readers
+still use their selected view. The written bytes do not become durable
+just because another caller read them. WRITE replies still wait for
+selection, and the ungated 64-turn run still advances the selector 192
+times.
+
+On Linux, a separate `pread` returned the newly placed bytes while the
+publisher was parked after the witness barrier, both normal copies were
+old, and the writer had no reply. Corrupting a byte outside the requested
+range made that clipped read return `EIO` without falling back. Killing
+the owner at that boundary recovered the old file; killing it after the
+first normal copy recovered the new file. A synchronous write at the
+witness boundary did not expose its placed body. A separate allocator
+test covered retained reads, rejection of a stale live pin, and collection
+of the replacement's pin after selection.
+
+This qualifies a read path for a bounded live view. Early ordinary write
+acknowledgement, a buffered directory edit, sealing at `syncfs`, and a
+matched throughput result remain open.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Model, `ArenaPlacedRead.v` | `cb3de95de130f9e68ac93e64fc920b72c8481cf2` |
+| Runtime, experiment only | `647459222c2fb09d52e5f8d9d4d42b073a1ca6e5` |
+| Tests, `experiment/selected-arena-placed-read` | `4fdaa60084c1593ffdee0b83ca07f08e6370c629` |
+| Linux mount binary | `a8a69f776fbc2c6bf138c4b7d403587a169f1e4f6b9bf6af29c5324e4e83a9d3` |
+| Mounted visibility, recovery and allocator tests | `4479fdd88c09537c864135b61bf7eed5b55dd1c1f102b70ceadb1430c0b956c2` |
+| Mixed and sequential regressions | `ed3b5376ce9d31cb7e37971844d25c088522665f1e761103adf3cd35e9c1cc77`, `26f729b123ebe7ac7f373b24f575ff4d33750e306dec7d890b1a5259a9939ff4` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

@@ -26335,11 +26335,11 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, qualify a live arena read of a placed write.**
-Route live reads of one ordinary overwrite through the existing host READ
-pool while its selection is still outstanding. Preserve the existing
-write reply, retained view, custody, and cold recovery boundaries. This
-is on the disposable arena only, not the raw Pool or native name path.
+**Measured — host READ can serve a placed ordinary arena write.**
+The [mounted read trial](design/foreground-storage-redesign.md#read-a-placed-body-before-selection)
+read the exact new body before selection and refused a damaged body.
+The synchronous write stayed hidden and the retained view stayed old.
+The experiment did not change write acknowledgements or the `syncfs` cut.
 
 **Measured — eager publications in the sequential arena `syncfs` workload.**
 The [ungated 64-turn baseline](design/foreground-storage-redesign.md#count-where-the-sequential-arena-workload-publishes)
