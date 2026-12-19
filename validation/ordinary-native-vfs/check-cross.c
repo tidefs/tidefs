@@ -12,14 +12,13 @@
 #define expect(x) do { if (!(x)) { perror(#x); return 1; } } while (0)
 
 /* Only the test writes to ttyS1; printk can split a marker on ttyS0. */
-static int victim_fenced(void)
+static int writer_fenced(const char *marker)
 {
-    static const char marker[] = "M3:cross-victim-writer-fenced\n";
     int fd = open("/dev/ttyS1", O_WRONLY | O_NOCTTY | O_CLOEXEC);
     expect(fd >= 0);
-    ssize_t n = write(fd, marker, sizeof(marker) - 1);
+    ssize_t n = write(fd, marker, strlen(marker));
     int rc = close(fd);
-    expect(n == sizeof(marker) - 1 && rc == 0);
+    expect(n == (ssize_t)strlen(marker) && rc == 0);
     return 0;
 }
 
@@ -284,19 +283,74 @@ static int check_checkpoint(const char *phase, int db, int held)
     return 0;
 }
 
+static int source_binding(int dir, const char *name, ino_t ino)
+{
+    struct stat st;
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW);
+    expect(fd >= 0 && payload(fd) && fstat(fd, &st) == 0);
+    expect(st.st_ino == ino && st.st_nlink == 3 && (st.st_mode & 0777) == 0640);
+    expect(close(fd) == 0);
+    return 0;
+}
+
+static int check_source_move(int da, int db, int dest, int live, int fault, int after)
+{
+    struct stat st, a, b;
+    int fd = openat(after ? dest : da, after ? "destination" : "source",
+                    live || fault ? O_RDWR | O_DSYNC : O_RDONLY);
+    expect(fd >= 0 && fstat(fd, &st) == 0 && st.st_nlink == 3 && payload(fd));
+    ino_t ino = st.st_ino;
+    expect(source_binding(da, "alias-a", ino) == 0 && source_binding(db, "alias-b", ino) == 0);
+    if (live || fault) {
+        expect(renameat2(da, "source", da, "alias-a", RENAME_NOREPLACE) == -1 && errno == EEXIST);
+        expect(renameat(da, "source", da, "alias-a") == 0);
+        expect(source_binding(da, "source", ino) == 0 && source_binding(da, "alias-a", ino) == 0);
+        expect(fstat(da, &a) == 0 && fstat(db, &b) == 0);
+        int rc = renameat(da, "source", dest, "destination"), err = rc < 0 ? errno : 0;
+        fprintf(stderr, "M3:cross-rename rc=%d errno=%d\n", rc, err);
+        if (fault) {
+            expect(rc == -1 && (err == EIO || err == EUCLEAN));
+            expect(fsync(da) == -1 && errno == EIO);
+            expect(fsync(db) == -1 && errno == EIO);
+            expect(pwrite(fd, "!", 1, 0) == -1 && errno == EIO);
+            expect(fsync(fd) == -1 && errno == EIO);
+            return writer_fenced("M3:cross-source-writer-fenced\n");
+        }
+        expect(rc == 0 && fsync(da) == 0 && fsync(db) == 0 && fsync(fd) == 0);
+        expect(fstat(da, &st) == 0 && a.st_size == st.st_size + (da != dest));
+        expect(fstat(db, &st) == 0 && b.st_size + (da != dest) == st.st_size);
+        after = 1;
+    }
+    expect(fstat(fd, &st) == 0 && st.st_nlink == 3 && st.st_ino == ino && payload(fd));
+    expect(source_binding(da, "alias-a", ino) == 0 && source_binding(db, "alias-b", ino) == 0);
+    expect(source_binding(after ? dest : da, after ? "destination" : "source", ino) == 0);
+    expect(fstatat(after ? da : dest, after ? "source" : "destination", &st, 0) == -1 && errno == ENOENT);
+    fprintf(stderr, "M3:cross-inode=%ju\n", (uintmax_t)ino);
+    expect(close(fd) == 0);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct stat pa, pb, a, b, file, moved, tmp, old_victim;
     if ((argc != 4 && argc != 5) || chdir(argv[2])) return 2;
     int replace = !strcmp(argv[3], "1"), victim = -1;
     int retained = argc == 5 && (!strcmp(argv[4], "replacealiasone") || !strcmp(argv[4], "replacealiastwo"));
-    int link = argc == 5 && !retained;
+    int source_move = argc == 5 && (!strcmp(argv[4], "movealiasone") || !strcmp(argv[4], "movealiastwo"));
+    int link = argc == 5 && !retained && !source_move;
     int unlink = link && (!strcmp(argv[4], "unlinksame") || !strcmp(argv[4], "unlinkcross"));
     int same = link && (!strcmp(argv[4], "same") || !strcmp(argv[4], "unlinksame"));
     const char *phase = argv[1];
     int live = !strcmp(phase, "crosslive"), fault = !strcmp(phase, "crossfault");
     int after = !strcmp(phase, "crossnew");
     int da = open("a", O_DIRECTORY | O_RDONLY), db = open("b", O_DIRECTORY | O_RDONLY);
+    if (source_move) {
+        expect(!replace && da >= 0 && db >= 0 && fstat(da, &pa) == 0 && fstat(db, &pb) == 0);
+        expect(pa.st_ino != pb.st_ino);
+        expect(fstatat(da, "sentinel", &tmp, 0) == 0 && (tmp.st_mode & 0777) == 0601);
+        expect(fstatat(db, "sentinel", &tmp, 0) == 0 && (tmp.st_mode & 0777) == 0602);
+        return check_source_move(da, db, !strcmp(argv[4], "movealiasone") ? da : db, live, fault, after);
+    }
     int target_dir = retained && !strcmp(argv[4], "replacealiasone") ? da : db;
     int held = after && !link ? openat(target_dir, "destination", O_RDONLY) : openat(da, "source", O_RDONLY);
     if (!strncmp(phase, "crosssync", 9)) {
@@ -335,7 +389,7 @@ int main(int argc, char **argv)
                 expect(fsync(db) == -1 && errno == EIO);
                 expect(pwrite(victim, "!", 1, 0) == -1 && errno == EIO);
                 expect(fsync(victim) == -1 && errno == EIO);
-                expect(victim_fenced() == 0);
+                expect(writer_fenced("M3:cross-victim-writer-fenced\n") == 0);
                 return 0;
             }
             expect(rc == 0 && fsync(da) == 0 && fsync(db) == 0);
@@ -380,7 +434,7 @@ int main(int argc, char **argv)
             if (replace) {
                 expect(pwrite(victim, "!", 1, 0) == -1 && errno == EIO);
                 expect(fsync(victim) == -1 && errno == EIO);
-                expect(victim_fenced() == 0);
+                expect(writer_fenced("M3:cross-victim-writer-fenced\n") == 0);
             }
             return 0;
         }

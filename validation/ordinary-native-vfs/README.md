@@ -1479,6 +1479,48 @@ persisted by a device.
 | Recovery checks (`native-replace-alias-regression.tEqBl8`) | `21915b42d1367f40871407675e9698d0fffd3b00679f7e24152a0a96ac52dfed` |
 | Namespace checker log (`native-replace-alias-proof.aYyL0x`) | `f671968524d81609e3ed76e290f983de3c0af470abef1a6463d552f447a44461` |
 
+#### Move one source hard link in native VFS
+
+On the exact installed `c53ee0998` build, moving one of three names to a
+vacant destination within or across directories returned `EOPNOTSUPP` and
+left the member unchanged. Ext4 completed both moves while a writable
+file descriptor held the source. Same-inode rename was a no-op on both;
+`RENAME_NOREPLACE` refused the occupied alias with `EEXIST`.
+
+Rebuilding only the native module against the same stock Linux `7.3.8`
+made both moves succeed. A write through the descriptor opened before
+rename reached the member. After immediate VM cuts, cold native VFS and
+read-only FUSE both observed the exact original inode, three surviving
+names and the new bytes; the former source name was absent. The matched
+live/cold fixture ran 14 boots per arm, including ext4.
+
+The `--cross-rename-only` regression ran 132 boots: 88 existing rename
+controls and 44 source-alias boots covering both parent layouts with
+inline and indexed directories. An error on the first normal selector
+write fenced directory sync and writes through the held source. Cold
+read-only native VFS saw the predecessor; a damaged prepared directory
+entry prevented repair without changing the member. Intact repair moved
+only the requested alias and both cold carriers saw the same exact
+bindings, inode and contents without changing the member. The FUSE
+read-only check uses the mountinfo access field, not the daemon's mount
+message or filesystem-specific superblock options.
+
+[`NativeAliasMove.v`](../../proofs/local-namespace/NativeAliasMove.v)
+checks the preserved source identity and link count, uniqueness of the
+added and removed name, and recovery conditional on exact graph
+verification and selection. The full namespace checker found 245 closed
+theorems and matched the production expressions. The model assumes old
+bindings predate the successor and does not prove page traversal or
+physical persistence. These checks cover local module behavior, not
+physical power loss, performance or a new integrated package.
+
+| Guest b851 evidence | SHA-256 |
+| --- | --- |
+| Installed baseline and ext4 checks (`native-rename-source-alias-fixture.Lry9yx/baseline`) | `9c5382445fc32b74996c002d0e538bc8a3e0140435811c49c2dba0c4bb811394` |
+| Native module build checks (`native-source-alias-build.bxw4mM`) | `f1b21d57e68df736cb295ec5b99e88bb23e909ecfa67b1e5a71fcd5c4c697a9a` |
+| Rebuilt module and ext4 checks (`native-rename-source-alias-fixture.Lry9yx/candidate`) | `bfcf0294ff923d96afeaee407030790f13171426e5e0310b470fc6a79ac2880c` |
+| Selector and cold-recovery checks (`native-source-alias-cuts-repeat.KCtWVa`) | `5078dbb68d114275e492702e1abf90276deb11fbb4d60889357d9054bb247a74` |
+
 #### Hold a writer across the last native unlink
 
 On the exact `c96ff5bd4` install, use a small file written and fully synced

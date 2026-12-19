@@ -38,7 +38,7 @@ p=nativeqa
 target=$p/home
 f=/dev/vda
 import() {
-    tidefsctl pool import "$p" --foreground --mountpoint /mnt --devices "$f" >/owner.log 2>&1 &
+    tidefsctl pool import "$p" --foreground --mountpoint /mnt --devices "$f" "$@" >/owner.log 2>&1 &
     pid=$!
     i=0
     # FUSE can appear before the Pool owner answers control requests.
@@ -51,7 +51,7 @@ import() {
         fi
         $bb sleep 0.05
     done
-    tidefsctl filesystem mount "$target" /child
+    tidefsctl filesystem mount "$target" /child "$@"
 }
 export_pool() {
     tidefsctl filesystem umount "$target"
@@ -209,6 +209,10 @@ crossseed)
     $bb mkdir -m 705 /child/b
     printf '%s\n' 'cross parent durable bytes' >/child/a/source
     $bb chmod 640 /child/a/source
+    if $bb grep -Eq 'tidefs_link=movealias(one|two)' /proc/cmdline; then
+        $bb ln /child/a/source /child/a/alias-a
+        $bb ln /child/a/source /child/b/alias-b
+    fi
     if $bb grep -qw tidefs_cross_replace=1 /proc/cmdline; then
         target_dir=b
         if $bb grep -qw tidefs_link=replacealiasone /proc/cmdline; then target_dir=a; fi
@@ -313,7 +317,14 @@ crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse|crosswr
     fi
     tidefsctl pool export "$p" --owner kernel
     if [ "$phase" = crossfuse ] || [ "$phase" = crosswritefuse ]; then
-        import
+        case "$link" in
+            movealiasone|movealiastwo)
+                import --read-only
+                $bb awk '$5 == "/child" && / - fuse[. ]/ {
+                    print; if ($6 ~ /^ro(,|$)/) readonly = 1
+                } END { exit !readonly }' /proc/self/mountinfo;;
+            *) import;;
+        esac
         check=crossnew
         if [ "$phase" = crosswritefuse ]; then check=crosswritenew; fi
         /bin/check-cross "$check" /child "$replace" ${link:+"$link"}

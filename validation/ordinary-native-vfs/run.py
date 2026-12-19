@@ -67,7 +67,7 @@ with archive.open('xb') as f:
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
 def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100, intervene=None,
-         *, victim_fence=False):
+         *, writer_fence=None):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     signal = console.with_suffix('.signal')
@@ -170,8 +170,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
     if marker is not None:
         faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'fuseoverwritefault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
-        if victim_fence:
-            assert phase == 'crossfault' and signals[:1] == ['M3:cross-victim-writer-fenced'], (
+        if writer_fence:
+            assert phase == 'crossfault' and signals[:1] == [f'M3:cross-{writer_fence}-writer-fenced'], (
                 signals, output[-6000:])
             signals.pop(0)
         if phase in faults:
@@ -1543,13 +1543,15 @@ def selected_before_retirement(disk, read_only=False, donors=()):
 def native_cross_rename(fill, replace, link=None):
     unlink = link in ('unlinksame', 'unlinkcross')
     retained = link in ('replacealiasone', 'replacealiastwo')
+    source_move = link in ('movealiasone', 'movealiastwo')
     slots = (282624, 286720, 290816)
     tag = f'link-{link}-fill{fill}' if link else f'cross{"-replace" if replace else ""}-fill{fill}'
     seed = work / f'{tag}-seed.raw'
 
     def run(image, phase, label, fault=None):
         log = boot(image, 'inline', phase, f'{tag}-{label}', fault,
-                   victim_fence=replace and phase == 'crossfault',
+                   writer_fence=('victim' if replace else 'source' if source_move else None)
+                   if phase == 'crossfault' else None,
                    extra=f'tidefs_create_fill={fill} tidefs_cross_replace={int(replace)}'
                          + (f' tidefs_link={link}' if link else ''))
         return (re.findall(r'^M3:cross-inode=(\d+)$', log, flags=re.MULTILINE),
@@ -1626,8 +1628,12 @@ def native_cross_rename(fill, replace, link=None):
         else:
             assert observed == identity
         assert selectors(arm) == [witness] * 3
+        if source_move:
+            before = digest(arm)
         assert run(arm, 'crossnew', f'{label}-native') == (identity, victim if retained else [], 0)
         assert run(arm, 'crossfuse', f'{label}-fuse') == (identity, victim if retained else [], 0)
+        if source_move:
+            assert digest(arm) == before
         arm.unlink()
     if unlink:
         writer = work / f'{tag}-writer.raw'
@@ -2581,6 +2587,10 @@ if not link_only and not unlink_only:
         for fill in (0, 20):
             native_cross_rename(fill, True, link)
             print(f'PASS ordinary native replacement with surviving link {link} fill={fill}')
+    for link in ('movealiasone', 'movealiastwo'):
+        for fill in (0, 20):
+            native_cross_rename(fill, False, link)
+            print(f'PASS ordinary native move of one source alias {link} fill={fill}')
 if not cross_only and not unlink_only:
     for link in ('same', 'cross'):
         for fill in (0, 20):

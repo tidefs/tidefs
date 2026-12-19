@@ -693,33 +693,6 @@ pub(super) fn unlink(
     Ok(edit)
 }
 
-pub(super) fn prepared_pages(
-    root: &[u8],
-    edges: &[u8],
-    objects: &Objects<'_>,
-    id: [u8; 16],
-    tx: u64,
-) -> Result<usize> {
-    match u16_at(root, 10)? {
-        wire::DIRECTORY_INLINE if edges.is_empty() => Ok(0),
-        wire::DIRECTORY_INDEXED => {
-            let owner = u64_at(root, 12)?;
-            let mut count = 0;
-            for edge in edges.chunks_exact(ROW) {
-                let page = read_edge(objects, edge, wire::DIRECTORY_PAGE_MAX)?;
-                if inspect(&page, edge, id, owner, tx)?.birth == tx {
-                    count += 1;
-                    if count > 4 * usize::from(wire::DIRECTORY_MAX_HEIGHT) + 3 {
-                        return Err(unsupported());
-                    }
-                }
-            }
-            Ok(count)
-        }
-        _ => Err(dirty()),
-    }
-}
-
 // Inspect candidate leaf names once. They only identify a request;
 // the caller checks the exact graph after replay against the old state.
 pub(super) fn prepared_removal<'a>(
@@ -729,6 +702,7 @@ pub(super) fn prepared_removal<'a>(
     id: [u8; 16],
     tx: u64,
     child: u64,
+    added: Option<&[u8]>,
     aliases: &mut [(&'a [u8], bool)],
 ) -> Result<(&'a [u8], usize)> {
     if aliases.windows(2).any(|p| p[0].0 >= p[1].0) {
@@ -737,7 +711,7 @@ pub(super) fn prepared_removal<'a>(
     let mut mark = |mut rows: &[u8]| -> Result<()> {
         while !rows.is_empty() {
             let (entry, rest) = name(rows)?;
-            if u64_at(rest, 0)? == child {
+            if u64_at(rest, 0)? == child && Some(entry) != added {
                 let index = aliases.binary_search_by(|(old, _)| old.cmp(&entry))
                     .map_err(|_| dirty())?;
                 if core::mem::replace(&mut aliases[index].1, true) {

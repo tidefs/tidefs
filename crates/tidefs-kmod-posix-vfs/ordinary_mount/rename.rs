@@ -253,9 +253,7 @@ pub(super) fn plan(
     let (parent_idx, mut parent) = parent.ok_or_else(unsupported)?;
     let (source_idx, mut source) = source.ok_or_else(unsupported)?;
     let links = u32_at(&source, 44)?;
-    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2
-        || (link_delta == 0 && links != 1)
-    {
+    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2 || links == 0 {
         return Err(unsupported());
     }
     if link_delta != 0 {
@@ -408,6 +406,30 @@ fn recover_victim(
     Ok(usize::from(links > 1))
 }
 
+// Compare bindings, not inodes: a parent can contain several names for
+// the same child. For a same-parent move, skip the identified new name.
+#[inline(never)]
+fn removed_binding<'a>(
+    held: &VerifiedPoolRoot<'_>,
+    namespace: &'a super::namespace::Namespace,
+    id: [u8; 16],
+    tx: u64,
+    table: &[u8],
+    edges: &[u8],
+    child: u64,
+    added: Option<&[u8]>,
+) -> Result<(&'a [u8], usize)> {
+    let parent = u64_at(table, 12)?;
+    let mut aliases = KVVec::new();
+    for i in 0.. {
+        let Some((target, _, entry)) = namespace.dirent(parent, i)? else { break };
+        if target == child {
+            aliases.push((entry, false), GFP_KERNEL)?;
+        }
+    }
+    directory_edit::prepared_removal(table, edges, &held.objects(), id, tx, child, added, &mut aliases)
+}
+
 // The five consecutive typed records identify the cross-parent request,
 // not its authority. An exact replan and receipt check still precede seal.
 #[inline(never)]
@@ -454,20 +476,15 @@ fn recover_cross(
     }
     let source = read_edge(&objects, child_edge, 144)?;
     let child = u64_at(&source, 12)?;
-    let mut from = None;
-    for i in 0.. {
-        let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else { break };
-        if target == child && from.replace(entry).is_some() {
-            return Err(dirty());
-        }
-    }
     let (to, b_pages) = directory_edit::prepared_entry(
-        &b, directory_edit::page_edges(&rows[b_at..]), &objects, id, new.transaction, child, None,
+        &b, directory_edit::page_edges(&rows[b_at..]), &objects, id, new.transaction,
+        child, Some(new.generation),
     )?;
     let victim = state.namespace.lookup(destination, &to)?;
     let retained = recover_victim(held, id, old, new, state, victim)?;
-    let a_pages = directory_edit::prepared_pages(
-        &a, directory_edit::page_edges(&rows[a_at..]), &objects, id, new.transaction,
+    let (from, a_pages) = removed_binding(
+        held, &state.namespace, id, new.transaction, &a,
+        directory_edit::page_edges(&rows[a_at..]), child, None,
     )?;
     let prefix = a_pages + b_pages + retained;
     let first = suffix.checked_sub(2 * prefix as u64).ok_or_else(dirty)?;
@@ -476,7 +493,7 @@ fn recover_cross(
         destination,
         child,
         victim,
-        edit: NameEdit::Move { from: from.ok_or_else(dirty)?, to: &to },
+        edit: NameEdit::Move { from, to: &to },
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };
     let graph = plan(held, reference, old, state, &r, key, Some(first), None)?;
@@ -559,32 +576,16 @@ pub(super) fn recover(
         if new.inode_count != old.inode_count {
             return Err(dirty());
         }
-        let mut aliases = KVVec::new();
-        for i in 0.. {
-            let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else { break };
-            if target == child {
-                aliases.push((entry, false), GFP_KERNEL)?;
-            }
-        }
-        let (from, pages) = directory_edit::prepared_removal(
-            &table, edges, &objects, id, new.transaction, child, &mut aliases,
+        let (from, pages) = removed_binding(
+            held, &state.namespace, id, new.transaction, &table, edges, child, None,
         )?;
         (NameEdit::Remove(from), 0, pages)
     } else {
         if !inserted && new_links != old_links {
             return Err(dirty());
         }
-        let mut prior = None;
-        if !inserted {
-            for i in 0.. {
-                let Some((target, _, entry)) = state.namespace.dirent(parent, i)? else { break };
-                if child == target && prior.replace(entry).is_some() {
-                    return Err(dirty());
-                }
-            }
-        }
         let (name, pages) = directory_edit::prepared_entry(
-            &table, edges, &objects, id, new.transaction, child, inserted.then_some(new.generation),
+            &table, edges, &objects, id, new.transaction, child, Some(new.generation),
         )?;
         to = name;
         let victim = state.namespace.lookup(parent, &to)?;
@@ -595,7 +596,13 @@ pub(super) fn recover(
         let edit = if inserted {
             NameEdit::Insert(&to)
         } else {
-            NameEdit::Move { from: prior.ok_or_else(dirty)?, to: &to }
+            let (from, source_pages) = removed_binding(
+                held, &state.namespace, id, new.transaction, &table, edges, child, Some(&to),
+            )?;
+            if source_pages != pages {
+                return Err(dirty());
+            }
+            NameEdit::Move { from, to: &to }
         };
         (edit, victim, pages + retained)
     };
