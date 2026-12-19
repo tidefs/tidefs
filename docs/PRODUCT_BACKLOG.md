@@ -35774,6 +35774,11 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
+**Taken — snajpagent, report the byte cost of mounted cache invalidation.**
+Expose bytes dropped by the existing invalidation paths separately from
+replacement and pressure eviction. Verify live status across mount
+retirement and new imports without changing coherence or admission.
+
 **Measure overwrite refresh against competing reads.**
 In the [cold and warm backing replay](../validation/mounted-ram-admission/README.md#measure-backing-reads-and-admission-after-an-overwrite),
 the first post-commit window pass went from nine misses to nine hits.
