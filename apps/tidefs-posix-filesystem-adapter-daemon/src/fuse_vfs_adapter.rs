@@ -10539,6 +10539,25 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
+    fn try_getattr_during_native_turn(&mut self, req: &Request<'_>, ino: u64, reply: &dyn Fn() -> ReplyAttr) -> bool {
+        if !self.overlap_native_reads || self.native_sync.is_some() || self.native_successor.is_some()
+            || self.native_clean_reads.iter().all(Option::is_none) || !self.getattr_cache_ttl().is_zero()
+            || self.governor.global_backpressure() != BackpressureSignal::None
+        {
+            return false;
+        }
+        let Some(attr) = self.engine.try_lock().ok().and_then(|engine| engine.try_resident_getattr(InodeId::new(ino))) else {
+            return false;
+        };
+        if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
+            eprintln!("qa-native-getattr-resident {} {ino}", req.unique());
+        }
+        let out = fuse_attr_out_with_ttl(crate::workers_meta::fuse_attr_out(ino, &attr.posix, attr.kind), self.getattr_reply_ttl());
+        reply().attr(&fuse_attr_out_ttl(&out), &file_attr_from_fuse_attr(&out.attr));
+        true
+    }
+
+    #[cfg(target_os = "linux")]
     fn try_read_during_native_turn(
         &mut self, req: &Request<'_>, ino: u64, fh: u64, offset: i64, size: u32,
         flags: i32, lock_owner: Option<u64>, reply: &dyn Fn() -> ReplyData,

@@ -9522,6 +9522,14 @@ impl tidefs_vfs_engine::ParkedFileRead for NativeHostRead {
 
 impl VfsEngineStatFs for VfsLocalFileSystem {
     #[cfg(target_os = "linux")]
+    fn try_resident_getattr(&self, inode: InodeId) -> Option<InodeAttr> {
+        if self.dataset_root_path.is_some() || self.read_only {
+            return None;
+        }
+        self.fs.try_resident_getattr(inode)
+    }
+
+    #[cfg(target_os = "linux")]
     fn begin_parked_file_sync(&self, file: &EngineFileHandle) -> Result<Option<Box<dyn tidefs_vfs_engine::ParkedFileSync>>, Errno> {
         if self.read_only || self.sync_guarantee != SyncGuarantee::Local {
             return Ok(None);

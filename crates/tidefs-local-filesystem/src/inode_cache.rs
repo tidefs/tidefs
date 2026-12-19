@@ -932,6 +932,13 @@ impl InodeCache {
         None
     }
 
+    /// Read a resident record without promotion, ghost lookup or refill.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn peek(&self, inode: InodeId) -> Option<&CachedInode> {
+        let slot = self.resident.find(inode)?;
+        Some(&self.resident.entry(slot).cached)
+    }
+
     // ── Public API ──────────────────────────────────────────────────────
     /// Promote a cache hit and let the caller copy only the fields it needs.
     pub(crate) fn get(&mut self, inode_id: InodeId) -> Option<&CachedInode> {

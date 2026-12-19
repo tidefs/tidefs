@@ -385,6 +385,16 @@ impl<'a> Request<'a> {
             return false;
         }
         match self.request.operation() {
+            Ok(ll::Operation::GetAttr(_)) => {
+                // GETATTR does not get the SessionACL exceptions for READ/WRITE.
+                let uid = self.uid();
+                let allowed = match se.allowed {
+                    SessionACL::Owner => uid == se.session_owner,
+                    SessionACL::RootAndOwner => uid == se.session_owner || uid == 0,
+                    SessionACL::All => true,
+                };
+                allowed && se.filesystem.try_getattr_during_native_turn(self, self.request.nodeid().into(), &|| self.reply())
+            }
             Ok(ll::Operation::Read(x)) => se.filesystem.try_read_during_native_turn(self, self.request.nodeid().into(),
                 x.file_handle().into(), x.offset(), x.size(), x.flags(), x.lock_owner().map(Into::into),
                 &|| self.reply()),

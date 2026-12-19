@@ -5226,6 +5226,23 @@ impl SharedPoolDatasetOwner {
         Ok(Some((slice, current.has_pool_idle_reclaim_work())))
     }
 
+    /// Project a clean resident inode without refilling or switching datasets.
+    #[cfg(target_os = "linux")]
+    fn try_resident_getattr(&self, inode: InodeId) -> Option<InodeAttr> {
+        let owner = self.owner.try_lock().ok()?;
+        if owner.content_turn_parked || owner.mounted_dataset_id() != self.dataset
+            || !owner.inode_id_is_allocated(inode) || owner.filesystem.write_buffers.contains_key(&inode)
+        {
+            return None;
+        }
+        // Use the ordinary projection's priority: ARC first, then the live
+        // inode table. A miss cannot install or recover anything here.
+        let cache = owner.filesystem.inode_cache.try_borrow().ok()?;
+        let record = cache.peek(inode).map(|cached| &cached.inode)
+            .or_else(|| owner.filesystem.state.inodes.get(&inode))?;
+        Some(owner.with_allocated_blocks(record.to_inode_attr()))
+    }
+
     /// Idle services must yield rather than queue behind foreground I/O.
     pub fn try_borrow_mut(&self) -> Option<SharedPoolOwnerGuard<'_>> {
         self.try_borrow_checked().ok()

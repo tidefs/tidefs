@@ -2096,6 +2096,12 @@ pub trait VfsEngineStatFs: VfsEngine {
     /// namespace mutation.
     fn statfs(&self, ctx: &RequestCtx) -> Result<StatFs, Errno>;
 
+    /// Return the ordinary attributes of a clean resident inode, or decline
+    /// without waiting for the owner, refilling state, or touching media.
+    #[cfg(all(target_os = "linux", feature = "native-file-sync"))]
+    #[doc(hidden)]
+    fn try_resident_getattr(&self, _inode: InodeId) -> Option<InodeAttr> { None }
+
     /// Try the qualified native full file sync before its inline pre-flush.
     #[cfg(all(target_os = "linux", feature = "native-file-sync"))]
     #[doc(hidden)]

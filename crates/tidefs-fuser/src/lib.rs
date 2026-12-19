@@ -485,6 +485,13 @@ pub trait Filesystem {
         false
     }
 
+    /// Optionally answer GETATTR from resident state while a READ is parked.
+    /// A refusal must not call `reply` or execute normal dispatch.
+    #[cfg(target_os = "linux")]
+    fn try_getattr_during_native_turn(
+        &mut self, _req: &Request<'_>, _ino: u64, _reply: &dyn Fn() -> ReplyAttr,
+    ) -> bool { false }
+
     /// Optionally admit an exact native READ without visiting the ordinary owner.
     /// A refusal must not call `reply` or execute normal dispatch. This hook
     /// runs only while the owner is suspended and the deferred FIFO is empty.
