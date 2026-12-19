@@ -15706,6 +15706,17 @@ passed 44 replacement and 176 rename regression boots, including cold
 native VFS and read-only FUSE. Exact-package validation of the new revision
 remains open, as do exchange and native performance parity.
 
+**Taken — session b851, ordinary native exchange baseline.** On an exact
+installed revision, compare `RENAME_EXCHANGE` on the native VFS and pinned
+ext4 with both names present. Include same-parent, cross-parent, and mixed
+types, held inode identities and directory parent counts, both-name/cycle
+checks, and cold reopen after an acknowledged swap. Inspect both selected
+roots and the whole member on refusal. This claim is only native validation
+of the current namespace contract; it does not change the format or take
+ownership of FUSE-origin writes, Pool publication, or manifest checkpoints.
+Use the result to distinguish the missing behavior from the open native
+namespace performance gate before choosing an implementation.
+
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
 publishes both parent edits and the source inode metadata in one authenticated
