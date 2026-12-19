@@ -26309,22 +26309,15 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, matched OpenZFS gate for the grouped small-unit trial.**
-Compare the existing private 128 KiB allocation with 4 KiB verification
-units against current stock FUSE, its disabled arm and OpenZFS on fresh
-matched singleton members. Include synced overwrite through export,
-buffered and direct 4 KiB reads, and full 128 KiB reads after read-only
-reopen. This claims the comparison only, not a read cache or publication
-change.
-
-**Private trial — 4 KiB units inside one ordinary allocation.** The
+**Not shipped — grouped 4 KiB units improve small reads only.** The
 [one-allocation trial](design/foreground-storage-redesign.md#keep-one-allocation-for-thirty-two-small-verification-units)
-cut member bytes per cold 4 KiB FUSE read from 133,628 to 7,708. It
-added two member calls per miss and kept the same flush count in a
-twelve-file write wave. Whole-write timing was inconclusive. The
-covered unit, full read, scrub and strict import still refused damage.
-Keep the layout off master; matched OpenZFS, placement turnover and
-host-wide routing remain unqualified.
+cut member bytes per cold 4 KiB FUSE read from 133,628 to 7,708.
+In the [matched comparison](design/foreground-storage-redesign.md#compare-grouped-small-units-against-openzfs),
+4 KiB reads improved against stock TideFS, but synced replacements
+through export took 3.2× as long as OpenZFS. Full-file direct-read p95
+was 8.8× OpenZFS. Keep the runtime private. Separate the verification
+unit from allocation in future layouts, but do not use this one as the
+foreground execution path.
 
 **Measured — a different cold page rechecks the whole frame.**
 The [mounted frame lifetime trial](design/foreground-storage-redesign.md#end-whole-frame-reuse-at-the-foreground-read-boundary)

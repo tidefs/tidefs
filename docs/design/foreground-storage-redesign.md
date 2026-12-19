@@ -6900,6 +6900,80 @@ or add a new executor on the strength of the syscall reduction.
 | Twelve untraced timing rows | `c1a05a82be6eda4ec1eb078be08d7468c39111cc24590455dd682d101e89eb05` |
 | Rocq compile and kernel check | `6db7b0a69bc7117baa46a6993aa1e6962ed6c75b85a353f0bdd5c269c4fee77a` |
 
+#### Compare grouped small units against OpenZFS
+
+**Keep the grouped layout off master.** Compared with stock TideFS, it
+reduced the median 4 KiB direct-read latency by 71%. It raised full-file
+direct-read p95 in every pair. OpenZFS completed every synced replacement
+wave through export in less than 83 ms; the fastest grouped wave took
+232 ms. The byte reduction does not close either of those gaps.
+
+Four rounds rotated four arms. The grouped and disabled arms used the
+same executable and different formats. Stock used a separate build from
+master. OpenZFS used a single 128 KiB-record dataset with `ashift=12`,
+`checksum=blake3`, `sync=standard`, and compression, deduplication,
+encryption and atime off. All arms used fresh 512 MiB preallocated loop
+members backed by ext4 on the same six-vCPU Linux guest. Member lengths
+were equal; usable Pool headroom and integrity layout were not. No test
+filled a Pool or simulated a power cut.
+
+Each wave wrote twelve 128 KiB files, called `fsync()` on each file and
+the directory, and exported. After reopening and verifying every file,
+the fixture repeated the wave with distinct replacement bytes. It then
+reopened read-only and verified each read, the final namespace and the
+full files. The grouped arm persisted 24 tagged mappings per run. Both
+other TideFS arms persisted none. All 16 comparison runs and eight
+same-arm controls completed exact checks.
+
+| Arm | Create / replace through export (ms) | Replace MiB/s | Per-file replace sync p95 (ms) | 4 KiB buffered p50 / p95 (µs) | 4 KiB direct p50 / p95 (µs) | 128 KiB direct p50 / p95 (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Grouped | 263.48 / 263.31 | 5.75 | 18.03 | 179 / 224 | 170 / 221 | 692 / 1,225 |
+| Stock TideFS | 301.84 / 224.97 | 6.67 | 16.53 | 568 / 642 | 580 / 644 | 578 / 699 |
+| Same build, disabled | 287.98 / 287.28 | 5.22 | 17.42 | 565 / 682 | 557 / 630 | 664 / 877 |
+| OpenZFS | 87.58 / 82.09 | 18.27 | 10.41 | 14 / 343 | 13 / 29 | 42 / 139 |
+
+Each cell is the median of four run-level measurements. The per-file
+sync timer includes open, write, `fsync()` and close, not directory sync
+or export. The replacement-wave timer includes both. Read timers measure
+individual `preadv` calls. Each arm ran 48 buffered 4 KiB reads before
+48 aligned direct reads, then twelve full-file direct reads. The buffer
+and cache states match at the application boundary, not at the member.
+The loop reported no read sectors during the TideFS read passes; OpenZFS
+read about 1.5 MiB during the buffered phase and no sectors after it. The
+grouped buffered p95 beat OpenZFS, but its median and full buffered phase
+both took longer. Its direct p95 was 7.5× OpenZFS for 4 KiB and 8.8× for
+128 KiB. These are results on the tested cache states, not cold-device
+estimates.
+
+During replacement through export, the loop counted 73 flushes on both
+experimental arms, 49 on stock TideFS and 22 on OpenZFS in every round.
+Do not charge the experimental base's extra 24 flushes to the unit table.
+Against its own disabled control, the grouped arm changed wall time by
++0.6%, −1.7%, −19.6% and +3.2%. Against stock it lost all four pairs.
+Against OpenZFS it took 2.83–3.65× as long, with at most 0.72 percentage
+points of paired guest-steal difference. No ratio was corrected for
+steal. The same-arm controls ran with the idle burner active after its
+restoration; they expose contention sensitivity without setting the
+noise budget for the four comparison rounds.
+
+**Keep the unit size separate from allocation, but stop tuning this
+layout in isolation.** The grouped and disabled arms show that smaller
+verified units can help 4 KiB reads without mandating another seal. The
+full-frame path and ordered publication still do most of the work in
+the slow phases. A replacement must demonstrate gains against current
+stock and matched OpenZFS through those phases, keep the exact current
+format's refusals, and qualify the host-wide READ and WRITE paths.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Stock source | `ccd9ebccfc632b73429576a98891d9faa6ae4939` |
+| Stock release CLI | `4af4046b7ffc758ac501f0e195d821667bf67a846dc95d9655b798145054ba16` |
+| Fixture on private branch | `5be79b116a1591f6df1abb673e63dccb5ad59960` |
+| Carrier | Linux `7.0.0-44-generic`; ZFS tools `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
+| Four rotated rounds | `652456b6f8f05731dca908b2caa66314295a0021fd919f8d41af6995fee79d00` |
+| Burner-active controls, separate | `ca50da81dbad2cb6a7049022254f00697e5b0c4a1df70cad8598f9e32f786b69` |
+| Run order, counts, latency and paired differences | `8df8680750d636db3b9fe2db4cda42720c44c41e9b5625bbeee2f81cf5b232be` |
+
 #### Bound the metadata work for a fixed read window
 
 Use fixed logical leaf spans for the first prototype, not a split by the
