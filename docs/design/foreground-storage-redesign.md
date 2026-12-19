@@ -14670,6 +14670,108 @@ which integrity checks each carrier performs.
 | Mounted driver | `7c3fec6d35cdd4a584170c15b588d1395fd7f639295fcb5338c5971519ac343a` |
 | Twelve-reopen log | `148022d8e2a09c8ebc09836e4b2880c02aa87fb95a70af2affd9a563143ccf52` |
 
+### Pair strict recovery checks for two short files
+
+Pairing two short files helped readiness on the four-chunk layout in one
+controlled run. It did not establish a general win through the first
+full read. Keep the prototype off `master`.
+
+The trial is opt-in and limited to selected read-only singleton recovery.
+The Pool owner reads both exact layouts through the strict path. Each
+nonempty file is at most 512 KiB, with up to four plain, non-hole chunks.
+The trial checks the layout size against a 512-byte indexed quote before
+reading it. The existing member reader selects at most eight exact chunk
+records within its 2 MiB bound. It checks placement, generation, raw frame
+checksum and payload digest, re-observes the receipt, and returns bytes
+for the filesystem identity check. The trial reuses the already existing
+recovery workers. The owner joins them, accepts only a complete pair and
+keeps the original order of inode metadata checks. If any speculative
+check fails, the owner uses the original strict path; the second file can
+then be the first file of another attempted pair. Neither the worker nor
+the speculative result owns selection. No foreground route, media format,
+or snapshot loader changes. `ColdContentPair.v` checks ordered acceptance
+and first refusal assuming a successful pair supplies the same content
+rows. It does not prove that the member or the Rust code meets that premise.
+
+Two 512 MiB file-backed images each held 16 files with one or four 128 KiB
+chunks per file, plus a guard and a snapshot. After two acknowledged
+overwrites, the test killed the writer and reopened each image in separate
+read-only owners. The route checks observed eight successful pairs per
+image. Both modes returned exact live names, bytes and block counts, and
+extracted the exact retained files and guard on each image. Three body
+faults covered the first file, the second, and both files. Both modes
+refused each cut with the same strict payload error. The candidate tried
+one, two and one pair respectively and accepted none. A flipped byte in
+the later file's receipt stopped both modes at Pool assembly, before either
+could check file content. That cut does not test a different, well-formed
+receipt or distinguish the order of two different closure errors. Each
+of the eight damaged-image reopens left its image byte-for-byte unchanged.
+The restored image reopened and returned the exact data.
+
+The initial timing screen had large same-mode swings. For the retest,
+we paused only the idle benchmark burner during each timed window on the
+owned Linux guest's hypervisor. We restored the service after each window
+and verified it remained enabled with all 16 idle-class workers and no
+restart timer. Each binary invocation had the same build and image as
+its control. `S` is the serial short-file route; `P` enables pairing.
+Values below follow run order. Through-read adds the first full verified
+namespace and file read to readiness. The media were warm in the host
+cache, but each read used a new FUSE mount. All 40 timed mounts read exact
+live data and both images kept their whole-member hash.
+
+| File KiB | Order | Ready (ms) | Through-read (ms) | Guest steal (%) |
+| ---: | --- | ---: | ---: | ---: |
+| 128 | 1 SS | 24.16 / 23.74 | 42.64 / 43.16 | 64.79 / 0.00 |
+| 128 | 2 PP | 23.65 / 22.08 | 48.19 / 50.72 | 0.00 / 0.00 |
+| 128 | 3 SP | 35.36 / 21.57 | 53.31 / 40.80 | 0.00 / 0.00 |
+| 128 | 4 PS | 23.73 / 24.02 | 42.10 / 42.16 | 0.00 / 0.00 |
+| 128 | 5 SP | 23.89 / 23.97 | 41.85 / 42.70 | 0.00 / 0.00 |
+| 128 | 6 PS | 24.13 / 40.48 | 43.55 / 59.70 | 0.00 / 0.00 |
+| 128 | 7 PS | 33.27 / 24.10 | 60.67 / 49.98 | 0.00 / 0.00 |
+| 128 | 8 SP | 33.33 / 24.71 | 52.77 / 44.56 | 0.00 / 0.00 |
+| 128 | 9 PP | 24.03 / 31.18 | 42.78 / 49.39 | 0.00 / 0.00 |
+| 128 | 10 SS | 24.72 / 24.11 | 51.35 / 42.02 | 0.00 / 0.00 |
+| 512 | 1 SS | 52.44 / 49.47 | 101.17 / 94.01 | 0.00 / 0.00 |
+| 512 | 2 PP | 35.61 / 42.67 | 80.04 / 88.48 | 0.00 / 0.00 |
+| 512 | 3 SP | 46.98 / 37.47 | 98.05 / 82.54 | 0.00 / 0.00 |
+| 512 | 4 PS | 35.01 / 47.02 | 83.25 / 92.66 | 0.00 / 0.00 |
+| 512 | 5 SP | 47.08 / 35.04 | 91.81 / 79.17 | 0.00 / 0.00 |
+| 512 | 6 PS | 36.71 / 49.41 | 82.05 / 92.34 | 0.00 / 0.00 |
+| 512 | 7 PS | 34.33 / 49.13 | 89.47 / 93.40 | 0.00 / 0.00 |
+| 512 | 8 SP | 46.42 / 44.02 | 93.01 / 92.65 | 0.00 / 0.00 |
+| 512 | 9 PP | 40.69 / 45.26 | 90.20 / 90.15 | 0.00 / 0.00 |
+| 512 | 10 SS | 65.31 / 47.12 | 111.49 / 90.90 | 0.00 / 0.00 |
+
+With one chunk per file, pairing won four of six comparisons on readiness
+and four of six through-read. The mixed-pair medians were 13.5% and 7.9%
+lower respectively, with same-mode controls showing changes of similar
+size. With four chunks, pairing won six of six at both endpoints: 25.6%
+lower median readiness and 10.6% lower median through-read. The gain
+narrowed at the endpoint, and the same-mode through-read changes ranged
+from 18.5% lower to 10.6% higher. All mixed pairs recorded zero guest
+steal; the first serial/serial control did not. Keep that control visible;
+steal is not a correction factor for elapsed application time.
+
+Retain the four-chunk readiness result as a lead. Require independent
+images and both clean-export and owner-loss cases, a distinguishable
+cross-file refusal test, and a valid but mismatched receipt before
+considering promotion. Member I/O counts, planning time, and actual peak
+staged bytes remain unmeasured; the bounds above are admission limits.
+A same-image result must transfer to the ready-through-read endpoint
+against matched OpenZFS. Do not widen the worker count or weaken the
+serial verifier to chase the mount-only number.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and model | `6fbce4c55c29514ba708f523e8833b45c7c709b6` |
+| Linux kernel | `7.0.0-44-generic` |
+| Same-build binary | `eb8e9fcd42a44becc5675d0c500b6f8201ad7500db20ea305e6d4e0b920b5f33` |
+| Qualification driver | `4f85fecba7fd30de40cbd6cc5ea2cc30b5f78f20872842261904b9c44f08af33` |
+| Qualification log | `21888f6191be18b3c3688cd0ec79775390454c934998bd100347142ccd0f7247` |
+| Timed driver | `d6e6b6c130935e029b78e6d8a927c236daf121bc42a9e395384e9e0dd068b32d` |
+| Timed log | `c0b8dbc62aa6978bbd54719ec2b28a2245520668b5e812ea42fb8af96f1f8711` |
+| Rocq compile and kernel check | `74e2d92e481dc171dc108726e8d4279470bf56ad53ed015f86b50da6deaa4f39` |
+
 ### Reuse the verified compact checksum on recovery waves
 
 The candidate compares the compact checksum from the raw frame reader

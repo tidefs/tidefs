@@ -26227,20 +26227,21 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, trial bounded cross-file strict verification.**
-Use selected ordinary read-only singleton FUSE recovery, with one and
-four chunks per file. Keep the existing Pool custody, selected bytes,
-refusal order and read-only media behavior. Compare with the serial
-path under mounted recovery and fault tests. Does not own manifest
-checkpoint encoding, scrub, an installed mount, or foreground routing.
+**Not shipped — bounded cross-file strict recovery.**
+[Two-file pairing](design/foreground-storage-redesign.md#pair-strict-recovery-checks-for-two-short-files)
+kept exact live and snapshot recovery on the tested singleton images.
+With four chunks per file, median readiness fell 25.6% and time through
+first full read fell 10.6% in six mixed pairs. The one-chunk result did
+not separate from the controls. Keep the prototype private until it has
+stronger exact-refusal evidence and a matched ready-through-read result.
 
 **Measured — ordinary reopen checks short files one at a time.**
 The [mounted recovery census](design/foreground-storage-redesign.md#bound-recovery-verification-across-short-files)
 verified the same 16 MiB through either 16 parallel windows in one file
 or serial checks of 32 short files. The short-file content checks took a
 median 56% of readiness; these different layouts do not measure a speedup.
-The next trial must check exact receipts and bodies in bounded windows
-across files without changing refusal behavior or foreground routing.
+The two-file trial above tests that boundary without changing foreground
+routing.
 
 **Measured — ordinary overwrite sync has no fourth flush to remove.**
 The [mounted attribution](design/foreground-storage-redesign.md#attribute-the-three-ordinary-overwrite-flushes)
