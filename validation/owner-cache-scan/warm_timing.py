@@ -190,14 +190,14 @@ def scheduled_reads(events, app, pairs, reader, daemon):
             for name, samples in groups.items()}
 
 
-def read_pass(fds, want, indices, *, drop_pages=True):
+def read_pass(fds, want, indices, *, drop_pages=True, width=WIDTH):
     times = []
     for index in indices:
         fd = fds[index]
         if drop_pages:
-            os.posix_fadvise(fd, 0, WIDTH, os.POSIX_FADV_DONTNEED)
+            os.posix_fadvise(fd, 0, width, os.POSIX_FADV_DONTNEED)
         start = monotonic_ns()
-        got = os.pread(fd, WIDTH, 0)
+        got = os.pread(fd, width, 0)
         end = monotonic_ns()
         assert got == want[index], index
         times.append((start, end))

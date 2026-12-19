@@ -40,7 +40,7 @@ def slow_read_stages(rows):
 
 
 def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None, competitor=None,
-              tail=False):
+              tail=False, width=WIDTH):
     sizes = re.search(r'entries-in-buffer/entries-written:\s*(\d+)/(\d+)', raw)
     events = stage.EVENT.findall(raw)
     assert sizes and int(sizes[1]) == int(sizes[2]) == len(events), raw[:1024]
@@ -85,7 +85,7 @@ def attribute(raw, calls, caller, channel_fds, kernel_warm, *, subset=None, comp
         assert len({key[0] for key in keys}) <= 1
         for (sent, key, length), (start, stop) in zip(requests, calls, strict=True):
             end, tid, result = ends[key]
-            assert result == f'len {WIDTH + 16} error 0', result
+            assert result == f'len {width + 16} error 0', result
             # A cold request can be dispatched after the warm send. Anchor
             # the inline warm reply to its exact completion, then match the
             # receive since the previous FUSE write on that same dispatcher.
@@ -168,7 +168,7 @@ def dispatch_wait(foreground, cold, events, subset):
     return dict(samples=waits, cold_dispatch_overlap=intersected, states=totals)
 
 
-def measure(pool, bodies, round_index):
+def measure(pool, bodies, round_index, compare_widths):
     with tide_mount(pool, f'measure-{round_index}') as root, ExitStack() as stack:
         fds = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0)).fileno()
                for i in range(len(bodies))]
@@ -178,6 +178,10 @@ def measure(pool, bodies, round_index):
         random.Random(round_index).shuffle(order)
         read_pass(fds, bodies, order)
         read_pass(fds, bodies, order)
+        widths = [4096, WIDTH] if compare_widths else [WIDTH]
+        if round_index // 2 % 2:
+            widths.reverse()
+        expected = {width: [body[:width] for body in bodies] for width in widths}
         with tracer(False) as trace:
             events = trace / 'events'
             caller = os.getpid()
@@ -185,30 +189,34 @@ def measure(pool, bodies, round_index):
             (events / 'sched/sched_switch/enable').write_text('0\n')
             (events / 'fuse/fuse_request_send/filter').write_text(f'common_pid == {caller} && opcode == 15\n')
             (trace / 'buffer_size_kb').write_text('512\n')
-            for traced in (False, True) if round_index % 2 == 0 else (True, False):
-                for kernel_warm in (False, True):
+            tracing = (False, True) if round_index % 2 == 0 else (True, False)
+            for traced in tracing:
+                for width, kernel_warm in ((w, warm) for w in widths for warm in (False, True)):
                     before, charge = sample(pool)
                     stolen, ticks = cpu_steal()['cpu']
                     with capture(trace) if traced else nullcontext():
-                        calls = read_pass(fds, bodies, order, drop_pages=not kernel_warm)
+                        calls = read_pass(fds, expected[width], order, drop_pages=not kernel_warm, width=width)
                     stolen_after, ticks_after = cpu_steal()['cpu']
                     raw = (trace / 'trace').read_text() if traced else None
                     after, final_charge = sample(pool)
                     delta = {key: after[key] - before[key] for key in before}
                     expected_hits = 0 if kernel_warm else len(calls)
-                    assert delta['hits'] == expected_hits and delta['hit_bytes'] == expected_hits * WIDTH, delta
+                    assert delta['hits'] == expected_hits and delta['hit_bytes'] == expected_hits * width, delta
                     assert not any(delta[k] for k in ('misses', 'fills', 'evictions')), delta
                     assert final_charge == charge > 0, (final_charge, charge)
                     row = dict(round=round_index, traced=traced, kernel_warm=kernel_warm,
                                reads=len(calls), application=summary(end - start for start, end in calls),
                                owner_probe_sum_ns=delta['hit_probe_ns'],
                                guest_steal_ticks=stolen_after - stolen, guest_cpu_ticks=ticks_after - ticks)
+                    if compare_widths:
+                        row['read_bytes'] = width
                     if traced:
-                        row.update(attribute(raw, calls, caller, channels, kernel_warm, tail=not kernel_warm))
+                        row.update(attribute(raw, calls, caller, channels, kernel_warm,
+                                             tail=not kernel_warm, width=width))
                     print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds, files):
+def run(cli, scratch, rounds, files, compare_widths):
     scan.require_private_runtime()
     scan.configure('one')
     bodies = [scan.data(i) for i in range(files)]
@@ -219,7 +227,7 @@ def run(cli, scratch, rounds, files):
             with tide_mount(pool, 'seed-files') as mounted:
                 seed(mounted, bodies)
             for seq in range(rounds):
-                measure(pool, bodies, seq)
+                measure(pool, bodies, seq, compare_widths)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 for i, body in enumerate(bodies):
                     assert (mounted / f'entry-{i}').read_bytes() == body
@@ -234,6 +242,8 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--rounds', choices=range(1, 9), type=int, default=6)
     parser.add_argument('--files', choices=(32, 112), type=int, default=32)
+    parser.add_argument('--compare-widths', action='store_true',
+                        help='pair 4 KiB and 128 KiB reads from warmed 128 KiB files')
     args = parser.parse_args()
     assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.files)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.files, args.compare_widths)

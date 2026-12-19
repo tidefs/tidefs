@@ -68,6 +68,10 @@ class DeliveryTest(unittest.TestCase):
         )
         calls = [(1_000_010_000, 1_000_060_000), (1_000_060_000, 1_000_160_000)]
         row = attribute(trace, calls, 10, {3}, False, subset={calls[1]})
+        short_trace = trace.replace('len 131088 error 0', 'len 4112 error 0')
+        self.assertEqual(attribute(short_trace, calls, 10, {3}, False, subset={calls[1]}, width=4096), row)
+        with self.assertRaises(AssertionError):
+            attribute(short_trace, calls, 10, {3}, False, width=131072)
         self.assertEqual(row['requests'], 2)
         self.assertEqual(row['stages']['send_to_daemon']['sum_ns'], 36_000)
         self.assertEqual(row['overlap_stages']['send_to_daemon']['sum_ns'], 20_000)

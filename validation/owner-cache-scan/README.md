@@ -635,6 +635,50 @@ a new comparison against OpenZFS or CephFS.
 | First batch | `b98d220bfc6ece20d9759917f42abf064db52ed6ff49ac37c35d2fcda9601873` |
 | Repeat | `84faebd782270071a2697a0691d478449edc2937d1b26e4ae03340d4ae84d06c` |
 
+#### Compare 4 KiB and 128 KiB hits on the same files
+
+Run the same fixture with `--files 112 --rounds 8 --compare-widths`.
+Each round warms the same set of 128 KiB whole files, then checks
+the first 4 KiB or the full 128 KiB. The fixture alternates width
+order and trace order. Page-drop advice covers the requested range.
+The traced arms match exact reply lengths for owner hits and require
+zero FUSE reads for Linux page hits. Timed passes must preserve the
+cache charge, with no owner-cache misses, fills, or evictions.
+
+On Linux `7.0.0-44-generic`, two batches with the release build at
+`tidefs/tidefs@a3507f9e2a` verified 7,168 owner hits and 7,168 Linux
+page hits across both widths. The trace matched 3,584 owner hits.
+Each batch verified 112 files after read-only reimport. Guest steal
+was zero in the traced owner arms and at most 1.8% in the untraced
+owner arms.
+
+Times are medians of eight per-pass percentiles in each batch, in µs.
+The probe row is a mean over all traced owner hits, not a percentile.
+
+| Interval | 4 KiB first / repeat | 128 KiB first / repeat |
+| --- | ---: | ---: |
+| Owner hit `pread` p95, untraced | 115 / 109 | 519 / 458 |
+| Owner hit `pread` p95, traced | 119 / 108 | 517 / 455 |
+| Linux page hit `pread` p95, untraced | 6.7 / 7.4 | 256 / 256 |
+| Daemon receive to reply p50 | 12 / 12 | 166 / 167 |
+| Daemon receive to reply p95 | 20 / 16 | 246 / 223 |
+| Owner probe mean | 8.4 / 8.1 | 172 / 166 |
+
+Both untraced application p95 and traced daemon p95 rose at 128 KiB
+in all 16 pairs. Daemon processing was the largest single interval on
+93 of 96 slow 128 KiB hits and 3 of 96 slow 4 KiB hits. Most slow
+4 KiB hits spent their longest interval waiting for the daemon to
+receive the request or for `pread` to return after FUSE completion.
+The Linux page-hit control had a width cost too. Do not subtract its
+p95 from the owner-hit p95 or attribute the daemon difference to a
+single copy: the probe includes handle resolution, cache lock and
+lookup, and reply preparation. This trial changes no runtime behavior.
+
+| JSONL evidence | SHA-256 |
+| --- | --- |
+| First batch | `0905a5bc6abf5a2f9265f8c0b9ad32c8eb6d153a5ec34651ef9e80472964edab` |
+| Repeat | `f0564efe7089b5c3d53b70d1fc2c6de88ce91e966414b1015bde8787c89562d2` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`

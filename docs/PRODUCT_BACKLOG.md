@@ -34879,10 +34879,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — compare warm read delivery at two widths (`1550dd71`).**
-Keep the same mounted whole-file cache and match exact 4 KiB and
-128 KiB FUSE replies. Compare the daemon and surrounding stages on
-the same Linux workload before selecting a runtime change.
+**Compare warm read delivery at two widths.**
+On the [same warm whole-file cache](../validation/owner-cache-scan/README.md#compare-4-kib-and-128-kib-hits-on-the-same-files),
+daemon receive-to-reply p50 was about 12 µs at 4 KiB and 166–167 µs
+at 128 KiB. Linux page-cache hits also had a width cost. Profile the
+large reply inside the daemon before picking a cache optimization.
 
 **Locate the slowest warm owner reads.**
 In both [low-steal mounted batches](../validation/owner-cache-scan/README.md#attribute-the-slowest-warm-hits-with-less-host-contention),
