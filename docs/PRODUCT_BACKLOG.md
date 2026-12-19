@@ -26264,6 +26264,12 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, establish the lifetime of a verified buffered frame.**
+On stock ordinary read-only singleton mounts, count frame transfers for
+separate cold pages in one selected chunk. Test a member fault after one
+page completes but before a different page is read. No runtime change,
+cache tuning, or overlap with detached native READ qualification.
+
 **Measured — strict reopen reads the bodies the first scan reads again.**
 The [member-read census](design/foreground-storage-redesign.md#count-repeated-bodies-between-strict-reopen-and-the-first-read)
 matched all selected chunks by member offset. On both four-chunk images,
