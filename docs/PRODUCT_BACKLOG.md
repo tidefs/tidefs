@@ -34896,6 +34896,10 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — measure mounted copy CPU and elapsed time (`1550dd71`).**
+Use the same real warm FUSE replies for both clocks. Include a clock
+overhead check and a matched release control. Keep the probes private.
+
 **Keep the stock warm reply scratch copy.**
 Neither candidate beat stock `memcpy` across both
 [standalone trials](../validation/owner-cache-scan/README.md#check-copy-routines-outside-the-mount).
