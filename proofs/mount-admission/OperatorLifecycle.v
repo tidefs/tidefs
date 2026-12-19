@@ -1577,6 +1577,31 @@ Print Assumptions snapshot_list_requires_timely_complete_reply.
 Print Assumptions late_snapshot_holds_reply_is_unavailable.
 Print Assumptions snapshot_hold_mutation_receipts_do_not_use_the_readout_deadline.
 
+(* A connected property read has one deadline, as for live inventory.
+   Property writes still require an ordinary complete receipt. *)
+Inductive property_operation := GetProperty | ListProperties | SetProperty.
+
+Definition property_reply_available operation now deadline terminated valid :=
+  match operation with
+  | GetProperty | ListProperties => scoped_live_inventory_available now deadline terminated valid
+  | SetProperty => live_owner_reply_accepted terminated valid
+  end.
+
+Theorem live_property_reads_require_timely_complete_reply operation now deadline terminated valid :
+  operation <> SetProperty ->
+  (property_reply_available operation now deadline terminated valid = true <->
+   now < deadline /\ terminated = true /\ valid = true).
+Proof. destruct operation; intros; try contradiction;
+  apply scoped_live_inventory_requires_timely_complete_reply. Qed.
+
+Theorem live_property_write_keeps_ordinary_receipt now deadline terminated valid :
+  property_reply_available SetProperty now deadline terminated valid =
+  live_owner_reply_accepted terminated valid.
+Proof. reflexivity. Qed.
+
+Print Assumptions live_property_reads_require_timely_complete_reply.
+Print Assumptions live_property_write_keeps_ordinary_receipt.
+
 (* Decoding and dispatch require a complete request frame, even when the
    bytes preceding EOF form a valid request. *)
 Definition live_owner_request_dispatch terminated valid := terminated && valid.

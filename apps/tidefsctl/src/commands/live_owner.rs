@@ -924,6 +924,14 @@ fn request_from_live_owner(
         LivePoolAdminCommand::SnapshotHolds => {
             exchange_live_owner_readout(stream, &request, "snapshot holds")
         }
+        LivePoolAdminCommand::PoolGet
+        | LivePoolAdminCommand::PoolListProps
+        | LivePoolAdminCommand::DatasetGet
+        | LivePoolAdminCommand::DatasetListProps
+        | LivePoolAdminCommand::SnapshotGet
+        | LivePoolAdminCommand::DeviceGet => {
+            exchange_live_owner_readout(stream, &request, "property")
+        }
         _ => exchange_live_owner_request(stream, &request),
     }
 }
