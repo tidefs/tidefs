@@ -15,7 +15,7 @@ from pathlib import Path
 from elf import elf_runtime_paths
 
 HERE = Path(__file__).resolve().parent
-ROUNDS = [('eager', 'buffered', 'zfs'), ('buffered', 'zfs', 'eager'), ('zfs', 'eager', 'buffered')]
+ROUNDS = [('two', 'four', 'zfs'), ('four', 'zfs', 'two'), ('zfs', 'two', 'four')]
 START_SECTOR = 2048
 SECTORS = 4190208
 
@@ -82,7 +82,7 @@ def make_initrd(opts):
     add('zfs')
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
-        checked('cc', '-static', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
+        checked('cc', '-static', '-pthread', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
     archive = opts.artifacts / 'root.cpio'
     with archive.open('xb') as out:
         checked('cpio', '--null', '--quiet', '-o', '-H', 'newc', cwd=root, stdout=out,
@@ -91,11 +91,11 @@ def make_initrd(opts):
     return archive.with_suffix('.cpio.gz')
 
 
-def boot(opts, archive, disk, log, arm, phase, turns):
+def boot(opts, archive, disk, log, arm, phase, turns, active):
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '2048',
             '-nodefaults', '-no-user-config', '-no-reboot', '-display', 'none', '-nic', 'none', '-monitor', 'none',
             '-serial', 'stdio', '-kernel', opts.kernel, '-initrd', archive, '-append',
-            f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 bench_arm={arm} bench_phase={phase} bench_turns={turns}',
+            f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 bench_arm={arm} bench_phase={phase} bench_turns={turns} bench_active={active}',
             '-drive', f'if=none,id=member,file={disk},format=raw,cache=none,werror=report,discard=ignore', '-device', 'virtio-blk-pci,drive=member']
     with log.open('xb') as out:
         checked(*args, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, timeout=165)
@@ -105,10 +105,10 @@ def boot(opts, archive, disk, log, arm, phase, turns):
     return text
 
 
-def timed_row(text, arm, turns):
+def timed_row(text, arm, turns, active):
     samples = [list(map(int, row.split())) for row in re.findall(r'^BENCH-TURN ([ 0-9]+)$', text, re.M)]
     assert [row[0] for row in samples] == list(range(1, turns + 1))
-    assert all(len(row) == 7 and row[1] >= max(row[2:6]) > 0 for row in samples)
+    assert all(len(row) == 6 and row[1] >= max(row[2:5]) > 0 for row in samples)
     (start, closed), = re.findall(r'^BENCH-BOUNDS (\d+) (\d+)$', text, re.M)
     begin, = re.findall(r'^BENCH-SETTLE-begin (\d+)$', text, re.M)
     end, = re.findall(r'^BENCH-SETTLE-end (\d+)$', text, re.M)
@@ -119,15 +119,17 @@ def timed_row(text, arm, turns):
     assert len(before) == len(after) == 17 and all(after[i] >= before[i] for i in (0, 2, 4, 6, 15))
     assert after[6] > before[6] and after[15] > before[15], (before, after)
     p95 = {f'{label}_p95_ms': sorted(row[i] for row in samples)[math.ceil(.95 * turns) - 1] / 1e6
-           for i, label in enumerate(('cycle', 'mkdir', 'alpha', 'beta', 'syncfs'), 1)}
+           for i, label in enumerate(('cycle', 'mkdir', 'writes', 'syncfs'), 1)}
     result = dict(read_sectors=after[2] - before[2], write_sectors=after[6] - before[6],
                   flushes=after[15] - before[15], settled_s=(end - start) / 1e9,
                   app_close_s=(closed - start) / 1e9, final_settle_s=(end - begin) / 1e9,
-                  useful_mib_s=turns * .25 * 1e9 / (end - start), **p95)
+                  useful_mib_s=turns * active * .125 * 1e9 / (end - start), **p95)
+    retries, = re.findall(r'^BENCH-RETRIES (\d+)$', text, re.M)
+    result['eagain'] = int(retries)
     if arm != 'zfs':
         (old, new), = re.findall(r'^BENCH-SELECT (\d+) (\d+)$', text, re.M)
         result['selections'] = int(new) - int(old)
-        assert result['selections'] == turns * (3 if arm == 'eager' else 1), result
+        assert result['selections'] == turns * (2 if arm == 'two' and active == 4 else 1), result
     return result
 
 
@@ -136,6 +138,7 @@ def main():
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
     parser.add_argument('--mode', choices=('smoke', 'matrix'), required=True)
+    parser.add_argument('--active', type=int, choices=(1, 4), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
     opts.artifacts.mkdir(mode=0o700)
@@ -159,17 +162,17 @@ def main():
                 checked('/usr/sbin/mkfs.ext4', '-qF', '-b', '4096', '-E',
                         f'offset={START_SECTOR * 512},lazy_itable_init=0,lazy_journal_init=0', disk, str(SECTORS // 8))
                 assert disk.stat().st_size == 2 << 30
-            live = boot(opts, archive, disk, disk.with_suffix('.run'), arm, 'run', turns)
-            row = timed_row(live, arm, turns)
-            if turns == 1 and arm == 'buffered':
+            live = boot(opts, archive, disk, disk.with_suffix('.run'), arm, 'run', turns, opts.active)
+            row = timed_row(live, arm, turns, opts.active)
+            if turns == 1 and arm != 'zfs':
                 assert 'BENCH-BARRIER' in live.splitlines()
-            cold = boot(opts, archive, disk, disk.with_suffix('.cold'), arm, 'cold', turns)
+            cold = boot(opts, archive, disk, disk.with_suffix('.cold'), arm, 'cold', turns, opts.active)
             if arm == 'zfs':
                 assert cold.splitlines().count('BENCH-EXACT') == 2, cold[-8000:]
                 assert 'errors: No known data errors' in cold and 'with 0 errors' in cold, cold[-8000:]
             else:
                 assert {'BENCH-EXACT', 'BENCH-RETAINED'}.issubset(cold.splitlines()), cold[-8000:]
-            print(json.dumps(row | {'round': r, 'arm': arm, 'turns': turns, 'verified': True}), flush=True)
+            print(json.dumps(row | {'round': r, 'arm': arm, 'turns': turns, 'active': opts.active, 'verified': True}), flush=True)
             disk.unlink()
 
 

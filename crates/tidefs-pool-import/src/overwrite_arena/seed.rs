@@ -17,6 +17,7 @@ struct Seed<'a> {
     file: &'a File,
     dataset: DatasetId,
     next: u64,
+    first_sequence: u64,
 }
 
 impl Seed<'_> {
@@ -24,7 +25,7 @@ impl Seed<'_> {
         let slot = self.next;
         self.next += 1;
         let mut frame = [0; FRAME_BYTES];
-        let reference = encode(ArenaRef { slot, epoch: 1, sequence: slot + 3, digest: [0; 32] }, &mut frame)?;
+        let reference = encode(ArenaRef { slot, epoch: 1, sequence: slot + self.first_sequence, digest: [0; 32] }, &mut frame)?;
         self.file.write_all_at(&frame, Geometry::page_offset(slot).expect("fixed seed closure")).map_err(device)?;
         Ok(reference)
     }
@@ -45,7 +46,14 @@ fn device(error: io::Error) -> super::ImportError { refusal(format!("seed arena 
 /// This is deliberately not a Pool create/replace or migration interface.
 pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, dataset: DatasetId,
     key: &[u8; 32], grains: u64) -> Result<()> {
-    if !(4..=SLOT_LIMIT as u64).contains(&grains) || identity.pool == [0; 16] || identity.member == [0; 16]
+    create_fixture(path, pool_name, identity, dataset, key, grains, false)
+}
+
+/// The wider-window comparison seeds two additional ordinary, allocated files.
+pub fn create_fixture(path: &Path, pool_name: &str, identity: Identity, dataset: DatasetId,
+    key: &[u8; 32], grains: u64, four: bool) -> Result<()> {
+    let files: &[&[u8]] = if four { &[b"alpha", b"beta", b"delta", b"gamma"] } else { &[b"alpha", b"beta"] };
+    if !(2 * files.len() as u64..=SLOT_LIMIT as u64).contains(&grains) || identity.pool == [0; 16] || identity.member == [0; 16]
         || dataset.0 == [0; 16] || *key == [0; 32] || !pool_name.starts_with("arena-qa-")
         || pool_name.len() > 63 || !pool_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     { return Err(refusal("invalid disposable arena identity, key, name, or grain count")); }
@@ -72,8 +80,9 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
     file.write_all_at(&labels, 0).map_err(device)?;
     file.write_all_at(&labels, bytes - POOL_LABEL_SIZE as u64).map_err(device)?;
 
-    let names = [Name { inode: InodeKey(2, 1), name: b"alpha" }, Name { inode: InodeKey(3, 1), name: b"beta" }];
-    let mut seed = Seed { file, dataset, next: 0 };
+    let names: Vec<_> = files.iter().enumerate()
+        .map(|(i, name)| Name { inode: InodeKey(i as u64 + 2, 1), name }).collect();
+    let mut seed = Seed { file, dataset, next: 0, first_sequence: files.len() as u64 + 1 };
     let leaf = seed.page(|r, frame| encode_name_leaf(dataset, r, &names, frame)
         .map_err(|error| refusal(format!("encode arena seed name leaf: {error:?}"))))?;
     let namespace = seed.page(|r, frame| encode_name_index(dataset, r, &[NameEdge { first: names[0].name, leaf }], frame)
@@ -81,9 +90,9 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
     let root = Inode { name: Vec::new(), mode: 0o040755, size: 0,
         uid: rustix::process::geteuid().as_raw(), gid: rustix::process::getegid().as_raw(), nlink: 2,
         data_version: 1, metadata_version: 1, times_ns: [0; 4], subtree_revision: 1 };
-    let mut inode_rows = [[0; 104]; 3];
+    let mut inode_rows = vec![[0; 104]; files.len() + 1];
     inode_rows[0] = inode_row(super::ROOT_INODE, &root);
-    let mut logical_rows = [[0; 88]; 2];
+    let mut logical_rows = vec![[0; 88]; files.len()];
     let mut physical_rows = Vec::with_capacity(grains as usize);
     let mut body = vec![0; GRAIN_BYTES as usize];
     for (index, name) in names.into_iter().enumerate() {
@@ -97,7 +106,7 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
             size: GRAIN_BYTES, uid: 0, gid: 0, nlink: 1, data_version: 1, metadata_version: 1,
             times_ns: [0; 4], subtree_revision: 1 });
     }
-    physical_rows.extend((2..grains).map(|g| row(&[g])));
+    physical_rows.extend((files.len() as u64..grains).map(|g| row(&[g])));
     let inode = seed.tree(Tree::Inode, &inode_rows.concat())?;
     let logical = seed.tree(Tree::LogicalGrain, &logical_rows.concat())?;
     let mut root = Root { dataset, namespace, inode, logical,

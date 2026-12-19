@@ -13,9 +13,13 @@ $bb mkdir -m 700 /run/locks /run/sockets
 $bb mkdir -p /dev/disk/by-id
 $bb ln -s /proc/self/mounts /etc/mtab
 umask 022
-phase= arm= turns=
-for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; esac; done
+phase= arm= turns= active=
+for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; bench_active=*) active=${word#*=} ;; esac; done
 [ "$(uname -r)" = 7.3.8 ]
+[ "$active" = 1 ] || [ "$active" = 4 ]
+for link in /sys/class/net/*; do
+    [ ! -e "$link/device" ] || { echo "unexpected guest network device: $link"; exit 2; }
+done
 [ -b /dev/vda1 ] && [ ! -b /dev/vdb ]
 [ "$($bb cat /sys/class/block/vda1/start)" = 2048 ]
 [ "$($bb cat /sys/class/block/vda1/size)" = 4190208 ]
@@ -29,10 +33,10 @@ zfs)
     for module in $($bb cat /init.modules); do $bb insmod "$module"; done
     [ -c /dev/zfs ]; zfs version; export ZPOOL_IMPORT_PATH=/dev
     ;;
-eager|buffered)
+two|four)
     $bb mount -t fusectl fusectl /sys/fs/fuse/connections
     for lane in read write; do
-        tidefs-arena-host "$lane" /run/sockets /run/locks 3 2 &
+        tidefs-arena-host "$lane" /run/sockets /run/locks 5 4 &
         host=$!
         for i in $($bb seq 1 200); do
             [ ! -S "/run/sockets/arena-$lane.sock" ] || break
@@ -52,13 +56,13 @@ mount_fs() {
     else
         $bb mount -t ext4 -o noatime /dev/vda1 /backing
         if [ "$how" = seed ]; then
-            tidefs-arena-seed "$member" "$pool" $arena_ids 8 </run/arena-key
-            workload allocate "$member" 0
+            tidefs-arena-seed "$member" "$pool" $arena_ids 16 --four-files </run/arena-key
+            workload allocate "$member" 0 "$active"
             $bb umount /backing
             return
         fi
-        mode=
-        [ "$arm" = eager ] || mode=--buffered-writes
+        mode=--buffered-writes
+        [ "$arm" = two ] || mode=--buffered-four-writes
         tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
         owner=$!
         for i in $($bb seq 1 200); do
@@ -66,7 +70,7 @@ mount_fs() {
             kill -0 "$owner"; $bb sleep .025
         done
         $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo
-        [ -f /mnt/alpha ] && [ -f /mnt/beta ]
+        [ -f /mnt/delta ] && [ -f /mnt/gamma ]
     fi
 }
 
@@ -86,7 +90,7 @@ run)
     if [ "$arm" = zfs ]; then
         zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt -O atime=off \
             -O compression=off -O sync=standard -O recordsize=128K "$zpool_name" /dev/vda1
-        workload seed /mnt 0
+        workload seed /mnt 0 "$active"
         zfs snapshot "$zpool_name@seed"
         zpool export "$zpool_name"
         mount_fs edit
@@ -94,14 +98,16 @@ run)
     else
         mount_fs seed
         mount_fs edit
-        initial=$(workload selector "$member" 0)
+        initial=$(workload selector "$member" 0 "$active")
     fi
     $bb cat /sys/block/vda/stat > /tmp/io-before
-    workload bench /mnt "$turns" > /tmp/bench.log
+    workload bench /mnt "$turns" "$active" > /tmp/bench.log
     # Outside the one-turn timing sample, verify the barrier rather than
     # allowing teardown to select the pending cut on behalf of syncfs.
-    if [ "$arm" = buffered ] && [ "$turns" = 1 ]; then
-        [ "$(workload selector "$member" 0)" = "$((initial + 1))" ]
+    if [ "$arm" != zfs ] && [ "$turns" = 1 ]; then
+        expected=1
+        if [ "$arm" = two ] && [ "$active" = 4 ]; then expected=2; fi
+        [ "$(workload selector "$member" 0 "$active")" = "$((initial + expected))" ]
         echo 'BENCH-BARRIER'
     fi
     stamp begin >> /tmp/bench.log
@@ -110,7 +116,7 @@ run)
     $bb cat /sys/block/vda/stat > /tmp/io-after
     if [ "$arm" != zfs ]; then
         $bb mount -t ext4 -o ro,noload,noatime /dev/vda1 /backing
-        final=$(workload selector "$member" 0)
+        final=$(workload selector "$member" 0 "$active")
         $bb umount /backing
         printf 'BENCH-SELECT %s %s\n' "$initial" "$final"
     fi
@@ -120,14 +126,14 @@ run)
     ;;
 cold)
     mount_fs cold
-    workload verify /mnt "$turns"
+    workload verify /mnt "$turns" "$active"
     if [ "$arm" = zfs ]; then
         $bb mkdir /snapshot
         $bb mount -i -t zfs -o ro "$zpool_name@seed" /snapshot
-        workload verify /snapshot 0
+        workload verify /snapshot 0 "$active"
         $bb umount /snapshot
     else
-        workload retained "$member" 0
+        workload retained "$member" 0 "$active"
     fi
     settle cold
     if [ "$arm" = zfs ]; then

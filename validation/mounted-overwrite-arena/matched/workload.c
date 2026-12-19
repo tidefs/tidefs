@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,8 @@
 #define WIDTH (128u * 1024u)
 #define TURNS 64u
 static _Alignas(4096) unsigned char body[WIDTH], got[WIDTH];
-static const char *files[] = {"alpha", "beta"};
+#define FILES 4u
+static const char *files[FILES] = {"alpha", "beta", "delta", "gamma"};
 
 static void check(int ok, const char *why)
 {
@@ -29,15 +31,15 @@ static uint64_t now(void)
     return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
-static void data(unsigned turn, unsigned file)
+static void data(unsigned char *out, unsigned turn, unsigned file)
 {
-    if (!turn) { memset(body, 'A' + file, sizeof body); return; }
-    uint32_t v = turn * 2 + file;
-    for (size_t i = 0; i < sizeof body; i++) {
+    if (!turn) { memset(out, 'A' + file, WIDTH); return; }
+    uint32_t v = turn * FILES + file;
+    for (size_t i = 0; i < WIDTH; i++) {
         v ^= v << 13;
         v ^= v >> 17;
         v ^= v << 5;
-        body[i] = v >> 24;
+        out[i] = v >> 24;
     }
 }
 
@@ -47,16 +49,16 @@ static void leaf(char out[256], unsigned turn)
     check(snprintf(out + 252, 4, "%03u", turn) == 3, "child name");
 }
 
-static void verify(const char *path, unsigned turns)
+static void verify(const char *path, unsigned turns, unsigned active)
 {
     DIR *dir = opendir(path);
     check(dir != NULL, "open directory for verification");
     int root = dirfd(dir);
-    for (unsigned i = 0; i < 2; i++) {
+    for (unsigned i = 0; i < FILES; i++) {
         int fd = openat(root, files[i], O_RDONLY | O_CLOEXEC);
         struct stat st;
         check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size == WIDTH, "exact file size");
-        data(turns, i);
+        data(body, i < active ? turns : 0, i);
         check(pread(fd, got, sizeof got, 0) == sizeof got && !memcmp(got, body, sizeof got), "exact file bytes");
         check(!close(fd), "close verified file");
     }
@@ -73,29 +75,64 @@ static void verify(const char *path, unsigned turns)
     while ((entry = readdir(dir))) {
         if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) entries++;
     }
-    check(!errno && entries == turns + 2, "exact directory contents");
+    check(!errno && entries == turns + FILES, "exact directory contents");
     check(!closedir(dir), "close verified directory");
     puts("BENCH-EXACT");
 }
 
+struct job {
+    int fd;
+    unsigned index, turns, retries[TURNS];
+    pthread_barrier_t *ready, *done;
+};
+
+static void arrive(pthread_barrier_t *barrier)
+{
+    int status = pthread_barrier_wait(barrier);
+    check(status == 0 || status == PTHREAD_BARRIER_SERIAL_THREAD, "workload barrier");
+}
+
+static void *writer(void *arg)
+{
+    struct job *job = arg;
+    _Alignas(4096) unsigned char bytes[WIDTH];
+    for (unsigned t = 0; t < job->turns; t++) {
+        data(bytes, t + 1, job->index);
+        arrive(job->ready);
+        uint64_t deadline = now() + UINT64_C(10000000000);
+        for (;;) {
+            ssize_t n = pwrite(job->fd, bytes, WIDTH, 0);
+            if (n == WIDTH) break;
+            check(n < 0 && errno == EAGAIN && now() < deadline, "overwrite turn");
+            job->retries[t]++;
+            struct timespec delay = { .tv_nsec = 250000 };
+            check(!nanosleep(&delay, NULL), "pressure retry");
+        }
+        arrive(job->done);
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
-    check(argc == 4, "workload {seed|bench|verify|allocate|selector|retained} PATH TURNS");
+    check(argc == 5 && (!strcmp(argv[4], "1") || !strcmp(argv[4], "4")),
+          "workload {seed|bench|verify|allocate|selector|retained} PATH TURNS ACTIVE");
+    unsigned active = (unsigned)(argv[4][0] - '0');
     const char *mode = argv[1], *path = argv[2];
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     check(end != argv[3] && !*end && count <= TURNS, "turn count");
     unsigned turns = (unsigned)count;
-    if (!strcmp(mode, "verify")) { verify(path, turns); return 0; }
+    if (!strcmp(mode, "verify")) { verify(path, turns, active); return 0; }
     if (!strcmp(mode, "retained") || !strcmp(mode, "selector") || !strcmp(mode, "allocate")) {
         int fd = open(path, !strcmp(mode, "allocate") ? O_RDWR | O_NOFOLLOW : O_RDONLY | O_NOFOLLOW);
         struct stat st;
-        check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > (65 << 20) + 2 * WIDTH, "exact regular arena member");
+        check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > (65 << 20) + FILES * WIDTH, "exact regular arena member");
         if (!strcmp(mode, "allocate")) {
             check(!posix_fallocate(fd, 0, st.st_size) && !fsync(fd), "allocate arena backing extents");
         } else if (!strcmp(mode, "retained")) {
-            for (unsigned i = 0; i < 2; i++) {
-                data(0, i);
+            for (unsigned i = 0; i < FILES; i++) {
+                data(body, 0, i);
                 check(pread(fd, got, WIDTH, (65 << 20) + WIDTH * i) == WIDTH && !memcmp(got, body, WIDTH), "retained seed bytes");
             }
             puts("BENCH-RETAINED");
@@ -118,47 +155,59 @@ int main(int argc, char **argv)
     check(seed || (!strcmp(mode, "bench") && turns), "workload mode");
     int root = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     check(root >= 0, "open workload directory");
-    int file[2];
-    for (unsigned i = 0; i < 2; i++) {
-        file[i] = openat(root, files[i], O_RDWR | O_CLOEXEC | (seed ? O_CREAT | O_EXCL : 0), 0644);
-        check(file[i] >= 0, "open workload file");
+    struct job jobs[FILES] = {0};
+    pthread_t workers[FILES];
+    pthread_barrier_t ready, done;
+    check(!pthread_barrier_init(&ready, NULL, active + 1) &&
+          !pthread_barrier_init(&done, NULL, active + 1), "init workload barriers");
+    for (unsigned i = 0; i < (seed ? FILES : active); i++) {
+        int fd = openat(root, files[i], O_RDWR | O_CLOEXEC | (seed ? O_CREAT | O_EXCL : 0), 0644);
+        check(fd >= 0, "open workload file");
+        jobs[i] = (struct job){ .fd = fd, .index = i, .turns = turns, .ready = &ready, .done = &done };
         if (seed) {
-            data(0, i);
-            check(pwrite(file[i], body, WIDTH, 0) == WIDTH, "seed body");
+            data(body, 0, i);
+            check(pwrite(fd, body, WIDTH, 0) == WIDTH, "seed body");
+        } else {
+            check(!pthread_create(&workers[i], NULL, writer, &jobs[i]), "start workload writer");
         }
     }
-    uint64_t samples[TURNS][6];
+    uint64_t samples[TURNS][5];
     uint64_t started = now();
     for (unsigned t = 0; !seed && t < turns; t++) {
         char name[256];
         leaf(name, t + 1);
         uint64_t start = now();
         check(!mkdirat(root, name, 0750), "mkdir turn");
-        samples[t][1] = now() - start;
-        for (unsigned i = 0; i < 2; i++) {
-            data(t + 1, i);
-            uint64_t before = now();
-            check(pwrite(file[i], body, WIDTH, 0) == WIDTH, "overwrite turn");
-            samples[t][i + 2] = now() - before;
-        }
+        uint64_t made = now();
+        arrive(&ready);
+        arrive(&done);
         uint64_t before = now();
         check(!syncfs(root), "syncfs turn");
         uint64_t after = now();
         samples[t][0] = after - start;
-        samples[t][4] = after - before;
-        samples[t][5] = after;
+        samples[t][1] = made - start;
+        samples[t][2] = before - made;
+        samples[t][3] = after - before;
+        samples[t][4] = after;
     }
     if (seed) check(!syncfs(root), "seed syncfs");
-    for (unsigned i = 0; i < 2; i++) check(!close(file[i]), "close workload file");
+    for (unsigned i = 0; i < (seed ? FILES : active); i++) {
+        if (!seed) check(!pthread_join(workers[i], NULL), "join workload writer");
+        check(!close(jobs[i].fd), "close workload file");
+    }
+    check(!pthread_barrier_destroy(&ready) && !pthread_barrier_destroy(&done), "destroy workload barriers");
     check(!close(root), "close workload directory");
     uint64_t closed = now();
     if (!seed) {
         printf("BENCH-BOUNDS %" PRIu64 " %" PRIu64 "\n", started, closed);
+        unsigned retries = 0;
         for (unsigned t = 0; t < turns; t++) {
             printf("BENCH-TURN %u", t + 1);
-            for (unsigned i = 0; i < 6; i++) printf(" %" PRIu64, samples[t][i]);
+            for (unsigned i = 0; i < 5; i++) printf(" %" PRIu64, samples[t][i]);
             puts("");
+            for (unsigned i = 0; i < active; i++) retries += jobs[i].retries[t];
         }
+        printf("BENCH-RETRIES %u\n", retries);
     }
     return 0;
 }
