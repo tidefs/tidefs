@@ -46593,6 +46593,11 @@ if a row already failed. A regular report file can still be replaced and
 replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
 no guest was booted.
 
+**Taken — a013: FUSE xfstests host timeout arithmetic.** Verify that the
+host launcher's accepted decimal budget cannot wrap during per-row automatic
+expansion or while starting the QEMU deadline. Preserve explicit overrides,
+guest row timeouts and report replay; this is a host-launcher regression.
+
 **FUSE xfstests preserves decimal launch settings with leading zeros.**
 The old launcher treated `--timeout 0300` as 192 seconds and could publish
 invalid JSON for zero-padded guest sizes. It now strips leading zeros from
