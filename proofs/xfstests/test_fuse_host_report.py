@@ -58,13 +58,13 @@ DONE = 'TIDEFS_FUSE_XFSTESTS_DONE\n'
 
 
 def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False,
-          expected_detail=None, auto_timeout=False, requested='generic/009'):
+          expected_detail=None, auto_timeout=False, requested='generic/009', output_name='validation.json'):
     with tempfile.TemporaryDirectory() as work:
         workspace = Path(work).resolve()
         original = b'kernel_version=fixture\n' + (serial.encode() if isinstance(serial, str) else serial)
         (workspace / 'serial.log').write_bytes(original)
         out = workspace / ('publish "scratch" \u03bb \\ reports' if literal_paths else 'publish')
-        output = out / 'validation.json'
+        output = out / output_name
         kernel = '/fixture/vmlinux "debug"\t\\name' if literal_paths else '/fixture/vmlinux'
         image = '/fixture/bzImage "debug"\\name' if literal_paths else '/fixture/bzImage'
         out.mkdir()
@@ -136,7 +136,42 @@ HAS_KVM=0
         assert (out / 'qemu-boot.log').read_bytes().startswith(original), label
 
 
+def check_reserved_output(name, *, crashdump=False, existing=False):
+    with tempfile.TemporaryDirectory() as work:
+        workspace = Path(work).resolve()
+        out = workspace / 'publish'
+        output = out / name
+        if existing:
+            out.mkdir()
+            output.write_bytes(b'previous report')
+        settings = workspace / 'passed-preflight'
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        env.update(LC_ALL='C', SETTINGS_FILE=str(settings))
+        env[PREFIX + 'CRASHDUMP'] = str(int(crashdump))
+        # Reaching the settings capture means the launcher would enter host
+        # preflight. Rejected arguments must not reach it or touch the output.
+        launcher = 'set -euo pipefail\n' + CONFIG + CAPTURE_SETTINGS
+        result = subprocess.run(['bash', '-s', '--', '--output', str(output)], env=env,
+                                cwd=workspace, input=launcher.encode(), capture_output=True, timeout=10)
+        assert result.returncode == 2, (name, result)
+        assert b'--output filename is reserved for a validation sidecar:' in result.stderr, (name, result)
+        assert not settings.exists(), (name, result)
+        if existing:
+            assert list(out.iterdir()) == [output] and output.read_bytes() == b'previous report', name
+        else:
+            assert not out.exists(), name
+
+
+for name in ('qemu-boot.log', 'SUMMARY.md', 'validation-manifest.json',
+             'qemu-guest-memory.elf', 'crash-analysis.txt', 'crash.cmds',
+             'qmp-dump-timeout.log', 'QEMU-BOOT.LOG', 'QmP-Dump-Post-Exit.LOG'):
+    check_reserved_output(name)
+check_reserved_output('qmp-dump-timeout.log', crashdump=True, existing=True)
+check_reserved_output('validation-manifest.json', existing=True)
+
 check('clean completion', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'})
+check('nearby output name', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'},
+      output_name='qemu-boot.log.json')
 check('clean skip', ACTIVE + SKIP + DONE, 0, False, 0, {ROW: 'skip'})
 check('auto-expanded timeout', ACTIVE + PASS + 'TIDEFS-ROW PASS: xfstests_generic/013\n' + DONE,
       0, False, 0, {ROW: 'pass', 'xfstests_generic/013': 'pass'}, auto_timeout=True,
@@ -177,4 +212,4 @@ check('UTF-8 diagnostic', (ACTIVE + FAIL.replace('mismatch', diagnostic) + PASS 
 check('byte-truncated diagnostic after a pass',
       (ACTIVE + PASS + f'TIDEFS-ROW FAIL: {ROW} -- ' + diagnostic).encode() + b'\xe2\x82\n' + DONE.encode(),
       0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic + '\ufffd')
-print('FUSE host report: row outcomes, guest completion, rerun settings, and diagnostic bytes checked')
+print('FUSE host report: row outcomes, guest completion, rerun settings, output names, and diagnostic bytes checked')
