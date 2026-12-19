@@ -669,6 +669,25 @@ phase on the 4 KiB, single-extent lane, not multi-row slot reuse or a
 physical power cut. Trial check-list SHA-256:
 `50f0d3237199593db13caa4be841f95fa7ba9d43acceaa1aa5dda30c30e51f75`.
 
+### Native overwrite after FUSE retirement
+
+The exact `1c8c66628` package mounted the same 8 KiB file with native
+`--range-writes` in three fresh KVM boots. FUSE had either cleared the bound
+but written no tombstone, retired only the head, or retired all five keys.
+Every one-byte `O_DSYNC` overwrite at offset 31 failed with `EOPNOTSUPP`.
+The already-open descriptor still returned the exact old data; `fdatasync`
+succeeded with no new write to drain. After unmount/export, each member was
+byte-identical to its input, and native and FUSE read it cold without a
+change. This does not qualify reuse or make interrupted retirement a
+prerequisite for the failure: the fully retired control refused too.
+
+The native range check accepts a write within one allocated extent, but
+`quote_overwrite` still calls `single_checkpoint_extent` to construct and
+fund the future fold. The selected file is two extents. Simply widening
+range admission or removing the quote would acknowledge data the native
+owner cannot fully sync or fold at capacity. Installed refusal check-list
+SHA-256: `cb4e5b6a8e2e02c11dbc41a861f3f1d5047fd183a06cf257cc7743b4fb42983e`.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh

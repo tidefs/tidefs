@@ -17118,14 +17118,19 @@ without a member write. The exact `1c8c66628` package reproduced the results
 on a second empty disconnected receiver. Native read-only observation is
 unchanged. No wire, selector-election or block admission change.
 
-**Taken — session b851, installed native reuse after FUSE cover retirement.**
-Use the two-row member with the same selected installed EOF after clear.
-Start a native range-write owner from clones with no deletion, only the head
-deleted, and all old keys retired. Check which old intent keys the first
-`O_DSYNC` overwrite actually reuses, how the untouched second row is kept
-out of replay, and which root and bytes the two cold carriers select.
-Do not enable the producer or writable native EOF fold. Natural space
-pressure and sustained append/fold against equal-durability OpenZFS remain.
+On all three [installed handback states](../validation/ordinary-native-vfs/README.md#native-overwrite-after-fuse-retirement),
+the native range-write mount succeeded but the one-byte `O_DSYNC` overwrite
+returned `EOPNOTSUPP`. The member and both cold reads were exact. The same
+refusal with all old keys retired points to fold admission, not leftover keys.
+Reuse on this two-extent file remains unproven.
+
+**Taken — session b851, bound native overwrite fold for a multi-extent file.**
+Trace the quoting, full-sync and prepared-recovery consumers together.
+Model an overwrite confined to one allocated extent with the same-byte
+and exact-cover rules for untouched extents. Price the whole fold before
+admitting another acknowledgment; do not bypass the quote, broaden replay,
+change the wire, or enable an EOF producer. Begin with the existing installed
+refusals and the matched sync comparison in the foreground redesign.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
