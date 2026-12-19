@@ -26288,12 +26288,6 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, match ordinary `syncfs` through settlement.**
-Use an isolated forwarding kernel for file and namespace updates on both
-TideFS and OpenZFS. Include writeback before opcode 50 in application
-timing. Keep this claim separate from changes to the dispatcher or the
-Pool admission and publication rules.
-
 **Not shipped — reuse a fresh selector for ordinary singleton `syncfs`.**
 The [forwarded mounted trial](design/foreground-storage-redesign.md#reuse-only-a-selector-installed-by-this-syncfs)
 removed one trailing member `fsync()` when opcode 50 selected a fresh root
@@ -26301,9 +26295,14 @@ for two overwrites and a new directory. Kernel writeback selected the root
 before opcode 50 and retained the original barrier. An uncertain final
 selector reread returned `EIO` and fenced the owner; cold recovery verified
 both files and the namespace. A [64-barrier run](design/foreground-storage-redesign.md#repeat-through-64-application-barriers)
-saved 64 device flushes without kernel writeback, but showed no saving
-with writeback enabled. There is no matched latency result or runtime
-change on `master`.
+saved 64 device flushes without kernel writeback. In the [matched
+OpenZFS matrix](design/foreground-storage-redesign.md#compare-ordinary-syncfs-through-export-with-openzfs),
+all 15 runs passed exact cold verification and scrub. Without kernel
+writeback, reuse saved 64 median flushes but delivered 0.499 MiB/s
+through export versus 2.352 MiB/s on OpenZFS, and 437 ms application
+p95 versus 93 ms. Cached reuse did not improve median p95 or flush
+count. Keep the runtime off `master` and count work on both sides of
+opcode 50 in the next publication comparison.
 
 **Not shipped — one covering compact root barrier.** The private mount
 froze both funded writes and selected them in one checkpoint on root

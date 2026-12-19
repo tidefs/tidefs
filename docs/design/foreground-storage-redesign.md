@@ -4155,7 +4155,87 @@ one instrumented pass per arm, not a latency or crash-recovery result.
 
 The console archive has SHA-256
 `1786cbbd5fc227e6b31bc727c5484c07a7ed256a53730302603aeaf1a801d9af`.
-The matched untraced OpenZFS comparison remains separate.
+##### Compare ordinary syncfs through export with OpenZFS
+
+Selector reuse did not meet the performance gate. Without kernel
+writeback it saved a median 64 device flushes, but settled throughput
+was unchanged within run-to-run variation. OpenZFS was 4.7 times as
+fast as the reuse arm through export. The median application p95 was
+437 ms with reuse and 93 ms on OpenZFS. Keep the reuse switch off
+`master`.
+
+The December 19, 2026 matrix ran three rotated rounds without tracing.
+Each arm booted the same Linux 7.3.8 kernel with FUSE `syncfs` forwarding,
+two unpinned vCPUs and 2 GiB of RAM. Every run used a fresh, preallocated
+2 GiB raw virtio disk with `cache=none` and the same partition geometry.
+OpenZFS 2.4.5 used `ashift=12`, `recordsize=128K`, `sync=standard`,
+`compression=off` and `atime=off`. TideFS used the same binary across
+four arms, no compression or atime updates, and explicit kernel
+writeback in two arms. The reference uses its own in-kernel cache;
+the test does not equate it with FUSE writeback. This matches member
+size, not usable capacity: at seed, `df -k` reported 1,891,712 KiB
+available on OpenZFS and 2,077,700–2,077,912 KiB on TideFS. Neither
+Pool was near a space limit.
+
+Each application turn created a directory, overwrote the same two
+64 KiB files and called `syncfs()` on the mounted root. Both writers
+stayed open until all 64 turns finished. Settled throughput counts the
+8 MiB of application writes through close, Pool drain and export,
+including `zpool sync` on OpenZFS. Application p95 spans everything
+from directory creation through `syncfs()` return in each turn. For
+TideFS, the syscall column includes kernel writeback before FUSE
+opcode 50. The timed interval excludes seed, import, cold
+verification and scrub. All 15 runs passed exact read-only cold reopen
+and scrub, including both inode identities, the 64 directories and an
+unchanged 8 MiB guard.
+
+| Arm | Settled MiB/s | Seconds through export | Application p95 (ms) | Syscall p95 (ms) | Device flushes | 512-byte sectors read / written |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| OpenZFS | 2.352 | 3.402 | 93.177 | 88.577 | 80 | 256 / 22,344 |
+| TideFS, no kernel writeback | 0.502 | 15.928 | 479.325 | 398.508 | 342 | 16,384 / 25,184 |
+| TideFS, no kernel writeback, reuse | 0.499 | 16.048 | 437.016 | 395.788 | 278 | 8,192 / 25,192 |
+| TideFS, kernel writeback | 0.328 | 24.383 | 762.611 | 706.192 | 479 | 12,288 / 30,080 |
+| TideFS, kernel writeback, reuse | 0.340 | 23.496 | 762.733 | 719.947 | 488 | 12,288 / 30,232 |
+
+Each value is the median of the three runs. Without kernel writeback,
+reuse was slower through export in two of three pairings. With kernel
+writeback, reuse was faster in two and slower in one; it did not reduce the
+median flush count or application p95. Even the fastest TideFS run
+through export took 14.465 s, versus 4.117 s in the slowest OpenZFS run.
+Most of the difference precedes close: the median time through close
+was 14.768 s in the no-writeback reuse arm versus 2.117 s on OpenZFS.
+The counters measure issued device work. They do not assign the timing
+gap to flushes alone.
+
+A separate traced pass on the common kernel reproduced 65 to 1 member
+`fsync` calls inside opcode 50 without kernel writeback. Both arms
+still made 131 `fdatasync` calls there. With kernel writeback, both
+arms made 64 `fsync` calls and no `fdatasync` calls inside opcode 50.
+The device counters above include work outside the handler.
+
+OpenZFS 2.4.5 uses `zil_commit_flags(..., 0, ZIL_COMMIT_NOW)` on the
+waiting pass of `zfs_sync`. TideFS and OpenZFS therefore run the same
+application workload without promising identical on-media state when
+`syncfs()` returns. This matrix verifies clean settlement, not
+mid-workload OpenZFS replay or power-loss durability. The earlier
+TideFS cuts test only their stated boundaries.
+
+Target the work before and inside the application barrier. Price a
+funded data-and-namespace prefix through one Pool publication before
+trying another trailing-sync shortcut. Count normal work from both
+kernel writeback and opcode 50 so a change cannot hide it before the
+FUSE request or after its reply. Keep the existing publisher as the
+control, its cold recovery contract intact, and use the same timed
+boundary and exact cold checks in the next comparison.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runner and matched kernel/toolchain recipe on `experiment/ordinary-syncfs-final-seal` | `334cc00814322889d1cc35d5e428c84f5bc8af91` |
+| Machine-readable run rows at `validation/ordinary-syncfs-final-seal/matched/2026-12-19-matrix.jsonl` on that branch | `beb99b82677aeddb84e50a58da0400fadfc081b8` |
+| Linux `bzImage` | `a9d8578df1827a2ba6242de2215a51eda699452011272c0b412758b37779a56f` |
+| Timed console archive | `e38ab9909e2a31be1573807695e9eef7f7a225a6919be013e9d498c612d4873d` |
+| Timed run log | `be44b058b743e36c3094389313b32eb055a5b14500b6e4aa1ffb47c65d098fc0` |
+| Common-kernel trace console archive | `56775d2ae3252045ea5d5e43599d6b7109cc9c470a31ed2c01e73d2fce706b65` |
 
 #### Replace a pending same-range overwrite before placing it
 
