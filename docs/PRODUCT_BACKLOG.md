@@ -600,11 +600,19 @@ This does not qualify clustered resize or physical power loss.
 | Candidate evidence SHA-256 | `e2793d3bd5bcfde633c8d237ab56afa1cc78f5c18d64bdd0f1fd3e1c2d35020b` |
 | Negative-control evidence SHA-256 | `744152a4c92ab9c844fac433188928ca9a6538bec5e2e7fba0f5ec9975e6005a` |
 
-**Taken — a013: isolate Release Candidate runtime evidence by job and attempt.**
-The QEMU, xfstests, and RDMA uploads use shared host paths. Make each
-runtime job collect only its own reports and pass an explicit report
-destination to the runners that need one. Preserve lane scope, verdicts,
-and the evidence index's no-readiness boundary.
+**Release Candidate uploads only the runtime reports from the producing job.**
+On stock `748f25a15e`, a failed QEMU step with no new log still selected
+an earlier attempt's log from the shared upload path. The FUSE xfstests
+step also omitted its report destination. Each runtime job now allocates
+its own scratch directory, uses an explicit report destination, and uploads
+only those reports, including reports produced on failure. Runtime artifacts
+and the Rust summary have attempt-specific names. The index keeps the same
+scope and does not establish product readiness. Local checks exercised all
+six runtime commands with controlled outcomes, plus both index profiles.
+The real Linux RDMA host probe wrote its environment refusal to the selected
+path. Actionlint and the `CandidateRuntimeEvidence.v` model passed. This
+checks report routing, not hosted upload, guest results, or release acceptance.
+Workflow and model `bbbd490ebd`; regression `6c38e8288c`.
 
 ## Delivery order
 
