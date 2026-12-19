@@ -12882,6 +12882,12 @@ root, a replacement mount, or a failed close still prevents remount.
 The [installed regression](../validation/mounted-volume-preparation/README.md#external-fuse-root-unmount)
 verified exact bytes, fresh reopen, and unchanged `--exit-on-unmount`.
 
+**Taken — session b851, offline-installed managed FUSE root remount.**
+Use stock `be9dd2b85` with the archived mounted checks for `sync`,
+`strictatime,nodiratime` and `relatime`. Check both coherency profiles,
+failed member sync, acknowledged writes after owner loss and exact cold
+bytes. Use `09e2e0674` as the installed control; no new mount policy.
+
 **Fixed — managed local FUSE root remounts retain `--options sync`.**
 The same Pool owner now restores the kernel `sync` option and routes ordinary
 writes through the existing full sync path. On Linux `6.8.0-147-generic`,
