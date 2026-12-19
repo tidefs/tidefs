@@ -17881,6 +17881,14 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Taken — native retained-page freshness for the full mutation row.**
+Check the scoped editor's retained-binding assumption against the ordinary
+native VFS late-layout and placement refusal contract. Extend the existing
+readback model to distinguish an unchanged reference from a current
+observation, then reject or specify how to obtain the latter before either
+verification pass may be replaced. No wire, publisher, or userspace
+manifest/checkpoint changes in this slice.
+
 **Exact installed `837133f1f` ordinary cross-directory rename.** All
 four vacant/replacement and inline/indexed cases passed in 44 disconnected
 KVM boots. Both acknowledged replacements preserved the victim's old inode
