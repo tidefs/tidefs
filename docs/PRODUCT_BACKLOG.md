@@ -46837,6 +46837,16 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
+**Taken — session three, batch already-buffered two-grain files at the raw 2+1 mounted commit drain.**
+Test extending the existing bounded file group to complete two-grain images
+of files with empty committed predecessors, only at explicit sync. Keep exact
+per-file parent/leaf identity and the ordinary root/final barriers. Measure
+matched eight-client, two-grain FUSE and RAIDZ1, and verify cold recovery and
+failed group readback on the mounted path. Does not claim buffered close,
+first-chunk admission, hosted WRITE, overwrites or the near-full allocator.
+VM104 stock: 47.14 MiB/s and 169.40 ms p95 vs RAIDZ1 746.98 MiB/s and
+10.49 ms. All six arms reopened and returned the exact 8 MiB twice.
+
 **Keep the serial raw 2+1 canonical root prepare.**
 An [isolated FUSE trial](../validation/performance/hosted-ec/ROOT-PREPARE.md)
 combined each root shard and receipt prepare while retaining the existing
