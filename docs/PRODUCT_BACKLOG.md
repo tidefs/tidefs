@@ -35939,10 +35939,13 @@ steal varied across arms. Keep scheduling unchanged. Before changing
 reclaim priority, measure completion near actual reclaim progress under
 a matched CPU-steal budget, including the time to retire the debt.
 
-**Taken — timestamp cache-hit overlap with idle reclaim (`1550dd71`).**
-Extend the mounted timing fixture on the same singleton path. Observe
-the scheduler's existing slice boundaries and compare both arms under
-a per-CPU steal budget, without changing production scheduling.
+The timing fixture can also [join reads to reclaim slices](../validation/mounted-ram-admission/README.md#match-reads-to-reclaim-slices).
+Reclaim ticks overlapped reads in both arms, but the marked chunk's
+deletion record still distinguished the workload with an unlink.
+Only one of 16 pairs met the per-CPU steal budget in both arms. Do not
+change scheduling from these timings. Revisit when a matched trace and
+untraced control both meet the budget and retirement can be timed more
+closely than a post-wave check.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm

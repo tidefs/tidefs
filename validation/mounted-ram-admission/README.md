@@ -3898,6 +3898,40 @@ steal and measure completion near actual reclaim progress as well as
 the time to retire the debt. Do not trade reclaim progress for a lower
 read p95.
 
+##### Match reads to reclaim slices
+
+On a disposable QA guest with tracefs mounted, use a symbol-bearing
+release build and add `--trace-dir /absolute/path/to/empty-directory`.
+Run the same workload without this option to check for tracing effects.
+Use the same CPU set for the reader and owner, for example by running
+the command above under `taskset -c 0-2`. Use `--max-steal-percent 2`
+to flag any allowed CPU that exceeds 2% steal in the one-second
+preflight or the read wave. Use only pairs where both arms pass this
+budget to compare latency. The script retains measurements from failed
+arms so you can see why they failed.
+
+The fixture places Linux userspace probes at entry to and return from
+the mounted owner's reclaim tick. It captures those timestamps in the
+same monotonic clock as the reader. Compare the `pread` issue and return
+interval with the completed `slices_ns` intervals; an unfinished slice
+is listed separately. Overlap means the two operations were in flight
+at the same time. It does not show that the reader waited for reclaim.
+The last slice in the trace does not timestamp retirement. The fixture
+checks the member after the wave and records the first confirmation of
+the deletion record (`first_confirmed_retirement_ns`).
+
+On the same frozen build, 16 ext4 pairs (eight traced, eight untraced)
+again returned 12,800 exact bytes-checked reads and verified 1,024
+files after read-only reimport. Cache hits, bytes, and residency matched
+across arms. In the traced waves, 120 reads overlapped completed slices
+after the pre-wave operation in the unlink arms, versus 88 in the
+controls. The controls did not unlink until after their reads, so
+reclaim ticks alone cannot identify work for the marked chunk. The
+deletion record still separated the arms. None of the eight traced
+pairs passed the steal budget in both arms. One of eight untraced pairs
+passed, which is not enough to compare the tail or judge tracing cost.
+Leave scheduling unchanged.
+
 ### Measure the shared page's competition for headroom
 
 Add `--cases higher compete --backing ext4-cold` to the same command.
