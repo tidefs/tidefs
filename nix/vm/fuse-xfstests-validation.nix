@@ -130,7 +130,12 @@ EOF
 
     while [ "$#" -gt 0 ]; do
       case "$1" in
-        --timeout) TIMEOUT_SEC="$2"; TIMEOUT_EXPLICIT=1; shift 2 ;;
+        --timeout)
+          if [ "$#" -lt 2 ]; then
+            echo "ERROR: --timeout requires a number of seconds" >&2
+            exit 2
+          fi
+          TIMEOUT_SEC="$2"; TIMEOUT_EXPLICIT=1; shift 2 ;;
         --keep-tmp) KEEP_TMP=1; shift ;;
         --tests)
           if [ "$#" -lt 2 ]; then

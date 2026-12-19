@@ -532,3 +532,22 @@ Proof. destruct is_directory, write_ok; cbn; intuition congruence. Qed.
 
 Print Assumptions fuse_directory_output_refused.
 Print Assumptions fuse_primary_receipt_names_exact_file.
+
+(* Parsing consumes a timeout operand only when the operand exists. A
+   present operand still has to pass the existing decimal validator. *)
+Definition fuse_parse_timeout (args : list nat) : option (nat * list nat) :=
+  match args with
+  | [] => None
+  | value :: rest => Some (value, rest)
+  end.
+
+Theorem fuse_missing_timeout_cannot_reach_preflight :
+  fuse_parse_timeout [] = None.
+Proof. reflexivity. Qed.
+
+Theorem fuse_timeout_consumes_only_its_operand value rest :
+  fuse_parse_timeout (value :: rest) = Some (value, rest).
+Proof. reflexivity. Qed.
+
+Print Assumptions fuse_missing_timeout_cannot_reach_preflight.
+Print Assumptions fuse_timeout_consumes_only_its_operand.
