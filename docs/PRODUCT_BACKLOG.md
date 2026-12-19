@@ -5369,6 +5369,12 @@ the UTF-8 argument check. Two distinct test directories stayed unchanged;
 a valid UTF-8 path with the literal replacement character mounted and its
 data reopened, and background exact-path owner reuse still passed.
 
+**Taken — a013: check a fresh background mountpoint's parent before creating it.**
+On Linux, ordinary background import can mount through a symlinked parent
+that foreground import refuses. Check the original parent in the shared
+background create/import path before creating the destination or starting
+an owner. Do not change alias checks when reusing a running owner.
+
 **Ordinary foreground Pool import checks the mount directory before custody.**
 On Linux, a missing, nonempty, or symlinked root mount directory fails before
 the CLI creates the Pool runtime directory or takes an import claim. The
