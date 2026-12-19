@@ -17196,6 +17196,15 @@ folding; do not start a parallel implementation. Shared page
 turnover, EOF production, FUSE mixed `syncfs` and named block throughput
 remain separately owned.
 
+Session b851 owns two exact installed native QA controls only, not the
+fold-elision implementation: compare a hard stop after `fdatasync()`
+with one after full `fsync()`, observing exact bytes, EOF and timestamps
+through both cold read-only carriers; and compare the entire member
+before and after repeated ENOSPC on the already-full small members.
+Record pending versus folded authority and keep carrier and raw-member
+observations separate. Hand the cold-visibility prerequisite to the
+owner of the mounted overwrite durability design.
+
 **Native named mount repairs a split empty inventory selector.** The
 [virtual cut and retry](../validation/ordinary-native-vfs/README.md#repair-the-split-inventory-with-native-vfs)
 qualified the same-member repair from the native writer's split failure.
