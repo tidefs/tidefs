@@ -46422,10 +46422,14 @@ VM setup. Linux and macOS host controls reproduced all three overwrites and
 verified that refusal leaves existing files untouched. An ordinary output
 name still publishes and replays. No VM was booted or mounted row run.
 
-**Taken — a013: decimal FUSE xfstests launch settings.** Preserve the
-requested decimal timeouts and guest sizes across launcher arithmetic,
-guest setup, published JSON, and replay when arguments have leading zeros.
-No change to the row selector, verdict policy, or native K7 runner.
+**FUSE xfstests preserves decimal launch settings with leading zeros.**
+The old launcher treated `--timeout 0300` as 192 seconds and could publish
+invalid JSON for zero-padded guest sizes. It now strips leading zeros from
+validated positive decimal timeouts and guest sizes before using them.
+Linux and macOS host controls reproduced both failures and verified a
+300-second explicit deadline, decimal auto-expansion, and valid reports
+that replay the same settings. Row selection and verdicts are unchanged.
+No VM was booted or mounted row run.
 
 **FUSE xfstests manifests preserve the effective rerun settings.**
 The old command replayed a 30-second run with a 1,629-second deadline
