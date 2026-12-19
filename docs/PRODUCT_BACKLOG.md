@@ -614,12 +614,15 @@ path. Actionlint and the `CandidateRuntimeEvidence.v` model passed. This
 checks report routing, not hosted upload, guest results, or release acceptance.
 Workflow and model `bbbd490ebd`; regression `6c38e8288c`.
 
-**Taken — a013: verify a standalone local backup restored to a fresh Pool.**
-Use an exported retained snapshot as the read-only backup source, store the
-archive on independent host storage, and verify exact supported file and
-namespace semantics after a cold destination reopen without source members.
-This owns the operator check and procedure, not stream receive, cluster
-replication, or signed release qualification.
+**A local snapshot archive restores into a different Pool without the source.**
+The [Linux FUSE restore check](../validation/snapshot-archive-restore/README.md#verified-on-linux-fuse)
+passed twice on a development build of `a2f1987256`. After removing its
+source member, the fixture restored from the host archive into a fresh Pool.
+Read-only reopen returned the saved bytes, permission bits, links, and sparse
+hole. Offline integrity passed. The wrong source key and a changed archive
+were refused. This checks a local file-tree backup after clean unmount, not
+stream receive, a whole-Pool backup, or signed release acceptance.
+Procedure and runnable check: `7cf93c0fc5`.
 
 ## Delivery order
 
