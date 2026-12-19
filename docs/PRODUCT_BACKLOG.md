@@ -50984,14 +50984,15 @@ reopened all 16 volumes byte-exact. At 192 direct 4 KiB writes with one
 trial beat the fastest TideFS trial on both metrics. The performance gate
 remains unmet. This is not a mixed refill or power-cut result.
 
-**Taken — session three, batch immutable named 2+1 dependencies.** Keep
-ordinary receipt selection and verify the whole dependency batch before
-publishing its root. Do not retry after an attempted batch. Compare the
-normal mounted path and the existing near-full failure separately; a
-faster publisher must not make an admitted edit fail to sync. An
-unconditional private batch reached 0.295/0.300 MiB/s and
-14.114/13.944 ms p95 with exact cold reads, but refused the first
-near-full Writeback discard at sync. It is not a release candidate.
+**Delivered — batch immutable named 2+1 dependencies.** A dry quote
+checks every member's append credit before staging. The existing Pool seal
+writes and verifies the dependencies before root selection. A clean refusal
+uses the prior path; an attempted batch does not retry through it. On VM104,
+named p95 fell from about 26 ms to 13.86/13.91 ms (Strict/Writeback).
+[The matched run and process cuts](../validation/standalone-zvol-read/README.md#repeat-with-a-funded-21-dependency-batch)
+recovered exact bytes. RAIDZ1 was still faster, and both near-full profiles
+stopped after seven synced discards without restoring the next fill.
+The allocator and performance gates remain open.
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)

@@ -2174,6 +2174,28 @@ impl PoolRuntime {
         self.publish_root(next)
     }
 
+    fn try_publish_mounted_erasure_volume(
+        &mut self,
+        reference: DatasetRootRef,
+        dependencies: &[(ObjectKey, &[u8])],
+        other_claims: u64,
+        before_unscoped: &mut dyn FnMut(),
+    ) -> Result<bool> {
+        let mut next = self.next_dataset_root(reference)?;
+        self.validate_root_publication(&next)?;
+        let len = self.quote_dataset_root_replacement(&mut next);
+        let protected = other_claims.checked_add(self.volume_write_file_floor()?)
+            .ok_or(PoolRuntimeError::Bounds)?;
+        let preview = self.protect_root_growth(protected, len)?;
+        if !self.pool.can_append_combined_raw_checkpoint(dependencies, len, preview)? {
+            return Ok(false);
+        }
+        // An attempted coupled append never retries through the split path.
+        before_unscoped();
+        self.publish_root_with_required_dependencies(next, dependencies, Some(protected))?;
+        Ok(true)
+    }
+
     // Quote the marker, the entire checkpoint and all protected bytes.
     // An uncertain marker fences even if no root moved.
     fn refill_standalone_checkpoint_receipts(
@@ -8768,13 +8790,18 @@ impl PoolVolume {
                 || (runtime.pool.properties().low_watermark_bytes == 0
                     && objects.iter().try_fold(bytes.len(), |sum, (_, bytes)| sum.checked_add(bytes.len()))
                         .is_some_and(|len| len as u64 <= tidefs_local_object_store::pool::MAX_SHARED_PREPARE_BYTES)));
-        if let Some(write) = replicated {
+        let erasure_batch = replicated.is_none()
+            && !publication.standalone
+            && runtime.may_drain_mounted_volume()
+            && objects.len() < Self::MAX_MIRROR_DEPENDENCIES
+            && runtime.pool.has_complete_raw_retirement_erasure();
+        let published = if let Some(write) = replicated {
             before_unscoped();
             runtime.publish_replicated_volume_root(reference, &bytes, write, &objects)?;
-        } else if batch || mirror_batch {
-            // Pool can decline a shared barrier and still admit the ordinary
-            // coupled plan. Do not stage a bounded mounted mirror graph
-            // piecemeal, even if it precedes the first file reservation.
+            true
+        } else if batch || mirror_batch || erasure_batch {
+            // Fund and verify all bounded dependencies before selecting the
+            // root. A shared barrier is not required for a coupled plan.
             let dependencies = objects.iter().map(|(key, bytes)| (*key, bytes.as_slice()))
                 .chain(std::iter::once((reference.object_key, bytes.as_slice())));
             let mut inline = [(ObjectKey::default(), &[][..]); Self::MAX_MIRROR_DEPENDENCIES];
@@ -8791,14 +8818,16 @@ impl PoolVolume {
             let protected_data = runtime.pending_payload.protected_turn_floor()
                 .and_then(|bytes| bytes.checked_sub(self.claim.reserved_bytes()))
                 .ok_or(PoolRuntimeError::Bounds)?;
-            runtime.publish_volume_writeback(
-                reference,
-                dependencies,
-                protected_data,
-                publication,
-                before_unscoped,
-            )?;
+            if erasure_batch {
+                runtime.try_publish_mounted_erasure_volume(reference, dependencies, protected_data, before_unscoped)?
+            } else {
+                runtime.publish_volume_writeback(reference, dependencies, protected_data, publication, before_unscoped)?;
+                true
+            }
         } else {
+            false
+        };
+        if !published {
             before_unscoped();
             append_volume_dependencies(&mut runtime.pool, &objects)?;
             runtime.publish_dataset_root_with_ref(

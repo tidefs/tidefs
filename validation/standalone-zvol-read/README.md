@@ -991,3 +991,57 @@ reopened with the same full-volume SHA-256 as above.
 | --- | --- |
 | Strict run | `f4bd12083ba3c1822589439e649caf87ddfa58aada58d951bf4910a3d675045b` |
 | Writeback run | `c637805c26c8a9117f907a7859bb69d38f15cf8c5847aa12461ecbef8b07976a` |
+
+### Repeat with a funded 2+1 dependency batch
+
+Run `writes.py CLI SHA256 SCRATCH ZVOL_ID PROFILE --raidz1 --split` as above.
+On VM104 the optimized CLI built from `a8e3ae9c57` plus the batch patch kept
+the same three-member roster and root selection. It checked the complete
+append against each member's available space, including held file and
+volume credit, before staging. The existing Pool publisher sealed and
+verified the immutable dependencies before selecting the new root.
+
+| Profile / arm | IOPS by trial | p95 ms by trial | Median MiB/s | Median p95 ms | Max deviation IOPS / p95 |
+| --- | --- | --- | ---: | ---: | ---: |
+| Strict / TideFS | 75.25 / 76.55 / 77.68 / 75.22 | 14.153 / 13.628 / 13.280 / 14.097 | 0.296 | 13.862 | 2.35% / 4.21% |
+| Strict / RAIDZ1 | 1383.20 / 1342.65 / 1436.02 / 1404.40 | 0.986 / 1.012 / 0.962 / 0.965 | 5.445 | 0.976 | 3.67% / 3.72% |
+| Writeback / TideFS | 78.49 / 79.19 / 75.17 / 76.39 | 13.802 / 13.156 / 14.053 / 14.021 | 0.303 | 13.912 | 2.94% / 5.43% |
+| Writeback / RAIDZ1 | 1399.68 / 1429.80 / 1404.02 / 1427.84 | 0.948 / 0.960 / 0.968 / 0.738 | 5.531 | 0.954 | 1.15% / 22.59% |
+
+Every TideFS trial recorded 6,336 loop-member flushes and 26,161,152
+member write bytes, down from 12,096 and 43,253,760 in the phase-split
+control. RAIDZ1 recorded 576 and 3,153,920. All 16 volumes reopened
+with the same full-volume SHA-256 as the control. Including drain and
+export, median TideFS/RAIDZ1 IOPS were 73.52/1101.42 (Strict) and
+75.00/1118.33 (Writeback). Writeback p95 noise exceeded 5%; even the
+fastest TideFS trial fell short of the slowest RAIDZ1 trial.
+
+In each profile a separate named-volume test killed the real FUSE owner
+before the first matching member flush during the second `fsync`, and
+in a second run killed it after that `fsync` returned. Both read-only and
+writable cold imports read the entire 8 MiB volume: the pre-flush cut
+kept the previous synced bytes and the post-acknowledgement cut kept the
+new bytes. The retained snapshot scrubbed clean, the 4 MiB file grant
+converted and reopened exactly, and read-only inspection left raw members
+byte-identical. These are process cuts, not power cuts.
+
+In the separate near-full fixture both profiles synced 240,910,336 bytes
+and seven 256 KiB discards. The next discard returned `ENOSPC` at offset
+2,097,152, before sync. Both cold imports verified the entire volume,
+retained snapshot and converted grant. The baseline had refused the first
+discard; the batch does not restore repeatable refill.
+
+[MountedErasureVolumeSeal](../../proofs/local-root/MountedErasureVolumeSeal.v)
+checks the three-member floor, selection only after the modeled seal, and
+fallback only after a dry refusal. It assumes the existing Pool writer and
+reader enforce the seal and is not a Rust or media refinement proof.
+
+| VM104 artifact | SHA-256 |
+| --- | --- |
+| Optimized CLI | `98208cb53895ad2b204e6e62223272fafe28abbaa5cc260cc6212b24cc77e491` |
+| Strict comparison | `20ad4cd16e5d6f84efd1f3cd684a879fd65fea7b21381ea5fe77b492a3d65b29` |
+| Writeback comparison | `8f041b0b4d7d3db1ea047474c424946fd636c0ca82d15827c0a6194c5617bed6` |
+| Strict process cuts (pre-flush / post-ack) | `3f1c4fec3b7407b03d8d3e0a79e3e11c9903612a6a374f440df84954e94378a1` / `50e99f160722734a1e31061e96079f18c3676c2b596e026eaf653999f7840162` |
+| Writeback process cuts (pre-flush / post-ack) | `45a0955cb291e8bea286036ff5fc7adc35e02885a417e2e3e19cc272cdf02346` / `ecb2bcd3f72ff102d9fa7dde13bda1c8e44bd62a5e4c6c6f8b90686d85f9c744` |
+| Strict near-full | `b55c69c9e882334acda4ed1a2e0ff775b9e67cd3ed3b178fee46849a331207f8` |
+| Writeback near-full | `87fd104d73c94db63ca8afaf7d9c003b31119291a4b39bddf3dbd6b0378c1ee7` |

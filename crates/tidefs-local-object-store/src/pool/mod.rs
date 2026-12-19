@@ -12442,10 +12442,10 @@ impl Pool {
         ObjectKey::from_bytes32(pool_keys_wire::canonical_root_key())
     }
 
-    /// Conservatively price a bounded combined checkpoint on a raw singleton
-    /// or complete raw mirror. The caller must retain this owner and publish the same
-    /// bytes with `protected_data` if admitted. A false result has not written
-    /// a receipt, dependency, or selector.
+    /// Conservatively price a bounded combined checkpoint on a raw singleton,
+    /// complete raw mirror, or settled raw 2+1 roster. The caller must keep
+    /// this owner and publish the same bytes with `protected_data` if admitted.
+    /// A false result has not written a receipt, dependency, or selector.
     pub fn can_append_combined_raw_checkpoint(
         &self,
         entries: &[(ObjectKey, &[u8])],
@@ -12511,7 +12511,8 @@ impl Pool {
         let bounded_combined = retirement.is_none();
         let refill = bounded_combined && allow_receipt_refill;
         let empty_retirement = retirement.is_some() && entries.is_empty();
-        let erasure = empty_retirement && self.has_complete_raw_retirement_erasure();
+        let erasure = (empty_retirement || (bounded_combined && !allow_receipt_refill))
+            && self.has_complete_raw_retirement_erasure();
         let roster: &[usize] = if erasure {
             &[0, 1, 2]
         } else if (bounded_combined || empty_retirement) && self.has_complete_raw_protection_mirror()
@@ -12570,11 +12571,16 @@ impl Pool {
             let Some((capacity, free)) = store.pool_member_append_capacity() else {
                 return false;
             };
+            let target_bytes = |logical| if erasure {
+                self.properties.redundancy_policy.target_payload_len(logical)
+            } else {
+                logical
+            };
             let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
-                sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
+                sum.saturating_add(member.payload_append_cost(target_bytes(bytes.len() as u64)))
             });
             if bodies.saturating_add(receipts)
-                .saturating_add(member.payload_append_cost(root_len as u64)) > MAX_FRAMED_BYTES
+                .saturating_add(member.payload_append_cost(target_bytes(root_len as u64))) > MAX_FRAMED_BYTES
             {
                 return false;
             }
