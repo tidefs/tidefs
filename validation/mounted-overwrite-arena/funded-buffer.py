@@ -206,11 +206,89 @@ def exercise(case, outcome):
     print(f"PASS {outcome}: exact live bytes, charge refusal and cold {expected}", flush=True)
 
 
+class LastGrainCase(BufferedCase):
+    def launch(self, program, *args, key=False, env=None):
+        if program.endswith("-media") and args[0] == "seed":
+            args = (*args[:-1], "compare", 8)
+        return super().launch(program, *args, key=key, env=env)
+
+    def census(self):
+        result = sp.run([self.bins / "tidefs-compact-qa-media", "census", self.members[0], *self.ids[0]],
+                        input=fixture["KEY"], capture_output=True, check=True, timeout=4)
+        return tuple(map(int, result.stdout.split()))
+
+
+def last_grain(case, outcome):
+    case.lane("read")
+    case.lane("write", held_pool=0, prepaid=True)
+    owner = case.mount(0, cut="before-witness", generation=7, separate=True, prepaid=True)
+    # Reach one available grain by selecting real file edits on normal media.
+    for name, value in (("alpha", "Xx"), ("beta", "Y"), ("alpha", "L")):
+        exact(case.client(0, name, value, mode="sync"), b"write\nsync\nclose\n")
+    generation, total, live, free, retired, pinned, *_ = case.census()
+    assert (generation, total, live, free, retired, pinned) == (6, 8, 3, 1, 4, 3)
+    selected = case.choices(0)
+    accepted = case.client(0, "beta", "Z")
+    line(accepted, b"write\n")
+    # Restrict the offer to one grain, with no pending same-inode work or
+    # host pressure. Keep the fds open so FLUSH cannot change the oracle.
+    fds = [os.open(case.targets[0] / "alpha", os.O_RDWR),
+           os.open(case.targets[0] / "beta", os.O_RDONLY)]
+
+    def refuse():
+        try:
+            os.pwrite(fds[0], b"F" * GRAIN, 0)
+        except OSError as error:
+            assert error.errno == errno.ENOSPC, error
+        else:
+            raise AssertionError("accepted a second edit for one free grain")
+        check_live(fds, "Lx", "Z")
+        assert case.choices(0) == selected
+
+    try:
+        refuse()
+        case.grain(0, 7, 0)
+        if outcome == "space-kill":
+            case.kill(0, owner)
+            assert case.choices(0) == selected
+            expected = ("Lx", "Y")
+        else:
+            (case.path / "arm").touch()
+            instruct(accepted, b"sync")
+            until((case.path / "cut-ready").exists, "missing last-grain selection cut")
+            # The same claim must still be charged after the worker writes
+            # the last free grain but before publishing its selector.
+            case.grain(0, 7, ord("Z"))
+            assert accepted.poll() is None
+            refuse()
+            (case.path / "cut-release").touch()
+            exact(accepted, b"sync\nclose\n")
+            expected = ("Lx", "Z")
+    finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError as error:
+                assert outcome == "space-kill" and error.errno in (errno.ENOTCONN, errno.EIO), error
+    if outcome != "space-kill":
+        case.stop(0, owner)
+        assert case.head(0)[0] == 7
+        assert case.census()[3] == 1, "selection did not restore a grain"
+    terminal = case.choices(0)
+    owner = case.mount(0, writable=False)
+    matches(case, 0, *expected)
+    case.stop(0, owner)
+    assert case.choices(0) == terminal
+    for grain, value in enumerate(b"ABC"):
+        case.grain(0, grain, value)
+    print(f"PASS {outcome}: last grain protected and cold {expected}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable-host", required=True)
     parser.add_argument("--bin-dir", type=pathlib.Path, required=True)
-    parser.add_argument("outcome", nargs="+", choices=("baseline", "parked-kill", "active-kill", "eio", "left-only", "both"))
+    parser.add_argument("outcome", nargs="+", choices=("baseline", "parked-kill", "active-kill", "eio", "left-only", "both", "space-kill", "space-select"))
     args = parser.parse_args()
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-funded-") as temp:
@@ -222,9 +300,11 @@ def main():
         for outcome in args.outcome:
             scratch = root / outcome
             scratch.mkdir()
-            case = BufferedCase(scratch, args.bin_dir.resolve(), shim, wire, pair=True, overlap=True)
+            case_type, scenario = ((LastGrainCase, last_grain) if outcome.startswith("space-")
+                                   else (BufferedCase, exercise))
+            case = case_type(scratch, args.bin_dir.resolve(), shim, wire, pair=True, overlap=True)
             try:
-                exercise(case, outcome)
+                scenario(case, outcome)
             except BaseException:
                 print((scratch / "children.log").read_text(errors="replace"), flush=True)
                 raise
