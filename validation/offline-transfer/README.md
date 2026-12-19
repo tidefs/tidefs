@@ -4162,6 +4162,20 @@ the restored full roster read the successor.
 | QA bundle transfer | `73b4fb9a35bb3beb4d49a149cfabe8fd34689c9a481630da0098927de49411b7` |
 | Mounted checks (`11df69af9-installed-member-loss.boY0iD`) | `78dd604cbdccb16aa8a927deb2cef97830905c6a867a75b2af5b48ee3c183a21` |
 
+The only changed Rocq module since `a060acde5` was
+[`EcInterruptedDecision.v`](../../proofs/local-root/EcInterruptedDecision.v).
+From the exact archive above, Rocq 9.3.0 and `rocqchk` checked the module;
+`DrainedExport.no_hidden_successor`, `admit_exact_drained_export` and
+`torn_or_missing_export_refuses` each had no open Rocq assumptions. The
+proof relies on exact survivor evidence and on the ceiling advancing on
+all original members before a later decision, with no silent restoration
+of an older authenticated state. The mounted rows observe refusal and
+readback, not general implementation refinement. Check list SHA-256:
+`2b8baaae6ebc025c12a143ec5011e8432531f7b72e9d499f4a2e03a8fb4cf3f8`
+(`11df69af9-proof-delta.QRUup4`). It binds the package and installed omission
+checks. The final list includes the settled proof log, whose last line is
+the digest of the original pre-footer check list.
+
 The omission was in the import roster, not a physical disconnection.
 This does not qualify interrupted publication, physical durability,
 degraded writable service, rebuild, or performance.

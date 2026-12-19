@@ -46930,18 +46930,17 @@ and write returned `EIO`; a committed write with a lost reply reopened
 without a second data submission. Independent power and storage fencing
 is still untested by this fixture.
 
-**Taken — session b851, check the installed clean-export recovery model on 11df69af9.**
-Bind the only changed proof module since the prior inspected package to the
-exact archive and existing installed omission histories. Do not rerun or
-expand the omission cases, or treat the clean-export witness as evidence
-for recovery from an interrupted erasure decision.
-
 **Offline-installed raw 2+1 absent-member recovery passed on `11df69af9`.**
 The [installed control and candidate](../validation/offline-transfer/README.md#installed-raw-erasure-recovery-with-one-member-absent-on-11df69af9)
 ran the same fixture in Strict and Writeback. The candidate returned the
 exact selected file with each member omitted; the control refused all
 omissions. Unsafe admission and a stale witness refused without modifying
-member bytes. This is clean-export recovery only.
+member bytes. This is clean-export recovery only. The same source archive's
+changed `EcInterruptedDecision.v` module passed Rocq and `rocqchk`; the
+three clean-export properties have no open Rocq assumptions. The abstract
+proof still requires exact evidence and a durably advanced ceiling on all
+members before another decision. It does not show that physical storage
+or Rust implements those premises.
 
 **Verified on VM104 — clean mounted export, exact cold read-only raw 2+1 with one absent member.**
 The [mounted fixture](../validation/mounted-ec-body-read/README.md#clean-mounted-export-with-one-member-absent)
