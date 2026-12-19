@@ -35765,10 +35765,14 @@ one Pool released 122,888 bytes from the refreshed entry and kept two
 windows, including the changed bytes. The other Pool's reservation,
 cache charge, and activity stayed unchanged during pressure.
 
-**Taken — snajpagent, test retaining the smallest useful part of a packed victim.**
-After the ordinary scan decision, measure keeping the header and one
-body window instead of discarding the entire packed entry. Test both
-return orders and a one-pass scan before changing the mounted policy.
+**Rejected — keep two windows from the first packed victim.**
+In the [partial eviction replay](../validation/mounted-ram-admission/README.md#check-what-follows-a-partial-packed-eviction),
+keeping 68 KiB after the ordinary scan decision saved two misses.
+Once those windows earned chances, a later 96 KiB refill displaced
+a complete file instead of fitting in free space. The return to the
+original files incurred more misses than the trial saved. Leaving
+the remnant at zero chances on creation does not make it revocable
+after a hit. Keep the current eviction rule for this case.
 
 **Measure overwrite refresh against competing reads.**
 In the [cold and warm backing replay](../validation/mounted-ram-admission/README.md#measure-backing-reads-and-admission-after-an-overwrite),

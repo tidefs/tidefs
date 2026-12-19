@@ -1441,6 +1441,43 @@ with only owner hits sometimes still recorded backing reads. The
 cold totals include that traffic and don't isolate the extra I/O
 from the delayed fills. These runs didn't measure latency.
 
+### Check what follows a partial packed eviction
+
+Keeping a header and one 64 KiB window from a packed victim saved two
+owner misses in the near-cap overwrite replay. A later 96 KiB refill
+made those savings a net loss, so the trial did not change the default.
+
+Start with the [123-file warm-backing replay](#measure-backing-reads-and-admission-after-an-overwrite)
+on the local FUSE root. Compare `tidefs/tidefs@84ffc03c40` with a trial
+that changes only the first victim after the normal scan check. When
+the packed queue head is the next victim and existing charge covers
+the incoming file and both kept windows, retain the header and the
+most recently used body window at the head with no chances. Use both
+window orders and reverse the build order independently.
+
+In the repeated-arrival replay, both builds bypassed the first four
+fills and admitted all four files on the next pass. The trial dropped
+458,760 bytes and kept 69,632; the baseline dropped 528,392 bytes. The
+return pass went from nine misses to seven without affecting the
+complete-file returns. The trial had 49,904 bytes free after those
+returns; the baseline had 119,536 bytes free.
+
+To exercise that difference, read an uncached 96 KiB complete file
+three times after the window return. Then revisit the original 123
+complete files in the same shuffled order and read the entrant and
+window sets again. The baseline admitted the 96 KiB file without an
+eviction. The trial evicted a 128 KiB file to admit it. That caused six
+extra 128 KiB misses when revisiting the original files: 700 KiB more
+requested on owner misses in total after subtracting the 68 KiB
+saved on the window return. The one-pass scan control matched the
+baseline. With no window reads after the overwrite, the trial kept
+the two windows without saving any misses.
+
+The paired runs covered 40 writable imports on Linux 7.0.0-44 with
+warm ext4 backing. All 24,216 mounted reads, 40 EOF checks, and 5,160
+file checks after read-only reimport matched. These results measure
+cache behavior, not latency or physical-device I/O.
+
 ### Check packed window retention after an overwrite
 
 Run `writable-retain.py BASELINE CANDIDATE SCRATCH --rounds 4` in the
