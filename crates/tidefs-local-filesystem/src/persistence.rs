@@ -575,6 +575,15 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some() {
+            let (pages, body) = match &pending {
+                Some(crate::reclaim_persistence::PendingQueue::Paged { index, pages }) =>
+                    (pages.len(), index.len() + pages.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()),
+                _ => (0, 0),
+            };
+            eprintln!("SPEND-CANDIDATE {} {} {} {pages} {body}", self.entries.len(),
+                self.entries.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(), self.root_bytes.len());
+        }
         if self.protected_rollback {
             // Price and seal this dataset's root, queue and metadata on
             // the complete roster. The default singleton's split fallback

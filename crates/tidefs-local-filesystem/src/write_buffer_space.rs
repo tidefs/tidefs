@@ -275,7 +275,12 @@ impl PoolDatasetOwner {
     }
 
     pub(super) fn reserve_buffered_write(&mut self, id: InodeId, price: BufferedWritePrice) -> Result<()> {
-        self.change_buffered_claim(id, price.bytes, price.grain, price.conversion_credit)
+        let result = self.change_buffered_claim(id, price.bytes, price.grain, price.conversion_credit);
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some() {
+            eprintln!("SPEND-FILE {} {} {} {} {} {}", id.0, price.bytes, price.grain,
+                price.conversion_credit, self.store.canonical_root_append_cost(), u8::from(result.is_ok()));
+        }
+        result
     }
 
     pub(super) fn conversion_batch_needs_selection(&self, id: InodeId, price: &BufferedWritePrice) -> Result<bool> {

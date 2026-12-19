@@ -214,6 +214,10 @@ impl PayloadClaim {
         }
         self.fixed = fixed;
         self.rooted = rooted;
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some() {
+            eprintln!("SPEND-LEDGER {old} {next} {} {} {} {} {floor}", ledger.fixed,
+                ledger.roots, ledger.root_price, ledger.staged);
+        }
         Ok(())
     }
 
@@ -235,6 +239,10 @@ impl PayloadClaim {
         ledger.fixed -= self.fixed;
         ledger.staged += 1;
         self.fixed = 0;
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some() {
+            eprintln!("SPEND-STAGED {} {} {} {}", ledger.fixed, ledger.roots,
+                ledger.root_price, ledger.staged);
+        }
         drop(ledger);
         StagedFileCheckpoint(self)
     }

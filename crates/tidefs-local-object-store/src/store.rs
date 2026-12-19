@@ -8153,6 +8153,9 @@ impl LocalObjectStore {
                     source,
                 )
             })?;
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some() {
+            eprintln!("SPEND-TRANSFER {start} {readback_len} {}", u8::from(includes_current_tail));
+        }
         self.prepublication_readback_range = Some((start, readback_len));
         self.prepublication_append_bytes.clear();
         self.prepublication_append_start = None;
@@ -13061,6 +13064,15 @@ impl LocalObjectStore {
         }
         self.current_offset = record_range.end_offset;
         self.segment_write_count = self.segment_write_count.saturating_add(1);
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some() && self.block_device_mode {
+            let role = if key == crate::pool::Pool::canonical_root_key() { "root" }
+                else if key == crate::pool::canonical_root_receipt_key() { "choice-receipt" }
+                else if crate::is_pool_receipt_generation_high_water_key(key) { "ceiling" }
+                else if crate::is_pool_placement_receipt_key(key) { "placement" }
+                else { "object" };
+            eprintln!("SPEND-RECORD {sequence} {} {role} {record_offset} {payload_len} {record_len} {}",
+                kind as u16, u8::from(prepublication_record_includes_tail));
+        }
         Ok(ObjectLocation {
             key,
             segment_id: self.current_segment_id,

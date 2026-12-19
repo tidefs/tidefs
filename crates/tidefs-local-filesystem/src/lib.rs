@@ -14446,14 +14446,18 @@ impl PoolDatasetOwner {
             let patches = buffer.as_ref().map_or_else(Vec::new, |buffer| {
                 Self::coalesced_write_buffer_patches(buffer.segments())
             });
-            self.rewrite_content_with_patch_batch(
+            let trace = std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some();
+            if trace { eprintln!("SPEND-CONTENT-BEGIN {}", inode_id.0); }
+            let rewritten = self.rewrite_content_with_patch_batch(
                 inode_id,
                 base,
                 &patches,
                 pending.size,
                 Some(pending),
                 prepared,
-            )?;
+            );
+            if trace { eprintln!("SPEND-CONTENT-END {} {}", inode_id.0, u8::from(rewritten.is_ok())); }
+            rewritten?;
             Ok(true)
         })();
         if let Some(buffer) = buffer {

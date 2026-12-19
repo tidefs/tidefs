@@ -2313,10 +2313,12 @@ impl PoolRuntime {
         let len = encode_pool_root(&next).len();
         let protected = self.held_independent_file_payload(self.root.file_reservations.total)?;
         let preview = self.protect_root_growth(protected, len)?;
-        if !self
-            .pool
-            .can_append_combined_raw_checkpoint(&entries, len, preview)?
-        {
+        let fits = self.pool.can_append_combined_raw_checkpoint(&entries, len, preview)?;
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SPENDING").is_some() {
+            eprintln!("SPEND-CHECKPOINT {} {} {len} {protected} {preview} {}", entries.len(),
+                entries.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(), u8::from(fits));
+        }
+        if !fits {
             return Ok(false);
         }
         // The filesystem quote funds these exact dependencies and the
