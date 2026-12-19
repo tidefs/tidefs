@@ -271,6 +271,48 @@ change shipped.
 | Forward run | `88cddf120bf2fb4006f72ff72b0e8fbab4fae2acc141aafbd8dd8b13d84b5b29` |
 | Reverse run | `93176e7169a46945f62fc693479b5127ad07279b99ed1f4a0475c33fb5b549b0` |
 
+#### Vary the return order and read the set twice
+
+Run the [return-order fixture](window-return-order.py) in the same
+private runtime, with the frozen stock and trial binaries above:
+
+```sh
+python3 -B validation/mounted-ram-admission/window-return-order.py STOCK TRIAL SCRATCH
+python3 -B validation/mounted-ram-admission/window-return-order.py STOCK TRIAL SCRATCH --reverse
+```
+
+The fixture keeps each build on the same live mount through two
+passes over the returning files. It rereads both windows after each
+pass. `--reverse` changes the order of the mounts, not the read
+sequence within each case. The stock build had zero whole-file misses
+on both return passes in all five cases, with 24 total misses and
+8,192 fill bytes per mount.
+
+| Trial order | Whole-file misses, first / second pass | Total misses | Owner-cache fill bytes |
+| --- | ---: | ---: | ---: |
+| Evicted file first, then clock order | 129 / 129 | 274 | 33,521,664 |
+| Evicted file first, then reverse clock order | 2 / 3 | 21 | 425,984 |
+| Evicted file first, then shuffle with seed 19 | 4 / 10 | 30 | 1,605,632 |
+| Evicted file first, then shuffle with seed 71 | 5 / 12 | 33 | 1,998,848 |
+| Clock order, evicted file last | 1 / 129 | 146 | 16,777,216 |
+
+In each case, the first refill of the returning 8 KiB file evicted a
+128 KiB copy. Reading the evicted file last delayed the cascade by one
+pass. Only reverse clock order saved total misses, and even there the
+trial filled 52 times as many bytes. Count at least two passes and
+report both misses and fill bytes when testing mixed-width admission.
+This RAM-backed mount comparison does not measure disk traffic or
+establish a latency ranking.
+
+All counters matched when the mount order changed. The 20 mounts
+checked 5,800 reads after warmup and 266 files after read-only
+reimport.
+
+| Raw counters | SHA-256 |
+| --- | --- |
+| Forward mount order | `e4d35b1b4218ac400c881040414a741b85bea81508174b701812fdf0623db139` |
+| Reverse mount order | `be4df9e066a3f31c41bcc3a02167502a91ebc48d2798c55174b22f705217109c` |
+
 ### Distinguish a local window refusal from a read failure
 
 In both mixed-read runs, all fill refusals occurred on the first pass,

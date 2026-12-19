@@ -41,8 +41,12 @@ kept two repeated windows without raising the charge, but lost more
 hits than it gained. The returning 8 KiB file could refill by evicting
 a larger clock-head copy. Rereading the remaining files in clock order
 then displaced the next copy on each refill. Keep the existing
-refusal. A future policy must account for the return of displaced
-files, not just the initial exchange or the window hit rate.
+refusal. In the [return-order control](../../validation/mounted-ram-admission/README.md#vary-the-return-order-and-read-the-set-twice),
+reverse order saved three misses but increased fill bytes 52-fold.
+Putting the evicted file last delayed the cascade, but the next pass
+still missed on the entire whole-file set. Check the first refill's
+victim size and measure at least two return passes before considering
+another mixed-width exchange.
 
 ### Keep the raw 2+1 dependency readback on the owner
 
