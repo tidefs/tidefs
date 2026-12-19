@@ -654,13 +654,6 @@ changing the member or replacing a file created during staging. An injected
 entries after a kill. Live extraction, send, and power-loss behavior are
 unchanged or untested by this check.
 
-**Taken — a013: remove killed diagnostic bundle staging files.**
-Check Linux `tidefsctl diag` file output. Where the destination supports
-unnamed staging, a process cut before publication must leave neither a
-bundle name nor staging entries. Preserve numbered collisions, bundle
-permissions, redaction, and directory-sync verdicts. JSON on stdout and
-filesystems requiring named staging are separate.
-
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
@@ -4604,6 +4597,16 @@ command stages and syncs complete JSON before publishing it without replacing
 an existing file. Same-second collisions use numbered suffixes. Eight concurrent
 Linux invocations each preserved their own Pool evidence at the path reported
 on stderr. `diag --json` still writes to stdout.
+
+**Killed diagnostics leave no partial bundle on ext4.** In the
+[matched Linux CLI check](../validation/diagnostic-bundle/), `6753b7181d`
+left a 64-byte staging file after the CLI was killed. With `91eb06e1df`,
+no staging or final file remained. Concurrent writers kept separate
+numbered, redacted `0600` bundles without replacing older files. An
+injected directory-sync error still left one complete bundle and returned
+failure with its path. An injected unsupported temporary-file open kept
+the named fallback, which can still leave staging files after a kill.
+JSON stdout is unchanged. This check covers process loss, not power loss.
 
 **Linux diagnostics sync the bundle directory before reporting success.**
 Staging, publication, and the final sync use the same open directory. An
