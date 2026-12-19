@@ -7226,11 +7226,9 @@ confirmed terminal drain at the data stage and found the intake cutoff:
 three deferred followers still allowed the interrupt through; four stopped
 kernel reads while the owner turn was held. Do not trade the receive cap
 for an unbounded queue or let younger ordinary requests overtake the
-older deferred work. A replacement must specify what it does with ordinary
-frames at capacity. Require the exact interrupt to settle once before
-provider release in the saturated fixture, retain the provider's raw pin
-and credit until terminal status or fence, and check that the older
-followers return exact bytes in order without losing a publication.
+older deferred work. The [pending interrupt probe](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#trace-the-pending-interrupt-at-full-intake)
+confirmed that the kernel offers the exact interrupt through the same
+readiness as ordinary frames. See [the intake contract below](#keep-read-loans-out-of-the-exclusive-owner-turn).
 Preserve the [deadline result](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#fence-an-interrupted-payload-read-that-outlives-its-deadline)
 when changing intake: terminal status let the pending `fsync` publish;
 expiration fenced it. The provider retained the import claim after owner
@@ -7245,6 +7243,68 @@ control before adding another interprocess handoff.
 | Linux test executable with `data-policy` | `e902a27c90b4710f5dc1beef846b96280876fe7fcad5229f1c269fd3eda38532` |
 | Run 1 | `67000d6f1d1641076d5edc0541bc278233bbae860d43e4a84a9c19013239e542` |
 | Run 2 | `7ee54168854bce80c4dd07eedc62a688a78fe6aa0988bc1a114912b926f988f1` |
+
+#### Keep READ loans out of the exclusive owner turn
+
+A posted immutable READ owns a bounded worker credit, exact view and raw
+placement pin. It does not need the exclusive Pool turn for its entire
+lifetime. Preserve that turn for mutation and ordered root selection.
+The current native adapter conflates the two: `holds_native_owner_turn`
+is true whenever a READ slot is occupied. `Session::run_loop` then copies
+up to four blocked frames and disables device intake until that turn
+ends. That also stops interrupts for work the owner already accepted.
+
+The [Ubuntu device implementation](https://git.launchpad.net/~ubuntu-kernel/ubuntu/+source/linux/+git/noble/tree/fs/fuse/dev.c?id=f8a33f0611396cdbc56531d1da30b903c527f928)
+orders a queued interrupt ahead of ordinary work but exposes a single
+readiness signal for both. It requires a device read buffer large enough
+for the negotiated maximum WRITE. A reserve of one frame only buys one
+read; a stream of ordinary frames can fill any finite reserve before a
+signal arrives. A second reader, `POLLPRI`, or reducing the read buffer
+to the size of an interrupt does not give the legacy device a control
+lane. `EAGAIN` sent for an interrupt retries that interrupt. It is not a
+retry contract for the ordinary request the adapter might receive.
+
+**First trial.** Separate the READ loan from the exclusive owner turn.
+Keep one native receiver and the existing shared READ and WRITE pools.
+Give the owner a bounded, ordered intake for conflicts rather than a
+blanket hold for every posted read. In the first trial, an operation can
+pass a READ only if its effects preserve that READ's selected view and
+raw placement. Keep an older exclusive request ahead of younger
+conflicting operations. Raw reuse or a conflicting publication waits
+for retirement; if retirement is uncertain, fence before releasing the
+pin. Do not promise that every `fsync` can publish past a borrowed view.
+Keep the checked deadline result for conflicting `fsync`. A mere deadline
+or a FUSE reply does not return the provider's descriptors or import
+claim.
+
+If a request targets an already-received, unstarted frame, cancel its
+reply once without applying the operation, after checking the exact
+session and unique. Check the original operation's interrupt rules
+first; don't infer that all opcodes take an `EINTR` reply. Settle a
+repeated interrupt without repeating the original reply. Keep any
+unmatched retry bounded: immediate `EAGAIN` for an original trapped in
+the local FIFO can put the same interrupt back ahead of the work that
+would resolve it.
+
+Retain deliberate backpressure for an ordinary request that cannot fit
+or safely progress. Do not discard one or make a successful read depend
+on callers retrying `EAGAIN`. A bounded, lossless legacy receiver cannot
+promise early interrupt service under arbitrary ordinary overload if no
+ordinary frame can drain and the transport cannot peek by class. Report
+that residual boundary and its deadline behavior explicitly. An
+unconditional guarantee would need a separate transport contract.
+
+**Acceptance.** On the same mounted fixture, fill the old four-frame
+boundary with ordinary work, signal the held payload read, and require
+one exact `EINTR` before release, with no early loan retirement. Add a
+fifth ordinary frame before the signal; show the declared admission or
+backpressure outcome, with no frame loss, duplicate effect, or
+unbounded copy. Follow with an older conflicting `fsync` and younger
+work. Trace FIFO order for conflicts, the remaining deadline fence,
+peer-Pool progress, unchanged selectors on failure, and exact recovery
+and scrub in both outcomes. Measure actual peak owned frames and bytes
+and time to interrupt and publication. Keep the fixture's one-event
+poll override out of the candidate and out of any performance run.
 
 #### Limit successor verification under an exclusive Pool owner
 

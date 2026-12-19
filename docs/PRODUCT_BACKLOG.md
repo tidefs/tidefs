@@ -25504,9 +25504,11 @@ peer-Pool reads used the other worker. The [payload and queue cut](../validation
 confirmed payload retirement and found that a full deferred queue blocks
 interrupt receipt. The [deadline cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#fence-an-interrupted-payload-read-that-outlives-its-deadline)
 fenced `fsync` and retained the provider's import claim until release.
-Keep the runtime private. Resolve bounded intake at saturation without
-reordering ordinary work or weakening that fence. Mounted and cross-Pool
-codec routing remain open.
+Keep the runtime private. The [intake contract](design/foreground-storage-redesign.md#keep-read-loans-out-of-the-exclusive-owner-turn)
+separates immutable READ loans from the exclusive owner turn. Keep
+conflict ordering and the deadline fence; Linux offers no control-only
+readiness on this device. Mounted and cross-Pool codec routing remain
+open.
 A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause

@@ -1317,6 +1317,40 @@ compressed reads, transport loss at the payload stage, or performance.
 | Three followers, repeat | `9707472355b1d489fc337b94093d76d72eb6d2afc73b74e61a61a74ed8898ee1` |
 | Four followers, prior repeat | `98701a3b88fad203cff7da9dbf4c3440ba8c0520b3e2acbb4bcc24da299cbddd` |
 
+### Trace the pending interrupt at full intake
+
+On the exact Linux build used above, `fuse_dev_do_read` serves queued
+interrupts before forgets or ordinary work. `fuse_dev_poll` reports both
+queues through ordinary read readiness, with no separate priority event.
+At four deferred reads, TideFS stops asking for that readiness. Kernel
+queue priority cannot help while the adapter does not read the device.
+
+The fixture first drained the available frames into the four deferred
+slots. Its poll hook verified the `/dev/fuse` descriptor had no pending
+readiness before signaling the blocked caller. With no other client on
+that mount issuing work, the signal produced `POLLIN`, not `POLLPRI`.
+In the passive arm the hook left that readiness unconsumed. The caller
+received exact bytes after the payload release. In the diagnostic arm
+the hook forwarded that event once. The existing receiver read
+`FUSE_INTERRUPT` with the exact target unique and the caller received
+`EINTR` before release. Both arms kept peer-Pool READ progress, the three
+selector regions on both Pools, exact cold reopen, and healthy scrub.
+
+The diagnostic hook knew which event it had arranged and did not add a
+reader or change the TideFS binary. It does not show that an extra read
+at capacity is safe: an ordinary request can arrive first, and its body
+must fit or have an explicit disposition. See the [intake contract](../../../docs/design/foreground-storage-redesign.md#keep-read-loans-out-of-the-exclusive-owner-turn).
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Ubuntu source tag | `Ubuntu-hwe-7.0-7.0.0-44.44_24.04.1` |
+| Ubuntu source commit | `f8a33f0611396cdbc56531d1da30b903c527f928` |
+| Ubuntu `fs/fuse/dev.c` | `ba6ea3712e271106ec7a7044e70bd7271f8faf4c90788e2ef3cca676799bf8e1` |
+| Poll and pread fixture | `91aa9f02c726b452006c596594795dbb51a0addd49724c4899e674db41b81172` |
+| Fixture driver | `b1c10bcea1ce5053ab55cbb53ef79ba17c19832d6e61e5c73b69d8a05e53637d` |
+| Passive run | `ef47c328dc9f44612537069bfb948058d151b972274d4423f82b96e617c8ebb7` |
+| One-event diagnostic | `ebf9fc25165b1e5c26336cc9772f5af10bf07fe88313a435ac6d228cdbb4e8f9` |
+
 ### Fence an interrupted payload read that outlives its deadline
 
 Both arms dirtied a different file first. The reader then entered the
