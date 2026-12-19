@@ -1005,6 +1005,44 @@ Matched evidence check-list SHA-256:
 Comparison inputs check-list SHA-256:
 `e4c6616a613f2bcc4b6b4632e5f465e83a299e0427b69fb7deb570836ef4dcda`.
 
+### Cold file timestamps and isolated ENOSPC
+
+These 17 boots used the same `837133f1f` installed CLI, stock kernel
+and native module. Two clones of one settled 128 MiB member each
+received three in-range 4 KiB `O_DSYNC` writes and `fdatasync()` calls.
+One clone then completed `fsync()`. The VM stopped with the writer fd
+still open, before unmount, close or export. Both read-only carriers
+verified all bytes, EOF, mode, owner and link count; each cold reopen
+left the entire member unchanged.
+
+| State at the stop | Receipt choice (generation / sequence) | Intent bound | Cold native and FUSE `mtime` and `ctime` |
+| --- | --- | --- | --- |
+| Settled base | 4 / 61 | No | `1797678264.946097179` |
+| `fdatasync()` only | 7 / 61 | Yes | Base time, not live `1797679182.380009331` |
+| After full `fsync()` | 9 / 87 | No | Live time, `1797679192.245756407` |
+
+All three receipt copies agreed in each case. The span selectors did
+not change. The pending selected prefix already preserves data but its
+current cold projection does not preserve write timestamps. Skipping
+the full-sync fold without changing the recovered view would weaken the
+observed file metadata guarantee. A replacement must demonstrate exact
+metadata on both cold carriers, as well as writable replay, retained
+views and bounded draining. This is a prerequisite for the existing
+mounted overwrite durability design, not another implementation of it.
+
+Separately, each already-full 1792, 2048 and 2304 KiB member accepted
+neither of two new writes, but `fsync()` of the previous data succeeded.
+A byte-for-byte comparison across the whole VM boot and forced stop
+found no change on any member. Both cold readers then saw the same
+bytes, EOF and timestamps for the last 7, 9 and 10 acknowledged writes,
+respectively. This checks that the refusal is inert on those fixtures;
+it does not cover every full or held-bound geometry.
+
+Control evidence check-list SHA-256:
+`d6768e4ccb9e06092ca3a095226843a74529374f96c9cf154f3564318458b889`.
+Control inputs check-list SHA-256:
+`7a5ecf70ec58762a7346c965803173984bb2cb0ae5d3b958e1a501f464470986`.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh

@@ -17196,14 +17196,13 @@ folding; do not start a parallel implementation. Shared page
 turnover, EOF production, FUSE mixed `syncfs` and named block throughput
 remain separately owned.
 
-Session b851 owns two exact installed native QA controls only, not the
-fold-elision implementation: compare a hard stop after `fdatasync()`
-with one after full `fsync()`, observing exact bytes, EOF and timestamps
-through both cold read-only carriers; and compare the entire member
-before and after repeated ENOSPC on the already-full small members.
-Record pending versus folded authority and keep carrier and raw-member
-observations separate. Hand the cold-visibility prerequisite to the
-owner of the mounted overwrite durability design.
+The [installed cold controls](../validation/ordinary-native-vfs/README.md#cold-file-timestamps-and-isolated-enospc)
+showed that both read-only carriers restored all selected overwrite
+bytes after `fdatasync()` but still reported the base inode timestamps.
+Both restored the exact live timestamps after full `fsync()`. The small
+full members were byte-for-byte unchanged after two refused writes and
+successful sync of the previous data. Keep full-sync materialization
+until a replacement proves equivalent crash-visible metadata.
 
 **Native named mount repairs a split empty inventory selector.** The
 [virtual cut and retry](../validation/ordinary-native-vfs/README.md#repair-the-split-inventory-with-native-vfs)
@@ -58242,6 +58241,13 @@ and retirement order before relying on them. Compare ordinary, pressured,
 and owner/guest-cut recovery with the installed path, including read-only
 reopen and snapshot bytes. This does not claim metadata-close batching,
 EC, block intent windows, reservation recovery, or device lifecycle.
+
+Native installed control from session b851:
+[`fdatasync` versus full `fsync` after a hard stop](../validation/ordinary-native-vfs/README.md#cold-file-timestamps-and-isolated-enospc).
+Both cold carriers read the selected bytes before folding, but only the
+folded view returned the new `mtime` and `ctime`. Measure the complete
+metadata guarantee before removing full-sync work; correctness of the
+selected data prefix alone does not establish it.
 
 The unshipped overwrite prototype recovered three acknowledged writes
 and the retained snapshot after a whole-guest cut to a fresh read-only
