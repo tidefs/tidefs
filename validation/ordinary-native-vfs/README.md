@@ -730,6 +730,46 @@ kernel, not an independent release rebuild.
 | Package check-list | `bbe3f121e95f4ffdec2c7f3d59da9748d5910f7aeb4731e9b2e72c9dd516353e` |
 | Installed handbacks and full-sync recovery check-list | `acf73538d5f08109aa937ec66d2c2fd26f598fc94b335a0f1bd5a8c500fff2f9` |
 
+### Matched OpenZFS file comparison
+
+TideFS `96fdbadbc`, the earlier `1c8c66628` native control, and OpenZFS
+2.4.5 ran on the same rebuilt Linux 7.3.8 kernel with the reference's
+pinned deflate support. This kernel is for comparison, not the stock QA
+package. Each run used a fresh 128 MiB disposable virtio member with the
+same cache policy. The workload used 4 KiB `pwrite` with `O_DSYNC`,
+`fdatasync` after each write, and full `fsync` after each group. Throughput
+includes all three calls; group p95 includes full sync. The reference
+used an ordinary file with `sync=standard`, 128 KiB recordsize, and
+compression off, not a zvol. All 21 complete runs returned exact bytes and
+EOF after a post-acknowledgement KVM process kill and a fresh boot. Native
+verification used a read-only mount and left the member unchanged; OpenZFS
+reopened writable to permit log replay before the cold check.
+
+Medians of three runs per arm. Group p95 is reported in milliseconds.
+
+| File | Writes/run | Writes/full sync | Native MiB/s | OpenZFS MiB/s | Native p95 group | OpenZFS p95 group |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB | 120 | 40 | 1.445 | 3.002 | 112.942 | 56.975 |
+| 8 KiB | 96 | 1 | 0.297 | 3.074 | 16.158 | 1.305 |
+| 8 KiB | 360 | 40 | 1.338 | 2.762 | 135.531 | 62.695 |
+
+All completed shapes miss the OpenZFS gate. The spread for several metrics
+exceeds 5%, but even the fastest native run is slower than the slowest
+reference run in each row. The former 4 KiB build reached 1.449 MiB/s and
+111.435 ms p95 group; those results do not distinguish the two native
+builds. At 8 KiB, TideFS's median per-run p95 for the explicit `fsync`
+alone was 9.953 ms when called every write and 15.644 ms when called after
+40 writes; neither number identifies the underlying cost on its own.
+
+The 128 KiB native seed and reopen succeeded, but the first run with a
+full sync per operation stopped with `ENOSPC` on the `pwrite`. It did not
+reach the acknowledgement/kill marker and supplies no timing result. Do
+not substitute a larger backing member or discard the failed case. The
+first result set, including the failed member and consoles, has check-list
+SHA-256 `da6e72b6cfd5507bb304cfcf3a81190b2b11f1d5bf939d99d4404bb25f7dc779`.
+The staged executable/kernel check-list is
+`342b454190406c564d64e82cf4ed583488426dd39253e47dda2e62324e40b0db`.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh

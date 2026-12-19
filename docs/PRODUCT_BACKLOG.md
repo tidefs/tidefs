@@ -17140,19 +17140,21 @@ cover all three FUSE retirement states, clearing and reuse, exact replay
 of a prepared full sync, and pre-cleanup `ENOSPC` one byte short of the
 combined quote. The exact disconnected `96fdbadbc` package repeated the
 three handbacks and interrupted full-sync recovery. The matched OpenZFS
-file comparison through full sync and reuse remains open. Do not enable
-native EOF intent production on this evidence.
+file comparison below missed the gate. Do not enable native EOF intent
+production on this evidence.
 
-**Taken — session b851, matched mounted one-chunk overwrite comparison.**
-Compare native VFS against an OpenZFS file, not a zvol, on the same guest
-kernel and disposable raw backing with matching `O_DSYNC`, `fdatasync`,
-explicit full `fsync`, and cold data checks. Include the old 4 KiB native
-control and measure 8 KiB and one-grain files with repeated capacity
-drains. Keep per-write and full-sync/drain costs separate as well as
-reporting total sustained work. If the stock kernel cannot load the
-reference, qualify a matched kernel; never time mismatched kernels or
-present that comparison as exact stock-package evidence. This does not
-own the EOF producer, FUSE mixed `syncfs`, or named block throughput.
+**Taken — session b851, sustained native file overwrite.** The
+[matched file test](../validation/ordinary-native-vfs/README.md#matched-openzfs-file-comparison)
+missed on the 4 KiB control and both 8 KiB shapes. The 128 KiB seed fit,
+but the full-sync sequence returned `ENOSPC` on a 4 KiB write. First
+locate the exact accepted prefix, quote boundary and member space left;
+check whether the batching case reaches the same boundary. Separate the
+whole-root re-admission, immutable extent copy, and publication waits
+before proposing a faster path. Preserve the same file, backing capacity,
+durability and cold reads in the next comparison. Coordinate any common
+page turnover with its owner; this claim does not take it over, the EOF
+producer, FUSE mixed `syncfs`, or named block throughput. Stock install
+and matched-kernel comparison remain distinct.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
