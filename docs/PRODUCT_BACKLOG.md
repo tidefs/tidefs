@@ -117,10 +117,14 @@ The default CLI test run passed (374 passed, 470 ignored), and package-scoped
 Clippy passed with warnings. Clippy including dependencies stopped on existing
 FUSE lints in `crates/tidefs-fuser/src/mnt/fuse_pure.rs`.
 
-**Taken — snajpagent a013, restore Linux Clippy for the direct FUSE backend.**
-Reproduce the two denied lints from the default adapter's dependencies and
-fix them without changing mount behavior, error kind, or diagnostics. Check
-the actual CLI and daemon Clippy commands with dependencies enabled.
+**Linux Clippy passes with the direct FUSE backend included.**
+On Rust 1.88.0, the default POSIX adapter's dependency check previously
+stopped on two denied lints in the direct FUSE backend. The equivalent error
+constructor and log formatting preserve the error kind and diagnostic text.
+Dependency-inclusive Clippy passed for the default `tidefsctl` and POSIX
+adapter binaries, with warnings. All 12 focused direct-backend tests passed
+in a private Linux mount namespace. No mount admission or lifecycle code
+changed; this is not a new mounted recovery qualification.
 
 **Live `block local-packs` preserves operation reports when stdout fails.**
 On Linux ublk, the old CLI panicked while printing status, configure, move,
