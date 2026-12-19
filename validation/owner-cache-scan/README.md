@@ -1129,6 +1129,51 @@ recommendation or physical storage rate.
 | Reversed order | `3893cef40930284be38edf3321d2ee88e3d1c3670be195fa56d4a3ecba7b429e` |
 
 
+### Compare warm reads on one Pool owner and two
+
+Run both orders in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/shared_owner_warm.py TIDEFSCTL SCRATCH
+python3 -B validation/owner-cache-scan/shared_owner_warm.py TIDEFSCTL SCRATCH --reverse
+```
+
+Each arm leaves the same two writable Pools and four FUSE mounts open.
+One reader uses a Pool root. The other uses a child of either that same
+Pool or the other Pool. Each reader has its own process and reads the
+same 32 complete files in both arms. Clean Linux pages are discarded
+before each timed `pread`. Owner status is sampled outside timing.
+
+Two orderings of four rounds on Linux `7.0.0-44-generic` used the same
+`tidefs/tidefs@ffc5d4ab3e` release build. All 65,536 timed reads hit the
+intended owner cache and returned exact bytes. Of those, 64,867 `pread`
+intervals intersected another reader's `pread`. No timed batch changed
+cache charges or caused a miss, refill, or eviction. All 256 checks
+after reimport matched. Aggregate guest CPU steal ranged from 0% to
+2.55% across arms.
+
+The table gives medians of four trial p95s and aggregate read rates for
+each ordering. Read rates include page-discard advice between calls.
+
+| Request | `pread` p95, shared / separate (µs) | Reads/s, shared / separate |
+| --- | ---: | ---: |
+| 4 KiB, first | 126 / 114 | 17,950 / 19,233 |
+| 4 KiB, reverse | 102 / 102 | 20,731 / 20,976 |
+| 128 KiB, first | 1,350 / 1,340 | 1,375 / 1,420 |
+| 128 KiB, reverse | 911 / 899 | 1,965 / 1,967 |
+
+Separate owners lowered p95 in only four of eight pairs at each
+request size. The 4 KiB difference in the first ordering did not
+repeat. Splitting ownership is not supported as a warm-hit optimization
+on this workload. The comparison does not address the cost of a cold
+read, a write, or cache budget contention. It makes no comparison with
+OpenZFS or CephFS.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First order | `6e218de1503c50db27cb4629ea7f973c5c8c81b6ce6ddff93d045ee1de5d646d` |
+| Reverse order | `01205bfa2a6ecf2619c1395efc3df576c0a839e4ae1393515a686d5c66c301e6` |
+
 ### Compare warm page advice during a paced scan
 
 Keeping Linux pages removed the warm TideFS payload-cache reads in this
