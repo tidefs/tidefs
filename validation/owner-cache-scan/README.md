@@ -1780,6 +1780,76 @@ total memory, and the OSD counts do not measure physical device reads.
 | Forward run | `d7441ba6607406808c5d491a5c263ea1002a8eae76faae022054c4beb31bb9a2` |
 | Reverse run | `d1bbf6174d53d403a1126add707d0236d20d773501d71d74d9765f1f4bb0130e` |
 
+### Switch between two working sets on the same mount
+
+Use the [same five mounted arms](#compare-cephfsfuse-at-two-object-cache-limits).
+Each mount starts with two untimed passes over set A. Measure one more
+pass over A, then three passes each over B, A, and B. The two sets have
+either 63 or 127 whole 128 KiB files each, in a repeatable shuffled
+order. TideFS's 16 MiB dataset cache can hold both smaller sets or one
+larger set. The smaller case is a control for the cost of switching
+without eviction. There is no concurrent scan in this workload.
+
+```sh
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 5 --owner-cache-workset-switch
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 5 --owner-cache-workset-switch-reverse
+```
+
+The reader keeps file descriptors open and requests `POSIX_FADV_RANDOM`
+on each. In each pass it offers 300 reads/s, one operation in flight,
+and requests page discard immediately before each `pread`. Read times
+exclude the advice syscall; scheduled completion includes it and any
+late issue. The program takes counter snapshots between passes, outside
+the measured intervals. The fresh client does not make the backing
+cache or Ceph OSD cold. Cache limits and counters refer to different
+layers, so compare latency under this workload, not equal memory or
+physical I/O.
+
+On December 19, 2026, we ran five trials in each order. The TideFS
+binary used `tidefs/tidefs@9ad6aa0168` with the miss-byte counter from
+`tidefs/tidefs@c9b6aa3be8`. The reference guest used Linux
+`7.0.0-44-generic`, OpenZFS module `2.4.1-1ubuntu5.1` with tools
+`2.2.2-0ubuntu9.5`, and Ceph `19.2.3-0ubuntu0.24.04.3`. The host's
+idle CPU burner was paused, and guest CPU steal stayed below 1.1%
+per trial. We checked 95,000 scheduled reads, 19,000 priming reads,
+and 5,080 files after read-only reimport or remount. A separate pilot
+with the burner running did not contribute to the timings.
+
+For 127 files per set, the table gives the median of five scheduled
+p95 values per order (forward / reverse, milliseconds).
+
+| Carrier | Initial A | First B | Second B | Third B | First return to A | First return to B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TideFS (16 MiB dataset limit) | 0.83 / 0.77 | 1.49 / 1.70 | 1.72 / 1.90 | 0.82 / 0.71 | 1.35 / 1.79 | 1.60 / 1.52 |
+| OpenZFS (default ARC) | 0.50 / 0.44 | 1.42 / 1.29 | 0.56 / 0.56 | 0.47 / 0.47 | 0.73 / 0.73 | 0.78 / 0.73 |
+| Kernel CephFS | 1.58 / 1.63 | 1.85 / 1.80 | 2.00 / 1.84 | 1.68 / 1.84 | 1.95 / 1.83 | 1.67 / 1.72 |
+| CephFS/FUSE (200 MiB) | 1.21 / 1.19 | 2.51 / 7.73 | 1.98 / 1.71 | 1.36 / 1.22 | 1.23 / 1.18 | 1.42 / 2.34 |
+| CephFS/FUSE (16 MiB) | 1.34 / 1.23 | 3.70 / 3.01 | 1.26 / 1.26 | 1.22 / 1.50 | 2.62 / 2.73 | 2.83 / 2.80 |
+
+With 63 files per set, TideFS missed on the first pass over B and
+hit on every later pass, with no eviction. Its first-B scheduled
+p95 was 4.13 / 5.20 ms against 1.22 / 1.24 ms on OpenZFS. With 127
+files per set, TideFS bypassed all 127 admissions on the first pass
+of each B epoch, then missed and filled on the second pass. On return
+to A it refilled on the first pass. Across the ten larger TideFS
+trials, each had 635 misses, 381 fills and evictions, and a constant
+charge of 16,657,680 bytes. The two bypassed passes accounted for
+31.75 MiB of requested miss bytes per trial, not device reads.
+
+OpenZFS reported one demand-data miss per B file on its first pass and
+none later; its guest-wide ARC held about 40–61 MiB during the larger
+trials. The default CephFS/FUSE client sent one object read per file
+on that same pass and none later. The 16 MiB client sent that count
+on the first pass of every switch but not the second. The next
+admission test needs both a faster return to hits and a one-pass scan
+control. This comparison does not establish an overall advantage over
+OpenZFS or CephFS.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Forward run | `eaf270e6cfe70ee3090a49db56c08bd5d7226c9433bfe73331247e3d457ed6f6` |
+| Reverse run | `2b3fc79206859075b463831c2d3b384fcb9214bdbb1e4cd3b65c40a776a34663` |
+
 ### Compare the same and sibling FUSE receivers during a scan
 
 Moving the scan to the sibling mount lowered overlapping warm-read

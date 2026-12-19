@@ -39,6 +39,9 @@ HOT_PASSES = 9
 WARM_INTERVAL_NS = 2_000_000
 PACED_SCAN_HZ = 100
 PACED_WARM_HZ = 300
+SWITCH_SETS = (63, scan.HOT)
+SWITCH_KEYS = ('hits', 'misses', 'miss_requested_bytes', 'fills', 'fill_bytes',
+               'evictions', 'evicted_bytes', 'scan_bypasses', 'sibling_grants')
 
 
 def verify(root):
@@ -236,7 +239,58 @@ def measure_overlap(root, carrier, trial, mode, stats, paced_process=False):
                           counters=counters, before=before, after=after, **schedule)), flush=True)
 
 
-def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process):
+def switch_stats(pool):
+    cache = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-only', '--json'))['mounted_read_cache']
+    assert cache['dataset_limit_bytes'] == DATASET_BYTES
+    assert cache['sampling']['sampled_mounts'] == 1 and cache['sampling']['unavailable_mounts'] == 0
+    return {key: cache['activity'][key] for key in SWITCH_KEYS} | {
+        key: cache[key] for key in ('retained_bytes', 'limit_bytes', 'dataset_limit_bytes')
+    }
+
+
+def measure_switch(root, carrier, trial, count, stats):
+    bodies = [scan.data(i) for i in range(2 * count)]
+    sets = [list(range(start, start + count)) for start in (0, count)]
+    rng = random.Random(420 + trial)
+    for group in sets:
+        rng.shuffle(group)
+    gauges = ('retained_bytes', 'limit_bytes', 'dataset_limit_bytes', 'size', 'c', 'c_min', 'c_max')
+    phases = []
+    with ExitStack() as stack:
+        readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
+                   for i in range(len(bodies))]
+        for reader in readers:
+            os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+        for _ in range(2):
+            for i in sets[0]:
+                checked_pread(readers[i], bodies[i])
+        before = stats()
+        for epoch, cohort in enumerate((0, 1, 0, 1)):
+            for pass_index in range(1 if epoch == 0 else 3):
+                origin = perf_counter_ns() + 10_000_000
+                ticks, steal = cpu_ticks()
+                reads = paced_reads(readers, bodies, sets[cohort], origin, PACED_WARM_HZ)
+                later, later_steal = cpu_ticks()
+                after = stats()
+                counters = {key: after[key] - before[key] for key in after if key not in gauges}
+                assert all(value >= 0 for value in counters.values()), (before, after)
+                if carrier == 'tidefs':
+                    assert counters['hits'] + counters['misses'] == count, counters
+                    assert counters['miss_requested_bytes'] == counters['misses'] * scan.WIDTH, counters
+                    assert after['retained_bytes'] <= after['dataset_limit_bytes'] and counters['sibling_grants'] == 0
+                    if epoch == 0:
+                        assert counters['hits'] == count and counters['evictions'] == 0, counters
+                phases.append(dict(epoch=epoch, cohort=cohort, pass_index=pass_index + 1,
+                                   reads=len(reads), syscall=latency(reads),
+                                   schedule=schedule_stats(reads, origin, PACED_WARM_HZ), counters=counters,
+                                   gauges={key: after[key] for key in gauges if key in after},
+                                   cpu_ticks=later - ticks, steal_ticks=later_steal - steal))
+                before = after
+    print(json.dumps(dict(carrier=carrier, trial=trial, set_files=count, width=scan.WIDTH,
+                          checked_prime_reads=2 * count, phases=phases)), flush=True)
+
+
+def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process, workset_switch):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -258,18 +312,20 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
             scan.seed(zfs_point / 'scan')
         with reference.ceph_mount(runtime, fuse_point, kernel=False, writable=True) as mounted:
             scan.seed(mounted / 'scan')
-        modes = overlap_modes or LENGTHS
-        carriers = CARRIERS + ((CEPH_BUDGET_ARM,) if ceph_budget else ())
+        modes = SWITCH_SETS if workset_switch else overlap_modes or LENGTHS
+        carriers = CARRIERS + ((CEPH_BUDGET_ARM,) if ceph_budget or workset_switch else ())
         if reverse:
             carriers = carriers[::-1]
         for trial in range(rounds):
             order = modes[::-1] if bool(trial % 2) != reverse else modes
             for i, mode in enumerate(order):
-                slot = modes.index(mode) if overlap_modes else i
-                shift = (trial + 2 * slot) % len(CARRIERS)
+                slot = modes.index(mode) if overlap_modes or workset_switch else i
+                shift = (trial + 2 * slot) % (len(carriers) if workset_switch else len(CARRIERS))
 
                 def measure(root, carrier, stats):
-                    if overlap_modes:
+                    if workset_switch:
+                        measure_switch(root / 'scan', carrier, trial, mode, stats)
+                    elif overlap_modes:
                         measure_overlap(root / 'scan', carrier, trial, mode, stats, paced_process)
                     else:
                         scan.measure(root / 'scan', carrier, trial, mode, stats,
@@ -279,6 +335,8 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
                     if carrier == 'tidefs':
                         with tidefs_mount(pool, f'{trial}-{mode}') as mounted:
                             def stats():
+                                if workset_switch:
+                                    return switch_stats(pool)
                                 if overlap_modes:
                                     status = pool.status()
                                     if ceph_budget:
@@ -300,9 +358,10 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
                             socket = runtime / 'client.bench.asok'
                             if not kernel:
                                 assert socket.is_socket(), socket
-                                scope = {'mode': mode} if overlap_modes else {'scan_files': mode}
+                                scope = ({'set_files': mode} if workset_switch else
+                                         {'mode': mode} if overlap_modes else {'scan_files': mode})
                                 observed = ceph_config(socket)
-                                if ceph_budget:
+                                if ceph_budget or workset_switch:
                                     assert observed == (target if target is not None else 200 << 20), observed
                                 print(json.dumps(dict(carrier=carrier, trial=trial, **scope,
                                                       client_oc_size=observed)), flush=True)
@@ -314,7 +373,7 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
         for point, kernel in ((fuse_point, False), (kernel_point, True)):
             with reference.ceph_mount(runtime, point, kernel=kernel) as mounted:
                 verify(mounted / 'scan')
-        if ceph_budget:
+        if ceph_budget or workset_switch:
             with reference.ceph_mount(runtime, fuse_point, kernel=False, object_cache_bytes=DATASET_BYTES) as mounted:
                 assert ceph_config(runtime / 'client.bench.asok') == DATASET_BYTES
                 verify(mounted / 'scan')
@@ -334,14 +393,16 @@ if __name__ == '__main__':
                        help='include the idle and scan tests with a 16 MiB CephFS/FUSE object cache')
     group.add_argument('--warm-page-advice', action='store_const', const=WARM_ADVICE_MODES, dest='overlap_modes',
                        help='pace warm reads during a scan with and without warm page discard')
+    group.add_argument('--workset-switch', action='store_true',
+                       help='pace first and repeated passes over two alternating working sets')
     parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
     parser.add_argument('--paced-process', action='store_true', help='pace warm and scan reads in separate processes')
     args = parser.parse_args()
     modes = OVERLAP_MODES if args.ceph_budget else args.overlap_modes
     if args.paced_process and modes != OVERLAP_MODES:
         parser.error('--paced-process requires --overlap or --ceph-budget')
-    if args.reverse and not modes:
-        parser.error('--reverse requires --overlap, --ceph-budget, or --warm-page-advice')
+    if args.reverse and not (modes or args.workset_switch):
+        parser.error('--reverse requires --overlap, --ceph-budget, --warm-page-advice, or --workset-switch')
     assert __debug__
     run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
-        args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process)
+        args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process, args.workset_switch)

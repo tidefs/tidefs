@@ -35824,11 +35824,12 @@ the extra page removed nine overlap misses but forced the next 4 KiB
 file to evict 128 KiB. Both return passes then missed 129 times. Keep
 the previous admission path and the competing-file fixture.
 
-**Taken — measure working-set switches on mounted readers (`1550dd71`).**
-On one live mount, alternate two disjoint working sets and report the
-first and repeated pass separately. Match the offered reads on TideFS,
-OpenZFS, and the CephFS kernel and FUSE clients. Record limits without
-treating client cache targets as equal end-to-end memory budgets.
+**Measure working-set switches on mounted readers.**
+The [five-arm comparison](../validation/owner-cache-scan/README.md#switch-between-two-working-sets-on-the-same-mount)
+separates first and repeated passes. At 127 files per set, TideFS
+missed on two passes over B, while the 16 MiB CephFS/FUSE client sent
+object reads on one pass. Keep the workload as a replacement test;
+its configured limits do not match end-to-end memory.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
