@@ -35414,6 +35414,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — reclaim shifted window bytes before a whole-file eviction (`1550dd71`).**
+Try reclaiming one or two outer pages from the last unreferenced shift
+when this alone lets a new file fit. Compare the old refill, current
+shift, and reclaim at the same dataset limit.
+
 **Measure overlapping edge refills at the dataset limit.**
 Retaining the window saved 8 KiB of refills when both builds made the
 same eviction decision. When only the old build could admit the new file
