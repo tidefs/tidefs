@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import mmap
@@ -18,11 +19,19 @@ parser.add_argument('binary', type=Path)
 parser.add_argument('expect', choices=['serial', 'workers', 'limits'])
 parser.add_argument('--damage', action='store_true')
 parser.add_argument('--active-worker-limit', type=int, choices=[0])
+parser.add_argument('--host-held', type=int, choices=range(5))
+parser.add_argument('--expect-width', type=int, choices=range(5))
+parser.add_argument('--cut-owner', action='store_true')
 args = parser.parse_args()
 if args.expect == 'limits' and args.damage:
     parser.error('--damage is only for the 3+1 serial and workers cases')
 if args.active_worker_limit is not None and args.expect != 'serial':
     parser.error('--active-worker-limit=0 requires the serial expectation')
+if args.host_held is not None and (args.expect == 'limits' or args.expect_width is None
+                                   or args.active_worker_limit is not None or args.damage):
+    parser.error('--host-held requires --expect-width and excludes limits, damage, and active worker overrides')
+if args.host_held is None and (args.expect_width is not None or args.cut_owner):
+    parser.error('--expect-width and --cut-owner require --host-held')
 ctl = args.binary.resolve(strict=True)
 env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
 size = 8 * 1024 * 1024
@@ -30,7 +39,7 @@ payload = hashlib.shake_256(b'tidefs mounted parity worker fixture').digest(size
 with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
     scratch = Path(scratch)
     name = 'qaec' + secrets.token_hex(4)
-    members = [scratch / f'member-{n}' for n in range(5 if args.expect == 'limits' else 4)]
+    members = [scratch / f'member-{n}' for n in range(5 if args.expect == 'limits' or args.host_held is not None else 4)]
     mount = scratch / 'mnt'
     for member in members:
         with member.open('xb') as f:
@@ -70,6 +79,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
 
     def begin_mount(*flags):
         limit = [] if args.active_worker_limit is None else ['--active-worker-limit', str(args.active_worker_limit)]
+        if args.host_held is not None:
+            limit = ['--active-worker-limit', '4', '--node-parity-workers', '3']
         with log.open('wb') as out:
             return sp.Popen([ctl, 'pool', 'mount', name, mount, *flags, *limit, '--devices', *members],
                             stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
@@ -124,9 +135,29 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
         print(json.dumps({'binary': ctl.name, 'worker_transitions': observed,
                           'durable_files_verified': len(files)}), flush=True)
 
+    held = []
+    if args.host_held is not None:
+        runtime = Path('/run/tidefs')
+        kind = sp.check_output(['findmnt', '-n', '-o', 'FSTYPE', '-M', runtime], text=True, timeout=5).strip()
+        assert (os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+                and kind == 'tmpfs' and not list(runtime.iterdir())), 'expected empty private /run/tidefs tmpfs'
+        roster = runtime / 'worker-slots'
+        roster.mkdir(mode=0o755)
+        (roster / 'limit').write_text('4\n')
+        for slot in range(4):
+            with (roster / f'slot-{slot}').open('xb'):
+                pass
+        for slot in range(args.host_held):
+            f = (roster / f'slot-{slot}').open('rb')
+            held.append(f)
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def cpu():
+        return [int(field) for field in Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
+
     try:
         cli('pool', 'create', name, '--file-devices', '--no-mount',
-            '--redundancy', 'erasure=3+2' if args.expect == 'limits' else 'erasure=3+1',
+            '--redundancy', 'erasure=3+2' if len(members) == 5 else 'erasure=3+1',
             '--devices', *members)
         if args.expect == 'limits':
             limits_case()
@@ -134,11 +165,22 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
         child = begin_mount()
         wait_ready(child)
         assert not threads()
+        if args.host_held is not None:
+            cli('pool', 'set', name, 'perf.parity-workers=8')
         filename = mount / 'content'
+        before = cpu()
         write_sync = write_file(filename, payload)
+        delta = [right - left for left, right in zip(before, cpu())]
+        steal_fraction = round(delta[7] / max(1, sum(delta)), 4)
         names = threads()
-        assert len(names) == (2 if args.expect == 'workers' else 0), names
-        export()
+        expected = args.expect_width if args.host_held is not None else (2 if args.expect == 'workers' else 0)
+        assert len(names) == expected, (expected, names)
+        if args.cut_owner:
+            child.kill()
+            assert child.wait(timeout=15) == -9
+            sp.run(['umount', mount], check=True, timeout=10)
+        else:
+            export()
         child = begin_mount('--read-only')
         wait_ready(child)
         assert not threads()
@@ -183,9 +225,14 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
         finally:
             os.close(fd)
         export()
-        print(json.dumps({'binary': ctl.name, 'write_workers': names, 'write_sync_ms': write_sync,
+        if args.host_held is not None:
+            for slot in range(args.host_held, 4):
+                with (roster / f'slot-{slot}').open('rb') as free:
+                    fcntl.flock(free, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print(json.dumps({'binary': str(ctl), 'write_workers': names, 'write_sync_ms': write_sync,
                           'read_median_ms': statistics.median(samples), 'range_reads_ms': samples,
-                          'damage_tested': args.damage}), flush=True)
+                          'damage_tested': args.damage, 'held': args.host_held, 'owner_cut': args.cut_owner,
+                          'steal_fraction': steal_fraction}), flush=True)
     except Exception:
         if log.exists(): print(log.read_text(), flush=True)
         raise
@@ -199,3 +246,5 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
                 child.wait(timeout=10)
         if mounted():
             sp.run(['umount', mount], check=True, timeout=10)
+        for f in held:
+            f.close()
