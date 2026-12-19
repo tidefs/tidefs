@@ -35311,6 +35311,10 @@ found more time from daemon receive to reply and after FUSE completion,
 with no increase in send-to-receive time. The untraced slowdown was
 smaller. Keep the existing scheduling and cache policy.
 
+**Taken — control cross-Pool scan interference with tmpfs (`1550dd71`).**
+Compare a second TideFS owner with a paced scan of the same files on
+tmpfs while holding the foreground owner and workload fixed.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
