@@ -17878,6 +17878,13 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Taken — exact installed ordinary cross-directory rename.** Run the
+unmodified `--cross-rename-only` profile on disconnected-installed
+`837133f1f`. Include vacant and replacement names, held victim identity,
+inline and indexed seed directories, a first normal selector write error,
+and exact read-only and writable recovery through native VFS and FUSE.
+This does not take FUSE-origin rename or change the shared publisher.
+
 **Checked native two-path staging when the shared ancestor splits.**
 `NativeMoveSplitJoin.v` charges up to two pages per changed level and one
 common root promotion. It checks the chosen view, both prior references
