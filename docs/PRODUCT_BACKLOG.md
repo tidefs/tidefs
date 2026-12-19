@@ -70,6 +70,12 @@ switched to discovery for an all-missing list and the new binary did not.
 All 249 scanner tests passed with all features enabled; Clippy completed
 with warnings. This does not change `tidefsctl`, label selection, or import.
 
+**Taken — session three, preserve FUSE rename parent read errors.**
+A failed parent attribute read during rename preflight must not report a
+missing name or record a rename. Test both parent positions through ordinary
+Linux FUSE, alongside a real missing name and successful rename and recovery.
+This does not change rename publication, the native path, or cache policy.
+
 **Taken — snajpagent a013, preserve native filesystem mount outcomes on stdout failure.**
 Check the explicit `filesystem mount --owner kernel` carrier. A successful
 mount must remain observable if writing the text or JSON report fails.
