@@ -15712,8 +15712,11 @@ without changing the member. Selector failure fences the mount; cold
 admission and exact prepared replay distinguish the old and new trees.
 The [candidate VFS matrix](../validation/ordinary-native-vfs/README.md#replace-an-empty-directory-in-native-vfs)
 passed 44 replacement and 176 rename regression boots, including cold
-native VFS and read-only FUSE. Exact-package validation of the new revision
-remains open, as do exchange and native performance parity.
+native VFS and read-only FUSE. The
+[exact `802936265` QA bundle](../validation/offline-transfer/README.md#installed-native-directory-replacement-on-802936265)
+then installed in two disconnected stores and passed the same 220 boots
+plus 21 focused `rmdir` boots without a binary substitution. Exchange and
+native performance parity remain open.
 
 **Taken — session b851, ordinary native exchange baseline.** On an exact
 installed revision, compare `RENAME_EXCHANGE` on the native VFS and pinned

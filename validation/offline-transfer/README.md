@@ -5548,3 +5548,35 @@ This is same-guest QA with an ephemeral signer and abrupt VM stops. It
 is not an independent rebuild, release signing, electrical power-cut
 evidence, or performance acceptance. Native directory replacement and
 exchange are outside the tested scope.
+
+### Installed native directory replacement on `802936265`
+
+On December 19, 2026, VM102 rebuilt the workspace and both modules from
+`802936265fd8a97bf8c41c04ae3691704a7dd301`, tree
+`df5d94ce3807a31ac728028f0b7135711400a171`, using the pinned inputs and
+verified Linux `7.3.8` kernel. An empty disconnected Nix store refused an
+unsigned bundle and a signed bundle for the unselected revision before
+import. Two empty stores independently imported the same 42-path closure
+on VM102. The second mounted its store read-only and tested the installed
+CLI, kernel and module without substitution. The installed VFS module
+matched the [tested candidate](../ordinary-native-vfs/README.md#replace-an-empty-directory-in-native-vfs)
+byte for byte.
+
+All 241 boots passed: 44 same-parent and cross-parent empty-directory
+replacements, 44 vacant-directory moves, 132 regular-file rename and
+hard-link cases, and 21 focused `rmdir` boots for the shared empty-directory
+check. After the first normal selector write failed, the live mount fenced
+and cold admission read the predecessor. Repair refused damaged prepared
+metadata without altering the member; on the intact image it sealed the exact
+replacement, which cold native VFS and read-only FUSE both observed.
+
+| VM102 evidence | SHA-256 |
+| --- | --- |
+| Exact source archive | `3523225d908a9ad7d8e1c9d226278078c7f45dee4ef4b341491458ee267c9fd6` |
+| QA bundle manifest (`exact-802936265-stock.a4tUpr`) | `35fb0d0640826a088568fbf3453a21a2e2691c60ec1bd432ac3083faf073a3bd` |
+| Package and first install checks (same directory) | `6cb87ce5beef37d0b68a604348ed80bae4833027e6f00f55b80f00c27604a14f` |
+| Second install and runtime checks (`802936265-installed-directory-replacement.sp7usJ`) | `71508ff3ff88937edf990c1d58c0a9f1adb393d57cc9a76135e8f5849958dbad` |
+
+This is same-guest QA with an ephemeral signer and abrupt VM stops. It
+is not independent rebuild, release signing, electrical power-cut evidence,
+exchange coverage, or native performance acceptance.
