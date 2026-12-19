@@ -35772,16 +35772,11 @@ warm ext4 masked the trial's extra block reads. With cold ext4 backing,
 the trial read more guest storage even in the return order where it
 saved three cache misses. Keep production admission unchanged.
 
-**Retain a one-page overlap using spare local credit.**
-On [mounted FUSE](../validation/mounted-ram-admission/README.md#share-one-page-between-repeated-interior-windows),
-retaining one extra 4 KiB page eliminated nine owner misses in 12
-rereads in either direction. A dataset with less than 4 KiB free kept
-the stock behavior. Neither case evicted a whole file or used sibling credit.
-
-**Taken — measure the backing reads and admission cost of the shared page (`1550dd71`).**
-On mounted FUSE, match the pre-change owner against the shared-page owner
-on warm and cold guest ext4 backing. Add an arriving 4 KiB complete file
-and count reads of the prior working set across two return passes.
+**Revert the shared-page extension near the dataset limit.**
+In the [mounted comparison](../validation/mounted-ram-admission/README.md#measure-the-shared-pages-competition-for-headroom),
+the extra page removed nine overlap misses but forced the next 4 KiB
+file to evict 128 KiB. Both return passes then missed 129 times. Keep
+the previous admission path and the competing-file fixture.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm

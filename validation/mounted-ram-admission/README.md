@@ -3746,14 +3746,48 @@ reads and sample the live Pool cache counters.
 | Higher or lower adjacent window | 7,920 B | 9 → 0 | 73,728 → 0 |
 | Higher adjacent window, tight control | 3,824 B | 9 → 9 | 73,728 → 73,728 |
 
-The new path holds 12,288 B instead of 8,192 B for the inode and leaves
-the whole-file copies in place. All 128 existing copies hit on return.
+The shared-page trial held 12,288 B instead of 8,192 B for the inode.
+All 128 existing whole-file copies hit on return in this test.
 The 12 one-pass scan reads still installed no windows. The overwrite
 invalidated the resident window; reads after overwrite and truncate,
 including the short read at EOF, returned exact bytes. The two orders
 agreed across 12 mounts and 3,432 checked reads. Fresh read-only imports
 checked another 1,572 files. The counters measure owner cache activity,
 not disk traffic or a latency lead over another filesystem.
+
+### Measure the shared page's competition for headroom
+
+Add `--cases higher compete --backing ext4-cold` to the same command.
+Use the pre-change build and the shared-page build from `0052f31900`.
+Repeat with `--backing ext4-warm` and reverse both orders with
+`--reverse`. Use a scratch directory on guest ext4. Before each
+measured batch, the fixture verifies zero resident backing-file
+pages in cold mode or all 65,536 pages in warm mode. It touches only
+its own member file. It records guest partition and owner I/O
+counters outside the cache-status calls.
+
+In `compete`, read a new 4 KiB file after the overlap rereads and
+the first return of the 128 resident whole files. Then read that
+same set in insertion order, followed by the newcomer and the two
+overlapping windows. Repeat without resetting the owner.
+
+| Phase in the competing case | Owner misses, stock → shared | Bytes evicted, stock → shared |
+| --- | ---: | ---: |
+| 12 overlapping rereads | 9 → 0 | 0 → 0 |
+| Arrival of the 4 KiB file | 1 → 1 | 0 → 131,072 |
+| Return pass 1 | 2 → 129 | 0 → 16,752,640 |
+| Return pass 2 | 1 → 129 | 0 → 16,752,640 |
+
+In the first cold run, the shared page saved 136 KiB of guest partition
+reads in the competing case before the arrival. Over the two return
+passes, guest partition reads rose from 2.20 MiB to 37.31 MiB. Warm
+backing hid those extra storage reads but left the owner misses intact.
+The partition counter includes other guest I/O; the owner's own storage
+counter showed the same direction. Neither measures physical media reads.
+
+TideFS restores the pre-change read cache. The overlap refill left the
+other resident files alone; the next complete-file admission started
+the eviction chain.
 
 ## Verify shared admission with a managed block reader
 

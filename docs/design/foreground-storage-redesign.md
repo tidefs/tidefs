@@ -48,20 +48,15 @@ still missed on the entire whole-file set. Check the first refill's
 victim size and measure at least two return passes before considering
 another mixed-width exchange.
 
-### Keep the shared page once when two repeated windows overlap
+### Keep dataset headroom for competing arrivals
 
-Two interior 8 KiB windows one page apart cover 12 KiB, not 16 KiB.
-Keep the union as one ordinary contiguous window if the dataset and
-Pool have 4 KiB to spare. Use the already verified refill and retain the
-one old page outside it. Require the existing repeat gate, the same
-generation, and both starts past the header. Keep the existing fallback
-if the charge or allocation fails. Do not spend sibling credit, evict
-another file, or extend the union beyond three pages in this path.
-
-The [mounted FUSE comparison](../../validation/mounted-ram-admission/README.md#share-one-page-between-repeated-interior-windows)
-eliminated the reuse misses on both edges. A one-pass scan filled
-nothing, and the existing whole-file copies all hit on return. The
-extra page uses headroom that later admissions could otherwise use.
+Storing the union of two overlapping interior windows costs one extra
+page. That saved repeated backing reads, but spending the headroom
+forced a later 4 KiB admission to evict a 128 KiB file. In the
+[mounted return test](../../validation/mounted-ram-admission/README.md#measure-the-shared-pages-competition-for-headroom),
+that first eviction led to 129 misses on each of two passes. Restore
+the previous window policy. Future growth proposals must account for
+the bytes needed by later admissions, not just the victim at refill time.
 
 ### Keep the raw 2+1 dependency readback on the owner
 

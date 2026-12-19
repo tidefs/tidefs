@@ -276,38 +276,6 @@ Proof. destruct fresh, adjacent, preferred; cbn; intuition discriminate. Qed.
 Print Assumptions slide_pair_keeps_verified_pages_and_charge.
 Print Assumptions slide_pair_needs_fresh_adjacent_preference.
 
-(* The repeat gate provides a verified two-page refill, with the same
-   generation as the resident window. Only one more page is charged. *)
-Definition share_window_page (fresh interior adjacent allocated pool_paid right : bool)
-    (room : nat) (old refill : list (list nat)) :=
-  if fresh && interior && adjacent && allocated && pool_paid && (1 <=? room) then
-    Some (if right then firstn 1 old ++ refill else refill ++ skipn 1 old)
-  else None.
-
-Theorem shared_window_serves_both_exact_ranges right room a b c :
-  1 <= room ->
-  exists next,
-    share_window_page true true true true true right room
-      (if right then [a; b] else [b; c]) (if right then [b; c] else [a; b]) = Some next /\
-    firstn 2 next = [a; b] /\ skipn 1 next = [b; c] /\
-    length next = 2 + 1 /\ length next <= 2 + room.
-Proof.
-  intros Fit. destruct right; exists [a; b; c]; unfold share_window_page;
-    rewrite (proj2 (Nat.leb_le _ _) Fit); repeat split; cbn; lia.
-Qed.
-
-Theorem shared_window_needs_fresh_funded_data fresh interior adjacent allocated pool_paid right room old refill next :
-  share_window_page fresh interior adjacent allocated pool_paid right room old refill = Some next ->
-  fresh = true /\ interior = true /\ adjacent = true /\ allocated = true /\ pool_paid = true /\ 1 <= room.
-Proof.
-  unfold share_window_page.
-  destruct fresh, interior, adjacent, allocated, pool_paid, room; cbn; try discriminate.
-  intros _. repeat split. lia.
-Qed.
-
-Print Assumptions shared_window_serves_both_exact_ranges.
-Print Assumptions shared_window_needs_fresh_funded_data.
-
 Definition trim_shifted_pair (right two : bool) (pages : list (list nat)) :=
   firstn (if two then 2 else 3) (skipn (if right || two then 1 else 0) pages).
 

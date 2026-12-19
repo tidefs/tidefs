@@ -2449,39 +2449,6 @@ impl ReadCache {
         if entry.generation != generation || entry.layout == CopyLayout::Complete {
             return Ok(None);
         }
-        let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
-        // A repeated interior refill can share one page with the old window.
-        // Keep only their union, in the same slot, using spare credit only.
-        // Fill tickets and write invalidation fence both inputs; the refill
-        // supplies the shared page. Other widths keep the old policy.
-        if entry.layout == CopyLayout::Window && entry.back_pages == 0
-            && entry.bytes.len() == 2 * PAGE_BYTES && len == 2 * PAGE_BYTES
-            && page != 0 && entry.page != 0 && page.abs_diff(entry.page) == 1
-        {
-            if room < PAGE_BYTES {
-                return Ok(None);
-            }
-            let mut merged = Vec::new();
-            if merged.try_reserve_exact(3 * PAGE_BYTES).is_err() {
-                return Ok(None);
-            }
-            if self.budget.as_ref().is_some_and(|ReadCacheBudget(governor, dataset)| {
-                governor.admit_for_partition(*dataset, BudgetCategory::DataCache, WINDOW_UNIT).is_err()
-            }) {
-                return Ok(None);
-            }
-            if page < entry.page {
-                merged.extend_from_slice(data);
-                merged.extend_from_slice(&entry.bytes[PAGE_BYTES..]);
-            } else {
-                merged.extend_from_slice(&entry.bytes[..PAGE_BYTES]);
-                merged.extend_from_slice(data);
-            }
-            entry.page = page.min(entry.page);
-            entry.bytes = merged.into_boxed_slice();
-            self.current_bytes += PAGE_BYTES;
-            return Ok(Some(FillFunding::Local));
-        }
         if entry.layout == CopyLayout::PageAndEofTail {
             if len != PAGE_BYTES || page.checked_add(1) != Some(entry.page) {
                 return Ok(None);
@@ -2495,6 +2462,7 @@ impl ReadCache {
         if entry.layout == CopyLayout::EofTail {
             return local_extension(self.try_pair_eof_tail(ino, FillShape::Window(page), data, generation));
         }
+        let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
         if entry.layout == CopyLayout::PageAndBody {
             // A concurrent fill can return a window already present. A
             // different large body can reuse the paid space at that width.
@@ -5333,37 +5301,6 @@ mod tests {
         cache.fill(1, Some(4), b"new", 10);
         assert_eq!(cache.sample().residency.windows, 1);
         assert_eq!(cache.get_through_eof(1, 2 * WINDOW_UNIT, 4096, 10), None);
-    }
-
-    #[test]
-    fn two_interior_windows_share_one_paid_page() {
-        let body = [vec![2; PAGE_BYTES], vec![3; PAGE_BYTES], vec![4; PAGE_BYTES]].concat();
-        for (old, next) in [(0, 1), (1, 0)] {
-            let mut cache = ReadCache::with_byte_limit(1, 3 * PAGE_BYTES);
-            let window = |i| &body[i * PAGE_BYTES..(i + 2) * PAGE_BYTES];
-            cache.fill(1, Some(old as u32 + 2), window(old), 9);
-            cache.fill(1, Some(next as u32 + 2), window(next), 9);
-            assert_eq!(cache.used_bytes(), 3 * PAGE_BYTES);
-            assert_eq!(cache.order, [1]);
-            assert_eq!(cache.stats.evictions, 0);
-            assert_eq!(cache.get_through_eof(1, 2 * WINDOW_UNIT, 3 * PAGE_BYTES as u32, 9), Some(body.clone()));
-            assert_eq!(cache.get_through_eof(1, WINDOW_UNIT, 2 * PAGE_BYTES as u32, 9), None);
-            assert_eq!(cache.get_through_eof(1, 4 * WINDOW_UNIT, 2 * PAGE_BYTES as u32, 9), None);
-            cache.publish_overwrite(1, 3 * WINDOW_UNIT, b"new");
-            assert_eq!(cache.used_bytes(), 0);
-        }
-    }
-
-    #[test]
-    fn overlapping_window_needs_fresh_interior_data_and_spare_credit() {
-        for (cap, start, generation) in [(3 * PAGE_BYTES - 1, 2, 9), (3 * PAGE_BYTES, 0, 9), (3 * PAGE_BYTES, 2, 10)] {
-            let mut cache = ReadCache::with_byte_limit(1, cap);
-            cache.fill(1, Some(start), &[1; 2 * PAGE_BYTES], 9);
-            cache.fill(1, Some(start + 1), &[2; 2 * PAGE_BYTES], generation);
-            assert_eq!(cache.used_bytes(), 2 * PAGE_BYTES);
-            assert_eq!(cache.data[&1].page, start + 1);
-            assert_eq!(cache.get_through_eof(1, u64::from(start) * WINDOW_UNIT, PAGE_BYTES as u32, generation), None);
-        }
     }
 
     #[test]
