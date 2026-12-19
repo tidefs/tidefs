@@ -12036,8 +12036,13 @@ impl PoolDatasetOwner {
         {
             return self.sync_retaining_reclaim_queue();
         }
+        // The commit still drains all accepted data and namespace changes.
+        // Reuse only the fresh singleton selection that covers its exact tail.
+        let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID
+            && std::env::var_os("TIDEFS_QA_SYNCFS_REUSE_SEAL").is_some())
+            .then(|| self.store.local_file_sync_start());
         self.commit_if_dirty()?;
-        self.finish_mounted_sync()
+        self.finish_inode_sync_barrier(prior)
     }
 
     /// Return the joined root carrier's inode ARC and buffered manifest credit.

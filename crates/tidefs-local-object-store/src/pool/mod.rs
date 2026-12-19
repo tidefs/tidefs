@@ -13064,6 +13064,12 @@ impl Pool {
 
     /// Reuse a same-operation selector seal only on the exact quiet raw member.
     pub fn try_reuse_scoped_file_barrier(&mut self, selected: RawCanonicalSelection) -> Result<bool> {
+        if std::env::var_os("TIDEFS_QA_SYNCFS_SEAL_TRACE").is_some() {
+            eprintln!("SYNCFS-SEAL tail_choice={} frontier={} accounting={}",
+                self.raw_canonical_selection() == Some(selected),
+                self.raw_primary_store().selector_covers_final_barrier(selected.records.receipt.sequence),
+                self.raw_primary_store().space_accounting_dirty());
+        }
         if self.raw_canonical_selection() != Some(selected)
             || !self.raw_primary_store().selector_covers_final_barrier(selected.records.receipt.sequence)
             || self.raw_primary_store().space_accounting_dirty()
