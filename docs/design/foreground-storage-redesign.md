@@ -15023,6 +15023,40 @@ can replace the coarse fence without discarding earlier accepted work.
 | Prefix and manifest refusals | `05ee5ea69e7d3b49d80dd84c7aff1fcbe4c1b25bb6ea1d27d7e5b225d5852f2b`, `ac324179954cf0ba9b48ce7abaa1aa5b37f66691c96506ba2e4a4cb7484718c0` |
 | Mounted no-fault control | `265db9ba82f5912a0b9d9b68cd6e9a41ec28f0a4d0cfd3b30add56ee0f9bce57` |
 
+#### Recover the hosted first chunk across selector copies
+
+The first synced selector copy determined recovery in the mounted
+receipt-only trial. `fsync` did not have to return success for the
+newly selected bytes to survive owner loss. Keep that distinction
+between selecting the root and acknowledging the barrier.
+
+Each arm used a fresh singleton raw member. The original 64 KiB WRITE
+returned its full count and read back exactly while both selectors still
+named the predecessor. An interposer then stopped the owner on the
+ordinary `fsync` path, without changing its member I/O. The fixture
+verified the exact two selector records at the stop and killed the
+owner. The provider had already completed its write, barrier and readback.
+
+| Owner loss | New copies | Successful `fsync` reply | Cold target |
+| --- | ---: | --- | --- |
+| Before the first selector write | 0 | No | Empty predecessor |
+| Before the second selector write, after the first copy's sync and readback | 1 | No | Exact 64 KiB successor |
+| After the second copy's sync and readback, before the owner consumed the result | 2 | No | Exact 64 KiB successor |
+| After `fsync` returned success | 2 | Yes | Exact 64 KiB successor |
+
+Read-only import left the member image unchanged. Every arm recovered the
+prior synced file and retained snapshot. A fresh writable import accepted
+another ordinary write and `fsync`, and another owner loss preserved it.
+The one-copy arm did not require a separate repair command. These are
+process-loss results on private regular-file members, not power-loss,
+torn-sector, or multi-member evidence. No selector or replay policy changed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Owner syscall interposer | `01eb325e161db43a8c866af617b132a5ea793604bcc0e910c7dc81cfe554ba1e` |
+| Before first / before second | `3edf1eb685d66b9fc8bd2254457fa939e4d35a7200bb210d27f32ec8430b146e` / `b2ecd6789dadde2fcf21c828593c8cb00d7a5bdc79730af7bf7f5b70b7e5e444` |
+| After second / acknowledged control | `42c733bb9e97d3420e0b70a037e49054156d3d22f7223f04dd615aac15f782b3` / `1e47e13ced60726184921228b458680aae98c68fa338b9bb33db79ee91066fb0` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk
