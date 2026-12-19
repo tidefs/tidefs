@@ -15670,6 +15670,13 @@ The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
 authenticated incremental filesystem closure and repeated matched baselines
 remain open.
 
+**Taken — session b851, ordinary native vacant directory moves.**
+Compare the installed native carrier with ext4 on moving a nonempty
+directory to a vacant name. Exercise both parents, held directory FDs,
+link counts, cold FUSE, cycle refusal and selector-failure recovery.
+Keep the existing root and directory formats. Directory replacement
+and exchange are not part of this test or change.
+
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
 publishes both parent edits and the source inode metadata in one authenticated
