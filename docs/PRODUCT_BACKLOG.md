@@ -634,11 +634,14 @@ both gained access to the new child, despite matching restored bytes and
 mode bits. Procedure and test: `1d21a4e4d2`. No runtime change or
 signed release claim.
 
-**Taken — a013: validate one-shot live cache activity report scope.**
-Check the live reply to `pool status --cache-activity-only --json` confirms
-activity-only mode as the watch does. On mismatch, report a refusal rather
-than substitute cache-only data. Keep ordinary status and cache-only queries
-unchanged; no changes to cache sampling, owners, or watch scheduling.
+**One-shot Pool cache activity status requires an activity-only reply.**
+The [Linux CLI socket check](../validation/owner-cache-scan/README.md#reject-a-reply-for-the-wrong-cache-report)
+showed that `19a0ad2796` accepted a cache-only report even when the
+`activity_only` marker was missing, false, or a string. The fix
+`e37215ca78` refuses each reply without status fields. Ordinary status
+and cache-only still accept valid replies without that marker. Full status,
+both cache reports, and the watch passed against a real FUSE owner. No
+owner sampling, watch behavior, or signed release changed.
 
 ## Delivery order
 
