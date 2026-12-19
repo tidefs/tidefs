@@ -15473,6 +15473,72 @@ passes outside the timed interval. If the reduced handoff does not improve
 end-to-end independent READ service, keep it private. Do not infer that a
 successful transport fixes whole-frame verification or ordered writes.
 
+#### Mounted result: keep the runtime private
+
+The trial used one shared readiness queue and one in-flight request per
+channel. Each post still carried its own read-only member, import pin,
+result file and custody writer. A worker dropped those descriptors before
+sending status. The Pool owner checked the request ID, terminal custody,
+sealed output and existing frame checks. This did not change media or add
+a second verification service.
+
+In the separate route check, both modes served 64 exact 128 KiB buffered
+reads through the worker, with no inline reply. Two other mounted tests
+showed that each Pool held the same socket across two reads in reuse mode.
+With one worker, requests on another inode and another Pool waited behind
+a held frame. With two workers both completed before the hold was lifted,
+including when both Pool owners already had open idle channels. All four
+arms reopened with exact live and snapshot bytes and unchanged selector
+and witness bytes.
+
+The owner rejected the corrupt worker transfer. Linux then issued 32
+separate 4 KiB requests, which returned exact bytes. When the worker
+exited on a named extent, the verified sparse prefix remained readable
+but the named page returned `EIO` without inline fallback. In a separate
+deadline test, the original request lost its reply at 2.050 s and kept its
+slot until the held worker stopped using the member. A fresh kernel request,
+another inode and a second Pool returned exact bytes before that release.
+The model checks channel reuse and terminal custody under stated pipe and
+readiness assumptions. It does not prove the implementation or test
+service restart, malformed status, or saturated idle-channel admission.
+
+Four untraced rounds rotated four arms on the same six-vCPU Linux
+`7.0.0-44-generic` guest and equivalent 512 MiB loop members. Each arm
+read 32 MiB after a fresh read-only import. One caller issued a seeded
+permutation of 256 buffered 128 KiB `preadv` requests over eight files.
+All 16 arms finished with exact bytes and namespace. The timed interval
+includes opening file handles and checking returned bytes. It excludes
+import and export. The OpenZFS reference used 128 KiB records with
+BLAKE3, no compression or dedup, and standard sync. The cache states
+were not equivalent: loop counters showed 32 MiB of reads for OpenZFS
+and zero for TideFS during the timed window. Guest steal ranged from
+22.7% to 28.0%. These runs do not establish device-cold parity or the
+cause of the timing difference.
+
+| Arm | Median run MiB/s | Median run p95 (ms) |
+| --- | ---: | ---: |
+| Fresh socket | 11.66 | 40.72 |
+| Reused socket | 8.96 | 48.95 |
+| Stock TideFS | 16.88 | 26.59 |
+| OpenZFS | 32.16 | 12.05 |
+
+Reuse lost throughput to the same binary with fresh sockets in all four
+pairs. Tail latency improved in one pair. Keep the candidate private and
+do not build default admission around the finite idle-channel table. The
+experiment removes connection setup but leaves the per-request descriptor
+handoff, result allocation, copy, verification and wakeups in place. It
+does not justify another transport-only iteration on this carrier.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and Rocq model | `a7df9da1ae3a394b2be7e889f909a5902baac39c` |
+| Private fixtures and timing runner | `9bfa6724ddb8c8993053e205e909e4584e774112` |
+| Stock TideFS source | `05bb18740662594ca00ae8401c7dd7a970aaa957` |
+| All 16 timed arms and raw samples | `28e919c8911be8a0e765163a62e4f608fd49836c3fff8a5085c2106ea6541c35` |
+| Separate route check | `20015c3bc809e4f2e1376319631925b4b722e50788167729d25353b0f18f0526` |
+| Held mounted deadline and exact reopen | `ecedb1343108457e891d04748cec5119db7cce02ca9a208050607ccd4877bf06` |
+| Rocq compile and kernel check | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
 ### Measure reopen through the first full read
 
 Borrowing the verified plain chunk body removed a copy but did not show

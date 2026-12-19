@@ -26331,13 +26331,12 @@ was 8.8× OpenZFS. Keep the runtime private. Separate the verification
 unit from allocation in future layouts, but do not use this one as the
 foreground execution path.
 
-**Taken — snajpagent, reuse the ordinary mounted READ connection.**
-Compare the hosted singleton READ trial with one request per connection
-and with a bounded reusable channel. Keep the existing integrity checks,
-Pool authority, per-request custody, and separate WRITE service. This claims
-only READ transport on the existing private buffered carrier, not cache
-admission, native detached admission, mirror reads, or a release default.
-See [the transport gate](design/foreground-storage-redesign.md#reuse-read-connections-without-reserving-workers).
+**Measured — separate READ workers can reuse connections, but the prototype stays private.**
+The [mounted READ transport trial](design/foreground-storage-redesign.md#reuse-read-connections-without-reserving-workers)
+kept idle channels off the worker lanes. A second lane completed an independent
+inode and a separate Pool while the first worker was held. Reuse lost throughput
+to the same binary opening a fresh connection in all four paired rounds. This
+does not qualify a reusable transport default or the complete shared READ path.
 
 **Measured — same-frame batching is not the ordinary read path.**
 The [mounted overlap census](design/foreground-storage-redesign.md#measure-before-sharing-one-fresh-frame-observation)
