@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <dirent.h>
+#include <poll.h>
+#include <stdint.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
@@ -76,4 +81,45 @@ int fdatasync(int fd)
         park();
     }
     return result;
+}
+
+// Freeze only this MKDIR at the real FUSE ingress until both independent
+// host responses are readable. The owner still has to collect and verify
+// those replies; the gate does not supply or consume them.
+ssize_t read(int fd, void *buf, size_t count)
+{
+    ssize_t (*real)(int, void *, size_t) = dlsym(RTLD_NEXT, "read");
+    if (!real) _exit(194);
+    ssize_t size = real(fd, buf, count);
+    const char *ingress = getenv("TIDEFS_ARENA_QA_INGRESS");
+    const char *peer = getenv("TIDEFS_ARENA_QA_PEER");
+    const char *arm = getenv("TIDEFS_ARENA_QA_ARM");
+    uint32_t opcode;
+    if (size < 40 || !ingress || !peer || !arm || access(arm, F_OK) || !selected_member(fd, "/dev/fuse")) return size;
+    memcpy(&opcode, (char *)buf + sizeof(uint32_t), sizeof(opcode));
+    if (opcode != 9) return size;
+    DIR *fds = opendir("/proc/self/fd");
+    if (!fds) _exit(195);
+    struct pollfd waits[2];
+    int n = 0;
+    struct dirent *entry;
+    while ((entry = readdir(fds))) {
+        char *end;
+        long candidate = strtol(entry->d_name, &end, 10);
+        if (*end || candidate < 0 || candidate > INT_MAX) continue;
+        struct sockaddr_un address = {0};
+        socklen_t len = sizeof address;
+        if (!getpeername((int)candidate, (struct sockaddr *)&address, &len) &&
+            address.sun_family == AF_UNIX && !strcmp(address.sun_path, peer)) {
+            if (n == 2) _exit(196);
+            waits[n++] = (struct pollfd){ .fd = (int)candidate, .events = POLLIN };
+        }
+    }
+    if (closedir(fds) || n != 2) _exit(197);
+    int marker = open(ingress, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+    if (marker < 0 || close(marker)) _exit(198);
+    // Wait independently: poll returns when any one descriptor is ready.
+    for (int i = 0; i < n; ++i)
+        if (poll(waits + i, 1, 8000) != 1 || !(waits[i].revents & POLLIN)) _exit(199);
+    return size;
 }

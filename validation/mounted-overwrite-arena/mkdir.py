@@ -13,17 +13,25 @@ import stat
 import subprocess
 import tempfile
 
-from run import ARENA, COPIES, DATA, FRAME, GRAIN, KEY, expect_io, overwrite, pread, until, word
+from run import ARENA, COPIES, DATA, FRAME, GRAIN, KEY, expect_io, overwrite, pread, replace_byte, until, word
 
 
 def run(bins, work):
     shim = work / "cut.so"
     subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
                     "-o", shim, pathlib.Path(__file__).with_name("cut.c"), "-ldl"], check=True, timeout=10)
+    run_cases(bins, work, shim, ("ack", "witness", "one-normal", "held-pair"), "held-pair")
+    for stage in ("mixed-ack", "mixed-witness", "mixed-bad-body", "mixed-one-normal"):
+        scratch = work / stage
+        scratch.mkdir()
+        run_cases(bins, scratch, shim, (stage,), stage)
+
+
+def run_cases(bins, work, shim, stages, held):
     locks, sockets = work / "locks", work / "sockets"
     locks.mkdir(mode=0o700)
     sockets.mkdir(mode=0o700)
-    pair = work / "held-pair"
+    pair = work / held
     pair.mkdir()
     arm, release = pair / "arm", pair / "release"
     first, second = pair / "first", pair / "second"
@@ -40,7 +48,7 @@ def run(bins, work):
             sock = sockets / f"arena-{lane}.sock"
             until(lambda: sock.is_socket() or proc.poll() is not None, f"{lane} ready")
             assert proc.poll() is None
-        for index, stage in enumerate(("ack", "witness", "one-normal", "held-pair")):
+        for index, stage in enumerate(stages):
             case(bins, work, locks, sockets, shim, index, stage)
     finally:
         for proc in reversed(hosts):
@@ -134,6 +142,13 @@ def case(bins, work, locks, sockets, shim, index, stage):
         env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage,
                    TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
                    TIDEFS_ARENA_QA_MEMBER=str(member))
+        bad_body = stage == "mixed-bad-body"
+        if stage.startswith("mixed-"):
+            env.update(TIDEFS_ARENA_QA_STAGE=stage.removeprefix("mixed-"),
+                       TIDEFS_ARENA_QA_INGRESS=str(base / "ingress"),
+                       TIDEFS_ARENA_QA_PEER=str(sockets / "arena-write.sock"))
+        if bad_body:
+            env.update(TIDEFS_ARENA_QA_STAGE="witness", TIDEFS_ARENA_QA_RELEASE=str(base / "verify"))
         start(env)
         for name_before in earlier:
             (mount / name_before).mkdir()
@@ -144,6 +159,83 @@ def case(bins, work, locks, sockets, shim, index, stage):
         check_files()
         arm.touch()
         stamp = None
+        if stage.startswith("mixed-"):
+            first, second, release, ingress = (base / n for n in ("first", "second", "release", "ingress"))
+            targets = (mount / "alpha", mount / "beta")
+            cut = stage != "mixed-ack"
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as threads:
+                writes = [threads.submit(overwrite, target, tag) for target, tag in zip(targets, (0xc1, 0xd2))]
+                try:
+                    until(lambda: (first.exists() and second.exists()) or any(w.done() for w in writes),
+                          "two file bodies paused in host WRITE workers")
+                    assert not any(w.done() for w in writes)
+                    request = threads.submit((mount / child_name).mkdir, mode=0o777)
+                    until(lambda: ingress.exists() or request.done(), "mkdir held at FUSE ingress")
+                    assert ingress.exists() and not request.done(), repr(request.exception()) if request.done() else ""
+                    release.touch()
+                    if cut:
+                        until(lambda: ready.exists() or request.done(), "mixed selector cut")
+                        assert ready.exists() and not request.done() and not any(w.done() for w in writes)
+                        a, b, witness = [pread(member, offset, FRAME) for offset in COPIES]
+                        assert word(witness, 40) == word(before, 40) + 1 and len(name_index(witness)) == 2
+                        if stage == "mixed-witness" or bad_body:
+                            assert a == b == before
+                        else:
+                            assert (a, b) in ((witness, before), (before, witness))
+                        if bad_body:
+                            offsets = [DATA + g * GRAIN for g in (2, 3)]
+                            second_body, = [off for off in offsets if pread(member, off, GRAIN) == b"\xd2" * GRAIN]
+                            replace_byte(member, second_body)
+                            (base / "verify").touch()
+                        else:
+                            detach(kill=True)
+                finally:
+                    release.touch()
+                    if bad_body:
+                        (base / "verify").touch()
+                if cut:
+                    for pending in [request, *writes]:
+                        errs = {errno.EIO} if bad_body else {errno.ENOTCONN, errno.EIO, errno.ECONNABORTED}
+                        expect_io(errs, lambda: pending.result(timeout=6))
+                    if bad_body:
+                        assert [pread(member, off, FRAME) for off in COPIES] == [before, before, witness]
+                        detach(kill=True)
+                else:
+                    for pending in [request, *writes]:
+                        pending.result(timeout=6)
+            if not cut:
+                selected = pread(member, COPIES[0], FRAME)
+                assert word(selected, 40) == word(before, 40) + 1
+                assert all(pread(member, offset, FRAME) == selected for offset in COPIES)
+                assert len(name_index(selected)) == 2
+                sync(mount, whole=True)
+                detach(kill=True)
+            if stage == "mixed-one-normal":
+                # Damage a new leaf reachable only from the winning index.
+                leaf = word(name_index(witness)[-1], 256)
+                damaged = ARENA + leaf * FRAME
+                old_byte = replace_byte(member, damaged)
+                try:
+                    refused = subprocess.run([f"tidefsd {name}", member, mount, locks, sockets, name, *ids],
+                                             executable=bins / "tidefs-arena-mount", input=KEY,
+                                             capture_output=True, timeout=6)
+                    assert refused.returncode != 0 and b"arena name leaf" in refused.stderr, refused.stderr
+                    assert [pread(member, offset, FRAME) for offset in COPIES] == [a, b, witness]
+                finally:
+                    replace_byte(member, damaged, old_byte)
+            start()
+            new = stage not in ("mixed-witness", "mixed-bad-body")
+            assert set(os.listdir(mount)) == expected | ({child_name} if new else set())
+            if new:
+                check_directory()
+            else:
+                assert mount.stat().st_nlink == 2 + len(earlier)
+            assert pread(mount / "alpha", 0, GRAIN) == bytes([0xc1 if new else 0x41]) * GRAIN
+            assert pread(mount / "beta", 0, GRAIN) == bytes([0xd2 if new else 0x42]) * GRAIN
+            assert pread(member, DATA, 2 * GRAIN) == b"A" * GRAIN + b"B" * GRAIN
+            detach()
+            print(f"PASS: {stage}; one mixed selection, exact cold names and both file bodies", flush=True)
+            return
         if stage == "held-pair":
             first, second, release = base / "first", base / "second", base / "release"
             targets = (mount / "alpha", mount / "beta")
