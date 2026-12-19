@@ -671,12 +671,26 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
                 };
                 match result {
                     Ok(()) => {
-                        if json {
-                            println!("{}", serde_json::json!({"ok": true, "target": target, "owner": "kernel", "read_only": read_only}));
+                        let mode = if read_only {
+                            "read-only"
                         } else {
-                            let mode = if read_only { "read-only" } else { "range-writes" };
-                            println!("mounted {target} {mode} by kernel at {}", mountpoint.display());
-                        }
+                            "range-writes"
+                        };
+                        let outcome = format!(
+                            "mounted {target} {mode} by kernel at {}",
+                            mountpoint.display()
+                        );
+                        let report = json.then(|| {
+                            serde_json::json!({
+                                "ok": true, "target": target, "owner": "kernel", "read_only": read_only,
+                            })
+                            .to_string()
+                        });
+                        write_dataset_stdout(
+                            "filesystem mount",
+                            report.as_deref().unwrap_or(&outcome),
+                            Some(&outcome),
+                        );
                     }
                     Err(error) => {
                         if json {
