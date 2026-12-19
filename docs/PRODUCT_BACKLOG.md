@@ -34923,9 +34923,10 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — overlap cached source prefetch with large reply copying (`1550dd71`).**
-Trial bounded source hints in the ordinary FUSE scratch path. Match
-the stock and tiled controls before considering a runtime cutover.
+**Keep next-tile source hints out of the warm reply path.**
+On the [live mount](../validation/owner-cache-scan/README.md#overlap-source-prefetch-with-copying),
+the hinted copy used less owner CPU than stock in both runs but raised
+application p95 in the repeat. Keep the stock copy.
 
 **Locate the cost on the source side of the warm reply copy.**
 Reading the [source before copying](../validation/owner-cache-scan/README.md#separate-source-reads-from-scratch-writes)

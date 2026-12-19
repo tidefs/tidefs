@@ -878,6 +878,43 @@ read-only reimport. This trial changes no runtime behavior.
 | Scratch only | `3fda977b287c06eed75403330f43f9677f9e7fd25b962a3ecac38bbb3507d518` | `c5cdc69872af540e893265d4ed02463853e98db9194f5f45f75e95f8c0068379` |
 | Both | `6770f50b39840eaeb2a4db9bf5cfe91e89bb54909cfbdf445025286f4079cdc4` | `a330bcfe58d010af497a3d0f097adc87a00f59fbc876d63b3f560f1596da04a4` |
 
+#### Overlap source prefetch with copying
+
+Keep the stock reply copy. A tiled copy with source hints used less
+owner CPU than stock in both runs, but it increased application p95
+in the repeat. Tiling without hints also failed to improve p95 twice.
+
+A single private release build based on `tidefs/tidefs@8abdd2bfcf`
+compared the stock copy, a copy in 4 KiB tiles, and the same tiled
+copy with hints for every 64-byte stride in the next source tile.
+Only 128 KiB borrowed-scratch replies took the tiled path. Smaller
+replies kept the stock copy. The trial ran the three modes in order,
+then in reverse, on x86-64 Linux `7.0.0-44-generic`.
+
+The table shows untraced 128 KiB results in µs. Application p95 is
+the median of eight per-pass values. The owner CPU clock measures
+the whole owner process during each pass, divided by its 112 hits.
+
+| Mode | `pread` p95, first / repeat | Owner CPU per hit | Owner probe mean |
+| --- | ---: | ---: | ---: |
+| Stock | 733 / 589 | 387 / 339 | 276 / 232 |
+| Tiled | 582 / 655 | 276 / 342 | 207 / 236 |
+| Tiled with hints | 652 / 675 | 320 / 314 | 229 / 227 |
+
+The hinted mode also failed to beat the unhinted tiled mode on p95
+in either run. The stock p95 shifted between runs even with no
+reported guest steal in the untraced 128 KiB arms. The fixture checked
+21,504 owner hits and 21,504 Linux page hits, with no fills or evictions
+in the timed passes, and verified all 112 files after each read-only
+reimport. The 4 KiB control used the same copy in every mode. This
+trial changes no runtime behavior.
+
+| JSONL evidence | First SHA-256 | Repeat SHA-256 |
+| --- | --- | --- |
+| Stock | `dfadfc399501cf5bedc56efe96c33c0253dd9382ef2ac73c8e1b0a7223fe72f0` | `f49c1e3081723219dea6d3c968a34ecf3fa2e2e801a6e79efe558393d2fa683f` |
+| Tiled | `16f8b1321717e6e3954e0a21be645adaa7aa3b950f015c22342ba3448464cece` | `2c9be38254e6a9c5c88554b46c2b9f1f6eb71acd74beb20846306fd8f212cce5` |
+| Tiled with hints | `4a62f55cf88bcb4d36838a1b3c2066516b8e05677ab372a5ee7c4fe58e12a0a4` | `27bf3c439c73da946505426a1ff61a9ffb57c469c56dbe0c3c8b69c4f534fa24` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`
