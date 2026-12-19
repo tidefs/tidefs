@@ -35900,6 +35900,12 @@ verifying the payload and 49 µs between handoff and worker planning.
 Trace the member transfer and verification separately before changing
 scan architecture. Don't tune cache lookup to close the warm gap.
 
+**Taken — qualify a FUSE ring transport control (session `1550dd71`).**
+On a disposable Linux guest, verify whether a pinned libfuse build can
+negotiate and use its ring transport for warm reads. Keep the same
+effectively uncached FUSE requests and data in the classic control.
+Check close and unmount before using this path as a TideFS experiment.
+
 **Measured — raw frame verification takes longer than the member call.**
 The [pinned payload trace](../validation/local-read-progress/README.md#attribute-pinned-payload-time)
 measured 89 and 269 µs inside the raw frame verifier for 32 and 128 KiB
