@@ -924,6 +924,55 @@ The fixture also verified payloads and the attribute after export and
 reimport. This isolates progress across a deliberately held transfer;
 it does not measure storage latency, throughput, or physical disk I/O.
 
+### Check warm reads across sibling mounts during a cold read
+
+On one writable local Pool, a cached read finished on the other FUSE
+mount in all 12 held-read trials. A cached read on the same mount
+waited in all 12. The named cache-only status command also remained
+pending until the member gate opened, including when the cold read
+ran on the child rather than the root.
+
+Run the fixture as root on a disposable Linux guest with a C compiler
+and an existing absolute scratch directory:
+
+```sh
+unshare --mount --propagation private --net sh -ec '
+    mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+    mkdir /run/tidefs
+    exec python3 -B validation/local-read-progress/sibling-cache-progress.py "$@"
+' sh TIDEFSCTL SCRATCH --pairs 3
+```
+
+Repeat with `--reverse` to start the hold on the child. Both mounts use
+`noatime`. Hold the first qualifying member transfer of an ordinary
+buffered 512 KiB read for about two seconds. Each mount has a distinct
+4 KiB warm file. Issue discard advice on both clean file descriptors
+before the held arm, then read each file once while the cold read is
+pending. Release the member independently of the status request so a
+slow command cannot prevent the fixture from draining.
+
+Two runs on Linux `7.0.0-44-generic` used the release build from
+`tidefs/tidefs@ffc5d4ab3e`. In each arm, the unheld control and the held
+pair each added one owner hit per dataset, 8 KiB total. The cold read
+returned exact bytes after release; no read used the fixed worker lane.
+The host cache slot stayed reserved, and the reported retained charge
+stayed at 8,568 bytes with no eviction or sibling grant. Each of the 12
+status commands eventually returned a sample for the same import;
+separate post-release samples covered both mounts. All four files in
+each run matched after export and read-only reimport.
+
+This test identifies a progress boundary, not the cause of the status
+delay. A separate FUSE receiver sufficed for the tested warm hit; the
+status command has additional routing and sampling steps. The test
+does not qualify unheld scan throughput or justify changing dataset
+layout. The [concurrency design](../../docs/design/local-fuse-concurrency.md#separate-dispatch-from-pool-ownership-in-the-progress-test)
+describes the boundary under test.
+
+| Trial log | SHA-256 |
+| --- | --- |
+| Root first | `03ee2858b3722a4138b77adc7b3bd0d90efa0447753510ee81ac652976fd0cfe` |
+| Child first | `dad57c86406f33e4a31d02591822766ed41ae3ed039d681ae05c7beaf9e93605` |
+
 ### Compare a second fixed direct reply slot
 
 The trial changed the completion-slot compatibility check in
