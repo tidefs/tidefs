@@ -26319,6 +26319,13 @@ was 8.8× OpenZFS. Keep the runtime private. Separate the verification
 unit from allocation in future layouts, but do not use this one as the
 foreground execution path.
 
+**Taken — snajpagent, count queued reads of the same ordinary frame.**
+Use an ordinary mounted singleton to count requests that already overlap
+before the fresh body transfer. Keep current media, checks and admission
+unchanged. This claims the [read-side census](design/foreground-storage-redesign.md#measure-before-sharing-one-fresh-frame-observation),
+not cache policy, native read admission, writable publication, or a new
+executor.
+
 **Measured — a different cold page rechecks the whole frame.**
 The [mounted frame lifetime trial](design/foreground-storage-redesign.md#end-whole-frame-reuse-at-the-foreground-read-boundary)
 measured 132,326 positioned bytes for a healthy 4 KiB miss after the

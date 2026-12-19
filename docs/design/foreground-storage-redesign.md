@@ -15337,6 +15337,46 @@ a matched OpenZFS comparison.
 | Selected receipt refusal | `08326286e73a6ed94f14cc19e42fa1d5dffaea4e73c06fc7b4613f67916fda89` |
 | Model compile and check | `fb540cfe222af8a7cc007d136a3c77059f5be70cc8925003ae58cd02557a2644` |
 
+### Measure before sharing one fresh frame observation
+
+Use one host-wide READ job for already waiting requests only if it can
+replace their separate transfers and checks. The current frame-lifetime
+result rules out a saved body from a completed observation. Do not add a
+collection timer to make more requests join. The first experiment counts
+opportunities on stock ordinary Linux FUSE, without changing its routing,
+media, cache admission, or durability.
+
+Match real FUSE request IDs and file ranges to the selected physical
+frame and to the start of its member transfer. Count a second eligible
+request only if the kernel had queued it by that boundary. Exclude
+kernel cache hits, unrelated frames, retries, and reads that never
+reached the member. This count is an upper bound: a host executor must
+still validate every request and admit it before closing the group.
+Separate serial and concurrent applications, same-frame and different-
+frame offsets, and buffered kernel merging from userspace sharing. An
+artificial hold can establish the boundary, but cannot establish normal
+frequency.
+
+If the opportunity is common enough to justify a prototype, freeze a
+bounded group before the worker starts I/O. The Pool owner retains the
+exact selected import, mapping, physical birth, and receipt authority.
+The shared READ job must check the same complete frame as today. Give
+each reply its own handle, range, cancellation and authorization. Keep
+the byte charge and raw pin through terminal custody, including after
+caller timeout or owner loss. Keep the WRITE pool separate. Do not add a
+per-mount executor or trust an unchecked worker payload. No format
+upgrade or publication change belongs to this trial.
+
+On an unchanged read-only singleton, require one fresh transfer for the
+admitted group, a new transfer for a late request, and the same refusal
+after an unrelated byte in the selected frame is damaged. Require a
+second worker to complete exact reads from a distinct frame and a
+separate Pool before a held transfer returns. Test compatibility with
+stock, exact reopen and scrub, and untraced matched TideFS and OpenZFS
+read latency and throughput. Stop if ordinary workloads rarely admit
+more than one request before transfer, or if the measured upper bound
+cannot pay for the added dispatch and checks.
+
 ### Measure reopen through the first full read
 
 Borrowing the verified plain chunk body removed a copy but did not show
