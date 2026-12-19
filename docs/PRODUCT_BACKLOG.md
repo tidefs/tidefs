@@ -49478,6 +49478,11 @@ owners retain logical closure, and the hosted provider owner retains I/O
 submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
+The [funded-turn design](design/pool-writeback-and-reuse.md#make-the-funded-turn-the-unit-of-allocation-and-publication)
+compares the live authority seams and the rejected range-only trials.
+The next candidate needs different consecutive file and volume turns,
+including cold recovery and actual reuse, before the mixed refill gate.
+No format or runtime change is qualified by this design.
 
 **Taken — session three, restore repeated near-full file refill with a named writer.**
 Use the unchanged six-copy Linux loop/FUSE/ublk fixture, in Strict and

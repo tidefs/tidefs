@@ -3445,6 +3445,110 @@ refills, with nonzero successfully flushed overlap on each pass. Cold
 verification compares the whole named volume, filesystem data, and guard;
 test throughput and latency separately at equivalent durability.
 
+### Make the funded turn the unit of allocation and publication
+
+**Decision for the next private implementation:** use one Pool-selected
+placement and allocation view for both mounted file and named-volume
+writes. Publish one complete prepared turn through that view, including
+its bounded reclaim update. Do not retry the serial allocator over the
+same media, or fund a body and look for the selecting closure afterward.
+The first scope is the ordinary direct raw singleton. This is a choice of
+publication unit, not a decision to ship the private mapped encoding.
+
+| Path | What it owns today at `cd2db97044` | What to keep or change |
+| --- | --- | --- |
+| [Raw span and inventory](../../crates/tidefs-local-object-store/src/store/raw_span.rs), [`data_append_credit`](../../crates/tidefs-local-object-store/src/store/raw_span_wire.rs) | The selected inventory names one writable window; Data credit is the remainder of that window less the reserve. | Keep authoritative predecessor exclusion and the recovery allowance. Stop making one free interval carry payload, control, and recovery. No second placement authority in the span selector. |
+| [Runtime root publisher and claims](../../crates/tidefs-pool-runtime/src/lib.rs), [`PayloadClaim`](../../crates/tidefs-pool-runtime/src/pending_payload.rs) | Runtime composes exact logical roots and protects other claims. `try_publish_combined_filesystem_checkpoint` and `publish_volume_writeback` already pass immutable dependencies to Pool. The staged file claim leaves a root placeholder. | Use the same logical callers. Exchange only the current claim for the complete prepared turn under the Pool owner; carry every other live claim. No addresses in filesystem or ublk code. |
+| [Pool shared checkpoint](../../crates/tidefs-local-object-store/src/pool/mod.rs), [receipt selection](../../crates/tidefs-local-object-store/src/store/raw_receipt_selection.rs) | The shared prepare seals dependencies and a canonical receipt together, but expects one serial prefix. The witness and normals determine the canonical choice. | Keep the ordered prepare, exact readback, selection and completion. Replace the serial-prefix assumption with exact verification of the placements selected by that receipt. |
+| [Native admission](../../kmod/src/ordinary/receipt.rs) | `admit_pool_root` and `admit_filesystem_writer` use the shared span/inventory and receipt wire and resolve selected births by replay. | Read the same selected placement view, using the same codec and validation rules as Store. Until a native writer has the same allocator, it must refuse writable activation on a private candidate rather than allocate against the old span. This cannot qualify a native cutover. |
+
+**Why not the alternatives?** The existing serial path and an earlier
+inventory turn are safe defaults for the current format. At the recorded
+256 MiB mixed stop, however, the largest of 122 predecessor-free ranges
+was 7,909,376 bytes, smaller than the 8,371,200-byte reserve alone. Moving
+one body cannot fix that comparison. Two verified small control turnovers
+worked on loop media, but requiring a second fit of the same small shape
+made mixed refill worse. Detached bodies recovered more file bytes, but a
+serial canonical publisher still blocked flush after a named attachment
+until the private Runtime sent the whole closure through the map. Conversely,
+that joined publisher did not establish the repeated mixed gate. Use the
+successful recovery mechanisms as controls, not either private layout as a
+replacement. See the [mixed refill results](../PRODUCT_BACKLOG.md#local-filesystem-data-durability-and-speed).
+
+**One owner turn.** The dataset supplies an exact signed successor and its
+changed dependencies, including reclaim and accounting. Before accepting
+new buffered bytes, hold a bound for their complete drain; do not defer
+that check to `fsync`. Runtime substitutes the exact turn for its own
+bound at selection and preserves all other accepted charges. Pool validates
+the selected root, member window and ordered births, then asks Store to
+place the *entire*
+write set: body and receipt extents, changed map paths, selecting records,
+any marker or stop, and maintenance needed to reach the next safe stop.
+Keep the current recovery allowance. Start with one recovery extent if it
+fits without reducing the first fill. Otherwise name extents for the ordered
+recovery steps in the same selected view: reserve the whole-frame ranges
+for each step and keep them excluded on reopen until that step settles.
+An in-memory hold, or a sum of available holes, cannot change the reserve.
+If the recovery reader cannot verify and use those ranges at every cut,
+keep the contiguous rule and reject the candidate on the mixed test. Price the peer's accepted writes and
+read pins, snapshots and clones at the same frontier. A pending named
+claim must remain spendable while the file is selected, and vice versa.
+An unaccepted alternative is not a second outstanding reservation. A projected retirement
+can help the following turn only after neither an admissible choice nor
+an in-flight reader or writer can still reach it. Reprice the actual next
+turn against that state; a fit for the previous shape proves nothing about
+it. A refused quote does not write or spend a prior claim. Once an attempt
+may have changed media, fence on uncertainty; recovery resolves it.
+
+Select the allocation and logical root together and install the matching
+live view before replying. Before selection, recover the exact predecessor;
+a split must resolve under the existing receipt rules without borrowing
+space from either possible view. Do not make a previous selection eligible
+again if its space has been recycled. A selected missing dependency is an
+integrity or media failure, not permission to scan or serve an older root.
+The first implementation must name all modified readers, writers, selector
+repair and offline import/export paths before changing the encoding. On
+disposable media make that change in place; do not retain the old format
+as a fallback. No change to mirror or clustered selectors in this slice.
+
+**Bound the work as well as the bytes.** A useful turn writes changed
+paths, not a second full inventory; count distinct media bytes verified,
+copy bytes, selecting barriers, work still queued at return, and peak
+RAM. Keep reclaim ordered by verified reachability. Reuse an unchanged
+subtree only where the existing selected evidence suffices; never use
+cached free space or a matching key as new evidence of retirement. The
+[mounted overwrite census](foreground-storage-redesign.md#measure-reclaim-page-checks-on-syncs-without-inventory-changes)
+found no duplicate page checks within preparation. If the candidate still
+checks all reclaim pages per turn, it has not bounded that foreground cost.
+A small Pool should pay for touched paths and bounded recovery without an
+extra worker per dataset; under concurrent load the one Pool publisher
+still serializes selection, so report its hold time and progress of both
+writers. The expected gain is avoiding retained-inventory copies and
+full reclaim walks, not a weaker flush or another worker lane. If the
+drain, reopen, or publisher lock still pays global work on every turn,
+that mechanism does not address the measured gap.
+
+**Rejecting test.** On VM 104, start from actual mounted successors, not
+a repeated synthetic quote. First reproduce the exact signed first no-fit
+with session five's handoff. Keep the separately measured 9,190-byte
+named turn as a competing demand, not a surrogate for the signed file
+closure. Complete a file turn, a different named turn on the same live
+owner and another file turn; show where the released selecting space is
+actually used. Include a peer claim and a read held across retirement.
+Cut staged, split, selected-before-reply and post-reuse states; check
+cold FUSE and named ublk, unchanged read-only media, retained views, and
+writable retry without a lost or double charge. Independently check native
+read-only admission and writable refusal in the private trial. Loss of
+selected evidence must refuse. Do not advance to integration based on the first fitting
+range, two equal controls, or a mounted workload with smaller initial
+capacity. Next run the unchanged Strict/Writeback six-copy gate, and match
+persistence and load with OpenZFS for small flushed writes and mixed
+refill, charging reclaim and export before scoring throughput and p95.
+Apply the separate xfstests gate to affected supported rows. Keep this
+private if either writer fails to make progress, recovery requires an
+unselected allocation, the first-fill floor falls, or work moves from
+sync to admission, recovery, or export without a whole-workload win.
+
 ## Implementation order and gates
 
 - **First protect existing acknowledgements.** Refuse a full-tail operation on
