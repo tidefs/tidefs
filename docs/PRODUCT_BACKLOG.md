@@ -49833,6 +49833,13 @@ After seven committed deletions, a subsequent selection reused retired
 payload space for checkpoint metadata on every member. The Pool/Store
 work remains: deliver repeatable Data and control allocation through the
 normal mounted owner, with the shared native reader and unchanged reserve.
+The mounted release cursor now records exact all-member retirement against
+an unchanged file floor. Strict and Writeback each retire 36 released
+objects and the plan on VM104, then cold-reopen the surviving volume,
+synced guard write, unwritten file grant and retained snapshot. The
+[carrier regression](../validation/named-ublk-geometry/README.md#retire-a-selected-21-volume-release)
+distinguishes this from a logical delete with no raw retirement. It does
+not yet recover append space for consecutive discards.
 The full 2+1 refill gate remains open. See the
 [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 for the placement result and the boundary of the runtime fix.

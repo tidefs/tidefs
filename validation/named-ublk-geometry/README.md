@@ -228,6 +228,20 @@ do not pass the unchanged three-round gate or qualify the private format.
 | Refill after two verified selections | `8a24f36a45810d8bbe5d0b3d7334623097bb7b5b99b1ba2d9ab9ec5d61f22d1e` |
 | Retired payload range reused for metadata; synced refill | `479ef6ca1b412a6b1506e0c00a08426a6522c4db560b26b0400eff199aaf5aa1` |
 
+### Retire a selected 2+1 volume release
+
+Run `erasure-release.sh INSTALLED_TIDEFSCTL PRIVATE_SCRATCH` as root in a
+private mount namespace on the guest. The scratch directory needs room for
+three 32 MiB loop members. The test runs Strict and Writeback and checks the
+raw Retire frames as well as the operator response. The older writer reported
+all 36 objects handed off but appended no Retire frames on any member.
+The candidate appended 111 on each member: two for every object and one for
+its handoff, including the final release plan. An attached surviving volume
+accepted and synced a new write. After `SIGKILL`, a cold read-only owner
+recovered the whole surviving volume, the original 4 MiB unwritten file grant
+and a scrub-verified retained snapshot without changing any member bytes.
+This test does not qualify power loss or the near-full discard/refill gate.
+
 ### Cut the guest after acknowledged discard and refill
 
 A separate VM104 run used the same CLI on two 256 MiB virtio-blk members

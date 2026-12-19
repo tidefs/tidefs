@@ -11554,23 +11554,23 @@ impl Pool {
                 planned.push((key, payload, checksum, placement));
             }
             if let Some((protected, root_len)) = protected_data {
-                // Each member of a full replica needs the held logical bytes.
-                // The plan has already charged that member's exact costs, so
-                // spare capacity on one member cannot fund the other's copy.
+                // A fixed complete roster must leave the protected share on
+                // each member. Do not let capacity on a peer pay for it.
+                let member_floor = self.protected_root_member_floor(protected);
                 for (idx, device) in self.devices.iter().enumerate() {
                     let (capacity, free) = device.store().pool_member_append_capacity()
                         .ok_or(StoreError::InvalidOptions {
                             reason: "protected checkpoint lost its raw append authority",
                         })?;
                     let spent = free - credit[&idx];
-                    let charged = spent.checked_add(protected).ok_or(StoreError::NoSpace)?;
+                    let charged = spent.checked_add(member_floor).ok_or(StoreError::NoSpace)?;
                     if charged > data_append_credit(capacity, free) {
                         return Err(StoreError::NoSpace);
                     }
                 }
                 // The live-byte limit is independent of tail space. Internal
                 // receipts, barrier records and seal gaps do not count there.
-                // Both supported rosters store one full copy per member.
+                // This boundary counts logical bytes, not member shares.
                 if self.properties.low_watermark_bytes != 0 {
                     let base = protected.checked_add(root_len).ok_or(StoreError::NoSpace)?;
                     let claimed = planned.iter().try_fold(base, |sum, (_, _, _, placement)| {
@@ -12493,6 +12493,10 @@ impl Pool {
         Ok(())
     }
 
+    fn protected_root_member_floor(&self, logical: u64) -> u64 {
+        logical.div_ceil(self.properties.redundancy_policy.logical_data_width())
+    }
+
     fn can_append_checkpoint_after_retirement(
         &self,
         entries: &[(ObjectKey, &[u8])],
@@ -12507,8 +12511,10 @@ impl Pool {
         let bounded_combined = retirement.is_none();
         let refill = bounded_combined && allow_receipt_refill;
         let empty_retirement = retirement.is_some() && entries.is_empty();
-        let roster: &[usize] = if (bounded_combined || empty_retirement)
-            && self.has_complete_raw_protection_mirror()
+        let erasure = empty_retirement && self.has_complete_raw_retirement_erasure();
+        let roster: &[usize] = if erasure {
+            &[0, 1, 2]
+        } else if (bounded_combined || empty_retirement) && self.has_complete_raw_protection_mirror()
         {
             &[0, 1]
         } else if self.has_single_raw_checkpoint_inventory()
@@ -12547,7 +12553,7 @@ impl Pool {
             // Cold writable reopen burns the old receipt ceiling. The
             // ordinary publisher may extend it; this planner charges the
             // marker (and its possible seal gap) before quoting the root.
-            let mut credit = self.batch_member_credit(IoClass::Data, roster, count, true)?;
+            let mut credit = self.batch_member_credit_at(IoClass::Data, roster, count, true, erasure)?;
             self.reserve_root_append(&mut plan, roster, &mut credit)?;
             Ok(credit)
         })();
@@ -12592,7 +12598,7 @@ impl Pool {
                     return false;
                 }
                 if !store.can_append_raw_deletion_prefix(spent) {
-                    if !entries.is_empty() { return false; }
+                    if erasure || !entries.is_empty() { return false; }
                     let phases = if roster.len() == 2 { 4 } else { 3 };
                     // Also reserve selector generations for the root's
                     // normal four barriers and possible ceiling extension.
@@ -12602,7 +12608,7 @@ impl Pool {
                 }
             }
             spent.checked_add(retirement_seals)
-                .and_then(|bytes| bytes.checked_add(protected_data))
+                .and_then(|bytes| bytes.checked_add(self.protected_root_member_floor(protected_data)))
                 .is_some_and(|total| total <= data_append_credit(capacity, free))
         });
         if fits && refill && roster == [0, 1] {
@@ -12616,7 +12622,8 @@ impl Pool {
     /// prepared member record frontiers at the size used before preparation. Only this
     /// coupled operation may draw commit credit for Data class placement.
     /// On a raw singleton or complete raw mirror, `protected_data` makes
-    /// the plan leave the supplied logical Data credit on every copy.
+    /// the plan leave the supplied logical Data credit on every copy. A
+    /// complete raw 2+1 root-only turn protects half, rounded up, per member.
     /// `root_write_started` concerns the mutable root; immutable writes
     /// cannot select the successor on their own.
     ///
@@ -12699,10 +12706,12 @@ impl Pool {
         encode: impl FnOnce(BTreeMap<[u8; 16], u64>) -> Vec<u8>,
     ) -> Result<Option<u64>> {
         if protected_data.is_some()
-            && !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror())
+            && !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror()
+                || (entries.is_empty() && secure_external.is_none() && !mirror_inventory_owner
+                    && self.has_complete_raw_retirement_erasure()))
         {
             return Err(StoreError::InvalidOptions {
-                reason: "protected canonical root append requires a raw singleton or complete mirror",
+                reason: "protected canonical append requires a supported complete raw roster",
             });
         }
         let root = Self::canonical_root_key();
@@ -15718,12 +15727,13 @@ impl Pool {
     }
 
     /// Hand off bounded, unheld immutable Data objects on a direct raw
-    /// singleton or complete raw mirror. The caller must protect every selectable root; it filters
+    /// singleton, complete raw mirror, or complete raw 2+1 Pool. The caller
+    /// must protect every selectable root. It filters
     /// independent cleanup (such as dedup redirects) against the exact
     /// verified bytes used here to prepare the handoff. Only returned keys
     /// are durable completions. A declined key stays pending; this path
     /// reserves all of its records before appending the first one. A singleton
-    /// can complete the largest funded prefix of the verified objects.
+    /// or 2+1 Pool can complete the largest funded prefix.
     /// `max_append_bytes` is the minimum remaining per-member spending
     /// allowance after the caller sets aside its writer budget. The Pool
     /// checks it against the entire prefix and counts no reclamation credit.
@@ -15763,7 +15773,12 @@ impl Pool {
         stop: RawRetirementStop<'_>,
     ) -> Result<Vec<ObjectKey>> {
         const MAX_DELETIONS: usize = 64;
-        let roster: &[usize] = if self.has_complete_raw_protection_mirror() {
+        let erasure = matches!(stop, RawRetirementStop::Standalone(Some(_))
+                | RawRetirementStop::Checkpoint { entries: [], .. })
+            && self.has_complete_raw_retirement_erasure();
+        let roster: &[usize] = if erasure {
+            &[0, 1, 2]
+        } else if self.has_complete_raw_protection_mirror() {
             &[0, 1]
         } else if self.has_single_raw_checkpoint_inventory()
             && self.devices[0].status().state == DeviceState::Online
@@ -15790,7 +15805,7 @@ impl Pool {
         let mut absent = Vec::new();
         let mut planned = Vec::with_capacity(keys.len());
         let mut admitted = Vec::with_capacity(keys.len());
-        let mut retire = Vec::with_capacity(3 * keys.len());
+        let mut retire = [const { Vec::new() }; 3];
         let mut finish = Vec::with_capacity(keys.len());
         let mut unique = BTreeSet::new();
         let mut nominated = BTreeSet::new();
@@ -15807,20 +15822,30 @@ impl Pool {
             {
                 return Ok(Vec::new());
             }
-            let (payload, receipt) = match self.get_with_current_receipt(IoClass::Data, key) {
+            let observation = if erasure {
+                self.read_current_erasure_stripe(IoClass::Data, key)
+            } else {
+                self.get_with_current_receipt(IoClass::Data, key)
+            };
+            let (payload, receipt) = match observation {
                 Ok(Some(live)) => live,
                 Ok(None) if checkpoint => {
                     // A retry can follow durable deletion but precede the
                     // cursor checkpoint. Do not equate a split pair with absence.
-                    let names = [key, placement_receipt_object_key(key)];
-                    if !names.into_iter().all(|k| unique.insert(k)
-                        && roster.iter().all(|&idx| self.devices[idx].store().location_of(k).is_none()))
+                    let receipt = placement_receipt_object_key(key);
+                    let shards = [0, 1, 2].map(|shard| placement_shard_object_key(key, shard));
+                    let names = [key, receipt].into_iter().chain(erasure.then_some(shards).into_iter().flatten());
+                    if !names.into_iter().all(|k| unique.insert(k) && roster.iter().all(|&idx| {
+                        let store = self.devices[idx].store();
+                        if erasure { store.raw_slot_retired_or_missing(k) } else { store.location_of(k).is_none() }
+                    }))
                     {
                         return Ok(Vec::new());
                     }
                     absent.push(key);
                     continue;
                 }
+                Err(error) if erasure => return Err(error),
                 _ => continue,
             };
             if !permits_payload(&payload) {
@@ -15853,6 +15878,43 @@ impl Pool {
             };
             let handoff = pending.object_key();
             let receipt = placement_receipt_object_key(key);
+            let mut bodies = [key; 3];
+            if erasure {
+                let mut verified = [false; 3];
+                for target in &pending.receipt.targets {
+                    let Some(idx) = self.resolve_receipt_target(target) else {
+                        return Ok(Vec::new());
+                    };
+                    let body = placement_shard_object_key(key, target.shard_index);
+                    let store = self.devices[idx].store();
+                    let Some((payload, copy)) = store.raw_evidence_locations(body, receipt) else {
+                        return Ok(Vec::new());
+                    };
+                    // A strict stripe read verifies the bytes underlying these
+                    // current slots on the same exclusive owner. Reclaim must
+                    // not rely on a queued or pinned birth or leave another
+                    // recorded placement under the same logical name.
+                    if verified[idx]
+                        || *store.version_locations(body) != [payload]
+                        || *store.version_locations(receipt) != [copy]
+                        || store.raw_named_birth_held(body)
+                        || store.raw_named_birth_held(receipt)
+                        || !store.version_locations(key).is_empty()
+                        || (0..3).any(|shard| shard != target.shard_index
+                            && !store.version_locations(placement_shard_object_key(key, shard)).is_empty())
+                    {
+                        return Ok(Vec::new());
+                    }
+                    bodies[idx] = body;
+                    verified[idx] = true;
+                }
+                if !verified.into_iter().all(|member| member)
+                    || !bodies.into_iter().all(|body| unique.insert(body))
+                {
+                    return Ok(Vec::new());
+                }
+                self.verify_placement_receipt_publication(roster, &pending.receipt)?;
+            }
             if ![key, receipt, handoff]
                 .into_iter()
                 .all(|k| unique.insert(k))
@@ -15869,11 +15931,14 @@ impl Pool {
                 bound += LocalObjectStore::checked_record_total_len_u64(bytes.len() as u64);
             }
             bound += 3 * LocalObjectStore::checked_record_total_len_u64(0);
-            retire.extend([key, receipt]);
-            if mirror {
+            for &idx in roster {
+                retire[idx].extend([bodies[idx], receipt]);
+                if roster.len() == 1 {
+                    retire[idx].push(handoff);
+                }
+            }
+            if roster.len() > 1 {
                 finish.push(handoff);
-            } else {
-                retire.push(handoff);
             }
             planned.push((handoff, pending, prepared, committed, bound));
             admitted.push(key);
@@ -15930,7 +15995,12 @@ impl Pool {
                 };
                 planned.truncate(count);
                 admitted.truncate(count);
-                retire.truncate(3 * count);
+                for &idx in roster {
+                    retire[idx].truncate(if erasure { 2 } else { 3 } * count);
+                }
+                if erasure {
+                    finish.truncate(count);
+                }
             }
         }
         let result = (|| {
@@ -15963,7 +16033,7 @@ impl Pool {
                     }
                 }
             }
-            if mirror {
+            if roster.len() > 1 {
                 // Even if cleanup fails after changing the live slots on
                 // one member, running reads still see the committed deletion.
                 self.pending_deletions.extend(
@@ -15972,14 +16042,15 @@ impl Pool {
                         .map(|(key, pending, _, _, _)| (*key, pending.clone())),
                 );
             }
-            // Only forget a mirror's handoffs after *both* members' payload
-            // and receipt retirements have durably verified. The singleton
-            // retains its exact per-entry prefix: payload, receipt, handoff.
-            for keys in [retire.as_slice(), finish.as_slice()] {
-                if keys.is_empty() {
-                    continue;
-                }
+            // Verify every member's payload and receipt retirement before
+            // clearing any handoff. A singleton retains its exact per-entry
+            // prefix: payload, receipt, handoff.
+            for clearing in [false, true] {
                 for &idx in roster {
+                    let keys = if clearing { &finish } else { &retire[idx] };
+                    if keys.is_empty() {
+                        continue;
+                    }
                     let store = self.devices[idx].store_mut();
                     let first = store.raw_member_next_record().expect("direct raw batch");
                     store.begin_prepublication_append_batch();
@@ -15994,7 +16065,7 @@ impl Pool {
                     store.verify_raw_retirement_prefix(first, keys)?;
                 }
             }
-            if mirror {
+            if roster.len() > 1 {
                 for key in finish {
                     self.pending_deletions.remove(&key);
                 }
@@ -20655,6 +20726,23 @@ impl Pool {
             && self.properties.redundancy_policy == (PoolRedundancyPolicy::Replicated { copies: 2 })
             && self.class_map.get(IoClass::Metadata) == [0, 1]
             && self.pending_deletions.is_empty()
+            && self.has_complete_raw_canonical_roster(
+                IoClass::Data, Self::canonical_root_key(), self.class_map.get(IoClass::Data),
+            )
+            && self.devices.iter().all(Device::is_online_direct_member)
+    }
+
+    /// Untiered, settled direct 2+1 members with one current receipt slot.
+    /// This does not imply capacity for retirement or a new inventory.
+    pub fn has_complete_raw_retirement_erasure(&self) -> bool {
+        self.devices.len() == 3
+            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1)
+            && self.class_map.get(IoClass::Metadata) == [0, 1, 2]
+            && self.pending_deletions.is_empty()
+            && self.persisted_label_epoch == Some(self.placement_epoch)
+            && self.degraded_ec_export.is_none()
+            && !self.read_only
+            && !self.mutation_requires_reopen()
             && self.has_complete_raw_canonical_roster(
                 IoClass::Data, Self::canonical_root_key(), self.class_map.get(IoClass::Data),
             )

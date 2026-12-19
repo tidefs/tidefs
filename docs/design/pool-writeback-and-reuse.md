@@ -3347,6 +3347,21 @@ shows physical reuse for metadata, not sustained refill or reusable Data
 placement. The private installer retained a contiguous append window, and
 its fixed addresses, full scans, and private encoding are not product code.
 
+A selected volume-release cursor on a complete direct 2+1 Pool now uses the
+bounded deletion handoff instead of issuing ordinary logical deletes. The
+runtime owns reachability: the current semantic roots and admitted reader
+pins protect their objects, and a cursor-only successor does not change those
+roots. Pool verifies the current stripe, exact receipt copies and unheld
+physical slots. It charges every member for both handoff phases, three
+retirement frames per object, the selecting root, and its rounded-up share
+of the held logical Data budget. It does not credit retired records as
+append space. A failed fit leaves the cursor selected; an ambiguous write
+requires reopen. The [Rocq model](../../proofs/local-root/RawEcRetirementBatch.v)
+checks the online barrier order, prefix funding and cursor conditions, not
+Rust, Store replay or device flushes. The [mounted release test](../../validation/named-ublk-geometry/README.md#retire-a-selected-21-volume-release)
+checks the real carrier. This does not nominate discarded volume history or
+allocate the freed ranges.
+
 The production allocator must replenish its selecting workspace without
 copying the full inventory. It must also allocate Data from released ranges
 and make repeated turnover cheaper than the capacity it returns. Return

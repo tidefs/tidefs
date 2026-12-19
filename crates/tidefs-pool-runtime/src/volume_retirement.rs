@@ -36,6 +36,7 @@ pub(super) fn administrative_release_protection(
     // without a grant; supported mirror recovery keeps its grant-only rule.
     if mounted.is_some() || scope != ReleaseScope::WritableReopen
         || !(runtime.pool.has_single_raw_checkpoint_inventory()
+            || runtime.pool.has_complete_raw_retirement_erasure()
             || runtime.root.file_reservations.total != 0)
     {
         return Ok(mounted);
@@ -153,10 +154,16 @@ pub(super) fn resume_protected_release(
         let credit = runtime.held_administrative_payload_bytes()?;
         next.member_next_records = runtime.pool.raw_member_next_records();
         let root_len = encode_pool_root(&next).len();
+        let checkpoint_floor = runtime.protect_root_growth(credit, root_len)?;
         let plan_matches = |bytes: &[u8]| !complete || blake3::hash(bytes).as_bytes() == &cursor.plan.digest;
         if !keys.is_empty()
-            && !runtime.pool.try_retire_before_checkpoint(&keys, plan_matches, &[], root_len, credit)?
+            && !runtime.pool.try_retire_before_checkpoint(&keys, plan_matches, &[], root_len, checkpoint_floor)?
         {
+            if runtime.pool.has_complete_raw_retirement_erasure() {
+                // A read-only fit refusal is not permission for a serial
+                // deletion or independent inventory transition on this roster.
+                return Ok(0);
+            }
             let candidates: Vec<_> = if let Some(plan) = release_plan {
                 plan.into_iter().skip(cursor.next_index as usize)
                     .take_while(|key| protection.selected.contains(key) || !protection.held.contains(key))
@@ -167,10 +174,10 @@ pub(super) fn resume_protected_release(
                 keys.clone()
             };
             let expected = *blake3::hash(&encode_pool_root(&runtime.root)).as_bytes();
-            let demand = credit.checked_add(runtime.pool.data_object_append_cost(root_len as u64)?)
+            let demand = checkpoint_floor.checked_add(runtime.pool.data_object_append_cost(root_len as u64)?)
                 .ok_or(StoreError::NoSpace)?;
             if !runtime.pool.checkpoint_released_volume_pairs(&candidates, expected, demand, plan_matches)?
-                || !runtime.pool.try_retire_before_checkpoint(&keys, plan_matches, &[], root_len, credit)?
+                || !runtime.pool.try_retire_before_checkpoint(&keys, plan_matches, &[], root_len, checkpoint_floor)?
             {
                 return Ok(0);
             }

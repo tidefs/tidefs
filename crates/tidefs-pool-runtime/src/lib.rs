@@ -4186,7 +4186,7 @@ impl PoolRuntime {
                 || self.pool.has_complete_raw_protection_mirror())
     }
 
-    /// Admit cursor work on a raw singleton or a complete direct mirror.
+    /// Admit cursor work on a raw singleton, direct mirror or direct 2+1.
     /// Idle work must not spend any outstanding foreground append credit.
     pub fn has_mounted_volume_reclaim_work(&self) -> bool {
         !self.root.volume_reclaim_cursors.is_empty()
@@ -4197,7 +4197,8 @@ impl PoolRuntime {
             && !self.publication_requires_reopen()
             && !self.pool.is_read_only()
             && (self.pool.has_single_raw_checkpoint_inventory()
-                || self.pool.has_complete_raw_protection_mirror())
+                || self.pool.has_complete_raw_protection_mirror()
+                || self.pool.has_complete_raw_retirement_erasure())
     }
 
     /// Advance one bounded prefix of an already selected release plan.
@@ -4438,7 +4439,7 @@ impl PoolRuntime {
         }
         // A destroy or writable reopen may finish only one bounded handoff.
         // Give the selected cursor a turn before ordinary inventory work.
-        if self.pool.has_single_raw_checkpoint_inventory()
+        if (self.pool.has_single_raw_checkpoint_inventory() || self.pool.has_complete_raw_retirement_erasure())
             && volume_retirement::resume_bounded_release(self, 16)? != 0
         {
             return Ok(());
@@ -4570,7 +4571,7 @@ impl PoolRuntime {
         next: &CanonicalPoolRoot,
         candidates: &'a [ObjectKey],
     ) -> Result<std::slice::Chunks<'a, ObjectKey>> {
-        let limit = if self.can_protect_coupled_raw_root() {
+        let limit = if self.can_protect_coupled_raw_root() || self.pool.has_complete_raw_retirement_erasure() {
             volume_retirement::MOUNTED_RELEASE_SCAN_LIMIT
         } else {
             MAX_VOLUME_RECLAIM_PLAN_KEYS
@@ -4647,7 +4648,8 @@ impl PoolRuntime {
             return outcome;
         }
         let mirror = self.pool.has_complete_raw_protection_mirror();
-        if self.pool.has_single_raw_checkpoint_inventory()
+        let erasure = self.pool.has_complete_raw_retirement_erasure();
+        if erasure || self.pool.has_single_raw_checkpoint_inventory()
             || (mirror && (scope == volume_retirement::ReleaseScope::Online
                 || self.root.file_reservations.total != 0))
         {
@@ -4684,7 +4686,7 @@ impl PoolRuntime {
                     }
                 }
             }
-            if self.root.file_reservations.total != 0 {
+            if erasure || self.root.file_reservations.total != 0 {
                 // Without a complete protection view and the funded path,
                 // never use unpriced writes against a selected file grant.
                 return outcome;
