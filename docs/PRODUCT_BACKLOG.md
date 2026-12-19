@@ -35284,9 +35284,10 @@ found higher warm-read p95 under a cold scan without losing warm cache
 residency. The extra cost of a 20 ms watch varied between runs. The
 warm Pool returned more incomplete samples than the scanning Pool.
 
-**Taken — retry a busy cache activity sample once (`1550dd71`).**
-Test a fresh nonblocking observation after a short delay, without holding
-the mount registry between attempts or adding foreground bookkeeping.
+**Keep a single cache activity observation per status request.**
+The [mounted retry trial](../validation/owner-cache-scan/README.md#retry-a-busy-activity-sample-once)
+reduced incomplete samples, but raised median paired foreground p95 in
+both runs with a watch on the reading Pool. Do not retry by default.
 
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.

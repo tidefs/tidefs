@@ -1300,6 +1300,47 @@ This test did not change cache or sampling policy.
 | First run | `8f387b73a9f1abc18f44e109a97bc081bef518083407ac6554bc0ecaafd4e7ce` |
 | Reverse run | `2e92a6c7e9e028503f100ca2e613df6b87e72f4c1c9494b6fa9afa13fa43cc52` |
 
+### Retry a busy activity sample once
+
+Run the [cross-Pool watch comparison](#watch-either-pool-during-a-cross-pool-scan)
+against a stock owner and a trial owner from the same base. The trial
+releases the registry and table locks, requests a 50 µs sleep in the
+status thread, then attempts a fresh activity-only observation. This
+happens only when all missing live read samples were busy and retirement
+was complete. The trial replaces the whole report only if it recovers
+read activity without losing complete GETATTR activity. It adds no
+foreground counter writes. Full and cache-only status do not retry.
+
+The paired runs used the runtime of `tidefs/tidefs@5fd770b8f9` on Linux
+`7.0.0-44-generic`. Run stock, trial, trial with reversed arm order, and
+stock with reversed arm order. Each run has four rounds. All four runs
+kept the warm owner at 16,657,680 charged bytes and matched 219,456 warm
+reads to the exact owner hit counts and bytes. The fixture checked 54,864
+scan reads and reopened all 1,270 files per run after read-only reimport.
+Guest CPU steal was 0.17–0.20%.
+
+| Watch target | Incomplete stock rows | Incomplete trial rows | Warm p95 ratio, first / reverse | Warm p99 ratio, first / reverse |
+| --- | ---: | ---: | ---: | ---: |
+| Warm Pool | 211/1,008 | 40/1,040 | 1.09 / 1.03 | 1.24 / 0.94 |
+| Scanning Pool | 48/1,026 | 4/1,047 | 1.02 / 0.97 | 1.05 / 1.05 |
+
+Ratios are medians of the four paired trial-to-stock ratios for each
+run. Without a watch, the warm p95 ratios were 0.98/1.02 for the warm
+reader alone and 0.98/0.92 with the concurrent scan. With a watch on
+the warm Pool, its p95 rose in five of eight paired rounds. The retry
+improved coverage in all eight, but did not meet the foreground latency
+criterion. Keep the existing single observation; the timing data does
+not identify the cause of the higher p95.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock release CLI | `8ce58426893878c8c795bd3d05ab18ea7f9ab40819cce5805e812104a6dc420c` |
+| Trial release CLI | `3927901d7ff0f4d727f43d0d1d58056b87d744544bfff288793ed49d35df4916` |
+| Stock, first run | `8c5405c50650dc18bc0e5d20d9e380dc9a7c9c6b4bfe401308faeda920be9d6c` |
+| Trial, first run | `f64ca368f4906a5164c3b38755d6e01bbfbed8ff540647f93519c2c138ae3076` |
+| Trial, reverse run | `f6c41603228e460451d29cc49c703c0f7d2586c81ea4ee3fab362a37f1ce1ea9` |
+| Stock, reverse run | `4e6149721f8b37aac77a0ad25f1bf6503d11b89b23571d8bb90691d362476301` |
+
 ### Compare foreground reads during a scan
 
 OpenZFS served the warm reader faster than TideFS in both runs, even
