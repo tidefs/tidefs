@@ -26234,11 +26234,14 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, price the ordinary singleton final `syncfs` barrier.**
-Use an actual forwarded `SYNCFS` on an isolated guest. Measure whether an
-exact fresh selector already covers the quiet ordinary root carrier after
-its commit tail. Keep dirty, non-fresh, attached and non-singleton cases
-on their existing path; do not broaden directory or file sync semantics.
+**Not shipped — reuse a fresh selector for ordinary singleton `syncfs`.**
+The [forwarded mounted trial](design/foreground-storage-redesign.md#reuse-only-a-selector-installed-by-this-syncfs)
+removed one trailing member `fsync()` when opcode 50 selected a fresh root
+for two overwrites and a new directory. Kernel writeback selected the root
+before opcode 50 and retained the original barrier. An uncertain final
+selector reread returned `EIO` and fenced the owner; cold recovery verified
+both files and the namespace. There is no matched latency result or
+runtime change on `master`.
 
 **Not shipped — one covering compact root barrier.** The private mount
 froze both funded writes and selected them in one checkpoint on root

@@ -4057,6 +4057,78 @@ contract through exact cold recovery, scrub and final settlement.
 | Untraced comparison | `701d2b4b2f92aa4b01ef17c24b37ee00a981e826c7488220d0e6359e5ba807e1` |
 | Per-file, near-full, grouping and prepaid regressions | `18ec9c510773b5f55654b72c5ff8531ddaae573038147ed0b0f79657dfee5477` |
 
+#### Reuse only a selector installed by this `syncfs`
+
+The ordinary local FUSE path already commits dirty file and namespace
+state together. At `tidefs/tidefs@6267ed7909`, the adapter takes every
+write-cache reconciliation stripe, captures its dirty projections, and
+calls the engine under its lock. The selected dataset owner calls
+`commit_if_dirty`, which drains buffered writes and handles intents before
+publishing a root when needed. It then runs the final Pool barrier. The
+adapter retires its captured dirty projections only after success. This
+trial leaves that ordering intact. Ordinary directory `fsync()` still
+uses the directory handle and its own dirty check; it is not the compact
+fixture's covering root barrier.
+
+The experiment captures the predecessor immediately before the existing
+commit on the root filesystem. It applies the shipped file-sync check
+after the commit tail. The Pool must have advanced exactly one generation
+to a different canonical selection. The Store must still name that same
+selection at its exact frontier, with no pending selector, intent,
+accounting, or reclaim work that would require the original barrier. The
+Pool rereads the selector on the member. An ineligible check keeps the
+old barrier; a failed reread fences the owner. The underwidth branch and
+non-root mounts keep the old path. The experiment adds no selector,
+disk format, executor, or queue.
+
+On an isolated KVM guest, a patched Linux 7.3.8 kernel forwarded opcode
+50 to the ordinary `tidefsctl` FUSE owner. The test matched the actual
+request and reply by ID. Two existing files received distinct 64 KiB
+overwrites and the client created a directory before `syncfs()`, without
+closing either writer or issuing a scoped sync. All four clean arms and
+the error arm recovered both exact files, their inode identities, and the
+new directory on a fresh read-only boot after killing QEMU.
+
+| FUSE mode | Pool generation during opcode 50 | Control member calls | Candidate member calls |
+| --- | --- | --- | --- |
+| Default, no kernel writeback cache | 5 → 6 | 3 `fdatasync`, 2 `fsync` | 3 `fdatasync`, 1 `fsync` |
+| Kernel writeback cache | 7 → 7 | 1 `fsync` | 1 `fsync` |
+
+Counts are calls on the raw member while the request was in flight, not
+end-to-end flush counts. With kernel writeback enabled, the pre-`SYNCFS`
+writeback delivered the covered bytes and the owner selected the root
+before opcode 50 arrived. A separate single-file create and overwrite
+matrix reproduced both boundaries. The stale selection is not evidence
+for skipping a later barrier. Do not shift the start of the accounting
+window from the application syscall to the opcode in a timed comparison.
+
+One injected `EIO` on the final selector reread matched the active
+`SYNCFS` request. The syscall, subsequent directory and file syncs, a
+create, and a repeat `syncfs()` all returned `EIO`. The fresh boot found
+the exact selected successor and no name from the refused create. This
+does not turn the failed syscall into an acknowledgment. The
+[existing Rocq model](../../proofs/local-root/MountedFinalSync.v) checks
+freshness, Store eligibility and fencing, assuming faithful I/O outcomes.
+It does not prove the FUSE or media implementations.
+
+Keep the runtime experimental. The test did not time a workload, scrub
+a broad dirty set, or exercise physical power loss. Match TideFS and
+OpenZFS on the same forwarding kernel, raw storage and occupancy, through
+the application barrier and final settlement. For the architectural gate,
+count work before opcode 50 as well as inside it. The writeback arm shows
+why an ordinary funded turn must own data and namespace placement before
+publication, rather than relying on `syncfs()` to group work the owner
+has already selected.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Base | `6267ed790970ff2aaa005712bc0af318dc98e74f` |
+| Runtime and mixed runner, `experiment/ordinary-syncfs-final-seal` | `545fe87ed9ad4b39b25de0a3203ebd8343c38622` |
+| Linux CLI | `6cb6f0ae85d95eeaadbdfb74c904fbcf6a249df35736a72b6c12d4d7f47a6b72` |
+| Patched KVM kernel image | `d6f231090263764d820d5564fadf773760132d3809f1b9f2fdd667b99329a38d` |
+| Mixed mounted cuts and selector error | `ad6e7387ac7ac1782bd7d9768f2a4c294ac57011d515777981ef46b6bc36db8a` |
+| Single-file create and overwrite matrix | `6e08474bcb63ec24cc6d4db5796513de6e70252045080ad7882c9242abd7e4e9` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
