@@ -17127,13 +17127,15 @@ returned `EOPNOTSUPP`. The member and both cold reads were exact. The same
 refusal with all old keys retired points to fold admission, not leftover keys.
 The two append rows remain unreplayed, but no overwrite or key reuse ran.
 
-**Taken — session b851, bound native overwrite fold above 4 KiB.**
-The selected 8 KiB layout has one extent, not two. Trace quoting, full sync,
-and prepared recovery with the existing one-chunk publication before
-considering multi-extent support. Keep the 4 KiB write limit and price the
-whole fold before another acknowledgment; do not bypass the quote, broaden
-replay, change the wire, or enable an EOF producer. Use the existing
-installed refusals and the matched sync comparison in the foreground redesign.
+The native overwrite fold now quotes and publishes one dense, singly
+owned extent up to one 128 KiB grain while keeping the 4 KiB range and
+32-row limits. The [mounted overwrite tests](../validation/ordinary-native-vfs/README.md#native-one-chunk-overwrite-fold)
+cover all three FUSE retirement states, clearing and reuse, exact replay
+of a prepared full sync, and pre-cleanup `ENOSPC` one byte short of the
+combined quote. The current evidence uses a candidate native module and
+previously installed CLI and kernel. The next steps are the exact packaged
+retest and a matched OpenZFS file comparison through full sync and reuse.
+Do not enable native EOF intent production on this evidence.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

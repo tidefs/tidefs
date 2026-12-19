@@ -493,13 +493,11 @@ impl Namespace {
             .then_some(inode.data_version)
     }
 
-    pub(super) fn single_checkpoint_extent(
-        &self,
-        n: u64,
-        limit: usize,
-    ) -> Result<Option<(u64, &[u8])>> {
+    pub(super) fn single_checkpoint_extent(&self, n: u64) -> Result<Option<(u64, &[u8])>> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
-        if inode.kind != FILE || inode.links == 0 || inode.size == 0 || inode.size > limit as u64 {
+        // Bound the existing one-chunk publication independently of the
+        // 4 KiB acknowledged intent. Folding never grows the extent.
+        if inode.kind != FILE || inode.links == 0 || inode.size == 0 || inode.size > wire::NATIVE_GROWTH_GRAIN {
             return Ok(None);
         }
         let file = inode.file.as_ref().ok_or_else(dirty)?;

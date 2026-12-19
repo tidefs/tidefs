@@ -690,6 +690,29 @@ the quote would acknowledge data the native owner cannot fully sync or fold
 at capacity. Installed refusal check-list
 SHA-256: `cb4e5b6a8e2e02c11dbc41a861f3f1d5047fd183a06cf257cc7743b4fb42983e`.
 
+### Native one-chunk overwrite fold
+
+The candidate module built on `aa8f2b943` plus this change was loaded on
+Linux 7.3.8. The kernel and CLI came from a fresh offline install of
+`1c8c66628`; this was not yet an install of the integrated revision.
+Each handback started on a separate copy of the exact 8 KiB member above.
+
+| Row | Observed result | Check-list SHA-256 |
+| --- | --- | --- |
+| All three FUSE retirement states | One-byte `O_DSYNC` and `fdatasync` returned success. The existing fd and both cold readers saw the 8 KiB with only byte 31 changed; the cold members did not change. The same Pool receipt selected exactly one new 101-byte overwrite entry, no second-row versions. No-deletion needed five tombstones; head-only and fully retired needed none. | `7f332d3804c21302e1128d990bf9afc47eb9e9dff255f9983c8efd1c43ed2489` |
+| First normal of the new range fails | `EIO` and live fencing. Both cold readers saw the old bytes. Retry retired only the three new orphan keys, preserving their unselected physical records, and selected a fresh one-row prefix. Both cold reads then saw only the one-byte overwrite. | `ac72b15496fcacab96b10b32dd77888c77ad657e65c7255087587bdb5c75a67c` |
+| First normal of full `fsync` fails | `EIO` and live fencing with an exact prepared fold. Both cold readers still returned the acknowledged overwrite. Writable retry produced the same member bytes as uninterrupted `fsync`, including a settled unbound selector. Both cold reads left it unchanged. | `6d099ae481b3718542bf50d2f766924aedb3c84c227aa3ad0018c05ac79b78da` |
+| One 128 KiB extent and nonfinal hard-link removal | Native drained a full 32-row window, refused 4,097 bytes, accepted 4,096 bytes and finished full sync. Removing one of two links also folded a pending 8 KiB-file overwrite and preserved the already-open fd. Both cold readers checked bytes, EOF and block counts. | `62641f23e8df552206f3ad47522c3f863042c1a60f25913fbbf56e5f8568daf6` |
+| Instrumented admission limit | A separate test module narrowed only the cursor's tail bound. One byte short of the combined old-retirement and new-publication quote returned `ENOSPC` and left the whole member unchanged. The exact byte budget on a second clone performed five deletions and selected one entry. Both cold readers agreed. | `8690e1be8a6328fa3433b37f90194ff678975812f0e6e88a10a60d55acd7387b` |
+
+Uninstrumented module SHA-256:
+`f08eba97858b77cd08900259b5fb2e474babe4f5ab2bfaa07c3d5e3e3fe44411`.
+Rocq 9.3 compiled and checked both the intent-credit and new fold models
+(47 closed results, five new). Proof-log SHA-256:
+`5a9fb25ce296b008266b837dedfba73408092e6a9b65968660ed0d34b3ce0461`.
+These are Linux/KVM and injected I/O failures. They do not measure natural
+near-full media, physical power loss or OpenZFS parity.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh

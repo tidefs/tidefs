@@ -140,7 +140,7 @@ impl Writer {
         // inodes or materialize a multi-extent file. Reject these before
         // selecting a data-only entry for the full-sync caller.
         if self.ranges.0.iter().any(|row| row.inode != inode)
-            || ns.single_checkpoint_extent(inode, MAX_BYTES)?.is_none()
+            || ns.single_checkpoint_extent(inode)?.is_none()
         {
             return Err(unsupported());
         }
@@ -187,6 +187,13 @@ impl Writer {
         let mut saved = KVVec::from_elem(0, bytes.len(), GFP_KERNEL)?;
         saved.as_mut_slice().copy_from_slice(bytes);
         if self.covered_head != 0 {
+            // Old unbound cleanup must not consume the new range's fold
+            // reserve. Both deletion rounds and the new range share a stop.
+            let credit = self.quoted_fold(inode).ok_or_else(unsupported)?
+                .with_tombstones(1 + 2 * self.covered_head as usize + 3)?;
+            if !self.cursor.fits_range(member, bytes.len(), wire::SYNC_RANGE_INTENT_BYTES, credit) {
+                return Err(code::ENOSPC);
+            }
             let mut keys = KVVec::new();
             for entry in 0..self.covered_head {
                 keys.push(
@@ -516,7 +523,7 @@ impl Ranges {
         if matches!(checkpoint, Checkpoint::Eligible) && head != MAX_RANGES as u64 {
             return Ok(None);
         }
-        let Some((version, old)) = ns.single_checkpoint_extent(last.inode, MAX_BYTES)? else {
+        let Some((version, old)) = ns.single_checkpoint_extent(last.inode)? else {
             return Ok(None);
         };
         let mut bytes = KVVec::new();

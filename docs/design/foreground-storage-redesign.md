@@ -12020,6 +12020,66 @@ writes, or if complete write/sync/export/reopen at equal guarantees does
 not repay the extra intent records. The native grow-only timing is a
 screen, not acceptance: the full row also needs bounded namespace work.
 
+#### Separate the range limit from the overwrite fold budget
+
+The [installed handback test](../../validation/ordinary-native-vfs/README.md#native-overwrite-after-fuse-retirement)
+found an `EOPNOTSUPP` on an in-bounds one-byte `O_DSYNC` overwrite of
+one 8 KiB extent. The 4 KiB cap is currently both a request limit and a
+whole-file fold limit. The limit stops the write before a new intent is
+selected, even when all retired keys are absent. An OpenZFS file of the
+same shape is the reference; the target includes acknowledged-write
+latency, full sync and continued reuse, not a byte-only mount.
+
+Keep the 4 KiB request and 32-entry limits. For the existing single-chunk
+publication graph, quote one same-sized replacement chunk up to the
+128 KiB ordinary growth grain. This is a separate aggregate fold limit,
+not a larger write ABI, more replay rows, or wider authority. Retain the
+same exact base and selection check, seven graph objects, carried rows,
+placement and possible refill, final zero, and separate fold and clear.
+All consumers of the one-chunk fold must agree: initial quote, full sync,
+capacity drain and exact prepared replay. Do not select an unpriced range
+or derive authority from a stale head. When earlier unbound keys need
+retirement, count its head and children before the new triple and fold;
+check capacity before the first cleanup effect, not only after it.
+
+Reject direct materialization on every small write: it exchanges the
+bounded redo window for a whole replacement transaction and two barriers
+on each request. Keeping the 4 KiB fold cap is safe but cannot meet this
+mounted behavior. Replacing only a few bytes inside a signed chunk would
+need a different integrity and reuse boundary and is not required for
+this correction. Multi-extent support is separate; logical row order and
+locator or ID ordering cannot be assumed interchangeable. No format
+change or new EOF producer is proposed.
+
+The tradeoff is bounded but measurable: up to 128 KiB of staged range
+payload per inode, and up to another 128 KiB each for the assembled
+replacement and encoded chunk at the fold, before graph readback and
+metadata costs. Large files with multiple extents still refuse this lane.
+On low-memory hosts measure the actual peak, including the verified
+base and metadata. Saturation is the existing per-mount serialized
+selector plus a drain when the inode changes or a quote stops fitting;
+large or hot files do not get unbounded additional workspace. A hold or
+an interrupted cleanup must not produce selected bytes for a later row.
+
+Prototype the smallest complete mounted correction. Use the actual 8 KiB
+handoff and a one-grain file on the same VM; compare the 4 KiB supported
+control on the prior and candidate binaries. Check all three handback
+states, full `fsync`, an acknowledged `O_DSYNC` overwrite and cuts before
+its selector and during the fold, both real cold readers, exact receipts,
+no replay of the second old append row, and a one-short pre-effect
+refusal. Benchmark `pwrite` through `fdatasync` and repeated drain with
+explicit full sync and cold reopen, then alternate three matched OpenZFS
+runs each for sustained throughput and p95. If cold bound reconstruction
+needs more work than the quote or adds a regression to the existing
+correctness envelope, reject the candidate. A correctness fix below the
+performance target does not qualify enabling a richer EOF producer.
+
+[`OrdinaryNativeOverwriteFold.v`](../../proofs/local-root/OrdinaryNativeOverwriteFold.v)
+checks range bounds, unchanged extent width through ordered replay, and
+funding of both cleanup rounds and the cold fold. The quote equality assumes
+unchanged non-data graph widths and verified selected rows; it does not
+prove the raw encoder, kernel or carrier. See the [mounted results](../../validation/ordinary-native-vfs/README.md#native-one-chunk-overwrite-fold).
+
 #### Bound the foreground work of a native name edit
 
 The exact-frame recheck left native throughput at 0.209 of OpenZFS. It

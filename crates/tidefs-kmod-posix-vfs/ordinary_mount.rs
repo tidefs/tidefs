@@ -787,7 +787,7 @@ impl Live {
         if selected.head != 0 || selected.held.intent.is_some() {
             return Err(ordinary::unsupported());
         }
-        let (version, bytes) = selected.state.namespace.single_checkpoint_extent(inode, wire::ORDINARY_SYNC_RANGE_BYTES)?
+        let (version, bytes) = selected.state.namespace.single_checkpoint_extent(inode)?
             .ok_or_else(ordinary::unsupported)?;
         let file = write::CheckpointFile {
             inode, version, timestamp: 0,
