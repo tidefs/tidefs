@@ -36007,10 +36007,11 @@ dataset budget unused. Test any reuse signal against the matching
 one-pass scan and the switch between two sets that each fit. Keep the
 current policy until a candidate passes those controls.
 
-**Taken — snajpagent, measure wider arrivals after mixed-slot admission.**
-Compare the frozen third-touch trial and stock cache near the dataset byte
-limit on one live FUSE owner. Measure displaced bytes and anchor returns;
-no change to read verification, dispatch, or the default cache policy.
+**Keep stock admission when short repeats compete with wider arrivals.**
+The [mounted competing-arrival test](../validation/mounted-ram-admission/README.md#introduce-wider-files-after-the-short-repeat)
+found two extra 128 KiB misses in each tight layout after third-touch
+growth. No instant eviction on the short-file fills did not protect
+later arrivals. Keep the existing policy.
 
 **Third-touch trial retains short repeated files without evicting anchors.**
 The private trial turned all 48 fourth-burst reads into hits while

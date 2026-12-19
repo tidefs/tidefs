@@ -341,6 +341,45 @@ unused dataset budget before the trial. They do not show what happens
 when a later, larger fill needs those bytes, or whether the extra history
 pays for itself in latency or backing reads.
 
+#### Introduce wider files after the short repeat
+
+Run the [competing-arrival fixture](short-slot-compete.py) with the same
+stock and trial builds:
+
+```sh
+python3 -B validation/mounted-ram-admission/short-slot-compete.py STOCK TRIAL SCRATCH
+```
+
+The fixture keeps 256 initial files and 224 hot anchors. It replaces 118,
+122, or 123 of the 4 KiB anchors with complete 128 KiB copies to vary
+the free bytes without changing the slot count. After four short-file
+bursts, it reads each of three new 128 KiB files three times and checks
+that the third read hits. It then returns twice to the anchors and the
+wide arrivals, and once to the short set. Pass `--reverse` to repeat
+with the opposite starting build for each read order. The counters
+report bytes requested on cache misses, not storage I/O.
+
+| Free bytes before the short burst | Short-file misses on burst 4, stock → trial | Extra 128 KiB misses on the two arrival returns | Change in total requested miss bytes after priming |
+| ---: | ---: | ---: | ---: |
+| 722,416 | 48 → 0 | 0 | −262,144 |
+| 214,512 | 48 → 0 | 2 | +196,608 |
+| 87,536 | 48 → 27 | 2 | +307,200 |
+
+In both tighter layouts, the trial evicted more bytes to admit the first
+wide file. Both builds had the same anchor miss counts on the two return
+passes for a given layout and read order, but the trial missed one wide
+arrival on each pass where stock hit all three. By the last short-file
+pass, neither build retained the short set in those layouts. The roomy
+control had no anchor or arrival return misses in either build and the
+trial still hit all 48 short files at the end.
+
+Reversing the build order reproduced every sampled cache counter and
+residency value. All 55,272 reads on 24 measured Linux FUSE mounts and
+624 checks after read-only reimport were byte-exact.
+
+Keep the stock policy. Paying for the extra slots without evicting an
+entry at insertion did not protect the later wide arrivals.
+
 ### Count misses after a cold copy returns
 
 Keep the existing second-window refusal at the dataset byte limit.
