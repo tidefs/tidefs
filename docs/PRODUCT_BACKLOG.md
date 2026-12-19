@@ -17122,15 +17122,15 @@ On all three [installed handback states](../validation/ordinary-native-vfs/READM
 the native range-write mount succeeded but the one-byte `O_DSYNC` overwrite
 returned `EOPNOTSUPP`. The member and both cold reads were exact. The same
 refusal with all old keys retired points to fold admission, not leftover keys.
-Reuse on this two-extent file remains unproven.
+The two append rows remain unreplayed, but no overwrite or key reuse ran.
 
-**Taken — session b851, bound native overwrite fold for a multi-extent file.**
-Trace the quoting, full-sync and prepared-recovery consumers together.
-Model an overwrite confined to one allocated extent with the same-byte
-and exact-cover rules for untouched extents. Price the whole fold before
-admitting another acknowledgment; do not bypass the quote, broaden replay,
-change the wire, or enable an EOF producer. Begin with the existing installed
-refusals and the matched sync comparison in the foreground redesign.
+**Taken — session b851, bound native overwrite fold above 4 KiB.**
+The selected 8 KiB layout has one extent, not two. Trace quoting, full sync,
+and prepared recovery with the existing one-chunk publication before
+considering multi-extent support. Keep the 4 KiB write limit and price the
+whole fold before another acknowledgment; do not bypass the quote, broaden
+replay, change the wire, or enable an EOF producer. Use the existing
+installed refusals and the matched sync comparison in the foreground redesign.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

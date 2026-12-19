@@ -682,10 +682,12 @@ change. This does not qualify reuse or make interrupted retirement a
 prerequisite for the failure: the fully retired control refused too.
 
 The native range check accepts a write within one allocated extent, but
-`quote_overwrite` still calls `single_checkpoint_extent` to construct and
-fund the future fold. The selected file is two extents. Simply widening
-range admission or removing the quote would acknowledge data the native
-owner cannot fully sync or fold at capacity. Installed refusal check-list
+`quote_overwrite` still passes the 4 KiB write limit to
+`single_checkpoint_extent` to construct and fund the future fold. The
+selected cover has one 8 KiB chunk and one 8 KiB allocator extent. The two
+append intent rows do not imply two extents in the covered root. Removing
+the quote would acknowledge data the native owner cannot fully sync or fold
+at capacity. Installed refusal check-list
 SHA-256: `cb4e5b6a8e2e02c11dbc41a861f3f1d5047fd183a06cf257cc7743b4fb42983e`.
 
 ## Same-member read-only prefix
