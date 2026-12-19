@@ -26345,11 +26345,11 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, one bounded group for two ordinary arena writes.**
-On the disposable arena only, acknowledge two disjoint overwrites at
-exact live placement and select them once on a real `syncfs`. Qualify
-synchronous write flags, barriers, pressure, export and cold recovery.
-Keep directory mutations eager and the ordinary raw Pool unchanged.
+**Measured — `syncfs` selects two sequential arena overwrites together.**
+The [paired mounted trial](design/foreground-storage-redesign.md#seal-two-buffered-arena-overwrites-on-syncfs)
+reduced 192 selections to 128 across 64 turns. Both file writes joined
+one barrier; `mkdir` remained eager. Cold recovery and fault cases
+passed. The runtime stays on its experiment branch.
 
 **Measured — host READ can serve a placed ordinary arena write.**
 The [mounted read trial](design/foreground-storage-redesign.md#read-a-placed-body-before-selection)

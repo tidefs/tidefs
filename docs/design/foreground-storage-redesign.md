@@ -4636,6 +4636,49 @@ matched throughput result remain open.
 | Mounted visibility, recovery and allocator tests | `4479fdd88c09537c864135b61bf7eed5b55dd1c1f102b70ceadb1430c0b956c2` |
 | Mixed and sequential regressions | `ed3b5376ce9d31cb7e37971844d25c088522665f1e761103adf3cd35e9c1cc77`, `26f729b123ebe7ac7f373b24f575ff4d33750e306dec7d890b1a5259a9939ff4` |
 
+##### Seal two buffered arena overwrites on syncfs
+
+In 64 ungated turns, the same arena mount binary advanced the selector
+192 times in eager mode and 128 times in buffered mode. Buffered mode
+still selected each `mkdir`. The two ordinary overwrites became readable
+before selection, and the next `syncfs` selected both together. Clean
+export added no selections after the completed turns. The trial used
+128 KiB overwrites, held file handles, and the same disposable Linux
+7.3.8 kernel with negotiated FUSE `SYNCFS` in both arms. These are counts
+on file-backed scratch media, not throughput or power-loss results.
+
+The opt-in arena mode requires FUSE `SYNCFS` at mount negotiation. Without
+requesting it, the initial trial saw `syncfs` return without selecting the
+pending group. The existing host WRITE and READ lanes still handle file
+bodies. The owner holds at most two grants for distinct inodes, publishes
+one frozen cut, and does not admit a successor while the cut is sealing.
+A conflicting write can return `EAGAIN` and request selection of the
+existing group. This pressure policy is specific to the experiment.
+
+The mounted controls exercised file `fsync`, `fdatasync`, directory
+`fsync`, `O_DSYNC`, and clean export with unsealed writes. Killing the
+owner after the two ordinary acknowledgements but before `syncfs`
+recovered the old file bodies and the already-selected directory. At
+`syncfs`, the witness-only cut recovered both old bodies; the first new
+normal copy recovered both new bodies. Damaging the second body caused
+`syncfs` and teardown to report failure, left both normal copies old,
+and did not roll live reads back to the predecessor. Cold reopen
+recovered the old bodies. Retained seed bytes survived each case.
+
+Buffering the directory edit is the next step toward one selection per
+whole turn. The first experiment seals the entire finite write group
+for file and directory barriers. It does not qualify independent
+barrier scopes or carry production writeback and export semantics.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Model, `ArenaBufferedWrites.v` | `1cb65730437614e6aa4f0233814f6694890938f8` |
+| Runtime, experiment only | `be2a40b5d9a09020a3a9596348f03981cd9a165c` |
+| Tests, `experiment/selected-arena-buffered-writes` | `7aedf84405be665a94ab07ecee4f649b9ef32d20` |
+| Linux mount binary | `d14a7753c2e703d7aad9bce614d5770d8251c0e035ac6ca35b890b05737824c1` |
+| Paired sequential turns and buffered recovery | `aee8dd2c09f891c20ca248899520616cb6fef1c01c2e3d3c1a5f75b17e30148c` |
+| Existing foreground and mixed regressions | `ac15a066ea19c6de5262ba4aaba842eac1f42439909f3aac3b238647f44414e0`, `7732b37e58ed98232b122b7349dedeabbc0ac38eafdd3a972895e7abb0b7ca29` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
