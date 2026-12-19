@@ -13,8 +13,8 @@ $bb mkdir -m 700 /run/locks /run/sockets
 $bb mkdir -p /dev/disk/by-id
 $bb ln -s /proc/self/mounts /etc/mtab
 umask 022
-phase= arm= turns= active=
-for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; bench_active=*) active=${word#*=} ;; esac; done
+phase= arm= turns= active= cut=
+for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; bench_active=*) active=${word#*=} ;; bench_cut=*) cut=${word#*=} ;; esac; done
 [ "$(uname -r)" = 7.3.8 ]
 [ "$active" = 1 ] || [ "$active" = 4 ]
 for link in /sys/class/net/*; do
@@ -63,7 +63,14 @@ mount_fs() {
         fi
         mode=--buffered-writes
         [ "$arm" = two ] || mode=--buffered-four-writes
-        tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        if [ "$how" = cut ]; then
+            case "$cut" in witness|one-normal) ;; *) exit 2 ;; esac
+            LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_STAGE="$cut" \
+                TIDEFS_ARENA_QA_ARM=/run/cut.arm TIDEFS_ARENA_QA_READY=/run/cut.ready \
+                tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        else
+            tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        fi
         owner=$!
         for i in $($bb seq 1 200); do
             if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then break; fi
@@ -124,6 +131,33 @@ run)
     printf 'BENCH-IO-before '; $bb cat /tmp/io-before
     printf 'BENCH-IO-after '; $bb cat /tmp/io-after
     ;;
+cut)
+    [ "$arm:$turns:$active" = four:1:4 ]
+    mount_fs seed
+    mount_fs cut
+    initial=$(workload selector "$member" 0 "$active")
+    : > /run/cut.arm
+    workload bench /mnt 1 4 >/tmp/bench.log 2>&1 &
+    client=$!
+    for i in $($bb seq 1 400); do
+        [ ! -e /run/cut.ready ] || break
+        kill -0 "$client"
+        kill -0 "$owner"
+        $bb sleep .025
+    done
+    [ -e /run/cut.ready ]
+    printf 'BENCH-CUT %s %s\n' "$cut" "$initial"
+    workload copies "$member" 0 4
+    kill -KILL "$owner"
+    if wait "$owner"; then exit 2; else [ "$?" -eq 137 ]; fi
+    if wait "$client"; then exit 2; fi
+    $bb grep 'syncfs turn' /tmp/bench.log
+    $bb umount /mnt
+    workload copies "$member" 0 4
+    # Persist the observed process-cut image. This is not a power cut.
+    $bb umount /backing
+    ;;
+
 cold)
     mount_fs cold
     workload verify /mnt "$turns" "$active"

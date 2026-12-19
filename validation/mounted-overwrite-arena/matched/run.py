@@ -83,6 +83,9 @@ def make_initrd(opts):
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
         checked('cc', '-static', '-pthread', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
+    if opts.mode == 'cuts':
+        checked('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', HERE / 'cut.c',
+                '-o', root / 'bin/arena-cut.so', '-ldl')
     archive = opts.artifacts / 'root.cpio'
     with archive.open('xb') as out:
         checked('cpio', '--null', '--quiet', '-o', '-H', 'newc', cwd=root, stdout=out,
@@ -91,11 +94,11 @@ def make_initrd(opts):
     return archive.with_suffix('.cpio.gz')
 
 
-def boot(opts, archive, disk, log, arm, phase, turns, active):
+def boot(opts, archive, disk, log, arm, phase, turns, active, cut="none"):
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '2048',
             '-nodefaults', '-no-user-config', '-no-reboot', '-display', 'none', '-nic', 'none', '-monitor', 'none',
             '-serial', 'stdio', '-kernel', opts.kernel, '-initrd', archive, '-append',
-            f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 bench_arm={arm} bench_phase={phase} bench_turns={turns} bench_active={active}',
+            f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 bench_arm={arm} bench_phase={phase} bench_turns={turns} bench_active={active} bench_cut={cut}',
             '-drive', f'if=none,id=member,file={disk},format=raw,cache=none,werror=report,discard=ignore', '-device', 'virtio-blk-pci,drive=member']
     with log.open('xb') as out:
         checked(*args, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, timeout=165)
@@ -133,11 +136,42 @@ def timed_row(text, arm, turns, active):
     return result
 
 
+def create_disk(disk, arm):
+    with disk.open('xb') as f:
+        os.posix_fallocate(f.fileno(), 0, 2 << 30)
+        part = struct.pack('<B3sB3sII', 0, b'\0'*3, 0x83, b'\0'*3, START_SECTOR, SECTORS)
+        f.write(bytes(446) + part + bytes(48) + b'\x55\xaa')
+        f.flush()
+        os.fsync(f.fileno())
+    if arm != 'zfs':
+        assert disk.is_file() and not disk.is_symlink() and disk.stat().st_nlink == 1
+        checked('/usr/sbin/mkfs.ext4', '-qF', '-b', '4096', '-E',
+                f'offset={START_SECTOR * 512},lazy_itable_init=0,lazy_journal_init=0', disk, str(SECTORS // 8))
+        assert disk.stat().st_size == 2 << 30
+
+
+def verify_cuts(opts, archive):
+    for cut in ('witness', 'one-normal'):
+        disk = opts.artifacts / f'{cut}.member'
+        create_disk(disk, 'four')
+        live = boot(opts, archive, disk, disk.with_suffix('.run'), 'four', 'cut', 1, 4, cut)
+        initial, = map(int, re.findall(rf'^BENCH-CUT {cut} (\d+)$', live, re.M))
+        observed = [tuple(map(int, row)) for row in re.findall(r'^BENCH-COPIES (\d+) (\d+) (\d+)$', live, re.M)]
+        expected = 0 if cut == 'witness' else 1
+        normals = (initial, initial) if not expected else (
+            (initial, initial + 1) if (initial + 1) & 1 else (initial + 1, initial))
+        assert observed == [(*normals, initial + 1)] * 2, (cut, observed)
+        cold = boot(opts, archive, disk, disk.with_suffix('.cold'), 'four', 'cold', expected, 4)
+        assert {'BENCH-EXACT', 'BENCH-RETAINED'}.issubset(cold.splitlines()), cold[-8000:]
+        print(json.dumps({'cut': cut, 'exact_turn': expected, 'copies': observed[0], 'retained': True}), flush=True)
+        disk.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--mode', choices=('smoke', 'matrix'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts'), required=True)
     parser.add_argument('--active', type=int, choices=(1, 4), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
@@ -147,21 +181,15 @@ def main():
     archive = make_initrd(opts)
     print(json.dumps({'initrd_sha256': image_hash(archive), 'modules': str(opts.modules),
                       'userspace': str(opts.userspace)}), flush=True)
+    if opts.mode == 'cuts':
+        assert opts.active == 4
+        verify_cuts(opts, archive)
+        return
     turns = 1 if opts.mode == 'smoke' else 64
     for r, arms in enumerate(ROUNDS[:1] if opts.mode == 'smoke' else ROUNDS):
         for arm in arms:
             disk = opts.artifacts / f'{r}-{arm}.member'
-            with disk.open('xb') as f:
-                os.posix_fallocate(f.fileno(), 0, 2 << 30)
-                part = struct.pack('<B3sB3sII', 0, b'\0'*3, 0x83, b'\0'*3, START_SECTOR, SECTORS)
-                f.write(bytes(446) + part + bytes(48) + b'\x55\xaa')
-                f.flush()
-                os.fsync(f.fileno())
-            if arm != 'zfs':
-                assert disk.is_file() and not disk.is_symlink() and disk.stat().st_nlink == 1
-                checked('/usr/sbin/mkfs.ext4', '-qF', '-b', '4096', '-E',
-                        f'offset={START_SECTOR * 512},lazy_itable_init=0,lazy_journal_init=0', disk, str(SECTORS // 8))
-                assert disk.stat().st_size == 2 << 30
+            create_disk(disk, arm)
             live = boot(opts, archive, disk, disk.with_suffix('.run'), arm, 'run', turns, opts.active)
             row = timed_row(live, arm, turns, opts.active)
             if turns == 1 and arm != 'zfs':

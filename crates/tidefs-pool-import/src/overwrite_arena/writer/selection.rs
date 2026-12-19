@@ -697,6 +697,58 @@ mod tests {
     }
 
     #[test]
+    fn last_grant_in_four_body_cut_cannot_select_a_partial_view() {
+        use crate::overwrite_arena::seed::create_fixture;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let locks = dir.path().join("locks");
+        let id = Identity { pool: [1; 16], member: [2; 16] };
+        let secret = [4; 32];
+        create_fixture(&path, "arena-qa-four-grants", id, DatasetId([3; 16]), &secret, 16, true).unwrap();
+        let mut admission = Some(admit(&path, &locks, id, false).unwrap());
+        let mut writer = Writer::start_with_window(&mut admission, &secret, super::super::WriteWindow::Four).unwrap();
+        let old = writer.choice;
+        let predecessor = writer.state.live.mappings.clone();
+        let occupied = writer.state.pages.clone();
+        let funded = MKDIR_PAGES + CONTROL_FLOOR + MAX_WRITES * WRITE_PAGES;
+        for slot in 0..ARENA_SLOTS {
+            if writer.state.pages.len() == ARENA_SLOTS as usize - funded + 1 { break; }
+            writer.state.pages.entry(slot).or_insert(old.root);
+        }
+        let bytes = || vec![0xec; GRAIN_BYTES as usize].into();
+        writer.reserve_mkdir(b"pending", 0o750, 42, 43, 456).unwrap();
+        let ready = std::array::from_fn::<_, MAX_WRITES, _>(|index| {
+            let mapping = (InodeKey(index as u64 + 2, 1), 0);
+            if index == 3 {
+                // The fourth grant would exceed metadata credit by one page.
+                assert!(writer.reserve(mapping, bytes()).unwrap().is_none());
+                let slot = *writer.state.pages.keys().find(|slot| !occupied.contains_key(slot)).unwrap();
+                writer.state.pages.remove(&slot);
+            }
+            let work = writer.reserve(mapping, bytes()).unwrap().unwrap();
+            let placed = writer.collect(work.run()).unwrap().unwrap();
+            writer.expose_placed(mapping, placed).unwrap();
+            Some((mapping, placed, 789))
+        });
+        assert!(writer.preserves_held_writes(0));
+        assert!(writer.reserve((InodeKey(2, 1), 0), bytes()).unwrap().is_none());
+        let last = ready.last().unwrap().unwrap().1;
+        writer.member.member().write_all_at(&[0x72], writer.member.geometry().data_offset(last.grain).unwrap()).unwrap();
+        let work = writer.begin_overwrites(&ready).unwrap();
+        assert_eq!(work.slots.len(), MKDIR_PAGES + MAX_WRITES * (OVERWRITE_PAGES - 1));
+        assert!(writer.finish_publication(work.run()).is_err());
+        assert_eq!(writer.choice, old);
+        assert!(writer.verify_sync().is_err());
+        writer.export().unwrap();
+        let member = admit(&path, &locks, id, true).unwrap();
+        let state = member.inspect_metadata(&secret).unwrap().state;
+        assert_eq!(state.live.mappings, predecessor);
+        assert_eq!(state.retained.unwrap().files.mappings, predecessor);
+        assert!(!state.live.inodes.values().any(|inode| inode.name == b"pending"));
+        member.export().unwrap();
+    }
+
+    #[test]
     fn mkdir_uses_neither_the_control_floor_nor_retained_pages() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("member");

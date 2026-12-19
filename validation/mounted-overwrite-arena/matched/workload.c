@@ -116,7 +116,7 @@ static void *writer(void *arg)
 int main(int argc, char **argv)
 {
     check(argc == 5 && (!strcmp(argv[4], "1") || !strcmp(argv[4], "4")),
-          "workload {seed|bench|verify|allocate|selector|retained} PATH TURNS ACTIVE");
+          "workload {seed|bench|verify|allocate|selector|retained|copies} PATH TURNS ACTIVE");
     unsigned active = (unsigned)(argv[4][0] - '0');
     const char *mode = argv[1], *path = argv[2];
     char *end;
@@ -124,7 +124,7 @@ int main(int argc, char **argv)
     check(end != argv[3] && !*end && count <= TURNS, "turn count");
     unsigned turns = (unsigned)count;
     if (!strcmp(mode, "verify")) { verify(path, turns, active); return 0; }
-    if (!strcmp(mode, "retained") || !strcmp(mode, "selector") || !strcmp(mode, "allocate")) {
+    if (!strcmp(mode, "retained") || !strcmp(mode, "selector") || !strcmp(mode, "allocate") || !strcmp(mode, "copies")) {
         int fd = open(path, !strcmp(mode, "allocate") ? O_RDWR | O_NOFOLLOW : O_RDONLY | O_NOFOLLOW);
         struct stat st;
         check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > (65 << 20) + FILES * WIDTH, "exact regular arena member");
@@ -137,16 +137,22 @@ int main(int argc, char **argv)
             }
             puts("BENCH-RETAINED");
         } else {
-            unsigned char copy[4096];
-            check(pread(fd, copy, sizeof copy, 282624) == sizeof copy, "read first arena normal");
-            for (unsigned i = 1; i < 3; i++) {
-                check(pread(fd, got, sizeof copy, 282624 + i * sizeof copy) == sizeof copy
-                      && !memcmp(copy, got, sizeof copy), "all arena selectors agree");
+            unsigned char copies[3][4096];
+            uint64_t generations[3] = {0};
+            for (unsigned i = 0; i < 3; i++) {
+                check(pread(fd, copies[i], sizeof copies[i], 282624 + i * sizeof copies[i]) == sizeof copies[i]
+                      && !memcmp(copies[i], "TIDERNG1", 8), "read exact arena selector frame");
+                for (unsigned b = 0; b < 8; b++) generations[i] |= (uint64_t)copies[i][40 + b] << (8 * b);
+                check(generations[i] > 0, "selector generation");
             }
-            uint64_t generation = 0;
-            for (unsigned i = 0; i < 8; i++) generation |= (uint64_t)copy[40 + i] << (8 * i);
-            check(generation > 0, "selector generation");
-            printf("%" PRIu64 "\n", generation);
+            if (!strcmp(mode, "copies")) {
+                printf("BENCH-COPIES %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+                       generations[0], generations[1], generations[2]);
+            } else {
+                check(!memcmp(copies[0], copies[1], sizeof copies[0]) && !memcmp(copies[0], copies[2], sizeof copies[0]),
+                      "all arena selectors agree");
+                printf("%" PRIu64 "\n", generations[0]);
+            }
         }
         check(!close(fd), "close arena member");
         return 0;

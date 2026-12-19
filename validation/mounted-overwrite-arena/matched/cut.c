@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define FRAME 4096
+#define NORMAL_A 282624
+#define NORMAL_B 286720
+#define WITNESS 290816
+
+static _Thread_local int witness_fd = -1;
+
+static int selected_member(int fd, const char *member)
+{
+    char link[64], actual[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t size = readlink(link, actual, sizeof actual - 1);
+    if (size < 0) return 0;
+    actual[size] = '\0';
+    return !strcmp(member, actual);
+}
+
+static void park_at(const char *ready)
+{
+    int fd = ready ? open(ready, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600) : -1;
+    if (fd < 0 || close(fd)) _exit(191);
+    for (;;) pause();
+}
+
+static void park(void) { park_at(getenv("TIDEFS_ARENA_QA_READY")); }
+
+ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
+{
+    ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+    if (!real) _exit(192);
+    const char *arm = getenv("TIDEFS_ARENA_QA_ARM");
+    const char *member = getenv("TIDEFS_ARENA_QA_MEMBER");
+    const char *stage = getenv("TIDEFS_ARENA_QA_STAGE");
+    ssize_t written = real(fd, buf, count, offset);
+    if (written != FRAME || count != FRAME || !arm || !member || !stage ||
+        (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
+        memcmp(buf, "TIDERNG1", 8) || access(arm, F_OK) || !selected_member(fd, member)) return written;
+    if (!strcmp(stage, "witness") && offset == WITNESS) witness_fd = fd;
+    // Do not add a barrier here. This cut tests process death, with the
+    // kernel retaining the just-written normal copy, not loss of power.
+    if (!strcmp(stage, "one-normal") && offset != WITNESS) park();
+    return written;
+}
+
+int fdatasync(int fd)
+{
+    int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
+    if (!real) _exit(193);
+    int result = real(fd);
+    if (!result && fd == witness_fd) {
+        witness_fd = -1;
+        park();
+    }
+    return result;
+}
