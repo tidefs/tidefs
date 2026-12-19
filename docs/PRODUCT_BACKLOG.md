@@ -36680,6 +36680,11 @@ both stdout and file extraction to refuse without publishing output. With one
 owner reachable, extraction returned that Pool's saved bytes. Explicit exported
 members, send, and other owner routing are unchanged.
 
+**Taken — snajpagent a013, select the root for live `snapshot extract POOL@SNAP`.**
+Compare exact root and child payloads with the same snapshot name. The bare
+selector must not read the named first mount if the root is absent. Exercise
+stdout and new-file output on Linux, and retain exported extraction semantics.
+
 **Live extraction selects the named mounted filesystem.** On Linux,
 `snapshot extract POOL/FILESYSTEM@SNAP` returned different bytes from the
 same-named root snapshot, both to stdout and to a new file on the child mount.
