@@ -35617,9 +35617,10 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — pass a verified single-frame range to the fixed buffered reply (`1550dd71`).**
-Check whether the worker can avoid an allocation and payload copy on a
-plain, single-frame read. Keep verification and all fallback paths.
+**Keep the fixed-buffered range copy.**
+Passing the verified frame to FUSE preserved exact reads but lowered
+cold scheduled p95 in only four of eight pairs. The runtime keeps the
+existing reply interface and range assembly.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm

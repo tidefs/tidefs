@@ -2160,6 +2160,47 @@ change the default import policy.
 | Forward run | `e277524e7355cdabe2cf2d87f94fca5c93fed21e19394e5af68c25250ced5fa5` |
 | Reverse run | `ad1ad210bc11586788f715442ce2db6b1bb474edfaa1975930291102973b0d8f` |
 
+### Keep the existing fixed-read copy
+
+Reusing the verified member frame did not lower cold completion p95
+consistently enough to change the read-only worker. The prototype
+owned the original allocation through the reply and exposed only the
+requested range. It applied to 128 KiB buffered requests contained in
+one verified plain data frame. Other reads kept range assembly.
+
+On Linux `7.0.0-44-generic`, we paired four trials per order using
+`tidefs/tidefs@9ad6aa0168` and the same release build with the prototype.
+Both imported the same Pool read-only with three host slots and
+`--active-worker-limit 3`. We offered 300 warm and 100 cold reads/s
+from separate processes with aligned slots. Values are medians of
+four trial p95s in milliseconds (stock → prototype).
+
+| Measure | Forward | Reverse | Pairs improved |
+| --- | ---: | ---: | ---: |
+| Warm `pread` | 1.156 → 0.954 | 1.474 → 1.370 | 7 of 8 |
+| Cold `pread` | 3.331 → 2.648 | 3.859 → 3.525 | 5 of 8 |
+| Warm scheduled completion | 1.507 → 1.337 | 1.978 → 1.891 | 3 of 8 |
+| Cold scheduled completion | 3.663 → 2.988 | 4.172 → 3.881 | 4 of 8 |
+
+Scheduled completion starts at the planned slot and includes backlog
+in the reader. One prototype arm saw 13.18% guest CPU steal; the other
+arms were below 1.9%. We kept that pair in the results. Removing it
+would leave four cold scheduled wins in seven pairs.
+
+The fixture checked 18,288 warm and 6,096 cold reads, plus 2,040 file
+checks and 32 range checks across read-only reimports. The range checks
+covered aligned reads, holes, frame crossings and EOF. Every measured
+warm read hit the owner cache, and the worker handled every timed cold
+read. No arm filled or evicted a warm file during the scan. Both builds
+kept 16,657,680 charged bytes. This trial changes no runtime behavior.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock build | `99f49e3e253841510882ff2c7fe0c8577e252066953d7dff2d371bc16beaa4b7` |
+| Prototype build | `1843b3d35c6f26b31ec2786b1fd1c852e427c16f4c53b69e091720c97d72d5a0` |
+| Forward run | `b57f8015c7efba91898fc95caebc9d741c0f35612dbb5d70e5fb7631fe1d454d` |
+| Reverse run | `bf7a39398eac289b4deace90290027dc8ec453c99f23e23fa94f82bd1c18483c` |
+
 ### Compare a bounded worker for writable buffered reads
 
 The worker cut overlapping warm-read p95 by about half, but the scan

@@ -8,6 +8,23 @@ reduce the durability contract or change deployed Pools.
 
 ## Succession design and acceptance
 
+### Keep fixed-read range assembly
+
+For a read-only local FUSE import, the [paced worker comparison](../../validation/owner-cache-scan/README.md#compare-the-read-only-worker-at-a-fixed-scan-rate)
+shows that bounded workers let warm hits progress, but increase cold
+latency. Keep that separation. At `tidefs/tidefs@9ad6aa0168`, the member
+reader verifies a plain frame, then assembles another buffer even when
+the entire requested range is inside that frame.
+
+The [single-frame trial](../../validation/owner-cache-scan/README.md#keep-the-existing-fixed-read-copy)
+passed the byte checks but did not show a repeatable cold-latency win.
+Keep assembly. The prototype let FUSE use a range inside the original
+allocation after the same frame checks. It preserved reply and cache
+fill boundaries and left worker limits unchanged. It saved one buffer
+per qualifying read, not a member transfer. The result does not justify
+changing the reply interface or holding frame allocations through FUSE
+completion. Locate a larger cold cost before proposing another handoff.
+
 ### Keep the raw 2+1 dependency readback on the owner
 
 The [matched result](../../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#join-member-readbacks)
