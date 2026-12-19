@@ -83,7 +83,7 @@ def make_initrd(opts):
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
         checked('cc', '-static', '-pthread', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
-    if opts.mode in ('cuts', 'successor', 'pipe-smoke', 'pipe-matrix'):
+    if opts.mode in ('cuts', 'successor', 'pipe-smoke', 'pipe-matrix', 'pipe-census'):
         checked('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', HERE / 'cut.c',
                 '-o', root / 'bin/arena-cut.so', '-ldl')
     archive = opts.artifacts / 'root.cpio'
@@ -221,10 +221,21 @@ def pipeline_row(text, arm, turns, active, census):
         result.update(second_sync_p95_ms=sorted(x[6] - x[5] for x in pairs)[rank] / 1e6,
                       offers_during_first=sum(x[1] <= x[3] < x[2] for x in pairs))
     if census:
-        bodies = [tuple(map(int, x.split())) for x in re.findall(r'^BENCH-BODY (\d+ \d+)$', text, re.M)]
-        assert sorted(i for i, _ in bodies) == list(range(1, turns + 1)), bodies
-        assert all(pairs[i-1][3] <= time <= pairs[i-1][4] for i, time in bodies), bodies
-        result['bodies_during_first'] = sum(pairs[i-1][1] <= time < pairs[i-1][2] for i, time in bodies)
+        number_rows = lambda pattern: [tuple(map(int, x.split())) for x in re.findall(pattern, text, re.M)]
+        bodies = sorted(number_rows(r'^BENCH-BODY (\d+ \d+ \d+)$'))
+        assert [i for i, _, _ in bodies] == list(range(1, turns + 1)), bodies
+        normals = number_rows(r'^BENCH-NORMAL (\d+ \d+)$')
+        assert len(normals) == 2 * turns, normals
+        before, during, after = 0, 0, 0
+        for pair, (i, began, finished), first, second in zip(pairs, bodies, normals[::2], normals[1::2], strict=True):
+            assert pair[0] == i and pair[3] <= began <= finished <= pair[4], (pair, began, finished)
+            assert pair[1] <= first[0] <= first[1] <= pair[2], (pair, first)
+            assert pair[5] <= second[0] <= second[1] <= pair[6], (pair, second)
+            before += finished < first[0]
+            during += first[0] <= finished <= first[1]
+            after += finished > first[1]
+        result.update(body_before_normal_flush=before, body_during_normal_flush=during,
+                      body_after_normal_flush=after)
     if arm != 'zfs':
         (old, new), = re.findall(r'^BENCH-SELECT (\d+) (\d+)$', text, re.M)
         debt, = re.findall(r'^BENCH-DEBT (\d+ \d+ \d+)$', text, re.M)
@@ -239,6 +250,8 @@ def pipeline_trials(opts, archive):
     if opts.mode == 'pipe-smoke':
         runs = [('smoke', arm, 2, 1, False) for arm in rotated[0]]
         runs += [('smoke', 'next', 2, 1, True), ('smoke', 'four', 4, 1, False)]
+    elif opts.mode == 'pipe-census':
+        runs = [(r, arm, 2, 32, True) for r, arms in enumerate((('four', 'next'), ('next', 'four'), ('four', 'next'))) for arm in arms]
     else:
         runs = [(r, arm, 2, 32, False) for r, arms in enumerate(rotated) for arm in arms]
         runs += [('census', arm, 2, 32, True) for arm in ('four', 'next')]
@@ -265,7 +278,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor', 'pipe-smoke', 'pipe-matrix'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor', 'pipe-smoke', 'pipe-matrix', 'pipe-census'), required=True)
     parser.add_argument('--active', type=int, choices=(1, 4), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
@@ -275,7 +288,7 @@ def main():
     archive = make_initrd(opts)
     print(json.dumps({'initrd_sha256': image_hash(archive), 'modules': str(opts.modules),
                       'userspace': str(opts.userspace)}), flush=True)
-    if opts.mode in ('pipe-smoke', 'pipe-matrix'):
+    if opts.mode in ('pipe-smoke', 'pipe-matrix', 'pipe-census'):
         assert opts.active == 4  # Individual runs select their work shape.
         pipeline_trials(opts, archive)
         return

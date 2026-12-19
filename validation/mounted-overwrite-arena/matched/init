@@ -87,6 +87,9 @@ mount_fs() {
                 TIDEFS_ARENA_QA_ARM=/run/cut.arm TIDEFS_ARENA_QA_READY=/run/cut.ready \
                 TIDEFS_ARENA_QA_RELEASE="$release" \
                 tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        elif [ "$phase" = census ]; then
+            LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_PHASES=1 \
+                tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
         else
             tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
         fi
@@ -227,7 +230,7 @@ run|pipeline|census)
         printf 'BENCH-SELECT %s %s\n' "$initial" "$final"
     fi
     $bb cat /tmp/bench.log /tmp/settle.log
-    [ "$phase" != census ] || $bb cat /tmp/workers.log
+    [ "$phase" != census ] || $bb cat /tmp/workers.log /tmp/owner.log
     printf 'BENCH-IO-before '; $bb cat /tmp/io-before
     printf 'BENCH-IO-after '; $bb cat /tmp/io-after
     ;;

@@ -17,6 +17,15 @@
 
 static _Thread_local int witness_fd = -1;
 
+static _Thread_local unsigned normal_copies;
+
+static uint64_t stamp(void)
+{
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time)) _exit(196);
+    return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+}
+
 static int selected_member(int fd, const char *member)
 {
     char link[64], actual[PATH_MAX];
@@ -64,18 +73,20 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     int successor = body && member && count == (128u << 10) && offset >= (65 << 20)
         && ((const unsigned char *)buf)[0] == 0xb7 && selected_member(fd, member);
     if (successor && !strcmp(body, "hold")) park();
-    struct timespec start;
     int census = body && !strcmp(body, "census") && member && count == (128u << 10)
         && offset >= (65 << 20) && !memcmp(buf, "NEXTBODY", 8) && selected_member(fd, member);
-    if (census && clock_gettime(CLOCK_MONOTONIC, &start)) _exit(196);
+    uint64_t start = census ? stamp() : 0;
     ssize_t written = real(fd, buf, count, offset);
     if (census && written == (ssize_t)count)
-        dprintf(STDERR_FILENO, "BENCH-BODY %u %" PRIu64 "\n", ((const unsigned char *)buf)[8],
-                (uint64_t)start.tv_sec * 1000000000 + start.tv_nsec);
+        dprintf(STDERR_FILENO, "BENCH-BODY %u %" PRIu64 " %" PRIu64 "\n",
+                ((const unsigned char *)buf)[8], start, stamp());
     if (successor && !strcmp(body, "observe") && written == (ssize_t)count) {
         int ready = open(getenv("TIDEFS_ARENA_QA_READY"), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
         if (ready < 0 || close(ready)) _exit(195);
     }
+    if (written == FRAME && count == FRAME && member && getenv("TIDEFS_ARENA_QA_PHASES") &&
+        (offset == NORMAL_A || offset == NORMAL_B) && !memcmp(buf, "TIDERNG1", 8) && selected_member(fd, member))
+        normal_copies |= offset == NORMAL_A ? 1u : 2u;
     if (written != FRAME || count != FRAME || !arm || !member || !stage ||
         (offset != WITNESS && offset != NORMAL_A && offset != NORMAL_B) ||
         memcmp(buf, "TIDERNG1", 8) || access(arm, F_OK) || !selected_member(fd, member)) return written;
@@ -90,7 +101,15 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(193);
+    const char *member = getenv("TIDEFS_ARENA_QA_MEMBER");
+    int census = normal_copies && member && selected_member(fd, member);
+    uint64_t start = census ? stamp() : 0;
     int result = real(fd);
+    if (census) {
+        if (normal_copies != 3 || result) _exit(197);
+        normal_copies = 0;
+        dprintf(STDERR_FILENO, "BENCH-NORMAL %" PRIu64 " %" PRIu64 "\n", start, stamp());
+    }
     if (!result && fd == witness_fd) {
         witness_fd = -1;
         park();
