@@ -22,11 +22,12 @@ SKIP = f'TIDEFS-ROW SKIP: {ROW} -- unavailable prerequisite\n'
 ACTIVE = '=== Running generic/009 ===\n'
 
 
-def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False):
+def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False,
+          expected_detail=None):
     with tempfile.TemporaryDirectory() as work:
         workspace = Path(work).resolve()
-        original = 'kernel_version=fixture\n' + serial
-        (workspace / 'serial.log').write_text(original)
+        original = b'kernel_version=fixture\n' + (serial.encode() if isinstance(serial, str) else serial)
+        (workspace / 'serial.log').write_bytes(original)
         out = workspace / ('publish "scratch" \u03bb \\ reports' if literal_paths else 'publish')
         output = out / 'validation.json'
         kernel = '/fixture/vmlinux "debug"\t\\name' if literal_paths else '/fixture/vmlinux'
@@ -52,10 +53,10 @@ STORE_IMAGE_MB=128
 '''
         result = subprocess.run(['bash', '-s', '--', str(vm_status), str(int(timed_out)),
                                  str(output), image, kernel],
-                                cwd=workspace, input=harness + REPORT, text=True,
+                                cwd=workspace, input=(harness + REPORT).encode(),
                                 capture_output=True, timeout=10)
         assert result.returncode == want_rc, (label, result.returncode, result.stdout, result.stderr)
-        report = json.loads(output.read_text())
+        report = json.loads(output.read_bytes())
         manifest = json.loads((out / 'validation-manifest.json').read_text())
         assert report['kernel_vmlinux'] == kernel and report['kernel_image'] == Path(image).name
         assert manifest['primary_artifact'] == str(output)
@@ -66,6 +67,9 @@ STORE_IMAGE_MB=128
         assert len(report['rows']) == len(want_rows), (label, report)
         actual = {row['test_name']: next(iter(row['outcome'])) for row in report['rows']}
         assert actual == want_rows, (label, actual, want_rows)
+        if expected_detail is not None:
+            record = next(row for row in report['rows'] if row['test_name'] == ROW)
+            assert record['outcome'][want_rows[ROW]] == expected_detail, (label, record)
         if 'qemu_exit' in actual:
             record = next(row for row in report['rows'] if row['test_name'] == 'qemu_exit')
             assert record['outcome']['blocked'] == f'QEMU exited with status {vm_status}'
@@ -79,8 +83,8 @@ STORE_IMAGE_MB=128
         assert manifest['counters'] == dict(counts, total=len(want_rows)), (label, manifest)
         assert manifest['verdict'] == ('go', 'no-go', 'blocked')[want_rc], (label, manifest)
         assert manifest['validation'][0]['result'] == ('passed', 'failed', 'blocked')[want_rc], (label, manifest)
-        assert f"VALIDATION: {('PASS', 'FAIL', 'BLOCKED')[want_rc]}" in result.stdout, (label, result.stdout)
-        assert (out / 'qemu-boot.log').read_text().startswith(original), label
+        assert f"VALIDATION: {('PASS', 'FAIL', 'BLOCKED')[want_rc]}".encode() in result.stdout, (label, result.stdout)
+        assert (out / 'qemu-boot.log').read_bytes().startswith(original), label
 
 
 check('clean completion', ACTIVE + PASS, 0, False, 0, {ROW: 'pass'})
@@ -94,4 +98,10 @@ check('timeout during unfinished row', ACTIVE, 143, True, 1,
       {ROW: 'fail', 'harness_no_validation_rows': 'blocked', 'qemu_timeout': 'blocked'})
 check('row failure survives VM failure', ACTIVE + FAIL, 23, False, 1, {ROW: 'fail', 'qemu_exit': 'blocked'})
 check('literal report paths', ACTIVE + PASS, 0, False, 0, {ROW: 'pass'}, literal_paths=True)
-print('FUSE host report: incomplete VM exits cannot publish a pass; literal paths survive JSON')
+diagnostic = 'failure at "λ" \\ '
+check('UTF-8 diagnostic', (ACTIVE + FAIL.replace('mismatch', diagnostic) + PASS),
+      0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic)
+check('byte-truncated diagnostic after a pass',
+      (ACTIVE + PASS + f'TIDEFS-ROW FAIL: {ROW} -- ' + diagnostic).encode() + b'\xe2\x82\n',
+      0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic + '\ufffd')
+print('FUSE host report: outcomes, literal paths, and malformed diagnostic bytes checked')
