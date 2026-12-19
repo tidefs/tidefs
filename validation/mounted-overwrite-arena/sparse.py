@@ -7,8 +7,10 @@ import json
 import os
 import pathlib
 import signal
+import statistics
 import subprocess
 import tempfile
+import time
 
 from run import ARENA, COPIES, DATA, FRAME, GRAIN, KEY, overwrite, pread, replace_byte, until, word
 
@@ -44,7 +46,24 @@ def physical_rows(member, magic, grains):
 
 
 
-def run(binaries, scratch, name, magic, grains, foreign):
+def timed_writes(path):
+    def counters():
+        return [int(c) for c in pathlib.Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
+
+    samples = []
+    before = counters()
+    start = time.monotonic_ns()
+    for n in range(256):
+        then = time.monotonic_ns()
+        overwrite(path, n)
+        samples.append(time.monotonic_ns() - then)
+    elapsed = time.monotonic_ns() - start
+    ticks = [b - a for a, b in zip(before, counters(), strict=True)]
+    return dict(mib_s=32e9 / elapsed, p95_ms=sorted(samples)[243] / 1e6,
+                p50_ms=statistics.median(samples) / 1e6, steal=ticks[7] / sum(ticks))
+
+
+def run(binaries, scratch, name, magic, grains, foreign, timed=False):
     target, sockets, locks = (scratch / n for n in ('mount', 'sock', 'locks'))
     for path in (target, sockets, locks):
         path.mkdir(mode=0o700)
@@ -88,6 +107,18 @@ def run(binaries, scratch, name, magic, grains, foreign):
             until((sockets / f'arena-{lane}.sock').is_socket, f'{lane} endpoint')
         owner = mount()
         check_bytes(0x41, 0x42)
+        if timed:
+            timing = timed_writes(target / 'alpha')
+            owner.kill()
+            assert owner.wait(timeout=10) == -signal.SIGKILL
+            subprocess.run(['umount', '-l', target], check=True, timeout=10)
+            owner = mount()
+            check_bytes(255, 0x42)
+            subprocess.run(['umount', target], check=True, timeout=10)
+            assert owner.wait(timeout=10) == 0
+            assert member.stat().st_size == expected_size
+            print(json.dumps(dict(arm=name, writes=256, cold_exact=True, **timing)), flush=True)
+            return
         overwrite(target / 'alpha', 0x73)
         overwrite(target / 'beta', 0x8a)
         check_bytes(0x73, 0x8a)
@@ -146,12 +177,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=pathlib.Path)
     parser.add_argument('--disposable-host', required=True)
+    parser.add_argument('--timed', action='store_true')
     args = parser.parse_args()
     if os.geteuid() != 0 or os.uname().nodename != args.disposable_host:
         parser.error('requires root on the named disposable host')
     work = args.work.resolve(strict=True)
     if args.disposable_host != 'snajpaqa151' or work.parent != pathlib.Path('/tmp') or not work.name.startswith('tf-arena-sparse.'):
         parser.error('requires the private VM151 test directory')
+    if args.timed:
+        orders = (('baseline', 'candidate'), ('candidate', 'baseline'),
+                  ('baseline', 'baseline'), ('candidate', 'candidate'),
+                  ('candidate', 'baseline'), ('baseline', 'candidate'))
+        for pair, arms in enumerate(orders):
+            for run_index, arm in enumerate(arms):
+                magic = b'TIDAROT2' if arm == 'baseline' else b'TIDAROT3'
+                with tempfile.TemporaryDirectory(prefix='timed-', dir=work) as directory:
+                    run(work / arm, pathlib.Path(directory), f'arena-qa-{arm}-{pair}-{run_index}',
+                        magic, 32, None, timed=True)
+        return
     for arm, magic, grains, other in [('baseline', b'TIDAROT2', 32, 'candidate'),
                                       ('candidate', b'TIDAROT3', 32, 'baseline'),
                                       ('candidate', b'TIDAROT3', 262144, None)]:
