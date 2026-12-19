@@ -35578,6 +35578,10 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — trace the warm latency response to scan phase (`1550dd71`).**
+Hold cache contents and offered rates fixed; shift when the cold
+read lands and compare syscall latency and FUSE delivery stages.
+
 **Compare warm reads with a paced scan in a separate process.**
 At 300 warm and 100 scan reads/s, TideFS served every warm read as an
 owner-cache hit. OpenZFS and the 200 MiB CephFS/FUSE client still had
