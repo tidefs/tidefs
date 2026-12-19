@@ -6848,6 +6848,13 @@ member contents ended up unchanged. With preflight, the same refusals issued
 no member writes. A successful volume rename wrote the member and preserved
 its GUID. Live routing and writable revalidation remain unchanged.
 
+**Taken — a013: report read-only Pool before live dataset rename publication.**
+After the existing source/type checks, refuse filesystem and volume rename on
+an imported read-only FUSE Pool without trying to publish a catalog change.
+Linux stock gives a low-level prepublication batch error under both explicit
+read-only import and the root's read-only policy. Preserve source errors,
+exact dataset identity, writable receipts, and offline behavior.
+
 **Live dataset rename preserves its confirmation when stdout fails.**
 If writing or flushing the text confirmation fails, the CLI exits 1 and
 preserves the owner's confirmation on stderr. Linux verified that a renamed
