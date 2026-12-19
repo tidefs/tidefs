@@ -24520,8 +24520,10 @@ validation; the late-fault result below shows why.
 Each of two Pool owners routed and synced 24 first writes through the same
 provider. Cold imports recovered every file. Selector cuts and
 preselection refusals preserved the exact root with the Store group open.
-Keep the runtime private pending an optimized, trace-off comparison with
-a working matched OpenZFS reference. See [the open-group append](design/foreground-storage-redesign.md#append-hosted-data-without-closing-the-store-group).
+The [optimized comparison](design/foreground-storage-redesign.md#compare-hosted-first-writes-with-openzfs) recovered exact data in all nine
+runs, but VM contention exceeded the noise gate. OpenZFS led each round.
+Keep the runtime private; no receipt-only speedup or performance acceptance
+is established. See [the open-group append](design/foreground-storage-redesign.md#append-hosted-data-without-closing-the-store-group).
 
 **Verified in a private prototype — hosted first-chunk selector cuts.**
 Owner loss before either selector changed recovered the predecessor. One

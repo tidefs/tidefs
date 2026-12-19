@@ -15165,10 +15165,10 @@ cuts. A fresh writable import accepted a new synced write, which survived
 another owner loss. These are process-loss tests, not power-loss or
 multi-member tests.
 
-Next run the optimized carrier without tracing on equivalent disposable
-members with a working OpenZFS reference. Independently confirm routing
-for the timed workload. Keep the prototype off `master` until the
-performance, same-mount progress, and integration gates pass.
+See the [optimized comparison](#compare-hosted-first-writes-with-openzfs)
+for the routing recheck and timing outcome. Keep the prototype off
+`master` until the performance, same-mount progress, and integration gates
+pass.
 
 | Private evidence | SHA-256 |
 | --- | --- |
@@ -15178,6 +15178,80 @@ performance, same-mount progress, and integration gates pass.
 | Zero, one, and two copies without `fsync` acknowledgement | `95c53f2198da2844d8951412a784901a53e5c7c06f14a36a32c30b82f3a593b4`, `3ebf1f7cfa308435602b5563dfb198d07f2ae212a43481e6e50edc7b14efe5bb`, `a71e8872f324d1c540af281dc31d5d5475d751aca1c7e8d849505d0d3a5d2e92` |
 | Acknowledged control | `469706930906822f92560d0993be98f172617a29ed87350da2540cb978ba804d` |
 | Refusal after prefix install and after manifest seal | `ed3784ebf4395466cce4ee6f039921ecf5b2580d69d40cf9c2e23e6a07735f29`, `391c35a158423ec8b77236f2767d222716b6c340d9f82dd42e8ff95349ab7e59` |
+
+#### Compare hosted first writes with OpenZFS
+
+The optimized prototype completed the workload and recovered exact data.
+It did not pass the performance gate. Run-to-run variation exceeded the
+5% noise allowance in both throughput and combined p95 latency. OpenZFS
+led both TideFS modes on both metrics in every round. The result does not
+establish a stable slowdown ratio or a receipt-only advantage over split
+completion.
+
+The earlier OpenZFS create failure reproduced on a member under a
+mount visible only in the test namespace. The same create options worked
+on a file visible at the same path to the test process and the initial
+mount namespace. Both systems in this comparison used fresh preallocated
+128 MiB regular files on the same guest ext4 filesystem. Runtime directories
+and mounted filesystems stayed private. The reference qualification also
+completed and recovered both Pools before any comparative timing.
+
+On Linux `7.0.0-44-generic`, each of two active Pools served one writer. Each writer overwrote 24 precreated empty files with one 64 KiB
+`pwrite` at offset zero followed by `fsync`. Seed and warm files were
+synced outside the measured interval. The OpenZFS datasets used 64 KiB
+records, `checksum=blake3`, `sync=standard`, and `primarycache=all`, with
+atime, compression, encryption, and deduplication disabled. Both arms
+used one member per Pool with cache flushes enabled. Seed and cold
+import followed the same pattern for each arm. The two TideFS modes used
+the same optimized binaries, with one shared execution credit and one
+shared residency credit in both. The provider had one READ worker and
+two WRITE workers. In separate qualification runs, the provider wrote
+all 48 marked bodies once per TideFS mode. No provider probe or operation
+diagnostics ran during measurement.
+
+Each timed run covered the concurrent batch through `fsync` and verified
+all 48 files, guards, and warm files after a fresh read-only import. The
+combined p95 is calculated from each individual WRITE and its following
+`fsync`, not from the sum of separate percentiles. Guest CPU steal was
+29–40% during the measured intervals. This was not an environment for
+a reliable head-to-head timing; do not infer which internal phase or
+CPU scheduling effect explains the gap from these runs alone.
+
+| Round | Arm | Seconds | MiB/s | p95 WRITE (ms) | p95 FSYNC (ms) | p95 combined (ms) | Guest steal, two intervals (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | split | 5.9370 | 0.505 | 92.956 | 364.020 | 401.828 | 38.85/39.08 |
+| 1 | receipt | 3.3365 | 0.899 | 50.373 | 148.971 | 216.691 | 36.78/36.22 |
+| 1 | zfs | 0.7737 | 3.877 | 2.283 | 91.038 | 91.108 | 29.36/32.62 |
+| 2 | receipt | 6.9305 | 0.433 | 133.908 | 307.326 | 365.399 | 37.53/37.33 |
+| 2 | zfs | 0.7670 | 3.911 | 0.185 | 70.905 | 70.995 | 29.48/29.40 |
+| 2 | split | 4.2197 | 0.711 | 71.450 | 266.695 | 321.354 | 37.25/37.50 |
+| 3 | zfs | 1.1113 | 2.699 | 3.586 | 203.125 | 203.220 | 32.63/32.76 |
+| 3 | split | 5.9956 | 0.500 | 72.722 | 305.117 | 354.389 | 37.46/38.11 |
+| 3 | receipt | 6.4362 | 0.466 | 122.979 | 439.437 | 525.942 | 39.20/39.48 |
+
+Relative span is (max − min) / median. Ratios divide by the named reference median.
+| Arm | Median MiB/s | Relative span | Median p95 combined (ms) | Relative span | MiB/s vs ZFS | p95 vs ZFS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| split | 0.505 | 41.68% | 354.389 | 22.71% | 0.13× | 3.89× |
+| receipt | 0.466 | 100.03% | 365.399 | 84.63% | 0.12× | 4.01× |
+| zfs | 3.877 | 31.26% | 91.108 | 145.13% | 1.00× | 1.00× |
+
+Before another timing run, require a quiet reference interval without
+changing live workloads. In parallel, qualify independent same-mount
+progress at the actual receive bound. Attribute the largest remaining
+costs to the provider handoff, Store commit work, or root publication with
+separate diagnostics. Do not elide a durability barrier to improve this
+short batch. It covers plain first writes with one caller per Pool, not
+extraction or general concurrent I/O.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI and provider | `ac086d8526130af8bcff084714423bf3cd7e19d1cb19f8b509a6f8d21fe87a2b`, `b78d848a3a647a7461abc628f695f0fe484a84dcbd8293dc70226782cf9adfac` |
+| Harness and runner | `d5d877fb6a013a811de72cd473ba2e2a9f247be84ebac06ee3bf520c0f582537`, `1a2943e693b59e37f8e950dc91b9b6d8f58f8b674babe5675cdfa78f59ac8766` |
+| Mount namespace probe | `4841b19bc9c3fff4807199d59057934b2eb80dcba3a81049346cdd898a194b86` |
+| OpenZFS reference qualification | `f6888b8c04169e2f8b47a78c456468089f3c5269efd7f5928c9788c3bdb1b1b0` |
+| Optimized TideFS routing qualification | `f3b11cb6baf0eabb2f8e871eddedfee5bdecfdb51b4f07ca463f6b08945dab7a` |
+| Rotated trace-off runs and exact cold reopens | `d792c942e9496aab28e2cd64abcd5f8b2bd6c1c8436d1b293b776cbb3b6cc865` |
 
 #### Retain the checked frame and receipt through publication
 
