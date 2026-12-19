@@ -26238,6 +26238,10 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, repeat four-chunk recovery on independent images.**
+Compare the same binary and same image through the first verified read.
+Separate clean export from owner loss. Keep runtime changes private.
+
 **Not shipped — bounded cross-file strict recovery.**
 [Two-file pairing](design/foreground-storage-redesign.md#pair-strict-recovery-checks-for-two-short-files)
 kept exact live and snapshot recovery on the tested singleton images.
