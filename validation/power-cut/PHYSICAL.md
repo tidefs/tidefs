@@ -127,3 +127,37 @@ with the same runtime and updated fixture. No physical device was tested.
 | Namespace rehearsal and ordinary owner loss | `31bb6d2203d9201dd580db3d66a0ea2c68582e71155d93250cfe69107ba2c4e1` |
 | Staged bench fixture manifest | `7b9fa17c976431d39990f99fab14b993cc4335afe4d093df680058050009dd17` |
 | Verified initramfs | `455589b7a394e6439581bbe51683c9c83fcaedcc26d2adf758c7eb691eec11db` |
+
+### Guarded rehearsal on the stock `837133f1f` QA install
+
+The exact offline `837133f1f9399619a0ba1ac12d70bfb579d8d2a4` install
+supplied the CLI and stock Linux 7.3.8 kernel. The stored kernel config
+has built-in NVMe, ext4, FUSE, ublk, initramfs and serial console support.
+The booted kernel matched the installed kernel and the initramfs CLI
+matched the installed CLI byte for byte. No fixture files differed
+from that archived revision.
+
+Five refused boots left the images unchanged. The clone had the same
+ext4 UUID but a different emulated namespace WWID. Two successful
+preflights, one fresh and one after the second cut, left the entire
+scratch image unchanged without mounting it. After both VM cuts, cold
+verify recovered the acknowledged name, file data and volume data.
+The corruption boot reported explicit `EIO` and refused fresh read-only
+and writable FUSE mounts and a fresh writable ublk attachment.
+
+All 11 expected consoles and both cut images are retained. The wrapper
+exited nonzero after the boots because the fixture's `sha256.txt` uses
+one space rather than the checksum tool's separator. A separate verifier
+checked the exact expected path and digest of all 12 entries; the original
+list, log, and nonzero result remain in the evidence. Both entries of the
+portable `boot.sha256` checked without any conversion.
+
+| Exact guest artifact | SHA-256 |
+| --- | --- |
+| Stock rehearsal check-list | `a5d3c8bb0d34c3329bcf944ffae93e16f9deea069416b82056f39d2fcf1fefa6` |
+| Portable manifest of the booted pair | `244727f3f4e6e4a06ecdbdd83f7fda084bdc317697941e3cecf9ca4fba284271` |
+| Booted initramfs | `b1ac9df3a0897ba0bf15a6659e5f2b13ec44e8e47723d92ea3b622e02ea6036a` |
+
+This used emulated NVMe and VM interruption. It did not use an approved
+physical namespace, independent power controller, or external console.
+It does not clear M2 or qualify another package.
