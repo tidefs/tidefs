@@ -46855,6 +46855,12 @@ results. Every run reopened with exact data. Do not ship the candidate:
 there is no repeatable gain, the carrier fault cut was not run, and the
 write baseline still misses RAIDZ1.
 
+**Taken — session b851, check fresh writable FUSE admission on the M2 damaged copy.**
+The physical-boot fixture currently retries only read-only FUSE after
+damaging the file frame. Verify fresh writer refusal explicitly, with
+unchanged copies and originals. Use the existing M2 VM cut and keep
+physical admission unqualified.
+
 **M2 NVMe rehearsal passed and the exercised boot pair is staged on `11df69af9`.**
 The [boot and cut record](../validation/offline-transfer/README.md#external-nvme-boot-rehearsal-on-11df69af9)
 uses the same offline bundle as the raw-erasure and clustered block checks.
