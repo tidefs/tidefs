@@ -1978,8 +1978,9 @@ Reimport creates another owner, with a different identifier and new counters.
 Full and cache-only JSON share the field; full text labels it `import ID`.
 
 This identifier is not persistent metadata, authorization, a Pool UUID, or
-an ordering key. It lives with the serving owner, not the discovery file.
-If entropy is unavailable, emit `null` and keep serving the existing status.
+an ordering key. The owner copies it to the runtime manifest so a watch
+can pin the series before its first status poll. If entropy is unavailable,
+omit the discovery tag, emit `null` in status, and keep serving status.
 Standalone block owners and offline status do not gain this cache surface.
 The identifier adds no cache lock, read-path work, or I/O on status polls.
 

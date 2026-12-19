@@ -2187,6 +2187,16 @@ kept the import identity and verified the data after recovery. The
 new watch also read counters from the earlier `tidefs/tidefs@ffc5d4ab3e`
 mounted owner without changing the one-shot response.
 
+Run `cache_watch_queue.py TIDEFSCTL SCRATCH --startup` with a private
+network namespace and `somaxconn` set to 32. The fixture leaves room
+for the two discovery probes, then the first poll encounters a full
+listener queue. It replaces the mounted owner before the watch can
+poll again. At `tidefs/tidefs@5a767adce0`, the watch accepted the new
+import because the daemon omitted the ID from `owner.json`. The fixed
+owner publishes the same ID in the manifest and status. The watch
+then exits with `live Pool cache import changed` and no JSON row.
+Use `--startup --control` with the old build to reproduce the bug.
+
 Both checks validate watch-only timing. The scripted replies insert two
 busy polls and check that elapsed time spans the gap. The mounted check
 also verifies that one-shot activity JSON has no `cache_watch` field.

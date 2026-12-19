@@ -82,3 +82,24 @@ Qed.
 
 Print Assumptions busy_poll_skips_without_changing_import.
 Print Assumptions report_after_busy_confirms_the_pinned_import.
+
+(* The runtime manifest publishes the same optional tag as status. It
+   locates a counter series but does not replace live Pool validation. *)
+Definition published_cache_scope (s : sample) := (pool s, import_id s).
+
+Theorem discovered_scope_rejects_successor_before_first_sample first successor id later :
+  import_id first = Some id -> import_id successor = Some later -> id <> later ->
+  let (expected, pin) := published_cache_scope first in
+  watch_step expected pin (Report successor) = Stop.
+Proof.
+  intros Initial Successor Fresh. simpl. rewrite Initial.
+  unfold watch_step. rewrite Successor, (proj2 (Nat.eqb_neq id later) Fresh), andb_false_r.
+  reflexivity.
+Qed.
+
+Theorem manifest_without_tag_does_not_invent_a_pin p activity :
+  published_cache_scope (Sample p None activity) = (p, None).
+Proof. reflexivity. Qed.
+
+Print Assumptions discovered_scope_rejects_successor_before_first_sample.
+Print Assumptions manifest_without_tag_does_not_invent_a_pin.

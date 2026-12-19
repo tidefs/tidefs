@@ -12,6 +12,7 @@ from select import select
 import signal
 import socket
 import tempfile
+from time import monotonic
 
 from cache_watch import PAYLOAD, advised, checked_pread, digest, identity, sample, sample_row, scan, tide_mount, watch
 
@@ -30,7 +31,7 @@ def stopped(process):
 
 
 @contextmanager
-def full_queue(pool):
+def full_queue(pool, *, discovery_slots=0):
     [manifest] = [row for p in Path('/run/tidefs/pools').glob('*/owner.json')
                   if (row := json.loads(p.read_bytes()))['pool_name'] == pool.name]
     # Keep the recovery test independent of a large backlog of client
@@ -40,6 +41,9 @@ def full_queue(pool):
     with stopped(pool.owner), ExitStack() as clients:
         # Linux can queue one extra socket above the listen backlog.
         for count in range(backlog + 2):
+            if discovery_slots and count == backlog + 1 - discovery_slots:
+                yield count
+                return
             conn = clients.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
             conn.setblocking(False)
             result = conn.connect_ex(manifest['socket_path'])
@@ -49,6 +53,51 @@ def full_queue(pool):
                 return
             assert result == 0, (count, result)
         raise AssertionError('owned listener queue did not fill')
+
+
+def startup(cli, scratch, control):
+    scan.require_private_runtime()
+    scan.configure('one')
+    with tempfile.TemporaryDirectory(prefix='watch-startup-', dir=scratch) as root:
+        pool = scan.Pool(cli, Path(root) / 'pool', b'\x13')
+        try:
+            pool.seed()
+            sealed = digest(pool.member)
+            pool.mount('first', '--read-only', '--options', 'noatime')
+            first = identity(pool)
+            manifest = Path('/run/tidefs/pools') / first[0] / 'owner.json'
+            assert json.loads(manifest.read_bytes()).get('cache_import_id') == (None if control else first[1])
+            with ExitStack() as reader:
+                with ExitStack() as paused:
+                    # Permit both reachability probes, but refuse the first poll.
+                    with full_queue(pool, discovery_slots=2):
+                        observer = reader.enter_context(watch(pool, INTERVAL))
+                        wait_channel = Path(f'/proc/{observer.pid}/wchan')
+                        deadline = monotonic() + 5
+                        while wait_channel.read_text().strip() != 'hrtimer_nanosleep':
+                            assert not select([observer.stdout, observer.stderr], [], [], .01)[0]
+                            assert monotonic() < deadline, 'watch did not reach its poll sleep'
+                        paused.enter_context(stopped(observer))
+                        assert not select([observer.stdout, observer.stderr], [], [], 0)[0]
+                    pool.export()
+                    pool.mount('successor', '--read-only', '--options', 'noatime')
+                    successor = identity(pool)
+                    assert successor[0] == first[0] and successor[1] != first[1]
+                if control:
+                    row = sample_row(observer, pool, successor)
+                    assert row['cache_watch']['skipped_queue_full'] >= 1, row
+                    observer.stdout.close()
+                    assert observer.wait(timeout=5) == 0, observer.stderr.read()
+                else:
+                    out, err = observer.communicate(timeout=10)
+                    assert observer.returncode == 1 and not out, (observer.returncode, out, err)
+                    assert b'live Pool cache import changed' in err, err
+            assert pool.file.read_bytes() == PAYLOAD
+            pool.export()
+            assert digest(pool.member) == sealed
+            print(json.dumps(dict(initial_queue_gap=True, successor_emitted=control, verified_files=1)))
+        finally:
+            pool.close()
 
 
 def run(cli, scratch):
@@ -116,6 +165,13 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('cli', type=Path)
     p.add_argument('scratch', type=Path)
+    p.add_argument('--startup', action='store_true')
+    p.add_argument('--control', action='store_true')
     a = p.parse_args()
     assert __debug__
-    run(a.cli.resolve(strict=True), a.scratch.resolve(strict=True))
+    cli, scratch = a.cli.resolve(strict=True), a.scratch.resolve(strict=True)
+    if a.startup:
+        startup(cli, scratch, a.control)
+    else:
+        assert not a.control
+        run(cli, scratch)

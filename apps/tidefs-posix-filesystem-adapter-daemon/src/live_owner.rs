@@ -92,8 +92,9 @@ pub struct LiveOwnerManifest {
     pub read_only: bool,
     #[serde(default)]
     pub rebuild_only: bool,
-    // Runtime counter scope, never used for owner discovery or routing.
-    #[serde(skip)]
+    // Let a watch pin this counter series before its first poll. This
+    // tag is not the Pool identity and does not authorize requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     cache_import_id: Option<String>,
 }
 

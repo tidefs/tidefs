@@ -87,7 +87,7 @@ def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_te
                                f'misses={retired[1]} hit_bytes={retired[3]} fills={retired[2]} '), line
         discovery = json.loads(Path(full['socket_path']).with_name('owner.json').read_text())
         assert discovery['pool_uuid'] == current[0]
-        assert {'cache_import_id', 'import_id'}.isdisjoint(discovery)
+        assert discovery['cache_import_id'] == import_id
     assert data['buffered_manifest_bytes'] == 0, data
     assert data['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0, busy_mounts=0,
                                     retired_activity_complete=True), data
