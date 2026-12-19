@@ -31968,11 +31968,16 @@ returned exact bytes, and the final bytes and timestamps survived export and
 read-only reopen. The mounted regression exercises the flag changes in
 `mounted_strictatime_distinguishes_unread_handles_from_reads`.
 
-**Taken — snajpagent a013, preserve atime policy on managed FUSE root remount.**
-After the root carrier is detached, mount it again under the same local
-Pool owner with the original atime and directory-atime policy. Read-only
-carriers must still suppress access-time updates. Named child mounts,
-kernel-only cached reads, and shared-mapping durability are separate work.
+**Fixed — managed local FUSE root remounts retain their atime policy.**
+The old writable replacement carrier used the kernel `noatime` flag and
+stopped updating directory atime on a `relatime` mount. The [mounted check](../validation/owner-cache-scan/root_remount_atime.py)
+on Linux `6.8.0-147-generic` matched the initial kernel flags and access-time
+behavior after a read-only carrier and then a writable remount under the
+same owner. `strictatime,nodiratime` advanced file atime only; `relatime`
+advanced both. Fresh read-only import verified exact times and file bytes.
+The existing read-cache fixture passed its fixed read-only checks, then
+failed the same writable-import assertion on both builds. Named child
+mounts, kernel-only cached atime, and shared-mapping durability are unchanged.
 
 **Open — kernel-only reads can leave `strictatime` unchanged on Linux FUSE.**
 On both builds above, a warmed `pread` on a read-write descriptor and a
