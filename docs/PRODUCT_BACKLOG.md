@@ -12950,12 +12950,6 @@ package recovered the acknowledged bytes, returned `EIO` for failed
 barriers and preserved the original atime policies. This was not a
 kernel or physical power cut.
 
-**Taken — session b851, offline-installed FUSE writeback remount and rename.**
-Pin QA source `15d55f849` and run the installed explicit/default writeback
-controls before and after the remount, plus clean rename and owner-loss
-recovery. Retain the separate injected parent-error evidence; an
-unmodified package cannot arm that hook.
-
 **Fixed — managed local FUSE root remounts retain `--writeback-cache`.**
 The [mounted regression](../validation/owner-cache-scan/root_remount_writeback.py)
 on Linux `6.8.0-147-generic` saw ordinary writes lose kernel writeback after
@@ -12964,7 +12958,10 @@ refused it. The fixed writable carrier under the same Pool owner uses
 kernel writeback and retains that refusal. An intervening read-only mount
 refused writes; the default cache-off control and exact file bytes after
 fresh import also matched expectations. This does not qualify shared
-mappings or physical power loss.
+mappings or physical power loss. The [installed QA check on `15d55f849`](../validation/offline-transfer/README.md#installed-fuse-writeback-remount-and-rename-on-15d55f849)
+reproduced the unsafe rollback acceptance on the old CLI and passed the
+fixed explicit/default writeback controls, sync regression and clean
+rename recovery. Parent-error injection remains separate evidence.
 
 **Fixed — managed local FUSE root remounts retain `--options sync`.**
 The same Pool owner now restores the kernel `sync` option and routes ordinary

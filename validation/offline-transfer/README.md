@@ -5125,3 +5125,48 @@ proof of the device's persistence guarantees.
 | Boot pair manifest | `b0e29dd07a2468bcb5329dd9eb491518ee2230439dede5adc30a895b92e184f3` |
 | Tested initramfs | `65352503a60d0b520c65aa57f795f77e3d4cdf3b2bea79435bf2105dcec6f591` |
 | Rehearsal evidence (37 entries) | `b4fb62b940dd282ef2f328c89a6bf3249774c6d2f7cfe471464193cdde32925a` |
+
+### Installed FUSE writeback remount and rename on 15d55f849
+
+VM102 built `15d55f849af34f25d5b5505a5140cc2ade8c9c70` (tree
+`72f618a9e50853a3af680c958df90aac050ca7b2`) offline with the exact
+workspace output absent. No dependency roots were fetched, and both
+native module derivations were rebuilt. The packaged Linux `7.3.8`
+kernel and both native module paths and bytes matched `a1938ec39`.
+The QA-signed package installed in an empty disconnected receiver with
+all 42 closure paths verified; unsigned and wrong-revision controls
+refused before import.
+
+On Linux `7.0.0-44-generic`, another disconnected receiver used the
+unchanged `root_remount_writeback.py` fixture against both installed
+packages. The `a1938ec39` control initially negotiated kernel writeback
+and refused live snapshot rollback, but lost writeback after replacing
+the root mount and then accepted rollback. The fixed package observed
+`FUSE_WRITE_CACHE` and refused rollback both before and after root
+replacement under the same owner. Both packages refused write opens on
+the intervening read-only mount. Both default cache-off controls kept
+ordinary writes out of kernel writeback and passed rollback; cold reopen
+returned the expected bytes in each case.
+
+The fixed Strict and Writeback sync controls still recovered the exact
+acknowledged write after owner loss, returned `EIO` on a failed member
+barrier, and left asynchronous writes asynchronous. The clean Strict
+and Writeback rename rows returned `ENOENT` for a missing source and
+recovered exact names, inodes and bytes after an acknowledged rename
+and owner loss. The original wrapper passed an isolated `/run`, but the
+rename fixture additionally requires a mount at `/run/tidefs`; those
+rows stopped at preflight. The corrected wrapper reran both rename
+rows unchanged. This package did not inject parent-read errors; the
+[instrumented comparison](../mounted-rename-parent-error/README.md)
+is separate evidence. Rocq 9.3.0 checked all six changed model properties
+closed. No shared-mapping, physical persistence or performance claim.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Git archive | `d0551e0b2c08086fe3789640b1cbadccbf8a34060406ae5e5582fabb5be3bf6e` |
+| QA bundle manifest | `2d234f8a62e774bc2d36ce4b363efb9a67dba50db4e8d8e695d3c78dda48fd00` |
+| QA bundle transfer | `7148ef3de48b9cb0821370cb7ef41be521c6986e9eaf8b952fb79849117088af` |
+| Package checks | `c0d69d3dc79958f1e1d9de97aa67843fb9ff6bb8cbbe692c2a2d5f83b5d5c193` |
+| Installed CLI | `6a853e39a73090a5442e0859932baaa5f439d5c334c46742e351dc394820f16d` |
+| Mounted policy controls (33 entries, including preflight failures) | `ad25c9201dddffbe0925f79163d12a79e691963aa3a67b8ad4f8884857446170` |
+| Corrected clean rename (20 entries) | `606a19f3798efab1feac68fcb1e738b63f40afcaf82a502b541d5b5a00911ecb` |
