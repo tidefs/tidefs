@@ -35538,6 +35538,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — compare the CephFS/FUSE object cache at the TideFS dataset limit (`1550dd71`).**
+Run the same overlapping warm reads and scan with the default object
+cache and a verified 16 MiB client setting. Keep kernel CephFS and
+OpenZFS as controls without claiming an equal total-memory limit.
+
 **Show local-room window refusals in live Pool status.**
 `window_local_room_refusals` counts a refused window extension at the
 dataset byte limit. The mounted owner reports three at 3,824 bytes of
