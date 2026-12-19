@@ -11398,11 +11398,30 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
-**Taken — snajpagent a013, preserve regular-file attributes through an O_PATH descriptor after local Linux FUSE unlink.**
-Compare `fstat` against ext4 after closing the writable descriptor, when
-Linux can reuse the regular-file creation or hard-link reply. Limit this
-slice to local Linux lookup accounting; regular file I/O, rename, unnamed
-files, and durable reclaim are outside this work.
+**Local Linux FUSE preserves held regular-file attributes after unlink.**
+
+Stock `7f116bc858` returned `ESTALE` in writeback mode after the last
+unlink of a regular file made with `CREATE`, `MKNOD`, or a hard-link
+alias. The writable descriptor was already closed. Ext4 and stock
+strict mode kept the original inode, mode, owner, and size, with zero
+links, on the separate `O_PATH` descriptor.
+
+`6cf6fbf21e` counts delivered named regular-file entries on local Linux
+FUSE, independently of the open handle. The existing unlink projection
+now survives until the final `FORGET`. Failed reply delivery, virtio-fs
+guest transport, and `O_TMPFILE` do not gain named-create credits.
+Neither writable handles nor durable reclaim changed.
+
+On Linux 6.8, the fixed strict and kernel-writeback mounts both matched
+ext4 after the attribute TTL expired and after pathname reuse. Mounted
+FIFO/socket, symlink, and directory regressions passed. The adapter's
+create, forget, and tmpfile test groups passed (127, 41, and 18 tests,
+with overlap), including the failed-reply and guest controls. Changed
+Rust lines passed Rustfmt; adapter all-targets Clippy and the Rocq checks
+passed. Mounted revision `91408662d34e2430827a99fbc136742337638394` and integrated
+revision `7cd9c80e1eef13645c640cc85d6501b3de3c9096` have identical Rust workspace sources,
+model, and fixture. QA149 evidence bundle SHA-256:
+`72b1694f90039cff2060e196f9c4cb4d32c6e54e529b841827c65fe916c33373`.
 
 **Local Linux FUSE preserves held FIFO and Unix-socket attributes after unlink.**
 The [mounted fixture](../validation/fuse-zero-range-growth/README.md#fifo-and-unix-socket-attributes-after-unlink)
