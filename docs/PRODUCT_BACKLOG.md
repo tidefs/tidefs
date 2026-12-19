@@ -24400,6 +24400,12 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
+**Taken — snajpagent, wait for a hosted WRITE credit on a mounted owner.**
+Use the existing experimental host WRITE reservation and its actual mounted
+consumer. Test whether a Pool with no local completion can wait for credit to
+return from a peer without a caller retry. Preserve bounded custody and the
+existing publication order. Keep the candidate off `master`.
+
 **Verified in a private prototype — the native FUSE loop can retain one WRITE through drain.**
 [Mounted Rust receiver tests](design/foreground-storage-redesign.md#keep-the-next-write-when-receive-slots-fill)
 kept the exact frame through completion in direct, write-through and
