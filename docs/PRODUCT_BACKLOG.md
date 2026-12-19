@@ -30894,6 +30894,12 @@ an error even when the replacement reused its numeric connection ID.
 The maintenance design checks the current carrier only and treats this as
 a veto, not as service credit. No runtime change or rebake admission.
 
+**Taken — snajpagent a013, keep active-dispatch maintenance deferral on root replacement.**
+Check the existing Pool owner's idle scheduler with a foreground FUSE
+request on a replacement root. Preserve the active-dispatch signal without
+adding a queued-channel probe, changing eligibility, or delaying a tick
+already admitted.
+
 **Mounted maintenance observes active FUSE dispatch.** The session now
 sets the existing demand flag around a request callback. On Linux, a real
 directory creation held at the engine boundary deferred maintenance; the
