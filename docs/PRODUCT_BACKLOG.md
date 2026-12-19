@@ -26317,6 +26317,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, bound full-name namespace splits in the selected arena.**
+Fit the 64-turn workload in a disposable selected-arena mount without
+shortening names or rewriting every directory page. Verify a split, the
+retained view, and exact recovery through the existing publisher. This
+claim does not cover legacy/native namespace code or mixed admission.
+
 **Measured — one funded mounted root `mkdir` in the selected arena.**
 The [bounded trial](design/foreground-storage-redesign.md#fund-a-mounted-directory-edit-before-combining-it-with-writes)
 kept the control floor and retained namespace intact. Process cuts
