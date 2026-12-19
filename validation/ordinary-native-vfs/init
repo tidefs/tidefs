@@ -394,7 +394,7 @@ livedamagedread)
     $bb umount /native
     $bb rmmod tidefs_posix_vfs
     echo M3:ordinary-named-livedamagedread-verified;;
-owned)
+owned|owneroutput)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
     refuse() {
@@ -409,6 +409,45 @@ owned)
     kmount() { tidefsctl filesystem mount "$target" /native --owner kernel --read-only "$@"; }
     raw_write() { (exec 3<>"$f"); }
     no_native_mount() { ! $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo; }
+    if $bb grep -qw tidefs_phase=owneroutput /proc/cmdline; then
+        delivery_failed=0
+        lost_receipt() {
+            operation=$1; outcome=$2; shift 2
+            rc=0
+            "$@" >/dev/full 2>/delivery-error || rc=$?
+            $bb cat /delivery-error
+            if [ "$rc" -ne 1 ] || ! $bb grep -Fxq "$outcome" /delivery-error ||
+                ! $bb grep -Fq "tidefsctl pool $operation: failed to write stdout: No space left on device" /delivery-error ||
+                $bb grep -iq panic /delivery-error; then
+                printf 'Bad %s delivery failure (exit %s)\n' "$operation" "$rc"
+                delivery_failed=1
+            fi
+        }
+        imported="pool imported read-only by kernel: $p"
+        exported="pool exported by kernel: $p"
+        for format in text json; do
+            set --
+            if [ "$format" = json ]; then set -- --json; fi
+            lost_receipt import "$imported" kimport "$@"
+            refuse 'Device or resource busy' raw_write
+            kmount
+            [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
+            $bb umount /native
+            lost_receipt export "$exported" kexport "$@"
+            raw_write
+            refuse 'No such device' kmount
+        done
+        [ "$(kimport)" = "$imported" ]
+        [ "$(kexport)" = "$exported" ]
+        [ "$(kimport --json)" = '{"ok":true,"owner":"kernel","pool_name":"nativeqa","read_only":true}' ]
+        [ "$(kexport --json)" = '{"operation":"export","owner_kind":"kernel","pool_name":"nativeqa","state":"Exported"}' ]
+        no_native_mount
+        $bb rmmod tidefs_posix_vfs
+        $bb sha256sum -c /before
+        [ "$delivery_failed" -eq 0 ]
+        echo M3:ordinary-named-owneroutput-verified
+        exit 0
+    fi
     refuse 'No such device' kmount
     no_native_mount
     refuse 'No such file or directory' tidefsctl pool import notnativeqa --owner kernel --read-only --no-mount --devices "$f"

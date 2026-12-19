@@ -154,6 +154,14 @@ requires export to fail while a mount is live. It compares all member
 bytes after successful export. Unsupported options fail without starting
 a userspace owner.
 
+Append `--owner-output-only` to run the kernel Pool import and export
+checks without the full matrix. With stdout redirected to `/dev/full`,
+text and JSON commands must exit 1 and report the confirmed operation
+on stderr, without panicking. Import must still hold the member and
+allow a read-only mount; export must release it and prevent another
+mount without import. The fixture also checks the normal text and JSON
+reports, the existing owner refusal cases, and unchanged member bytes.
+
 The write case uses `--range-writes` instead of `--read-only` on native
 import and mount. It allows up to 32 `O_DSYNC` overwrites, each at most
 4 KiB and within an existing extent. It does not cover durable metadata

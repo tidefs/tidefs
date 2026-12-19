@@ -19,6 +19,7 @@ symlink_unlink_only = sys.argv[-1] == '--symlink-unlink-only'
 times_only = sys.argv[-1] == '--explicit-times-only'
 symlink_only = sys.argv[-1] == '--symlink-only'
 admission_only = sys.argv[-1] == '--read-only-admission-only'
+owner_output_only = sys.argv[-1] == '--owner-output-only'
 live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
 link_only = sys.argv[-1] == '--hard-link-only'
@@ -32,10 +33,10 @@ read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 overwrite_faults_only = sys.argv[-1] == '--overwrite-faults-only'
 refill_frontier_only = sys.argv[-1] == '--refill-frontier-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only:
+if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only|--owner-output-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -2425,6 +2426,17 @@ if overwrite_faults_only:
 
 if read_only_prefix_only:
     read_only_fuse_prefix()
+    raise SystemExit(0)
+
+
+if owner_output_only:
+    disk = work / 'owner-output.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, 'inline', 'seed')
+    boot(disk, 'inline', 'owneroutput')
+    boot(disk, 'inline', 'owned')
+    disk.unlink()
     raise SystemExit(0)
 
 
