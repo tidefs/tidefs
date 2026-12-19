@@ -35727,6 +35727,11 @@ one Pool released 122,888 bytes from the refreshed entry and kept two
 windows, including the changed bytes. The other Pool's reservation,
 cache charge, and activity stayed unchanged during pressure.
 
+**Taken — snajpagent, test retaining the smallest useful part of a packed victim.**
+After the ordinary scan decision, measure keeping the header and one
+body window instead of discarding the entire packed entry. Test both
+return orders and a one-pass scan before changing the mounted policy.
+
 **Measure overwrite refresh against competing reads.**
 In the [cold and warm backing replay](../validation/mounted-ram-admission/README.md#measure-backing-reads-and-admission-after-an-overwrite),
 the first post-commit window pass went from nine misses to nine hits.
