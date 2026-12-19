@@ -49753,7 +49753,7 @@ Strict and Writeback driver logs, SHA-256:
 `43a7416817f32d9f249e6c35c5628f97e2643a7e08b658bb3311c2a6ce19ff13` /
 `5a725b8f1f39ada7bfbad845c43da6d780d446e2cfdebf4e3985ea6190468a46`.
 
-**Open — session three, release near-full named ublk space on a complete raw 2+1 Pool.**
+**Taken — session three, release near-full named ublk space on a complete raw 2+1 Pool.**
 The [real mounted discard runner](../validation/named-ublk-geometry/README.md#reproduce-the-complete-21-refusal)
 reproduces the same first refusal in Strict and Writeback. At the refusal,
 only 29,630 bytes of append credit remained above the synced file floor;
@@ -49770,7 +49770,13 @@ syncs the first falsely refused discard, but moves the refusal by just one
 256 KiB request in both profiles. An offline interior relocation on copies
 also let stock sync and reuse one range on all three members, while a
 first-member process cut recovered the old data without admitting a discard.
-A second discard still failed. The 2+1 refill gate remains open. See the
+A second discard still failed in that layout. A private paged successor
+later synced twelve more discards and a 256 KiB refill on exact copies.
+After seven committed deletions, a subsequent selection reused retired
+payload space for checkpoint metadata on every member. The Pool/Store
+work remains: deliver repeatable Data and control allocation through the
+normal mounted owner, with the shared native reader and unchanged reserve.
+The full 2+1 refill gate remains open. See the
 [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 for the placement result and the boundary of the runtime fix.
 

@@ -3323,9 +3323,35 @@ after the candidate owner was killed on copies of the original cut. Fresh
 runs in both profiles still refuse at the following 256 KiB boundary.
 This fixes an admission overestimate, not the allocator.
 
-The next candidate must replenish its selecting workspace without copying
-the full inventory. Return no-fit before writes if an exact physical prefix
-cannot leave the original grant and recovery reserve intact. A
+A private paged inventory test on the next exact cutoff isolated the cost
+of turnover. After a full initial inventory, each successive selection
+retained unchanged leaves and copied a leaf out of the next append range
+only if that range would cover its old address. Both profiles synced twelve
+more 256 KiB discards. At the fourth turnover, killing the installer between
+the two selector writes left a readable split. Read-only reopen did not
+write; the writable owner repaired the exact mate but still refused the
+unfunded discard. After all three members had a new funded window the
+same discard synced and recovered.
+
+The narrow window still could not admit a 256 KiB data refill. The ordinary
+volume admission calculation priced it at 303,180 charged bytes, in
+addition to the 5,976,064-byte file floor. The direct wider selection did
+not fit while the flat inventory remained reachable. Installing the pages
+first let a separate verified selection fund the refill with the same
+reserve. In a separate run, seven exact committed deletions retired fourteen
+shard and receipt births per member. Only after selecting the inventory
+that omitted those births did a later selection use a former shard range
+for its directory. That selection moved no body or leaf. Both profiles
+synced the refill and recovered the full image after owner loss. This
+shows physical reuse for metadata, not sustained refill or reusable Data
+placement. The private installer retained a contiguous append window, and
+its fixed addresses, full scans, and private encoding are not product code.
+
+The production allocator must replenish its selecting workspace without
+copying the full inventory. It must also allocate Data from released ranges
+and make repeated turnover cheaper than the capacity it returns. Return
+no-fit before writes if an exact physical prefix cannot leave the original
+grant and recovery reserve intact. A
 fenced, ambiguous outcome requires reopen rather than a second route.
 Check the smallest funded next discard and subsequent refill on the same
 member set, with the old snapshot, original guard, exact volume bytes,

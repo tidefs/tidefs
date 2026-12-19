@@ -205,6 +205,29 @@ qualification.
 | Fresh 2+1 hole-only pricing Strict / Writeback | `e9691af5c5585ac622fbda4a7baab936618b3be0c3f65d7567cb7a65d5fc8c47` / `74301dd8491ef06cbacd75ffb2d61681f00d3a79bc56fb62f03f4df1aa636940` |
 | Fresh mirror hole-only pricing Strict / Writeback | `e9160ca982c58f6995c66917f104bfd1224c0b2e7dfbf31a8d550001e99d6e43` / `bd617219aaac7e9c740ad9bf13899251850d170fa78f478a4a4f5178f094e11d` |
 
+On copies of the next cutoff, the shipped hole-only price still refused the
+eighth discard. A private offline placement trial with copy-on-write
+inventory leaves then let both profiles sync twelve additional 256 KiB
+discards. A separate process cut between the first and second selector on
+one member recovered the exact previous image, and writable reopen repaired
+the mate before the next funded discard. The matched narrow-window trial
+refused the first 256 KiB refill. A later selection with enough Data credit
+accepted it. A further trial used a former shard sector on each member for
+checkpoint metadata after exact retirement. In both profiles the actual
+ublk refill synced and recovered the full 256 MiB image, the original 4 MiB
+unwritten FUSE reservation and the retained snapshot. Read-only reopens did
+not change the member bytes. These trials used `SIGKILL`, not power loss, and
+do not pass the unchanged three-round gate or qualify the private format.
+
+| VM104 trial, both profiles | Log SHA-256 |
+| --- | --- |
+| Exact next cutoff, shipped hole-only price | `d79a0a3d14f874f4fd9080fd12ddfc270042050cfcd11e770984f98e4108b837` |
+| Twelve discards after paged selection | `129e128e5edf0e7c7426e957ec0ab62f170a1db5a1f3047fdf9c002fabca2382` |
+| Intra-member split selector and repaired retry | `c16c50e1c0b4e57f562e2c41fb8d8350e7ea7ce5f64fdd59a85e9f3476c45275` |
+| Refill refused with discard-only credit | `98d69e2e4b3d7ab7d38ea5162c475cf59b7624d2f892e2d0e6172b1ea773fcd6` |
+| Refill after two verified selections | `8a24f36a45810d8bbe5d0b3d7334623097bb7b5b99b1ba2d9ab9ec5d61f22d1e` |
+| Retired payload range reused for metadata; synced refill | `479ef6ca1b412a6b1506e0c00a08426a6522c4db560b26b0400eff199aaf5aa1` |
+
 ### Cut the guest after acknowledged discard and refill
 
 A separate VM104 run used the same CLI on two 256 MiB virtio-blk members
