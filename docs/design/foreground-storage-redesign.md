@@ -15039,6 +15039,66 @@ to hide its cost.
 | Mounted driver | `063ad92ed7294c0024d580204d2b62f4083bb8ee604e124f6ef419032a06fc17` |
 | Mounted fault log | `8caf5d57a26a691956eb410853ecd6c31c6e70adb5405deab4deb2d48e87c7f3` |
 
+### End whole-frame reuse at the foreground read boundary
+
+A buffered read of a different, uncached 4 KiB page in the same 128 KiB
+chunk fetched and checked the whole frame again. Repeating the page that
+Linux already held issued no member read. Retaining the entire verified
+frame after a reply would change which media faults a later read sees.
+
+The fixture used three ordinary disposable file-backed singleton Pools.
+It saved a snapshot, overwrote a full chunk through the writable mount,
+and waited for `fsync()`. It then reopened read-only after clean export
+for a one-chunk and a four-chunk file, and after owner loss for a second
+four-chunk file. It waited for the new live owner manifest rather than
+using mountpoint visibility alone. Each healthy arm read pages 8, 24,
+16, and 8 of the replaced chunk on one buffered descriptor. The default
+and per-descriptor `POSIX_FADV_RANDOM` arms gave the same counts.
+
+| Application read | Member positioned calls | Positioned bytes | Whole selected body transfers |
+| --- | ---: | ---: | ---: |
+| First 4 KiB page, healthy | 6 | 133,628–133,748 | 1 |
+| Each different 4 KiB page, healthy | 3 | 132,326 | 1 |
+| Previously returned page | 0 | 0 | 0 |
+| Different page after damage | 6 | 264,652 | 2 |
+| Different page after restoration | 3 | 132,326 | 1 |
+
+The owner trace matched raw ranges to the selected body and its receipt
+by offset. A healthy miss after the first page used two receipt
+observations and a 131,340-byte vectored read, about 32 times the 4 KiB
+reply in positioned bytes. These are owner system call totals, not
+physical I/O or timings. The two body transfers on refusal are measured
+work; the trace does not identify which layer retried.
+
+In the fault arm, the first page completed before the fixture damaged
+one byte **in that returned page**, outside the next requested page.
+On all three Pools the different page returned `EIO` and the already
+returned page still gave exact cached bytes. Restoring the byte made
+the different page readable. The read-only owner changed no backing
+bytes. After restoration every Pool's full live file, block count,
+guard and retained snapshot matched.
+
+Do not use a verified frame from an earlier reply to fill a different
+cold page on the current format. The same constraint applies to a
+whole-frame cache seeded during import. A possible batch can share one
+fresh observation only among requests already admitted under the same
+exact source before the transfer starts; this trial does not qualify
+that path or establish that such batches arrive often enough. Do not
+wait to collect more requests. If independent small reads need less
+work, compare the [smaller verification units](#compare-small-read-verification-units-without-changing-allocation)
+with the existing whole-frame contract. Give any new format an explicit
+failure scope and retain strict import and scrub coverage; do not
+silently exempt a sibling of a damaged current-format page. Count
+positioned bytes and test the untraced mounted read and complete write
+and sync costs against stock TideFS and matched OpenZFS before changing
+which layout the writer selects.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock TideFS source | `582149185a73f25893dee21de369b240114500b9` |
+| Tested CLI Linux binary | `4ffa3b314f4d466292e4b0f5a749632795c17988839679e378e8bb2f9b5dc84c` |
+| Three completed image rows and member offsets | `fc831703e0eab76415c663e9cd37d05893b2b7b270fb470db3e42c4c02897daf` |
+
 ### Reuse the verified compact checksum on recovery waves
 
 The candidate compares the compact checksum from the raw frame reader

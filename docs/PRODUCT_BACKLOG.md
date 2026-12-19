@@ -26271,11 +26271,13 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, establish the lifetime of a verified buffered frame.**
-On stock ordinary read-only singleton mounts, count frame transfers for
-separate cold pages in one selected chunk. Test a member fault after one
-page completes but before a different page is read. No runtime change,
-cache tuning, or overlap with detached native READ qualification.
+**Measured — a different cold page rechecks the whole frame.**
+The [mounted frame lifetime trial](design/foreground-storage-redesign.md#end-whole-frame-reuse-at-the-foreground-read-boundary)
+measured 132,326 positioned bytes for a healthy 4 KiB miss after the
+first page. A different page returned `EIO` after the test damaged the
+already returned page in the same frame. Keep the fresh whole-frame
+check for current media. A cache entry from an earlier reply would hide
+that refusal. The trial does not qualify batching or a format change.
 
 **Measured — strict reopen reads the bodies the first scan reads again.**
 The [member-read census](design/foreground-storage-redesign.md#count-repeated-bodies-between-strict-reopen-and-the-first-read)
