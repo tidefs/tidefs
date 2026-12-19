@@ -14,11 +14,11 @@ import tempfile
 from threading import Barrier
 from time import monotonic_ns
 
-from concurrent_warm import seed
+from concurrent_warm import cpu_steal, seed
 from run import mounted
 from sibling_scan import HOT, WIDTH, LIMITS, ROLES, mounts, status
 from simultaneous import overlap
-from warm_timing import read_pass, scan
+from warm_timing import read_pass, scan, summary
 
 
 PASSES = 6
@@ -105,6 +105,7 @@ def measure(pool, child, bodies, trial, writer, child_refresh):
 
         with ThreadPoolExecutor(max_workers=1) as tasks:
             peer = tasks.submit(overwrite)
+            stolen, ticks = cpu_steal()['cpu']
             start.wait()
             reads = read_pass(fds[reader], bodies[reader], order * PASSES)
             synced = peer.result(timeout=90)
@@ -115,7 +116,8 @@ def measure(pool, child, bodies, trial, writer, child_refresh):
         counts = verify_delta(before, after, reader, writer, refresh)
         # Reread through already-open descriptors. A refresh must hit the
         # updated copy; an invalidation must miss and refill with new data.
-        read_pass(fds[writer], updated, order)
+        after_reads = read_pass(fds[writer], updated, order)
+        final_stolen, final_ticks = cpu_steal()['cpu']
         reread = status(pool)
         check_charge(*reread)
         assert reread[0]['import_id'] == after[0]['import_id']
@@ -128,7 +130,11 @@ def measure(pool, child, bodies, trial, writer, child_refresh):
         assert all(reread[0]['activity'][k] - after[0]['activity'][k] == observed[k] for k in COUNTERS)
         result = dict(trial=trial, writer=ROLES[writer], reader=ROLES[reader], overlap_reads=overlap_reads,
                       overlap_writes=overlap_writes, retained_bytes=after[0]['retained_bytes'], counts=counts,
-                      reread_hits=observed['hits'], reread_fills=observed['fills'])
+                      reread_hits=observed['hits'], reread_fills=observed['fills'],
+                      foreground=summary(end - start for start, end in reads),
+                      synced_write=summary(end - start for start, end in synced),
+                      writer_reread=summary(end - start for start, end in after_reads),
+                      guest_steal_ticks=final_stolen - stolen, guest_cpu_ticks=final_ticks - ticks)
     bodies[writer] = updated
     return result
 

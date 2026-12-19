@@ -63,7 +63,8 @@ def status(pool, *, include_uncharged=False):
                 assert sample['import_id'], sample
                 datasets = sample['datasets'].copy()
                 if include_uncharged:
-                    datasets.extend(dict(row, retained_bytes=0) for row in sample['uncharged_activity'])
+                    datasets.extend(dict(row, retained_bytes=0)
+                                    for field in ('uncharged_activity', 'uncharged_history') for row in sample[field])
                 rows = {0 if int(row['dataset_id'].replace('-', ''), 16) == 0 else 1: row for row in datasets}
                 assert len(rows) == len(datasets) == 2, sample
                 return sample, rows

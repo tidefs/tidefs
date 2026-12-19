@@ -3739,6 +3739,54 @@ reimport. This is a correctness test, not a latency comparison.
 | Root writes first | `3d49e0b39434e57d4100684947bd9dad1f82d32397dcf3b9f52a69ce765824d6` |
 | Child writes first | `e8ed760dc200a8b6001db37502c1b540f872542a2349ca692bacb1686d1181c7` |
 
+#### Compare child overwrite refresh with invalidation
+
+Keep invalidation on mounted children. In-place refresh sped up the
+writer's rereads but raised the concurrent sibling reader's p95 in
+all four batch comparisons. The increase was 0.005 ms in the last
+batch. The comparison does not isolate a cause for the extra latency.
+
+The trial enabled the root's bounded overwrite refresh rule only for
+writable children attached by the live Linux FUSE owner. It left the
+extent recheck, write guards, and rollback fence in place. Compare
+matched release builds on Linux `7.0.0-44-generic`. At each base,
+run stock, trial, trial in reverse mount order, then stock in reverse
+mount order. Each batch contains four rounds. The table shows the
+median of two child-writer rounds per batch in ms. Sibling p95 measures
+`pread` on the root while the child writes; child reread p95 measures
+`pread` on the overwritten files after the writes finish.
+
+| Base | Mount order | Sibling p95, stock → trial | Child reread p95, stock → trial |
+| --- | --- | ---: | ---: |
+| `tidefs/tidefs@b2f2159d3d` | Root writes first | 0.562 → 0.667 | 1.265 → 0.548 |
+| `tidefs/tidefs@b2f2159d3d` | Child writes first | 0.715 → 0.773 | 1.326 → 0.606 |
+| `tidefs/tidefs@25b3c62dfd` | Root writes first | 0.518 → 0.562 | 2.081 → 0.552 |
+| `tidefs/tidefs@25b3c62dfd` | Child writes first | 0.661 → 0.666 | 1.315 → 0.546 |
+
+The sibling hit on all 24,384 reads across both builds and bases, with
+no change to its charge. In each child-writer round, the trial turned
+127 refills into 127 hits. Both builds verified all 254 files after
+each read-only reimport. Guest steal peaked at 0.33% during the timed
+rounds. Synced-write p95 varied across rounds, including on the root
+where the trial changed no behavior.
+
+Use the same private mount namespace as above to run
+`child_overwrite_guards.py TIDEFSCTL SCRATCH`. It checks duplicate
+mount refusal, read-only reimport, and invalidation on growth, append,
+shrink, and oversized writes. Add `--expect-child-refresh` on a
+trial build to require 32 packed-window hits after a disjoint and an
+overlapping overwrite. On both tested bases,
+`mapped_rollback.py TIDEFSCTL SCRATCH child --refresh-before-rollback`
+verified that the existing mapping refaulted to the snapshot bytes
+after a refresh, while the sibling kept its warm copy.
+
+| Base | Build | Root-first JSONL SHA-256 | Child-first JSONL SHA-256 |
+| --- | --- | --- | --- |
+| `tidefs/tidefs@b2f2159d3d` | Stock | `2507ccd0dd50e103a9738358eaf10f97ff7adf6fd8253d5ec1af9ef2d1fbc328` | `28655665cbcfe68f96fc8a626950b774ea2100f7eb64887a1561aed2a4642e88` |
+| `tidefs/tidefs@b2f2159d3d` | Trial | `17a4dde2352a986330b90e9e50773054fb79a20558f7914ffae86bf3b02af571` | `b5fe346691df35d4bc9c31d951d5cad3cf1f168966117233f3194b5964d049f9` |
+| `tidefs/tidefs@25b3c62dfd` | Stock | `6db9498b024151cbbfa7872663b5171937a7cfc5dc17aac0435b0f89ad4d6dbb` | `d044430a15ced145139f8484dcf84164f5b4f2d85bdacdbcf091ce77c75cca7e` |
+| `tidefs/tidefs@25b3c62dfd` | Trial | `f3518dc2aa45097a903edd911f8254ebb6d88bab0dd5833eca49e4a4da0a7f39` | `d6432363d909b6d881624975acc595f82694d387e7273614375c6df7a90948e0` |
+
 ### Check protection for equal-sized files
 
 Add `--candidate CANDIDATE --rounds 2` to compare a build with mixed

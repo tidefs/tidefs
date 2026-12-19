@@ -39,7 +39,7 @@ def load_page(mapping, trace, expected):
     return reads((trace / 'trace').read_text())
 
 
-def run(cli, scratch, scope):
+def run(cli, scratch, scope, refresh_before_rollback=False):
     scan.require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == PAGE
     scan.configure('one')
@@ -77,6 +77,21 @@ def run(cli, scratch, scope):
                     read_from(fd, body)
                 mapping = stack.enter_context(mmap.mmap(target_fd, WIDTH, flags=mmap.MAP_SHARED,
                                                         prot=mmap.PROT_READ))
+                if refresh_before_rollback:
+                    _, _, prior = view(pool)
+                    offset = 3 * PAGE + 19
+                    payload = b'rollback marker'
+                    with target.open('r+b', buffering=0) as writer:
+                        assert os.pwrite(writer.fileno(), payload, offset) == len(payload)
+                        os.fsync(writer.fileno())
+                        _, _, written = view(pool)
+                        before = prior[target_id]
+                        after = written[target_id]
+                        assert after['retained_bytes'] == before['retained_bytes']
+                        assert after['mount_activity']['file_refreshes'] == before['mount_activity']['file_refreshes'] + 1
+                        assert written[witness_id] == prior[witness_id]
+                        replaced = replaced[:offset] + payload + replaced[offset+len(payload):]
+                        read_from(target_fd, replaced)
                 trace = stack.enter_context(tracer(False))
                 inode = os.fstat(target_fd).st_ino
                 assert mapping[:] == replaced
@@ -124,6 +139,7 @@ if __name__ == '__main__':
     parser.add_argument('tidefs', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('scope', choices=('root', 'child'))
+    parser.add_argument('--refresh-before-rollback', action='store_true')
     args = parser.parse_args()
     assert __debug__
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.scope)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.scope, args.refresh_before_rollback)
