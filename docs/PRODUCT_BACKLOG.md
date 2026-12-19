@@ -24348,6 +24348,14 @@ accepted a new synced write. Test a single writer-strict startup projection
 that can resolve admission without mutation. Keep the current opens until
 it proves refusal, exact recovery and full-workload gains. No runtime change.
 
+**Taken — snajpagent, check fresh receipt refusal at writable FUSE activation.**
+On a retained plain raw singleton, hold the ordinary writable import after
+access approval and before activation. Check which late member faults the
+serving Pool refuses, along with healthy and read-only controls. Compare
+mount visibility, selector state and exact recovery. This is diagnostic work
+for the [startup projection](design/foreground-storage-redesign.md#prepare-the-serving-projection-before-granting-write-authority),
+not a change to admission, native replay, receipt formats or sync.
+
 **Completed — pair raw framing reads at import.** Each Pool-bound PUT may
 read its 16-byte footer, 112-byte intervening integrity trailer, and the next
 96-byte header in a single 224-byte read within the selected span. The trailer
