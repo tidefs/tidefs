@@ -36722,10 +36722,15 @@ both stdout and file extraction to refuse without publishing output. With one
 owner reachable, extraction returned that Pool's saved bytes. Explicit exported
 members, send, and other owner routing are unchanged.
 
-**Taken — snajpagent a013, select the root for live `snapshot extract POOL@SNAP`.**
-Compare exact root and child payloads with the same snapshot name. The bare
-selector must not read the named first mount if the root is absent. Exercise
-stdout and new-file output on Linux, and retain exported extraction semantics.
+**Live `snapshot extract POOL@SNAP` selects the root, not the first mount.**
+On Linux the old CLI returned the named child's bytes, even after the root
+was attached. With different payloads saved under the same name, the fixed
+CLI refused without stdout bytes or a new file while the root was absent.
+After mounting the root it returned the exact root bytes to both destinations.
+Qualified child extraction still returned child bytes. Following export,
+both selectors recovered their saved bytes without changing the member.
+Verified with real FUSE and the CLI lifecycle regression on `7558209be6`;
+this does not qualify other carriers.
 
 **Live extraction selects the named mounted filesystem.** On Linux,
 `snapshot extract POOL/FILESYSTEM@SNAP` returned different bytes from the
