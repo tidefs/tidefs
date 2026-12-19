@@ -35372,6 +35372,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — keep a short EOF tail when the last full page fills (`1550dd71`).**
+Compare a same-generation, same-charge page replacement with the stock
+refill. Keep the existing policy for distant pages and check short reads
+and sparse growth through the mounted cache.
+
 **Show closed-mount read activity in the cache watch.**
 Activity-only status reports the existing `retired_activity` tally even
 when a busy live mount prevents a complete total. The mounted lifecycle
