@@ -1032,6 +1032,79 @@ def overlap(case, cut=None, generation=None, die=False, lost=False):
     print(f"PASS overlap {label}: cold alpha {'new' if newer_alpha else 'old'}, beta {'new' if newer_beta else 'old'}", flush=True)
 
 
+SYNC_OR_CLOSE = """
+import os, sys
+try:
+    fd = os.open(sys.argv[1], os.O_RDWR)
+    if sys.argv[2] == "sync":
+        os.fsync(fd)
+        os._exit(0)
+    os.close(fd)
+except OSError as e:
+    print(e.errno, file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+def sync_waiters(case, outcome):
+    case.lane("read")
+    case.lane("write")
+    owner = case.mount(0, cut="witness-sync", generation=4)
+    old = case.choices(0)
+    (case.path / "arm").touch()
+    writer = case.alpha(0, ord("X"))
+    until(lambda: (case.path / "cut-ready").exists(), "missing first barrier gate")
+    a, b, witness = case.choices(0)
+    assert [a, b] == old[:2] and witness != old[2]
+    wire = case.path / "wire-0"
+
+    def submit(op, name="alpha"):
+        kind = "S" if op == "sync" else "F"
+        prior = sum(row.startswith(kind + " ") for row in wire.read_text().splitlines())
+        process = case.child(SYNC_OR_CLOSE, case.targets[0] / name, op)
+        until(lambda: sum(row.startswith(kind + " ") for row in wire.read_text().splitlines()) > prior,
+              f"missing FUSE {kind} for {name}")
+        return process
+
+    first_close = submit("close")
+    if outcome == "baseline":
+        fails(submit("close"), errno.EAGAIN)
+        waiters = [first_close]
+    else:
+        waiters = [first_close] + [submit("close") for _ in range(7)]
+        fails(submit("close"), errno.EAGAIN)
+    exact(submit("sync", "beta"), b"")
+    exact(submit("close", "beta"), b"")
+    exact(case.read(0, "beta"), b"C" * GRAIN)
+    assert all(process.poll() is None for process in [writer, *waiters])
+    assert case.choices(0) == [a, b, witness]
+    if outcome == "kill":
+        case.kill(0, owner)
+        for process in [writer, *waiters]:
+            _, err = process.communicate(timeout=4)
+            assert process.returncode != 0, err
+    else:
+        if outcome == "error":
+            (case.path / "cut-fail").touch()
+        (case.path / "cut-release").touch()
+        for process in [writer, *waiters]:
+            if outcome == "error":
+                fails(process, errno.EIO)
+            else:
+                exact(process, b"")
+        if outcome != "error":
+            assert case.head(0)[0] == 4
+        case.stop(0, owner, clean=outcome != "error")
+    selected = outcome in ("success", "baseline")
+    frames = case.choices(0)
+    assert frames == ([witness] * 3 if selected else [a, b, witness])
+    owner = case.mount(0, writable=False)
+    case.check_alpha(0, ord("X" if selected else "A"), selected=selected)
+    exact(case.read(0, "beta"), b"C" * GRAIN)
+    case.stop(0, owner)
+    print(f"PASS sync waiters {outcome}: {len(waiters)} retained; cold {'new' if selected else 'old'}", flush=True)
+
+
 def reopen_barrier_error(case, stage):
     case.lane("read")
     case.lane("write")
@@ -1357,6 +1430,7 @@ def main():
     peer.add_argument("--protected-owner-death", action="store_true", help="exercise reserved WRITE across owner death")
     peer.add_argument("--queued-offer-restart", action="store_true", help="exercise pre-receive custody across broker restart")
     peer.add_argument("--prepaid", action="store_true", help="exercise startup grants through saturation and restart")
+    parser.add_argument("--sync-waiters", choices=("baseline", "candidate"), help="exercise held FUSE FLUSH and unrelated fsync")
     args = parser.parse_args()
     width_trial = any((args.peer_width, args.protected_width, args.protected_owner_death,
                        args.queued_offer_restart, args.prepaid))
@@ -1371,6 +1445,10 @@ def main():
     if sum((args.overlap, args.authority, args.closure)) > 1:
         parser.error("--authority, --closure and --overlap select different runs")
     if any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group, width_trial)):
+        args.pair = True
+    if args.sync_waiters:
+        if any((args.overlap, args.authority, args.closure, args.write_trace, args.writeback, args.group, width_trial)):
+            parser.error("--sync-waiters selects its own cases")
         args.pair = True
     assert os.geteuid() == 0 and socket.gethostname() == args.disposable_host
     with tempfile.TemporaryDirectory(prefix="compact-write-") as temp:
@@ -1405,6 +1483,8 @@ def main():
                              "publisher": prepaid_publisher_after_broker_death,
                              "damage": partial(prepaid_publisher_after_broker_death, damage=True)}
             entries = tuple(f"{mode}-{role}" for mode in prepaid_cases for role in ("a", "b"))
+        if args.sync_waiters:
+            entries = ("baseline",) if args.sync_waiters == "baseline" else ("success", "error", "kill")
         for entry in entries:
             scratch = directory / entry
             scratch.mkdir()
@@ -1412,7 +1492,9 @@ def main():
                         args.overlap or width_trial, args.write_trace or width_trial, args.writeback, args.group,
                         third_pool=args.protected_width)
             try:
-                if args.prepaid:
+                if args.sync_waiters:
+                    sync_waiters(case, entry)
+                elif args.prepaid:
                     mode, role = entry.split("-")
                     prepaid_cases[mode](case, held=int(role == "b"), prepaid=True)
                 elif args.queued_offer_restart:
