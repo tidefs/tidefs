@@ -35344,6 +35344,11 @@ reduced the paced tmpfs slowdown. The separate TideFS scan did not
 show a consistent p95 change across both runs. Do not tune the owner
 based on the threaded benchmark alone.
 
+**Taken — price the first eligible read-cache victim once (`1550dd71`).**
+Reuse information from the first eviction-queue walk without changing
+victim order or spending credit before it is reserved. Compare warm
+queue turnover, ordinary cold replacement, and multi-victim refills.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
