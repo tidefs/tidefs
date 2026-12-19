@@ -3297,8 +3297,22 @@ receipt, and fund the original discard and file grant. The existing bounded
 relocation and prefix/tail reopening planners found no qualifying plan,
 even when geometry alone allowed copying the canonical rows. This quote
 excludes a new Pool decision record; it did not install an inventory or
-establish authority to omit any row. Simply grouping the deletions cannot
-fund the request under this inventory layout.
+establish authority to omit any row.
+
+A separate offline trial on disposable copies tested an interior append
+window that the existing planners did not search. It retained the selected
+and immediate-parent canonical receipt and shard addresses. Moving older
+canonical frames preserved their exact births, all reclaim queue rows,
+and the bytes those rows resolve to. The trial copied 481 frames
+(6,474,526 bytes) per member before selecting a `614400..7798784` append
+window with the existing inventory format. There was no change to the
+canonical Pool receipt. Killing the installer after one member installed
+recovered the old state and did not fund a discard. With all three members
+installed, stock Strict and Writeback both synced the once-refused discard,
+reused the physical range on all three members, and recovered exactly after
+owner loss. Neither could sync a second discard. This is a working
+single-turn placement, not a replenishable allocator. Do not ship the
+fixture-specific planner or spend 6.5 MB per member on each small discard.
 
 The named-volume runtime now charges a hole-only dirty leaf for the exact
 surviving slices rather than pricing every cleared block as an insertion.
@@ -3309,8 +3323,9 @@ after the candidate owner was killed on copies of the original cut. Fresh
 runs in both profiles still refuse at the following 256 KiB boundary.
 This fixes an admission overestimate, not the allocator.
 
-The next candidate needs different placement. Return no-fit before writes if an exact
-physical prefix cannot leave the original grant and recovery reserve intact. A
+The next candidate must replenish its selecting workspace without copying
+the full inventory. Return no-fit before writes if an exact physical prefix
+cannot leave the original grant and recovery reserve intact. A
 fenced, ambiguous outcome requires reopen rather than a second route.
 Check the smallest funded next discard and subsequent refill on the same
 member set, with the old snapshot, original guard, exact volume bytes,

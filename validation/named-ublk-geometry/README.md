@@ -126,17 +126,6 @@ the snapshot and file grant, completed all rounds and passed exact cold
 verification. These extra runs used process probes on the same CLI, not
 physical power cuts.
 
-With exact hole-only leaf pricing, a copy of that same refusal admitted the
-next 256 KiB discard and synced it under each profile. After `SIGKILL`, an
-unmodified read-only owner recovered the whole volume, original unwritten
-FUSE reservation and retained snapshot. Neither read-only reopen changed
-any member, and the original captured images were never written. Fresh 2+1
-runs still filled to 240,910,336, but discarded seven ranges rather than six
-before `ENOSPC` at 2,097,152. Both recovered the converted FUSE file and the
-full expected volume and passed retained-snapshot scrub. Neither completed
-a refill round. Both mirror controls still reached 243,531,776 bytes on
-all three refills and recovered exactly after process loss.
-
 | VM104 evidence | SHA-256 |
 | --- | --- |
 | CLI | `b25bb9c7cbcdacc2fd89a8188407dd83ed2c045eb43c4c4a2f9495fb23a9255c` |
@@ -175,6 +164,30 @@ claim. The probe logged before returning the existing refusal; neither
 stock nor probe admitted the request. The [Pool design](../../docs/design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 keeps this distinct from the logic deciding which data may be retired.
 
+With exact hole-only leaf pricing, a copy of that same refusal admitted the
+next 256 KiB discard and synced it under each profile. After `SIGKILL`, an
+unmodified read-only owner recovered the whole volume, original unwritten
+FUSE reservation and retained snapshot. Neither read-only reopen changed
+any member, and the original captured images were never written. Fresh 2+1
+runs still filled to 240,910,336, but discarded seven ranges rather than six
+before `ENOSPC` at 2,097,152. Both recovered the converted FUSE file and the
+full expected volume and passed retained-snapshot scrub. Neither completed
+a refill round. Both mirror controls still reached 243,531,776 bytes on
+all three refills and recovered exactly after process loss.
+
+An offline interior-relocation trial used disposable copies of the original
+refusal, before file conversion. After a `SIGKILL` following the first
+member install, stock Strict and Writeback both recovered the same data and
+still refused the discard. After all three installs, stock under both
+profiles synced the discard at 1,835,008, changed the first 4 KiB of the
+newly writable interior range on every member, and refused the next
+256 KiB discard at 2,097,152. After killing the mounted owner, stock
+read-only import recovered the full volume, retained snapshot and original
+unwritten FUSE reservation. Read-only import did not write the test copies. The original captured
+members remained unchanged. This establishes one physical
+reuse on both profiles; it does not pass three-round refill or power-loss
+qualification.
+
 | VM104 evidence | SHA-256 |
 | --- | --- |
 | CLI, optimized stock | `9efa6b2e34c3b1517ddea95ba42a282433a749930d91da7a7a77d95c4045abbc` |
@@ -184,6 +197,9 @@ keeps this distinct from the logic deciding which data may be retired.
 | Read-only census at the Strict refusal before file conversion | `bdc8b7c9e2b447ce3f56628d5a4aa6b00dc2887e363712e7d32ba246aebb7b5d` |
 | Exact copied cutoff, four-object deletion / stock | `a8f90a316dc2a2f38c1b7dbe87bca01b915f53456f6ba5268f7b50e0b981b6ff` / `77d23373161ef9cb6a361c36b456610a48628dae108d83ca1070d6d1880547c0` |
 | Read-only full-cohort Store placement quote | `0a2b7ca9f9a394f5f2dc7c23b06241fba81a4152bf118b49223422520ac95118` |
+| Read-only interior placement census | `2b672ff15e6df83c788b2530dd19c59660c5d604e599a51a50795eb70956b9ae` |
+| Interior-relocation trial CLI (offline installer only) | `537e8586e3e27c274ce6b8a8dd163963efa2e672079925ccbfd62252f316116a` |
+| Mixed and complete interior install, Strict and Writeback | `14c39ab56a78f3353f15556d1a1e62cb0fd8334498de5e4dbf4d255a43e1438a` |
 | CLI, optimized hole-only leaf pricing | `81518ec057fc18b27763f77089eb53d60a4bdbb05756a105aa5d78fc7422f54d` |
 | Exact copied cutoff, hole-only pricing and stock cold read | `e43e34b08e3cd9820d06a2067993dd5c794002ceb3d1bdddfd213a97905ebd16` |
 | Fresh 2+1 hole-only pricing Strict / Writeback | `e9691af5c5585ac622fbda4a7baab936618b3be0c3f65d7567cb7a65d5fc8c47` / `74301dd8491ef06cbacd75ffb2d61681f00d3a79bc56fb62f03f4df1aa636940` |

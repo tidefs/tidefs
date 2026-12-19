@@ -49661,7 +49661,10 @@ opened no append window, and still refused the next discard. A read-only
 quote for the entire verified cohort also cannot fund the next turn with the
 existing full-inventory placement. Exact hole-only leaf pricing admits and
 syncs the first falsely refused discard, but moves the refusal by just one
-256 KiB request in both profiles. The 2+1 refill gate remains open. See the
+256 KiB request in both profiles. An offline interior relocation on copies
+also let stock sync and reuse one range on all three members, while a
+first-member process cut recovered the old data without admitting a discard.
+A second discard still failed. The 2+1 refill gate remains open. See the
 [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 for the placement result and the boundary of the runtime fix.
 
