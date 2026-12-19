@@ -9041,6 +9041,7 @@ impl FuseVfsAdapter {
                 && self.local_linux_request_flags
                 && !self.guest_transport
                 && self.has_forget_refcount(ino)
+                && self.removed_lookup_attrs.lock().unwrap().contains_key(&ino)
             {
                 e.getattr(InodeId::new(ino), Some(efh), &Self::system_request_ctx())
                     .ok()
@@ -9055,7 +9056,9 @@ impl FuseVfsAdapter {
                         if refs.contains_key(&ino) {
                             // Refresh an unlink projection, never create one
                             // for a different namespace operation.
-                            if let Some(saved) = self.removed_lookup_attrs.lock().unwrap().get_mut(&ino) {
+                            if let Some(saved) =
+                                self.removed_lookup_attrs.lock().unwrap().get_mut(&ino)
+                            {
                                 *saved = attr;
                             }
                         }
