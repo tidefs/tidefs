@@ -126,6 +126,17 @@ the snapshot and file grant, completed all rounds and passed exact cold
 verification. These extra runs used process probes on the same CLI, not
 physical power cuts.
 
+With exact hole-only leaf pricing, a copy of that same refusal admitted the
+next 256 KiB discard and synced it under each profile. After `SIGKILL`, an
+unmodified read-only owner recovered the whole volume, original unwritten
+FUSE reservation and retained snapshot. Neither read-only reopen changed
+any member, and the original captured images were never written. Fresh 2+1
+runs still filled to 240,910,336, but discarded seven ranges rather than six
+before `ENOSPC` at 2,097,152. Both recovered the converted FUSE file and the
+full expected volume and passed retained-snapshot scrub. Neither completed
+a refill round. Both mirror controls still reached 243,531,776 bytes on
+all three refills and recovered exactly after process loss.
+
 | VM104 evidence | SHA-256 |
 | --- | --- |
 | CLI | `b25bb9c7cbcdacc2fd89a8188407dd83ed2c045eb43c4c4a2f9495fb23a9255c` |
@@ -172,6 +183,11 @@ keeps this distinct from the logic deciding which data may be retired.
 | Strict stock/probe pair with the `--erasure` runner | `aa7736ba2a7f0b8c1aabe4a4b877a738dae8886d29ab7397da270827418ccd67` |
 | Read-only census at the Strict refusal before file conversion | `bdc8b7c9e2b447ce3f56628d5a4aa6b00dc2887e363712e7d32ba246aebb7b5d` |
 | Exact copied cutoff, four-object deletion / stock | `a8f90a316dc2a2f38c1b7dbe87bca01b915f53456f6ba5268f7b50e0b981b6ff` / `77d23373161ef9cb6a361c36b456610a48628dae108d83ca1070d6d1880547c0` |
+| Read-only full-cohort Store placement quote | `0a2b7ca9f9a394f5f2dc7c23b06241fba81a4152bf118b49223422520ac95118` |
+| CLI, optimized hole-only leaf pricing | `81518ec057fc18b27763f77089eb53d60a4bdbb05756a105aa5d78fc7422f54d` |
+| Exact copied cutoff, hole-only pricing and stock cold read | `e43e34b08e3cd9820d06a2067993dd5c794002ceb3d1bdddfd213a97905ebd16` |
+| Fresh 2+1 hole-only pricing Strict / Writeback | `e9691af5c5585ac622fbda4a7baab936618b3be0c3f65d7567cb7a65d5fc8c47` / `74301dd8491ef06cbacd75ffb2d61681f00d3a79bc56fb62f03f4df1aa636940` |
+| Fresh mirror hole-only pricing Strict / Writeback | `e9160ca982c58f6995c66917f104bfd1224c0b2e7dfbf31a8d550001e99d6e43` / `bd617219aaac7e9c740ad9bf13899251850d170fa78f478a4a4f5178f094e11d` |
 
 ### Cut the guest after acknowledged discard and refill
 

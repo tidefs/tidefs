@@ -49597,17 +49597,13 @@ snapshot scrub on read-only reopen without changing the members. The 2+1
 acceptance test must preserve the initial 240,910,336-byte fill, complete
 three rounds and preserve recovery and the reserve. A four-object committed
 deletion control on a copy of the exact refusal used 8,752 bytes per member,
-opened no append window, and still refused the next discard. No runtime fix
-has landed. The [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
-keeps this result separate from the proposed cohort release.
-
-**Taken — session three, price hole-only named-volume leaves from the successor.**
-Own the sparse-leaf admission bound in `tidefs-pool-runtime`. Check whether
-pricing the retained mapping after a discard admits the real first refused
-256 KiB operation on the complete raw 2+1 carrier. Keep dirty payload,
-map ancestors, root, receipt and file reservation backing charged. Verify
-staged edits, refusal and exact recovery through the mounted FUSE/ublk owner;
-removing an admission overestimate alone does not pass sustained refill.
+opened no append window, and still refused the next discard. A read-only
+quote for the entire verified cohort also cannot fund the next turn with the
+existing full-inventory placement. Exact hole-only leaf pricing admits and
+syncs the first falsely refused discard, but moves the refusal by just one
+256 KiB request in both profiles. The 2+1 refill gate remains open. See the
+[complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
+for the placement result and the boundary of the runtime fix.
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)

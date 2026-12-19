@@ -3287,12 +3287,29 @@ batch as a foreground rescue, not every possible placement of a release cohort.
 The [evidence table](../../validation/named-ublk-geometry/README.md#reproduce-the-complete-21-refusal)
 identifies these controls.
 
-Test a single Pool-selected release cohort next. Require each proposed exact
-member inventory to fit in predecessor-safe staging, then price the post-select
-append window on **every** member for the same discard and FUSE grant. Count
-space only after the recovery choice no longer needs those births. If the
-complete cohort still leaves only small gaps, the next candidate needs different
-placement, not cheaper tombstones. Return no-fit before writes if an exact
+A read-only placement query on the exact refusal found only one aligned
+predecessor-safe staging interval, 7,180,288 bytes on each member. The
+projected inventory that drops all 1,452 verified shard and receipt rows
+per member would stage in 536,576 bytes, but leaves a direct append window
+of only 6,643,712 bytes. It would take 7,182,996 bytes to keep the current
+recovery reserve, account for the terminator, cold generation marker and
+receipt, and fund the original discard and file grant. The existing bounded
+relocation and prefix/tail reopening planners found no qualifying plan,
+even when geometry alone allowed copying the canonical rows. This quote
+excludes a new Pool decision record; it did not install an inventory or
+establish authority to omit any row. Simply grouping the deletions cannot
+fund the request under this inventory layout.
+
+The named-volume runtime now charges a hole-only dirty leaf for the exact
+surviving slices rather than pricing every cleared block as an insertion.
+Both Strict and Writeback on VM104 can sync the formerly refused discard
+without changing the original fill or file grant. A stock read-only owner
+recovered the whole volume, retained snapshot and unwritten file reservation
+after the candidate owner was killed on copies of the original cut. Fresh
+runs in both profiles still refuse at the following 256 KiB boundary.
+This fixes an admission overestimate, not the allocator.
+
+The next candidate needs different placement. Return no-fit before writes if an exact
 physical prefix cannot leave the original grant and recovery reserve intact. A
 fenced, ambiguous outcome requires reopen rather than a second route.
 Check the smallest funded next discard and subsequent refill on the same

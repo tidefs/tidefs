@@ -57,6 +57,33 @@ impl Span {
     }
 }
 
+/// Visit the retained slices of the authenticated base spans. The hole
+/// indices are increasing. Never merge across an immutable span boundary.
+pub(super) fn visit_hole_slices(
+    base: &[Span], holes: impl Iterator<Item = u16>, mut visit: impl FnMut(Span),
+) {
+    let mut holes = holes.peekable();
+    for &span in base {
+        let mut start = span.start;
+        let stop = span.end();
+        while let Some(hole) = holes.next_if(|&hole| hole < stop) {
+            if start < hole {
+                visit(span.slice(start, hole));
+            }
+            start = start.max(hole + 1);
+        }
+        if start < stop {
+            visit(span.slice(start, stop));
+        }
+    }
+}
+
+pub(super) fn surviving_slices(base: &[Span], holes: impl Iterator<Item = u16>) -> usize {
+    let mut spans = 0;
+    visit_hole_slices(base, holes, |_| spans += 1);
+    spans
+}
+
 /// A handle's pending mutations of one leaf. Read the base mapping once;
 /// keep only changed blocks, and pack mapped data into bounded immutable
 /// allocations at flush. `None` removes a mapping; zero bytes may also stay mapped.
@@ -78,9 +105,10 @@ impl DirtyLeaf {
         payloads: usize,
         base: usize,
         limit: usize,
+        hole_spans: Option<usize>,
     ) -> impl Iterator<Item = u64> {
-        // Each edit can split one predecessor span and insert one new run.
-        let spans = (base + 2 * edits).min(usize::from(BLOCKS));
+        // A data edit can split one predecessor span and insert one new run.
+        let spans = hole_spans.unwrap_or_else(|| (base + 2 * edits).min(usize::from(BLOCKS)));
         payload_object_blocks(payloads, limit)
             .map(|blocks| (blocks * BLOCK) as u64)
             .chain((edits != 0 && spans != 0).then_some(encoded_len(spans as u64)))
@@ -172,6 +200,33 @@ mod tests {
         ImmutableObjectRef {
             object_key: ObjectKey::from_bytes32([name; 32]),
             digest: [name; 32],
+        }
+    }
+
+    #[test]
+    fn hole_slices_and_price_match_single_block_clears() {
+        let dense = Span::dense(reference(1));
+        let other = Span::dense(reference(2));
+        let base = [dense.slice(2, 6), other.slice(6, 8), dense.slice(9, 12)];
+        // Include holes on span boundaries, holes before/after all spans,
+        // every way of clearing a whole span and adjacency across objects.
+        for mask in 0u16..1 << 13 {
+            let holes = (0..13).filter(|block| mask & (1 << block) != 0);
+            let mut reference = base.to_vec();
+            for block in holes.clone() {
+                replace(&mut reference, block, block + 1, None);
+            }
+            let mut actual = Vec::new();
+            visit_hole_slices(&base, holes.clone(), |slice| actual.push(slice));
+            assert_eq!(actual, reference, "mask {mask:#b}");
+            let edits = holes.count();
+            let price = DirtyLeaf::append_bytes(edits, 0, base.len(), 16, Some(actual.len()))
+                .collect::<Vec<_>>();
+            if edits == 0 || reference.is_empty() {
+                assert!(price.is_empty());
+            } else {
+                assert_eq!(price, [encode(&reference).len() as u64]);
+            }
         }
     }
 

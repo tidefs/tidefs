@@ -5554,6 +5554,7 @@ struct VolumeLeafChanges<'a> {
     before: (usize, usize),
     after: (usize, usize),
     base_spans: usize,
+    hole_spans: [Option<usize>; 2],
 }
 
 /// A speculative write plan. The exclusive borrow keeps the private map
@@ -5784,11 +5785,21 @@ fn plan_volume_leaf_changes<'a>(
             + usize::from(bytes.is_some());
         blocks.push((block, keep, bytes));
     }
+    let before_holes = (previous_edits != 0 && previous_payloads == 0)
+        .then(|| volume_ranges::surviving_slices(&source.base, source.edits.keys().copied()));
+    let after_holes = (edits != 0 && payloads == 0).then(|| {
+        let stop = start + count as u16;
+        let holes = source.edits.range(..start).map(|(&block, _)| block)
+            .chain(blocks.iter().filter_map(|&(block, keep, _)| keep.then_some(block)))
+            .chain(source.edits.range(stop..).map(|(&block, _)| block));
+        volume_ranges::surviving_slices(&source.base, holes)
+    });
     VolumeLeafChanges {
         blocks,
         before: (previous_edits, previous_payloads),
         after: (edits, payloads),
         base_spans: source.base.len(),
+        hole_spans: [before_holes, after_holes],
     }
 }
 
@@ -8131,15 +8142,15 @@ impl PoolVolume {
         &self, runtime: &PoolRuntime, bytes: u64, changes: &VolumeLeafChanges<'_>,
     ) -> Result<u64> {
         let limit = self.payload_limit(runtime);
-        let cost = |(edits, payloads)| -> Result<u64> {
-            volume_ranges::DirtyLeaf::append_bytes(edits, payloads, changes.base_spans, limit)
+        let cost = |(edits, payloads), hole_spans| -> Result<u64> {
+            volume_ranges::DirtyLeaf::append_bytes(edits, payloads, changes.base_spans, limit, hole_spans)
                 .try_fold(0u64, |a, b| {
                     a.checked_add(runtime.pool.data_object_append_cost(b)?)
                         .ok_or(PoolRuntimeError::Bounds)
                 })
         };
-        let old = cost(changes.before)?;
-        let next = cost(changes.after)?;
+        let old = cost(changes.before, changes.hole_spans[0])?;
+        let next = cost(changes.after, changes.hole_spans[1])?;
         bytes.checked_sub(old).and_then(|b| b.checked_add(next)).ok_or(PoolRuntimeError::Bounds)
     }
 
@@ -8899,6 +8910,11 @@ impl PoolVolume {
         objects: &mut Vec<(ObjectKey, Vec<u8>)>,
     ) -> Option<ImmutableObjectRef> {
         use volume_ranges::{BLOCK, Span};
+        if dirty.edits.values().all(Option::is_none) {
+            let mut spans = Vec::new();
+            volume_ranges::visit_hole_slices(&dirty.base, dirty.edits.keys().copied(), |slice| spans.push(slice));
+            return prepare_volume_leaf(self.dataset_id, &spans, objects);
+        }
         let mut spans = dirty.base.clone();
         let mut holes = dirty
             .edits
