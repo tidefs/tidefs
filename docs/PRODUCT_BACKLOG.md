@@ -15677,9 +15677,12 @@ subtree and inode, updates both parent link counts only on crossing,
 and checks destination ancestry from the verified predecessor. The
 existing selector transaction publishes the whole move. See the
 [44 mounted boots and failure checks](../validation/ordinary-native-vfs/README.md#move-a-directory-to-a-vacant-name)
-for inline and indexed parents and moved trees. This corrects an existing
-rename obligation; native directory replacement, directory exchange and
-performance acceptance are still open.
+for inline and indexed parents and moved trees. The
+[exact `03c27721c` QA bundle](../validation/offline-transfer/README.md#installed-native-vacant-directory-moves-on-03c27721c)
+installed in two disconnected stores and passed those 44 boots and the
+132 regular-file rename boots with its installed binaries. Native
+directory replacement, directory exchange and performance acceptance
+are still open.
 
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now

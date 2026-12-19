@@ -5514,3 +5514,37 @@ intact repair with the expected bytes and timestamps.
 This used an ephemeral QA signer, a same-guest rebuild of the workspace
 and modules, and the unchanged pinned Linux `7.3.8` kernel. It is not an
 independent rebuild, release signature, or performance result.
+
+### Installed native vacant directory moves on `03c27721c`
+
+On December 19, 2026, b851 packaged exact master revision
+`03c27721c5e31385e70465ce182dd3927e0bcecc`, tree
+`81afecb0ba5b9d7996f4bfdd0df7a620701e67c1`. The QA guest rebuilt the
+workspace and both modules from pinned inputs and reused its verified
+Linux `7.3.8` kernel. Two disconnected receivers each started with an
+empty Nix store and verified the same 42-path closure. The first refused
+an unsigned bundle and a signed bundle for the unselected revision before
+import. The second checked the installed binaries, including a byte-for-byte
+match of the [VFS module used in the original comparison](../ordinary-native-vfs/README.md#move-a-directory-to-a-vacant-name),
+and ran the tests from its read-only store.
+
+All 44 directory-move boots and 132 regular-file rename boots passed.
+The directory matrix checked moves to vacant names in the same or a
+new parent, with inline and indexed directories. It covered a held
+directory's identity and `..`, parent link counts, and cold native and
+read-only FUSE readback. Following a selector I/O failure, the old view
+remained readable on cold open. Repair refused a damaged prepared
+directory header without changing the member; intact repair installed
+the exact move.
+
+| Guest b851 evidence | SHA-256 |
+| --- | --- |
+| Exact source archive | `6d86cb0871d892d2e3e940e80b47cba32b12e32ba919c6b4f6ce49e999523b24` |
+| QA bundle manifest (`exact-03c27721c-stock.NOByfi`) | `d346010bcea5f5035b79248923a5519251fc91ac87e9f5e70dd69bcf26232979` |
+| Package and first install checks (same directory) | `8befcf1178eff9e379a185ff387785cbb5d310e8c564bc9d2ed4e764f66d1714` |
+| Second install and runtime checks (`03c27721c-installed-directory-move.IfsX3K`) | `07fa5a0e743cbf6de2ac3095fa2844564b7f5413cae2979a22d8c5eeb426cb09` |
+
+This is same-guest QA with an ephemeral signer and abrupt VM stops. It
+is not an independent rebuild, release signing, electrical power-cut
+evidence, or performance acceptance. Native directory replacement and
+exchange are outside the tested scope.
