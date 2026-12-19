@@ -1919,7 +1919,9 @@ echo "validation_tier=mounted-userspace"
 echo "filesystem=fuse-xfstests"
 echo "=== End ==="
 
-sync
+if sync; then
+    printf '\nTIDEFS_FUSE_XFSTESTS_DONE\n'
+fi
 sleep 1
 poweroff -f
 
@@ -2124,6 +2126,8 @@ CRASHCMDS
       fi
     elif [ "$QEMU_RC" -ne 0 ]; then
       printf '\nTIDEFS-ROW BLOCKED: qemu_exit -- QEMU exited with status %s\n' "$QEMU_RC" >> "$VAL_LOG"
+    elif ! LC_ALL=C grep -aFqx -e 'TIDEFS_FUSE_XFSTESTS_DONE' -e $'TIDEFS_FUSE_XFSTESTS_DONE\r' "$VAL_LOG"; then
+      printf '\nTIDEFS-ROW BLOCKED: guest_completion -- guest did not emit the completion marker\n' >> "$VAL_LOG"
     fi
 
     for requested in $TEST_LIST; do

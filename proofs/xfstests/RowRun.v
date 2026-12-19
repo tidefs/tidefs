@@ -108,29 +108,40 @@ Print Assumptions report_results_ignore_diagnostic_encoding.
 
 (* The wrapper preserves row evidence and records incomplete VM completion
    under a separate host key, before reducing the report. *)
-Definition completed_vm (timed_out : bool) (rc : nat) :=
-  negb timed_out && (rc =? 0).
+Definition completed_vm (timed_out : bool) (rc : nat) (guest_done : bool) :=
+  negb timed_out && (rc =? 0) && guest_done.
 
-Definition record_vm_completion (host : nat) timed_out rc rows :=
-  if completed_vm timed_out rc then rows else (host, Blocked) :: rows.
+Definition record_vm_completion (host : nat) timed_out rc guest_done rows :=
+  if completed_vm timed_out rc guest_done then rows else (host, Blocked) :: rows.
 
-Theorem interrupted_vm_is_blocked host timed_out rc rows :
-  completed_vm timed_out rc = false ->
+Theorem interrupted_vm_is_blocked host timed_out rc guest_done rows :
+  completed_vm timed_out rc guest_done = false ->
   ~ In host (map fst rows) ->
-  reported host (record_vm_completion host timed_out rc rows) = Some Blocked.
+  reported host (record_vm_completion host timed_out rc guest_done rows) = Some Blocked.
 Proof.
   intros H Fresh. unfold record_vm_completion. rewrite H. cbn.
   rewrite Nat.eqb_refl, (proj2 (absent_exact host rows) Fresh). reflexivity.
 Qed.
 
-Theorem vm_completion_preserves_guest host row timed_out rc rows :
+Theorem vm_completion_preserves_guest host row timed_out rc guest_done rows :
   row <> host ->
-  reported row (record_vm_completion host timed_out rc rows) = reported row rows.
+  reported row (record_vm_completion host timed_out rc guest_done rows) = reported row rows.
 Proof.
-  intros H. unfold record_vm_completion. destruct (completed_vm timed_out rc).
+  intros H. unfold record_vm_completion. destruct (completed_vm timed_out rc guest_done).
   - reflexivity.
   - cbn [reported fst]. now rewrite (proj2 (Nat.eqb_neq host row) (not_eq_sym H)).
 Qed.
+
+Theorem vm_completion_requires_guest_done timed_out rc guest_done :
+  completed_vm timed_out rc guest_done = true <->
+  timed_out = false /\ rc = 0 /\ guest_done = true.
+Proof.
+  unfold completed_vm. rewrite !andb_true_iff, negb_true_iff, Nat.eqb_eq.
+  tauto.
+Qed.
+Print Assumptions vm_completion_requires_guest_done.
+Print Assumptions interrupted_vm_is_blocked.
+Print Assumptions vm_completion_preserves_guest.
 
 (* The host has already parsed each literal row as one identity. Staging
    takes exactly the nonempty list in its original order, or no list. *)
