@@ -4007,7 +4007,9 @@ and a clone with the same filesystem UUID but a different namespace WWID.
 All refusal boots left the scratch and clone images unchanged. The selected
 namespace recovered the acknowledged rename and volume flush after a VM cut
 and a second VM cut during recovery. In the corruption boot, file and volume
-reads returned `EIO` and fresh writable admission refused.
+reads returned `EIO`. The fresh FUSE refusal was read-only; only ublk tried a
+fresh writer. See the [corrected fixture run](#external-nvme-rehearsal-with-a-fresh-fuse-writer-check)
+for explicit writable FUSE refusal on the same installed runtime.
 
 The rehearsal exited zero. The outer wrapper exited 1 afterward because it
 compared the independently generated staged and rehearsed compressed
@@ -4026,6 +4028,42 @@ Before a physical run, identify and authorize the sacrificial NVMe namespace,
 record its serial, firmware, WWID and ext4 UUID, and verify independent console
 capture and power removal to both host and drive. The VM rehearsal does not
 qualify those dependencies, and this QA pin is not a selected release.
+
+### External NVMe rehearsal with a fresh FUSE writer check
+
+The corrected fixture retained the read-only FUSE control and also tried
+`--canonical-edit` on the same damaged member. The exact `11df69af9` QA
+runtime was imported offline again, with all 42 closure paths and hashes
+matching. Only the two fixture files differed from the archived source;
+there was no runtime or format change.
+
+All nine boots passed. The five wrong-device cases left media unchanged.
+The two VM cuts preserved the acknowledged rename and volume flush. After
+one-byte damage to each copy, live FUSE and ublk reads returned `EIO` without
+changing the destination buffers. Fresh read-only and writable FUSE and fresh
+writable ublk refused with `DigestMismatch`, leaving no mount or exported
+device and preserving the damaged copies and originals. The earlier fixture
+passed without the writable FUSE marker; it is not evidence for that path.
+
+Rocq and `rocqchk` rechecked `AuthenticatedExtentRead.a_digest_mismatch_refuses`
+and `ReceiptedCheckpoint.damaged_selected_prepare_refuses_without_fallback`.
+These are properties of the abstract checked read and selected closure;
+the VM run, not the proofs, observed carrier admission and unchanged bytes.
+
+The rehearsal and wrapper both exited zero. The exact booted kernel and
+initramfs, both cut images and all nine boot logs are retained. The wrapper
+checked the independently staged and actually booted archive entries by
+path, metadata relevant to installation, and exact payload rather than
+requiring byte-identical build timestamps and archive inode numbers.
+
+| Artifact in `11df69af9-m2-fuse-writer.Ps5jk5` | SHA-256 |
+| --- | --- |
+| Fixture patch | `61d71d2825f0cd784d5faf99890d4f121af1aad82e74d269f1a7bf5428b206a5` |
+| Exact boot pair manifest (`tested-boot/BOOT.SHA256`) | `15bce12cdab29d876029cdbe14684ca9c1ece7eb40314e8e49c0f17d2f21c74b` |
+| Checked evidence (`checks-final.sha256`) | `7e36eb750d99786d6deccf2ed39cbf184edfce025486e7120adeb8e07007a0fd` |
+
+Use the updated fixture for the bench procedure. This identified no
+physical device, exercised no power relay and is not physical acceptance.
 
 ### Installed same-host clustered guests on `11df69af9`
 

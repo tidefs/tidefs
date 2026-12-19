@@ -228,18 +228,29 @@ verify)
     echo 'M2:verified';;
 corrupt)
     [ ! -e /work/bad.member ] && [ ! -L /work/bad.member ]
+    original_file=$($bb sha256sum "$f")
     $bb cp "$f" /work/bad.member
+    clean_file=$($bb sha256sum /work/bad.member)
+    [ "${clean_file%% *}" = "${original_file%% *}" ]
     run_fuse --read-only /work/bad.member & fsrv=$!
     wait_for fuse_exists
     m2-consumer corrupt /mnt /work/bad.member
+    damaged_file=$($bb sha256sum /work/bad.member)
+    [ "$damaged_file" != "$clean_file" ]
     $bb umount /mnt
     wait "$fsrv"
-    if (run_fuse --read-only /work/bad.member) >/corrupt.log 2>&1; then
-        $bb cat /corrupt.log; exit 1
-    fi
-    $bb cat /corrupt.log
-    $bb grep -Fq 'DigestMismatch' /corrupt.log
-    ! fuse_exists
+    for attach in --read-only --canonical-edit; do
+        echo "M2:fuse-corrupt-open $attach"
+        rc=0
+        (run_fuse "$attach" /work/bad.member) >/corrupt.log 2>&1 || rc=$?
+        $bb cat /corrupt.log
+        [ "$rc" = 1 ]
+        $bb grep -Fxq 'tidefsctl: canonical mount admission: member storage: Frame(DigestMismatch)' /corrupt.log
+        if fuse_exists; then exit 1; fi
+        [ "$($bb sha256sum /work/bad.member)" = "$damaged_file" ]
+        [ "$($bb sha256sum "$f")" = "$original_file" ]
+        echo "M2:fuse-corrupt-refused $attach"
+    done
     echo 'M2:corruption-denied'
     [ ! -e /work/bad-volume.member ] && [ ! -L /work/bad-volume.member ]
     original=$($bb sha256sum "$v")

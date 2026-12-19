@@ -2799,7 +2799,9 @@ def main():
     boot(opts, 'verify', disk, expect=(*selected, 'M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'),
          extra_cmdline=external, nvme_serial=nvme_serial)
     boot(opts, 'corrupt', disk,
-         expect=(*selected, 'M2:corrupted-byte=', 'M2:corrupt-read-eio', 'M2:corruption-denied',
+         expect=(*selected, 'M2:corrupted-byte=', 'M2:corrupt-read-eio',
+                 'M2:fuse-corrupt-refused --read-only', 'M2:fuse-corrupt-refused --canonical-edit',
+                 'M2:corruption-denied',
                  'M2:volume-corrupted-byte=', 'M2:volume-corrupt-read-eio', 'M2:volume-corruption-denied'),
          extra_cmdline=external, nvme_serial=nvme_serial)
     with (dst / 'sha256.txt').open('x') as out:

@@ -46863,18 +46863,14 @@ results. Every run reopened with exact data. Do not ship the candidate:
 there is no repeatable gain, the carrier fault cut was not run, and the
 write baseline still misses RAIDZ1.
 
-**Taken — session b851, check fresh writable FUSE admission on the M2 damaged copy.**
-The physical-boot fixture currently retries only read-only FUSE after
-damaging the file frame. Verify fresh writer refusal explicitly, with
-unchanged copies and originals. Use the existing M2 VM cut and keep
-physical admission unqualified.
-
-**M2 NVMe rehearsal passed and the exercised boot pair is staged on `11df69af9`.**
-The [boot and cut record](../validation/offline-transfer/README.md#external-nvme-boot-rehearsal-on-11df69af9)
-uses the same offline bundle as the raw-erasure and clustered block checks.
-It refused five wrong-device cases and recovered after two VM cuts. The
-exact exercised initramfs and kernel are retained; no physical media was
-used or authorized.
+**M2 VM rehearsal now checks fresh writable FUSE refusal on `11df69af9`.**
+The [corrected run and exact boot pair](../validation/offline-transfer/README.md#external-nvme-rehearsal-with-a-fresh-fuse-writer-check)
+use the same offline runtime as the
+[earlier rehearsal](../validation/offline-transfer/README.md#external-nvme-boot-rehearsal-on-11df69af9).
+All nine boots passed. After two VM cuts, live corruption returned `EIO`;
+both FUSE modes and the ublk writer refused the damaged copy without
+changing it or its original. Use the updated fixture for the physical
+bench. No physical media or power controller was used or authorized.
 
 **Installed same-host clustered guests passed on `11df69af9`.**
 All six [guest rows](../validation/offline-transfer/README.md#installed-same-host-clustered-guests-on-11df69af9)
