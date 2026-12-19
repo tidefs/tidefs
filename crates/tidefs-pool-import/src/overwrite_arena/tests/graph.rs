@@ -543,7 +543,7 @@ fn combined_publication_respects_pins_and_releases_only_after_collection() {
     let beta = place(&mut writer, b, 63);
     // Even an acknowledged later mapping cannot release the old read pin.
     let done = writer.begin_overwrite(b, beta, 3).unwrap().run();
-    assert_eq!(writer.finish_publication(done).unwrap(), None);
+    assert!(writer.finish_publication(done).unwrap().is_none());
     assert!(!writer.has_free_grain());
     assert!(matches!(writer.collect_read(pin.run()).unwrap(), ReadReply::Retry));
     assert_eq!(writer.select_retirement().unwrap(), Some(first.grain));
@@ -566,7 +566,7 @@ fn combined_publication_respects_pins_and_releases_only_after_collection() {
     let done = writer.begin_overwrite(b, third, 3).unwrap().run();
     assert!(!writer.has_free_grain());
     assert_eq!(writer.state().ranges[&first.grain].birth, first.birth);
-    assert_eq!(writer.finish_publication(done).unwrap(), Some(first.grain));
+    assert_eq!(writer.finish_publication(done).unwrap().map(|freed| freed.grain), Some(first.grain));
     assert!(writer.has_free_grain());
     assert!(!writer.state().ranges.contains_key(&first.grain));
     assert_eq!(writer.state().live.mappings[&b], third);

@@ -9,6 +9,19 @@ use tidefs_canonical_frame::{
     DatasetId, FRAME_BYTES,
 };
 
+/// A short-lived offer from the last collected publication, not authority to
+/// access an allocated grain. The owner must still withhold it before posting.
+pub struct FreedGrain {
+    #[cfg(target_os = "linux")]
+    pub(super) owner: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(any(test, target_os = "linux"))]
+    pub(super) grain: u64,
+    #[cfg(target_os = "linux")]
+    pub(super) birth: super::Birth,
+    #[cfg(target_os = "linux")]
+    pub(super) generation: u64,
+}
+
 const DRAIN_PAGES: usize = FOLD_PAGES + 1;
 // Reserve the possible split without reading a namespace page on the
 // owner turn. The edit uses two name pages, or three if it splits.
@@ -450,7 +463,7 @@ impl Writer {
 
     /// A successful control completion is the only transition that can
     /// install a new head or return replaced metadata and retired grains.
-    pub fn finish_publication(&mut self, done: Published) -> Result<Option<u64>> {
+    pub fn finish_publication(&mut self, done: Published) -> Result<Option<FreedGrain>> {
         let Publication { mut permit, publisher, predecessor, edit, _custody, .. } = done.work;
         if !std::sync::Arc::ptr_eq(&self.owner, &permit.owner) || self.member.publisher.is_some()
             || self.choice != predecessor
@@ -493,13 +506,12 @@ impl Writer {
                 Ok(freed)
             }
             Mutation::Retire { grain, .. } => {
-                self.release_retirement(grain);
-                Ok(Some(grain))
+                Ok(Some(self.release_retirement(grain)))
             }
         }
     }
 
-    fn install_overwrite(&mut self, write: Overwrite, generation: u64) -> Option<u64> {
+    fn install_overwrite(&mut self, write: Overwrite, generation: u64) -> Option<FreedGrain> {
         let Overwrite { index, mapping, old, placed, before, inode, fold, .. } = write;
         self.pending[index] = None;
         self.state.live.inodes.insert(mapping.0, inode);
@@ -507,14 +519,23 @@ impl Writer {
         self.state.ranges.insert(old.grain, Allocation { death: generation, ..before });
         self.state.ranges.insert(placed.grain, Allocation { birth: placed.birth, introduced: generation, death: 0 });
         self.state.retired.insert(old.grain);
-        if let Some((grain, _)) = fold { self.release_retirement(grain); }
-        fold.map(|(grain, _)| grain)
+        fold.map(|(grain, _)| self.release_retirement(grain))
     }
 
-    fn release_retirement(&mut self, grain: u64) {
+    fn release_retirement(&mut self, grain: u64) -> FreedGrain {
         self.state.retired.remove(&grain);
-        self.state.ranges.remove(&grain);
+        let _allocation = self.state.ranges.remove(&grain).expect("selected retirement allocation");
         self.free.insert(grain);
+        FreedGrain {
+            #[cfg(any(test, target_os = "linux"))]
+            grain,
+            #[cfg(target_os = "linux")]
+            birth: _allocation.birth,
+            #[cfg(target_os = "linux")]
+            generation: self.choice.generation,
+            #[cfg(target_os = "linux")]
+            owner: Arc::clone(&self.owner),
+        }
     }
 
     #[cfg(test)]
@@ -526,7 +547,7 @@ impl Writer {
     #[cfg(test)]
     pub fn select_retirement(&mut self) -> Result<Option<u64>> {
         let Some(work) = self.begin_retirement()? else { return Ok(None); };
-        self.finish_publication(work.run())
+        self.finish_publication(work.run()).map(|result| result.map(|freed| freed.grain))
     }
 }
 

@@ -22,6 +22,7 @@ pub struct Mount {
     pub key: [u8; 32],
     pub buffered: bool,
     pub overlap_successor: bool,
+    pub trim: bool,
     pub write_window: WriteWindow,
 }
 
@@ -55,6 +56,7 @@ struct Arena {
     write_window: WriteWindow,
     sealing: bool,
     overlap_successor: bool,
+    trim: bool,
     successor: Option<usize>,
     control: Control,
     selecting: Option<Selecting>,
@@ -160,7 +162,7 @@ impl Arena {
         }
     }
 
-    fn published(&mut self, done: Published) {
+    fn published(&mut self, done: Published, allow_trim: bool) {
         let selecting = self.selecting.take().expect("matched publication");
         let result = self.owner_mut().finish_publication(done);
         if let Err(error) = &result { eprintln!("arena publication: {error}"); self.broken = true; }
@@ -191,6 +193,12 @@ impl Arena {
         if let Some(index) = self.successor.take() {
             self.sealing = self.syncs.iter().any(Option::is_some);
             if self.writes[index].is_some() { self.expose_write(index); }
+        }
+        if allow_trim && self.trim && !self.broken && self.waiting.is_empty() {
+            if let Ok(Some(freed)) = result {
+                let owner = self.writer.as_mut().expect("mounted owner");
+                if let Err(error) = owner.try_trim(&self.sockets, freed) { eprintln!("arena trim post: {error}"); }
+            }
         }
     }
 
@@ -349,6 +357,7 @@ impl Arena {
 
     fn completions(&mut self) -> io::Result<()> {
         self.poll_writes()?;
+        if let Err(error) = self.owner_mut().poll_trim() { eprintln!("arena trim completion: {error}"); }
         for index in 0..self.reads.len() {
             let Some(job) = self.reads[index].as_mut() else { continue; };
             if let Some(outcome) = PendingRead::poll(&mut job.pending)? {
@@ -371,13 +380,16 @@ impl Arena {
     fn wait(&mut self, kernel: BorrowedFd<'_>) -> io::Result<()> {
         loop {
             let (kernel_ready, control_ready) = {
-                let mut events = Vec::with_capacity(4 + self.write_window.limit());
+                let mut events = Vec::with_capacity(5 + self.write_window.limit());
                 events.push(PollFd::new(&kernel, PollFlags::IN));
                 events.push(PollFd::new(&self.control.ready, PollFlags::IN));
                 events.extend(self.reads.iter().flatten().filter_map(|job| job.pending.as_ref())
                     .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
                 events.extend(self.writes.iter().flatten().filter_map(|job| job.pending.as_ref())
                     .map(|job| PollFd::from_borrowed_fd(job.readiness(), PollFlags::IN)));
+                if let Some(fd) = self.owner().trim_ready_fd() {
+                    events.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
+                }
                 match poll(&mut events, None) {
                     Ok(_) => (!events[0].revents().is_empty(), !events[1].revents().is_empty()),
                     Err(rustix::io::Errno::INTR) => continue,
@@ -386,7 +398,7 @@ impl Arena {
             };
             if control_ready {
                 let done = self.control.collect()?;
-                self.published(done);
+                self.published(done, true);
             }
             self.completions()?;
             if kernel_ready { return Ok(()); }
@@ -408,7 +420,7 @@ impl Filesystem for Arena {
     fn destroy(&mut self) -> Result<(), i32> {
         if self.writer.is_none() { return Ok(()); }
         match self.control.stop() {
-            Ok(Some(done)) => self.published(done),
+            Ok(Some(done)) => self.published(done, false),
             Ok(None) if self.selecting.is_none() => {},
             _ => self.broken = true,
         }
@@ -669,7 +681,7 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
         reads: [None, None], writes: std::array::from_fn(|_| None), broken: false, buffered: config.buffered,
         write_window: config.write_window, sealing: false, control,
-        overlap_successor: config.overlap_successor, successor: None,
+        overlap_successor: config.overlap_successor, trim: config.trim, successor: None,
         selecting: None, waiting: VecDeque::with_capacity(config.write_window.limit()), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];

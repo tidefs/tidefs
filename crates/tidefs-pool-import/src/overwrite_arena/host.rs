@@ -34,11 +34,11 @@ const REQUEST: usize = 112;
 const RESPONSE: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Lane { Read, Write }
+pub enum Lane { Read, Write, Trim }
 
 impl Lane {
-    fn name(self) -> &'static str { match self { Self::Read => "arena-read.sock", Self::Write => "arena-write.sock" } }
-    fn tag(self) -> u8 { match self { Self::Read => 1, Self::Write => 2 } }
+    fn name(self) -> &'static str { match self { Self::Read => "arena-read.sock", Self::Write => "arena-write.sock", Self::Trim => "arena-trim.sock" } }
+    fn tag(self) -> u8 { match self { Self::Read => 1, Self::Write => 2, Self::Trim => 3 } }
 }
 
 /// Supplied only by the owner after charging work and verifying the mapping.
@@ -115,34 +115,43 @@ impl Pending {
     }
 }
 
-/// The kernel holds all three descriptors from packet submission until
+/// The kernel holds the passed descriptors from packet submission until
 /// receipt or socket destruction. The client also retains its original claim.
-pub(super) fn submit(directory: &Path, lane: Lane, ticket: Ticket, member: &File, custody: &File, body: &File) -> io::Result<Pending> {
+pub(super) fn submit(directory: &Path, lane: Lane, ticket: Ticket, member: &File, custody: &File, body: Option<&File>) -> io::Result<Pending> {
     private_directory(directory)?;
     let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags(), None)?;
     connect(&socket, &SocketAddrUnix::new(directory.join(lane.name()))?)?;
     if socket_peercred(&socket)?.uid.as_raw() != 0 { return Err(invalid("arena host endpoint is not root")); }
-    let fds = [member.as_fd(), custody.as_fd(), body.as_fd()];
+    let fds = [member.as_fd(), custody.as_fd(), body.unwrap_or(member).as_fd()];
+    let count = if lane == Lane::Trim { 2 } else { 3 };
+    if body.is_some() != (count == 3) { return Err(invalid("arena lane payload differs")); }
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = SendAncillaryBuffer::new(&mut space);
-    if !control.push(SendAncillaryMessage::ScmRights(&fds)) { return Err(invalid("arena worker descriptors do not fit")); }
+    if !control.push(SendAncillaryMessage::ScmRights(&fds[..count])) { return Err(invalid("arena worker descriptors do not fit")); }
     let sent = sendmsg(&socket, &[IoSlice::new(&ticket.encode(lane))], &mut control, SendFlags::NOSIGNAL)?;
     if sent != REQUEST { return Err(invalid("arena worker packet was not sent atomically")); }
     Ok(Pending(socket))
 }
 
-fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<(Ticket, [File; 3])> {
+fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<(Ticket, File, File, Option<File>)> {
     let mut bytes = [0; REQUEST];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let msg = recvmsg(socket, &mut [IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::CMSG_CLOEXEC | RecvFlags::DONTWAIT)?;
-    let fds: Vec<_> = control.drain().flat_map(|message| match message {
+    let mut fds = control.drain().flat_map(|message| match message {
         RecvAncillaryMessage::ScmRights(fds) => Some(fds), _ => None,
-    }).flatten().map(File::from).collect();
+    }).flatten().map(File::from);
     if msg.bytes != REQUEST || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
         return Err(invalid("incomplete arena worker packet"));
     }
-    Ok((Ticket::decode(lane, &bytes)?, fds.try_into().map_err(|_| invalid("expected three arena descriptors"))?))
+    let ticket = Ticket::decode(lane, &bytes)?;
+    let member = fds.next().ok_or_else(|| invalid("missing arena member"))?;
+    let custody = fds.next().ok_or_else(|| invalid("missing arena import custody"))?;
+    let body = fds.next();
+    if body.is_some() != (lane != Lane::Trim) || fds.next().is_some() {
+        return Err(invalid("unexpected arena lane descriptors"));
+    }
+    Ok((ticket, member, custody, body))
 }
 
 fn flags() -> SocketFlags { SocketFlags::CLOEXEC | SocketFlags::NONBLOCK }

@@ -52,7 +52,7 @@ impl Placement {
             grain: self.grant.grain, digest,
         };
         let pending = host::buffer(Some(&self.input)).and_then(|body| {
-            host::submit(directory, Lane::Write, ticket, &self.member, &self.custody, &body)
+            host::submit(directory, Lane::Write, ticket, &self.member, &self.custody, Some(&body))
         });
         match pending {
             Ok(pending) => {

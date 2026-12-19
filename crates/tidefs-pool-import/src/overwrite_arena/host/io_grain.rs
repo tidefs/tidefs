@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{invalid, Lane, Ticket};
-use rustix::fs::{fcntl_add_seals, fcntl_get_seals, fcntl_getfl, memfd_create, MemfdFlags, OFlags, SealFlags};
+use rustix::fs::{fallocate, FallocateFlags, fcntl_add_seals, fcntl_get_seals, fcntl_getfl, memfd_create, MemfdFlags, OFlags, SealFlags};
 use std::{fs::{File, OpenOptions}, io::{self, Seek, SeekFrom}, os::{fd::AsRawFd, unix::fs::{FileExt, FileTypeExt, MetadataExt}}};
 use tidefs_canonical_frame::overwrite_arena::{Geometry, GRAIN_BYTES};
 use tidefs_types_pool_label_core::{decode_label, features::OVERWRITE_ARENA_INCOMPAT, POOL_LABEL_SIZE};
@@ -45,15 +45,19 @@ fn reopen(supplied: &File, write: bool) -> io::Result<File> {
     Ok(member)
 }
 
-pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, bytes: &mut [u8]) -> io::Result<()> {
+pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: Option<&File>, bytes: &mut [u8]) -> io::Result<()> {
+    let writes = lane != Lane::Read;
     let flags = fcntl_getfl(supplied)?;
     if flags.intersects(OFlags::PATH | OFlags::APPEND | OFlags::DIRECT)
-        || (lane == Lane::Write && !flags.contains(OFlags::RDWR))
+        || (writes && !flags.contains(OFlags::RDWR))
         || (lane == Lane::Read && flags.intersects(OFlags::WRONLY | OFlags::RDWR))
     { return Err(invalid("arena worker member flags")); }
     // A block member's geometry seek must not change the owner's offset.
-    let mut member = reopen(supplied, lane == Lane::Write)?;
+    let mut member = reopen(supplied, writes)?;
     let reopened = member.metadata()?;
+    if lane == Lane::Trim && (!reopened.is_file() || body.is_some() || ticket.digest != [0; 32]) {
+        return Err(invalid("arena trim requires a regular member and no payload"));
+    }
     let mut label_bytes = vec![0; POOL_LABEL_SIZE];
     member.read_exact_at(&mut label_bytes, 0)?;
     let label = decode_label(&label_bytes).map_err(|_| invalid("arena worker member label"))?;
@@ -64,6 +68,11 @@ pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, 
     { return Err(invalid("arena worker member differs from ticket")); }
     let offset = Geometry::from_member_bytes(length, POOL_LABEL_SIZE as u64)
         .and_then(|geo| geo.data_offset(ticket.grain)).ok_or_else(|| invalid("arena worker grain out of bounds"))?;
+    if lane == Lane::Trim {
+        return fallocate(&member, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, offset, GRAIN_BYTES)
+            .map_err(Into::into);
+    }
+    let body = body.ok_or_else(|| invalid("arena body missing"))?;
     let seals = fcntl_get_seals(body)?;
     match lane {
         Lane::Read => {
@@ -80,5 +89,6 @@ pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, 
             if blake3::hash(bytes).as_bytes() != &ticket.digest { return Err(invalid("arena worker input digest differs")); }
             member.write_all_at(bytes, offset)
         }
+        Lane::Trim => unreachable!("handled without body"),
     }
 }

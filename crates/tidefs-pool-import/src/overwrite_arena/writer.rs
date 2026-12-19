@@ -11,8 +11,10 @@ mod remote;
 #[cfg(target_os = "linux")]
 pub use remote::{Dispatch, HostOutcome, PendingPlacement};
 #[cfg(target_os = "linux")]
+mod trim;
+#[cfg(target_os = "linux")]
 pub use read::PendingRead;
-pub use selection::{MkdirError, Publication, Published};
+pub use selection::{FreedGrain, MkdirError, Publication, Published};
 
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
 use std::{collections::BTreeSet, fs::File, io, sync::{Arc, atomic::{AtomicBool, Ordering}}};
@@ -52,6 +54,8 @@ pub struct Writer {
     reads: [Option<read::Pin>; read::READ_LIMIT],
     read_credits: read::ReadCredits,
     next_read: u64,
+    #[cfg(target_os = "linux")]
+    trim: trim::Trim,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,6 +135,8 @@ impl Writer {
             choice: epoch.choice, state: epoch.state, free, owner: Arc::new(AtomicBool::new(false)),
             next_sequence: 1, mkdir_in_flight: false, pending_mkdir: None, window, pending: std::array::from_fn(|_| None),
             reads: [None; read::READ_LIMIT], read_credits: Arc::default(), next_read: 1,
+            #[cfg(target_os = "linux")]
+            trim: trim::Trim::Idle,
         })
     }
 
@@ -256,5 +262,11 @@ impl Writer {
         Ok(())
     }
 
-    pub fn export(self) -> Result<()> { self.member.export() }
+    pub fn export(self) -> Result<()> {
+        // The socket may be dropped, but an accepted or queued job retains
+        // import custody. Export still needs the exact exclusive claim.
+        #[cfg(target_os = "linux")]
+        drop(self.trim);
+        self.member.export()
+    }
 }

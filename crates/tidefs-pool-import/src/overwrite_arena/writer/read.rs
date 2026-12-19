@@ -214,7 +214,7 @@ impl ReadWork {
         };
         let pending = host::buffer(None).and_then(|body| {
             let member = host::read_only(&self.member)?;
-            host::submit(directory, Lane::Read, ticket, &member, &self.custody, &body)
+            host::submit(directory, Lane::Read, ticket, &member, &self.custody, Some(&body))
                 .map(|pending| (pending, body))
         });
         match pending {

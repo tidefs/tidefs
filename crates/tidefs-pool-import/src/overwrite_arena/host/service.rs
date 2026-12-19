@@ -19,7 +19,7 @@ struct Job {
     ticket: Ticket,
     member: File,
     _custody: File,
-    body: File,
+    body: Option<File>,
 }
 
 struct Active { socket: OwnedFd, pool: [u8; 16] }
@@ -63,7 +63,7 @@ pub fn serve(directory: &Path, locks: &Path, lane: Lane, workers: usize, per_poo
 
 pub(super) fn serve_with(
     directory: &Path, locks: &Path, lane: Lane, workers: usize, per_pool: usize,
-    execute: impl Fn(Lane, Ticket, &File, &File, &mut [u8]) -> io::Result<()> + Sync,
+    execute: impl Fn(Lane, Ticket, &File, Option<&File>, &mut [u8]) -> io::Result<()> + Sync,
 ) -> io::Result<()> {
     private_directory(directory)?;
     private_directory(locks)?;
@@ -89,11 +89,11 @@ pub(super) fn serve_with(
             let complete = complete.clone();
             let wake_send = &wake_send;
             scope.spawn(move || {
-                let mut bytes = vec![0; GRAIN_BYTES as usize];
+                let mut bytes = vec![0; if lane == Lane::Trim { 0 } else { GRAIN_BYTES as usize }];
                 loop {
                     let item = queue.lock().expect("arena queue lock").recv();
                     let Ok((slot, job)) = item else { return; };
-                    let result = execute(lane, job.ticket, &job.member, &job.body, &mut bytes);
+                    let result = execute(lane, job.ticket, &job.member, job.body.as_ref(), &mut bytes);
                     drop(job);
                     if complete.send((slot, result)).is_err() { return; }
                     let _ = wake_send.send(&[1]);
@@ -146,7 +146,7 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
                 continue;
             }
             let arrival = arrivals.swap_remove(index);
-            let Ok((ticket, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
+            let Ok((ticket, member, record, body)) = receive(&arrival.socket, lane) else { continue; };
             let pool = ticket.identity.pool;
             let Ok(custody) = custody(locks, arrival.pid, ticket, &record) else { continue; };
             let available = active.iter().position(Option::is_none).filter(|_| per_pool_use.get(&pool).copied().unwrap_or(0) < per_pool);
