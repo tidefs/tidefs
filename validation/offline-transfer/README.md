@@ -4363,6 +4363,36 @@ Check list SHA-256:
 `b70a71d77c4840896b6d14b73686092f69f0362a8e66174884bf2294d82becbb`.
 These are VM cuts, not host and device power loss.
 
+### Installed ordinary mounted mirror volume turnover on `11df69af9`
+
+A fresh disconnected receiver imported the signed QA bundle for
+`11df69af96ff858fbb193f77817138a5ce23b292` and matched all 42 closure
+paths. The [mounted lifecycle fixture](../named-ublk-geometry/offline-resize-repeat.py)
+matched its development version at `e40958039`. The installed CLI served
+real FUSE mounts and ublk devices on Linux `7.0.0-44-generic`. The
+packaged Linux kernel and native modules were verified but not loaded.
+
+Two independent cases, Strict and Writeback, each completed 8,192
+ordinary 16 MiB volume create/delete cycles with a fresh two-member raw
+mirror. The fixture synced a block to the first temporary volume and
+refused deletion while it was attached. After clean owner shutdown, a
+read-only reopen found only the sibling volume. It read that whole
+volume, verified the synced FUSE guard, checked the retained snapshot's
+inventory and scrubbed its payload. The read-only reopen left both
+complete member hashes unchanged in each case. The unfixed development
+control stopped at cycle 926 in both modes; it was not rerun here.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Package checks (`exact-11df69af9-stock.u9wiej`) | `df60c197cf7381c54a7dc783a190ff269014d9cc7901edfb7290e4f8304be251` |
+| Installed `tidefsctl` | `fa3ed5e9bc66228a7f4a8a77e2a678002a76a4bc7b51edbb19601cbe0e84772f` |
+| Exact fixture | `25a50eb624ebfd718364bb9a9d32917f24f224ceae427d5323a1c6ef592767b5` |
+| Checks with cleanup (`11df69af9-installed-mirror-volumes.0qgryG`) | `7673f99f0d5b8f479ae6a8bb41dee638c36c30d854f2a17daf64cce438e188f2` |
+
+Both rows and the wrapper exited zero. No fixture loop or global `/nix`
+mount remained. This checks bounded ordinary volume lifecycle and clean
+cold readback, not physical interruption, rebuild, or performance.
+
 ### Installed mounted mirror clone and rename on `c328be6ff`
 
 The disconnected install ran the revision's
