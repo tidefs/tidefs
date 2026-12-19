@@ -12912,6 +12912,12 @@ package recovered the acknowledged bytes, returned `EIO` for failed
 barriers and preserved the original atime policies. This was not a
 kernel or physical power cut.
 
+**Taken — snajpagent a013, retain explicit kernel writeback on local FUSE root replacement.**
+Check the same Pool owner across clean unmount and a writable replacement.
+Match kernel negotiation and the existing live snapshot rollback refusal;
+read-only carriers still must not enable writeback. Do not change named
+mounts, rollback implementation, or shared-mapping durability semantics.
+
 **Fixed — managed local FUSE root remounts retain `--options sync`.**
 The same Pool owner now restores the kernel `sync` option and routes ordinary
 writes through the existing full sync path. On Linux `6.8.0-147-generic`,
