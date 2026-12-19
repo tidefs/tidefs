@@ -34896,10 +34896,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — profile warm reply preparation in the daemon (`1550dd71`).**
-Use a private diagnostic build of the mounted read callback, compare it
-with an uninstrumented build, and separate handle work, lookup, and
-materializing the reply. Do not ship probes in the normal read path.
+**Locate the cost of preparing a warm reply.**
+In the [mounted probe breakdown](../validation/owner-cache-scan/README.md#separate-scratch-copying-from-lookup-on-warm-hits),
+all 7,168 diagnostic hits reused reply scratch. Copying 128 KiB accounted
+for about 97% of measured probe time. Keep the probes out of the hot path.
+Investigate the copy before tuning the cache lock or lookup.
 
 **Compare warm read delivery at two widths.**
 On the [same warm whole-file cache](../validation/owner-cache-scan/README.md#compare-4-kib-and-128-kib-hits-on-the-same-files),

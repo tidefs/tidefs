@@ -679,6 +679,46 @@ lookup, and reply preparation. This trial changes no runtime behavior.
 | First batch | `0905a5bc6abf5a2f9265f8c0b9ad32c8eb6d153a5ec34651ef9e80472964edab` |
 | Repeat | `f0564efe7089b5c3d53b70d1fc2c6de88ce91e966414b1015bde8787c89562d2` |
 
+#### Separate scratch copying from lookup on warm hits
+
+On Linux `7.0.0-44-generic`, a private release build based on
+`tidefs/tidefs@8abdd2bfcf` split the existing owner-hit timer into six
+intervals. It also checked whether `Request::copy_for_reply` used the
+request's existing scratch buffer or allocated an owned fallback.
+The paired width fixture ran the uninstrumented build first, then two
+instrumented runs, then the uninstrumented build again. Each run had
+eight rounds and verified all 112 files after read-only reimport.
+
+The four runs verified 14,336 owner hits and 14,336 Linux page hits.
+All 7,168 instrumented owner hits used scratch. The six intervals
+sum to the existing probe timer. These are means per instrumented hit,
+in µs, for the two runs with kernel tracing off:
+
+| Probe interval | 4 KiB first / repeat | 128 KiB first / repeat |
+| --- | ---: | ---: |
+| Resolve the handle | 1.37 / 1.29 | 1.88 / 1.68 |
+| Plan the read | 0.91 / 1.17 | 0.99 / 0.96 |
+| Acquire the cache lock | 0.76 / 0.74 | 0.84 / 0.76 |
+| Look up the range | 0.99 / 0.94 | 1.20 / 1.05 |
+| Copy into reply scratch | 8.07 / 7.08 | 177.54 / 165.68 |
+| Account for the hit | 0.81 / 0.78 | 1.18 / 1.10 |
+
+Copying into scratch accounted for about 97% of measured 128 KiB
+probe time, including in the traced arms. The uninstrumented 128 KiB
+probe averaged 176 and 173 µs without tracing. Its application p95
+was 460 and 477 µs, compared with 521 and 482 µs with the diagnostic
+build. Guest steal ranged from zero to 2% in the untraced owner arms.
+Treat the breakdown as attribution, not an overhead correction or a
+per-request tail estimate. It does not show why the copy took that
+long, or qualify another reply path. No probes ship in the runtime.
+
+| JSONL evidence | SHA-256 |
+| --- | --- |
+| Uninstrumented, first | `d61cf6cc8117332c1874a85470e44228750b6110816bb403aa196ba5e7656436` |
+| Uninstrumented, repeat | `3303d58250d3c291639b8a5c1fb6106f151c948d31655b982194078da357a519` |
+| Instrumented, first | `b1cda0161c7ba38c54ead73668b404018467a9c2724d090dc975aacf2fbd1409` |
+| Instrumented, repeat | `f97bca0bd9b7a7a2e5cce18d5cb609d68811107c7080e7b56910fb28fdf41a97` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`
