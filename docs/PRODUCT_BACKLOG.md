@@ -17114,8 +17114,9 @@ The [torn-selector retry](../validation/ordinary-native-vfs/README.md#deliberate
 now restores a single damaged witness or first normal under the exact
 installed cover. Both refusals reproduced on the installed predecessor now
 recover in FUSE; bytes outside the two exact encodings still cause refusal
-without a member write. Native read-only observation is unchanged. No wire,
-selector-election or block admission change.
+without a member write. The exact `1c8c66628` package reproduced the results
+on a second empty disconnected receiver. Native read-only observation is
+unchanged. No wire, selector-election or block admission change.
 
 Session b851 retains remaining same-member handoffs before an EOF producer,
 including logical key reuse, natural space pressure, and sustained append and

@@ -556,8 +556,23 @@ intact regression `f075fa860369936b6bfac49741bbcb1b0a99f67ee709829bd95aa7a53fe07
 native reads `6da1f8b62c50619a19378aada9c8d9ce8df108bc24c02f316da6a656bd8f390f`.
 The two repaired tears were constructed on disposable copies. They do not
 qualify physical power loss, durability of arbitrary corruption, or an EOF
-producer. The tested empty receiver above installed the predecessor, not this
-retry change.
+producer.
+
+The exact offline QA package at
+`1c8c66628fe6977ca342919f2e0101106d4d1cb0` repeated the intact and torn
+matrices on a second empty disconnected Nix receiver. Both restored rows
+returned the exact installed file, then a new fsynced file after cold reopen.
+All three restore-stage faults repeated with the expected media and no label
+write; both out-of-profile tears refused unchanged. The installed VFS module
+and Linux image match the four native read-only boots above. The package
+contains 42 paths and was rebuilt against pinned inputs on the same host;
+unsigned and wrong-revision bundles were refused. This is a QA install, not
+release signing, an independent rebuild, or a physical cut.
+
+Signed QA manifest SHA-256
+`2e8d73577b49e639cbab62b9554a17b8be1304dc5d77d403349c53a638e07ed1`;
+package evidence `80d886878ad9d8bbbd2c1c4881be8416c27d716221c782d85d4ec5b023ff9777`;
+installed evidence `7e8dc2cb0c954bc3d805217d74b2adfbac31bd82e3941aef3de390eeaef15695`.
 
 ## Private covering-fold and selector-clear trial
 
