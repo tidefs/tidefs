@@ -2456,6 +2456,7 @@ fn start_mount(
                                     writeback_cache_timeout: config
                                         .writeback_cache
                                         .then_some(config.runtime.writeback_cache_timeout_secs),
+                                    fs_name: config.runtime.fs_name.clone(),
                                     mount_options,
                                 },
                             }

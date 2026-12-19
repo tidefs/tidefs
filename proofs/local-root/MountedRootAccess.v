@@ -24,3 +24,19 @@ Proof. reflexivity. Qed.
 Print Assumptions replacement_retains_initial_access.
 Print Assumptions foreground_does_not_add_access.
 Print Assumptions named_attachments_keep_restricted_access.
+
+(* The source label is display data; request mode and owner identity are
+   resolved separately. Only the replacement for this root uses its label. *)
+Definition mount_source {A} (default : A) (root : option A) :=
+  match root with Some source => source | None => default end.
+
+Theorem replacement_retains_root_source A (default configured : A) :
+  mount_source default (Some configured) = configured.
+Proof. reflexivity. Qed.
+
+Theorem named_attachments_keep_default_source A (default : A) :
+  mount_source default None = default.
+Proof. reflexivity. Qed.
+
+Print Assumptions replacement_retains_root_source.
+Print Assumptions named_attachments_keep_default_source.

@@ -770,7 +770,7 @@ impl SecondaryFilesystemMount {
         dataset: &str,
         path: &Path,
         requested_read_only: bool,
-        root_policy: Option<ManagedRootPolicy>,
+        root_policy: Option<&ManagedRootPolicy>,
     ) -> Result<Self, crate::MountStartupError> {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
         use crate::mount_options::{MountOptions, TimestampPolicy};
@@ -807,6 +807,7 @@ impl SecondaryFilesystemMount {
                 },
                 |policy| policy.mount_options,
             );
+            let fs_name = root_policy.map_or("tidefs", |policy| policy.fs_name.as_str());
             let timestamp_policy = mount_options.timestamp_policy.for_mount_mode(read_only);
             let writeback = root_policy
                 .and_then(|policy| policy.writeback_cache_timeout)
@@ -867,7 +868,7 @@ impl SecondaryFilesystemMount {
                 } else {
                     fuser::MountOption::RW
                 },
-                fuser::MountOption::FSName("tidefs".into()),
+                fuser::MountOption::FSName(fs_name.into()),
                 fuser::MountOption::DefaultPermissions,
             ];
             options.extend(crate::fuse_mount_options_for_mode(
@@ -1418,10 +1419,15 @@ impl SecondaryFilesystemMounts {
             AutomaticMountPurpose::RestoreWritable
         };
         for path in paths {
-            let mount = self.automatic_mountpoint(&path, purpose).and_then(|mountpoint| {
-                let Some(mountpoint) = mountpoint else { return Ok(None); };
-                self.open_carrier(manifest, &path, &mountpoint, manifest.read_only, None).map(Some)
-            });
+            let mount = self
+                .automatic_mountpoint(&path, purpose)
+                .and_then(|mountpoint| {
+                    let Some(mountpoint) = mountpoint else {
+                        return Ok(None);
+                    };
+                    self.open_carrier(manifest, &path, &mountpoint, manifest.read_only, false)
+                        .map(Some)
+                });
             match mount {
                 Ok(None) => {
                     eprintln!("filesystem '{}/{path}' not mounted: its parent is not mounted", manifest.pool_name);
@@ -1459,8 +1465,13 @@ impl SecondaryFilesystemMounts {
         dataset: &str,
         path: &Path,
         read_only: bool,
-        root_policy: Option<ManagedRootPolicy>,
+        managed_root: bool,
     ) -> Result<SecondaryFilesystemMount, String> {
+        let root_policy = if managed_root {
+            self.root_policy.as_ref()
+        } else {
+            None
+        };
         SecondaryFilesystemMount::open(&self.primary, manifest, dataset, path, read_only, root_policy)
             .map_err(|error| match error.close_error {
                 Some(close) => {
@@ -1565,12 +1576,12 @@ pub fn start_fuse_owner(
     )
 }
 
-#[derive(Clone, Copy)]
 pub(crate) struct ManagedRootPolicy {
     pub(crate) profile: CoherencyProfile,
     pub(crate) fixed_read_cache: bool,
     /// Timeout for an explicitly requested kernel writeback cache.
     pub(crate) writeback_cache_timeout: Option<u64>,
+    pub(crate) fs_name: String,
     /// Keep the effective root request across carrier replacement.
     pub(crate) mount_options: crate::mount_options::MountOptions,
 }
@@ -2377,26 +2388,31 @@ fn dispatch_request(
                     }
                     // Report only a visible path. An owner with a hidden
                     // carrier can still have mounted filesystems.
-                    mounts.root_policy.map(|_| {
+                    if mounts.root_policy.is_some() {
                         let mut current = manifest.clone();
-                        current.mountpoint = mounts.mounts.iter()
+                        current.mountpoint = mounts
+                            .mounts
+                            .iter()
                             .find(|mount| {
-                                mount.primary && !mount.session.guard.is_finished()
+                                mount.primary
+                                    && !mount.session.guard.is_finished()
                                     && mount.unmount.is_visible_for_report()
                             })
                             .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
-                        current
-                    }).or_else(|| {
+                        Some(current)
+                    } else if mounts
+                        .primary_mount
+                        .as_ref()
+                        .is_some_and(|primary| !primary.is_visible_for_report())
+                    {
                         // Direct local mounts keep a separate captured primary.
                         // Its manifest path is not a visibility observation.
-                        let primary = mounts.primary_mount.as_ref()?;
-                        if primary.is_visible_for_report() {
-                            return None;
-                        }
                         let mut current = manifest.clone();
                         current.mountpoint.clear();
                         Some(current)
-                    })
+                    } else {
+                        None
+                    }
                 }
                 Err(_) if request.command == LivePoolAdminCommand::PoolDestroy => {
                     return pool_destroy_refused(&request, manifest, None);
@@ -5407,7 +5423,7 @@ fn create_dataset_request(
         if result.exit_code != 0 {
             return result;
         }
-        match mounts.open_carrier(manifest, dataset, &mountpoint, false, None) {
+        match mounts.open_carrier(manifest, dataset, &mountpoint, false, false) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
                 mounts.attach(mount);
@@ -5533,17 +5549,11 @@ fn mount_secondary_filesystem_request(
         if let Err(error) = inspect_mount_directory(path, true) {
             return LivePoolAdminResponse::error(1, error);
         }
-        let root_policy = if dataset == "root" { mounts.root_policy } else { None };
-        if let Err(error) = mounts.finish_detached_carrier(dataset, root_policy.is_some(), shutdown) {
+        let managed_root = dataset == "root" && mounts.root_policy.is_some();
+        if let Err(error) = mounts.finish_detached_carrier(dataset, managed_root, shutdown) {
             return LivePoolAdminResponse::error(1, error);
         }
-        return match mounts.open_carrier(
-            manifest,
-            dataset,
-            path,
-            read_only,
-            root_policy,
-        ) {
+        return match mounts.open_carrier(manifest, dataset, path, read_only, managed_root) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
                 let read_only = mount.read_only;
