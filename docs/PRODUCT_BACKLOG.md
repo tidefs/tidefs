@@ -17168,13 +17168,25 @@ to native. This does not replace native repair. Coordinate the missing
 native repair with the shared checkpoint owner. Three matched private
 native timing pairs attributed 18.3% to the repeated range quote, 24.5%
 to fold and successor admission, and 35.4% to member barrier waits in QEMU. The last share overlaps fold
-publication and intent clear. Next test whether the same already
-verified successor can price the next range while keeping durable
-publication and all recovery checks. Preserve file bytes, metadata,
+publication and intent clear. Do not retain a quote in place of its fresh
+admission: that would drop the current pre-write damage checks for an
+upper bound of only 18.3% savings. Preserve file bytes, metadata,
 EOF, backing capacity and durability in the next comparison. Coordinate
 shared page turnover with its owner; this does not take it over, the EOF
 producer, FUSE mixed `syncfs`, or named block throughput. Stock install
 and matched-kernel comparison remain distinct.
+
+**Taken — session b851, native recovery of a split inventory selector.**
+Use the exact split exposed by [`dc52fdb54`](../validation/ordinary-native-vfs/README.md#private-span-replenishment-trial).
+Scope: writable native filesystem receipt admission and the named mount
+entry, using the existing checkpoint verifier. Leave the shared raw
+inventory and span format, checkpoint/rollover implementations, native
+block, FUSE, and the private replenishment caller unchanged. Require cold
+ownership without a repair at Pool claim, authenticated named admission
+before a repair, a repeatable second fault during repair, and no new
+allocation or acknowledgment until both span selectors are reread settled.
+Keep both cold readers exact. FUSE repair is a known control, not a way to
+qualify native repair.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
