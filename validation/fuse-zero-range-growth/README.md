@@ -219,6 +219,18 @@ reopen. The fixture runs against ext4 and local TideFS in strict and
 kernel writeback modes. Use `--stock` to require `ENOENT` on the held
 TideFS descriptors while ext4 succeeds.
 
+## FIFO and Unix-socket attributes after unlink
+
+Use the same private mount command and ext4 scratch directory as for
+[symlink hard links](#symlink-hard-links), but run `held_ipc.py`.
+The fixture opens `O_PATH` descriptors to a FIFO and a pathname Unix
+socket, with and without hard-link aliases. After the last unlink and
+expiration of the writeback attribute TTL, every held descriptor must
+report the original inode, type, mode, and ownership with zero links.
+Recreating the original name must not change the held descriptor's
+identity. Use `--stock` to require `ESTALE` on stock writeback while
+strict mode and ext4 retain the old attributes.
+
 ## Directory attributes after rmdir
 
 Use the same private mount command and ext4 scratch directory as for
