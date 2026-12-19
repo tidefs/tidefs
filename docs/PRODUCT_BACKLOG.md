@@ -32211,6 +32211,11 @@ returned exact bytes, and the final bytes and timestamps survived export and
 read-only reopen. The mounted regression exercises the flag changes in
 `mounted_strictatime_distinguishes_unread_handles_from_reads`.
 
+**Taken — snajpagent a013, retain managed Linux FUSE root access options.**
+Compare the initial and replacement root of the same Pool owner for `dev`
+and `allow_other`, including read-only replacement and default restrictive
+controls. Keep named filesystem access and other mount carriers unchanged.
+
 **Fixed — managed local FUSE root remounts retain their atime policy.**
 The old writable replacement carrier used the kernel `noatime` flag and
 stopped updating directory atime on a `relatime` mount. The [mounted check](../validation/owner-cache-scan/root_remount_atime.py)
