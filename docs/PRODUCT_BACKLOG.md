@@ -35023,10 +35023,11 @@ did not improve TideFS throughput or p95 in four paired rounds. The
 selected vCPUs still lost substantial time to the host. OpenZFS led
 both arms; this guest run does not qualify performance.
 
-**Taken — check sibling write isolation at the live cache limit (`1550dd71`).**
-Fill the root and child caches, then overlap forced owner hits on one
-mount with synced overwrites on the other. Check bytes and charge
-per dataset before and after the workload and reimport.
+**Verify sibling write isolation at the live cache limit.**
+The [mounted test](../validation/owner-cache-scan/README.md#check-sibling-write-isolation-at-the-cache-limit)
+kept the sibling warm in both directions. Root overwrites refreshed
+resident copies; child overwrites dropped them and refilled on reread.
+Check whether the root refresh rule can safely cover mounted children.
 
 **Check writable close retention at the owner cache limit.**
 In the [mounted comparison](../validation/owner-cache-scan/README.md#check-writable-close-at-the-owner-cache-limit),

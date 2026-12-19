@@ -50,7 +50,7 @@ def mounts(pool, child, phase, ro=False):
     pool.export()
 
 
-def status(pool):
+def status(pool, *, include_uncharged=False):
     for _ in range(10):
         reply = run([pool.cli, 'pool', 'status', pool.name, '--cache-only', '--json'], env=pool.env,
                     capture_output=True, text=True, timeout=5)
@@ -61,9 +61,11 @@ def status(pool):
             if sample['sampling'] == COVERAGE:
                 assert (sample['limit_bytes'], sample['dataset_limit_bytes']) == LIMITS, sample
                 assert sample['import_id'], sample
-                rows = {0 if int(row['dataset_id'].replace('-', ''), 16) == 0 else 1: row
-                        for row in sample['datasets']}
-                assert len(rows) == len(sample['datasets']) == 2, sample
+                datasets = sample['datasets'].copy()
+                if include_uncharged:
+                    datasets.extend(dict(row, retained_bytes=0) for row in sample['uncharged_activity'])
+                rows = {0 if int(row['dataset_id'].replace('-', ''), 16) == 0 else 1: row for row in datasets}
+                assert len(rows) == len(datasets) == 2, sample
                 return sample, rows
         else:
             assert doc.get('kind') == 'owner_busy' and doc.get('retryable') is True, doc

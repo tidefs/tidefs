@@ -3679,6 +3679,50 @@ fills, then admitted all 127 files when the scan set returned. Both
 cases hit all 127 files on each of the next two passes. This baseline
 build's mixed-state bypass required reaching the entry limit.
 
+### Check sibling write isolation at the cache limit
+
+Synced overwrites on one mount left the sibling's warm files resident.
+The writer's own cache behaved differently on root and child: root
+updated its cached copies in place; child dropped its copies and
+refilled them on the next read. Cache-only status kept reporting child
+activity under `uncharged_activity` while its resident charge was zero.
+
+Run as root on a disposable Linux guest with room for a 256 MiB
+file-backed member. Use an existing absolute scratch path:
+
+```sh
+unshare --mount --propagation private --net bash -ec '
+    mount -t tmpfs -o mode=0755,size=16m tmpfs /run
+    mkdir /run/tidefs
+    exec python3 -B validation/owner-cache-scan/sibling_write_cache.py "$@"
+' sh TIDEFSCTL SCRATCH --rounds 4
+```
+
+Repeat with `--reverse`. Each round freshly imports the Pool and
+warms 127 files of 128 KiB per mount, with a 32 MiB pool limit and
+16 MiB per-dataset limit. One mount overwrites eight bytes in each
+warm file and calls `fsync` after each overwrite. The sibling checks
+six passes of its warm files, dropping kernel pages before each read.
+Before closing the writer descriptors, reread the updated files and
+require the expected owner hits or fills. Use `--expect-child-refresh`
+only when testing a build that is meant to refresh child copies too.
+
+Two four-round runs used Linux `7.0.0-44-generic` and the stock
+release build from `tidefs/tidefs@8abdd2bfcf`. Across the eight rounds,
+the sibling served all 6,096 foreground reads from its owner cache,
+with unchanged charge and no sibling grants or evictions. At least
+761 foreground reads overlapped writes in each round. The root writer
+refreshed 127 entries per round, and all 127 rereads hit. The child
+writer invalidated 127 entries per round; pool charge went from
+33,315,360 to 16,657,680 bytes until the 127 rereads refilled the
+child cache. The test verified all 254 files after each read-only
+reimport. This is a correctness test, not a latency comparison.
+
+| JSONL run | SHA-256 |
+| --- | --- |
+| Root writes first | `3d49e0b39434e57d4100684947bd9dad1f82d32397dcf3b9f52a69ce765824d6` |
+| Child writes first | `e8ed760dc200a8b6001db37502c1b540f872542a2349ca692bacb1686d1181c7` |
+
 ### Check protection for equal-sized files
 
 Add `--candidate CANDIDATE --rounds 2` to compare a build with mixed
