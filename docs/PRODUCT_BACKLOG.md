@@ -41512,6 +41512,15 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
+**Taken — session b851, rehearsing the guarded M2 boot pair on the
+exact stock `837133f1f` QA install.** Use the frozen install already
+qualified for native VFS, the corresponding archived fixture, and the
+stock kernel's built-in NVMe, ext4, FUSE and ublk drivers. Record both
+no-mount preflights, every wrong namespace/UUID refusal, both VM cuts,
+exact cold recovery and fresh writer refusal on damage. Retain the
+booted pair, not a separately staged replacement. This does not claim
+the physical cut, authorize a bench target, or qualify another revision.
+
 **Delivered — portable exact M2 boot pair.** Staging now copies the
 kernel and emits a relative manifest for both boot files. Rehearsal boots
 and retains those exact outputs. The [installed NVMe rehearsal and transfer
