@@ -874,6 +874,16 @@ impl ReadCacheReport {
             !sample.in_uncharged_history() && sample.activity != ReadCacheStats::default()
         })
     }
+
+    pub(crate) fn idle_datasets<'a>(
+        &'a self,
+        charges: &'a [tidefs_cache_core::governor::GovernorPartitionCharge],
+    ) -> impl Iterator<Item = BudgetPartitionKey> + 'a {
+        self.without_charge(charges).filter_map(|(key, sample)| {
+            (!sample.in_uncharged_history() && sample.activity == ReadCacheStats::default())
+                .then_some(key)
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -3267,14 +3277,14 @@ mod tests {
     }
 
     #[test]
-    fn uncharged_activity_excludes_charged_history_and_idle_rows() {
+    fn detailed_read_cache_distinguishes_charged_history_active_and_idle_rows() {
         let governor = Governor::mounted_read_cache();
         let category = BudgetCategory::DataCache;
         let charged = BudgetPartitionKey::from_bytes([1; 16]);
         governor.admit_for_partition(charged, category, 4096).unwrap();
         let charges = governor.partition_charges(category);
         let mut report = ReadCacheReport::default();
-        for (byte, hits, hints) in [(1, 1, 0), (2, 2, 1), (3, 3, 0), (4, 0, 0)] {
+        for (byte, hits, hints) in [(1, 0, 0), (2, 2, 1), (3, 3, 0), (4, 0, 0)] {
             let mut sample = ReadCacheSample { dataset: Some([byte; 16].into()), ..ReadCacheSample::default() };
             sample.activity.hits = hits;
             sample.history.detailed_files = hints;
@@ -3283,7 +3293,8 @@ mod tests {
         let rows: Vec<_> = report.uncharged_activity(&charges).map(|(key, row)| (key, row.activity.hits)).collect();
         assert_eq!(rows, vec![([3; 16].into(), 3)]);
         assert_eq!(report.uncharged_history(&charges).map(|(key, _)| key).collect::<Vec<_>>(), vec![[2; 16].into()]);
-        assert_eq!(report.pool.activity.hits, 6);
+        assert_eq!(report.idle_datasets(&charges).collect::<Vec<_>>(), vec![[4; 16].into()]);
+        assert_eq!(report.pool.activity.hits, 5);
     }
 
     #[test]

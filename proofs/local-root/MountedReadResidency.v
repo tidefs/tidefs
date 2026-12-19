@@ -234,3 +234,41 @@ Theorem retired_activity_ignores_residency prior (final : option (nat * nat)) :
    | _, _ => None
    end) = fold_retired prior (option_map fst final).
 Proof. destruct prior, final as [[activity residency]|]; reflexivity. Qed.
+
+(* The detailed status classifies the live sample against the separate
+   charge snapshot. Retired activity, catalog rows, and unsampled mounts
+   cannot contribute an idle dataset. *)
+Definition idle_read_datasets (live : option (list (nat * (bool * bool))))
+    (charged : list nat) :=
+  option_map (fun rows => map fst (filter (fun x =>
+    negb (existsb (Nat.eqb (fst x)) charged || fst (snd x) || snd (snd x))) rows)) live.
+
+Theorem idle_dataset_has_a_live_sample datasets charged d :
+  In d datasets -> forall live, idle_read_datasets live charged = Some datasets ->
+    exists samples, live = Some samples /\ In (d, (false, false)) samples
+      /\ ~ In d charged.
+Proof.
+  intros InResult [samples|] Report; [|discriminate].
+  inversion Report; subst datasets. apply in_map_iff in InResult.
+  destruct InResult as [[id [activity history]] [Id Included]].
+  simpl in Id; subst id. apply filter_In in Included as [InLive Idle].
+  simpl in Idle. apply negb_true_iff in Idle.
+  repeat rewrite orb_false_iff in Idle.
+  destruct Idle as [[NoCharge ->] ->].
+  exists samples. repeat split; auto.
+  intro InCharged. assert (existsb (Nat.eqb d) charged = true).
+  { apply existsb_exists. exists d; split; [exact InCharged|apply Nat.eqb_refl]. }
+  congruence.
+Qed.
+
+Theorem idle_dataset_list_requires_complete_live_sampling charged :
+  idle_read_datasets None charged = None.
+Proof. reflexivity. Qed.
+
+Theorem idle_dataset_visible_without_charge d :
+  idle_read_datasets (Some [(d, (false, false))]) [] = Some [d].
+Proof. reflexivity. Qed.
+
+Print Assumptions idle_dataset_has_a_live_sample.
+Print Assumptions idle_dataset_list_requires_complete_live_sampling.
+Print Assumptions idle_dataset_visible_without_charge.

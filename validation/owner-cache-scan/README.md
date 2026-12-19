@@ -2125,6 +2125,22 @@ seeding and produced no polling samples.
 | Release CLI | `4df605ed913deb211ae711f17779d7a78ff648e184bc849c5066e1994e46d379` |
 | Mounted poll run | `d94a0cdec0dd2b69569f4d6f496134858c3216c9dad7b9701907f6f5e869c9f0` |
 
+### Distinguish idle cache datasets from unmounted datasets
+
+Run the check in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/cache_idle_datasets.py TIDEFSCTL SCRATCH
+```
+
+The check compares full JSON, cache-only JSON, and text status. The
+root and child start idle. Warming the root moves it out of the idle
+list and into the charged rows. Unmounting the child removes its ID.
+Remounting restores it. A read-only import without host cache credit
+still shows both idle datasets and returns the original file bytes.
+Activity-only status never includes the idle list. Use `--control`
+with `tidefs/tidefs@5a767adce0` to check the previous report.
+
 ### Watch one live cache import
 
 Run this check on Linux in the [private mount namespace](#run-the-workload):

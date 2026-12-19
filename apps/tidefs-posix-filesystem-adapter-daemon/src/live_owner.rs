@@ -4742,6 +4742,7 @@ fn read_cache_status_json(
         "uncharged_activity": stats.map(|s| s.uncharged_activity(rows).map(|(key, sample)| json!({
             "dataset_id": key.to_string(), "mount_activity": sample.activity,
         })).collect::<Vec<_>>()),
+        "idle_datasets": stats.map(|s| s.idle_datasets(rows).map(|key| key.to_string()).collect::<Vec<_>>()),
     })
 }
 
@@ -4988,6 +4989,9 @@ fn pool_status(
                     }
                     for (key, sample) in report.uncharged_activity(rows) {
                         let _ = write!(text, "\n    uncharged activity {key}: {}", sample.activity);
+                    }
+                    for key in report.idle_datasets(rows) {
+                        let _ = write!(text, "\n    {key}: idle read cache (0 bytes)");
                     }
                 } else {
                     text.push_str("\n    payload now: unavailable");
@@ -6211,13 +6215,19 @@ mod tests {
         assert!(empty["activity"].is_null());
         assert!(empty.get("retired_activity").unwrap().is_null());
         assert_eq!(empty["residency"]["whole_files"], 0);
+        assert_eq!(empty["idle_datasets"], json!([]));
 
-        report.include_read(Ok(mount.sample()));
+        let warm = mount.sample();
+        report.include_read(Ok(warm));
+        let cold = BudgetPartitionKey::from_bytes([4; 16]);
+        let mut idle = ReadCache::new(4);
+        assert!(idle.set_budget(budget.clone(), cold));
+        report.include_read(Ok(idle.sample()));
         let live = view(&report);
         assert_eq!(
             live["sampling"],
             json!({
-                "sampled_mounts": 1, "unavailable_mounts": 0, "busy_mounts": 0, "retired_activity_complete": false,
+                "sampled_mounts": 2, "unavailable_mounts": 0, "busy_mounts": 0, "retired_activity_complete": false,
             })
         );
         assert!(live["activity"].is_null());
@@ -6227,11 +6237,15 @@ mod tests {
         assert_eq!(live["datasets"][0]["dataset_id"], dataset.to_string());
         assert_eq!(live["datasets"][0]["mount_activity"]["fills"], 1);
         assert_eq!(live["datasets"][0]["mount_residency"], live["residency"]);
-        assert_eq!(live["datasets"][0]["mount_history"], live["history"]);
+        let warm_history = json!(warm.history);
+        assert_eq!(live["datasets"][0]["mount_history"], warm_history);
+        let capacity = warm_history["summary_capacity"].as_u64().unwrap();
+        assert_eq!(live["history"]["summary_capacity"], 2 * capacity);
+        assert_eq!(live["idle_datasets"], json!([cold.to_string()]));
 
         report.include_read(Err(CacheSampleError::Poisoned));
         let incomplete = view(&report);
-        for field in ["activity", "residency", "history", "uncharged_activity", "uncharged_history"] {
+        for field in ["activity", "residency", "history", "uncharged_activity", "uncharged_history", "idle_datasets"] {
             assert!(incomplete[field].is_null(), "{field}");
         }
         assert!(incomplete["datasets"][0]["mount_activity"].is_null());

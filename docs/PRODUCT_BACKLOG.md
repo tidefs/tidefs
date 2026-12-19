@@ -35094,9 +35094,12 @@ steady-hit penalty in the [matched test](../validation/owner-cache-scan/README.m
 Keep the Pool layout. The test did not cover misses, writes, or cache
 funding under pressure.
 
-**Taken — show idle mounted read-cache datasets (`1550dd71`).**
-Distinguish a sampled mount with no charge, activity, or demand history
-from an unmounted dataset. Keep charge rows and the activity-only path.
+**Show idle mounted read-cache datasets.**
+Detailed Pool status distinguishes a sampled mount with no charge,
+activity, or demand history from an unmounted dataset. The
+[mounted check](../validation/owner-cache-scan/README.md#distinguish-idle-cache-datasets-from-unmounted-datasets)
+also covers a Pool without host cache credit. Charge rows and
+activity-only status keep their existing shape.
 
 **Show the closed-mount contribution to Pool read-cache activity.**
 Full and cache-only status distinguish closed mounts from live dataset

@@ -1922,6 +1922,16 @@ final sample makes the contribution `null`; a busy live cache does not
 erase it. The shorter activity-only response reports the combined total
 without the separate breakdown.
 
+Detailed read-cache status reports `idle_datasets` as a sorted list of
+dataset IDs from the live mount sample. An ID appears if the charge
+snapshot has no positive charge for that dataset and the live sample
+shows neither read-cache activity nor demand history. An empty list
+means no dataset met those conditions. A `null` list means live
+sampling was incomplete or unavailable. Full text reports an idle
+cache separately from charged and uncharged active rows. Activity-only
+status and the watch omit the list. Idle describes the cache sample,
+not filesystem traffic that bypasses it or available host memory.
+
 Pool read activity since import requires both complete live coverage
 and every retired sample. A missed retirement leaves that total
 unavailable until reimport. Current payload residency, read history,
