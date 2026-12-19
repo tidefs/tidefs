@@ -41707,6 +41707,13 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
+**Taken — session b851, disconnected integration package at `c96ff5bd4`.**
+Build and install one exact master snapshot that includes the updated local
+FUSE lookup accounting. Check the installed FUSE held-attribute behavior
+and existing native/FUSE handback. No overlapping regular-file lookup
+implementation, canonical gate wiring, or release signing in this slice.
+The physical M2 bench remains a separate prerequisite.
+
 **Checked — M2 correspondence inputs for `837133f1f`.** The three
 locked Cargo graphs, 23 reached source objects, and complete pinned vendor
 closure match the earlier passing run. Reuse applies to the frame, receipt,
