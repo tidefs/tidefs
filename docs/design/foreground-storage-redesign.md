@@ -11037,25 +11037,54 @@ was 31–35% across the comparison. These controls describe the workload
 gap; they are not a performance qualification for instrumentation or a
 proposed redesign.
 
-**Reduce the number of page checks the publisher performs.** Do not
-remove validation because the page content address or selected index is
-unchanged. The earlier [posted read wave](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#park-reclaim-verification-without-publishing-on-the-read-service)
-qualified progress and failure handling on a different carrier. It did
-not win on elapsed time. Another handoff that repeats the same page
-checks is not the next performance test.
+**Deduplication alone leaves checkpoint preparation unchanged.** None
+of the selected-page checks repeated within that phase. In two further
+runs, the trace grouped successful reads by exact page key, receipt
+generation, and the indexed payload and receipt locations. It captured
+those identities after each existing strict read without reading the
+member again. The trace also recorded the selected Pool root generation
+and reclaim index for each pass. It discarded identities between FUSE
+requests and used the same inventory and seal exclusions as above.
 
-First count exact page observations that repeat within one exclusive
-Pool turn, including across checkpoint preparation and the tail. Test
-reuse only where the exact page birth, receipt, selected reference, and
-observation lifetime still hold. Otherwise take the strict read path.
-Keep reclaim corruption refusal before the affected selection; retain
-old durable debt on a failed or stale check. If same-turn reuse cannot
-cut the measured count, test a queue representation whose independently
-verified update cost is proportional to the changed regions. Coordinate
-with mapped and mirror queue work before touching their layouts. Compare
-full application time and the next write tail, with scrub, exact recovery,
-and damaged-page refusal. Do not equate time outside the owner with work
-eliminated.
+| Non-inventory page observations | Census 1 | Census 2 |
+| --- | ---: | ---: |
+| Checkpoint preparation | 44,419 | 44,186 |
+| Repeated identities within checkpoint preparation | 0 | 0 |
+| Commit-tail drains | 11,980 | 11,886 |
+| └ Repeated identity anywhere earlier in the request | 11,812 | 11,719 |
+| └ Repeated identity under the same Pool root and reclaim index | 5,990 | 5,943 |
+
+Both runs recovered the exact last acknowledged file and unrelated guard
+after owner termination. Both passed scrub. Neither was a timing control.
+The broader repeat count covers 21% of all page checks in each run. The
+same-root and same-index count covers 11%. These are ceilings on duplicate
+observations, not measured savings or permission to skip a media check.
+Both runs had 24 drains with two passes each. The drain checks durable
+obligations before attempting object handoff, then can check the same
+selected queue again when preparing to remove completed obligations.
+Receipt, placement, and selected reference equality do not establish
+that media stayed readable between those checks.
+
+Preserve [file-sync damage refusal](#preserve-file-sync-damage-refusal).
+Packing fewer pages did not consistently improve the previous mounted
+comparison. The [posted read wave](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#park-reclaim-verification-without-publishing-on-the-read-service)
+qualified progress and failure handling on another carrier without
+improving elapsed time. Changing only dirty ranges or scheduling the
+same page checks elsewhere does not remove the need to observe selected
+pages under the current contract.
+
+For the ordinary singleton, measure framed bytes, positioned requests,
+and the distribution of gaps between the exact page and receipt frames
+before implementing a bounded coalesced reader. Require evidence that a
+read window can cover several required frames without disproportionate
+copying or extra bytes. Each frame still needs its own validation at the
+existing publication boundary. Reject the design if physical scattering
+prevents meaningful savings. Test damaged and missing frames, an
+uncertain handoff, and exact cold replay; compare application time and the
+next write tail in the same workload with tracing off. Use the separate
+[overwrite and reuse design](#specify-the-complete-overwrite-and-reuse-cycle)
+for a bounded allocation and retirement authority rather than tuning
+queue geometry to stand in for physical reuse.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -11065,6 +11094,11 @@ eliminated.
 | Guest driver | `a3563c392b4fd23e1555a3fa56c3802bc874c9da92fa5d8cf652823a3f2cae57` |
 | Deep trace 1 | `a8bed7bf8fe4242f94e90894e8f0a84b5865cc00ecaacf2682f96fca04a86aad` |
 | Deep trace 2 | `62e49b0f9216e459fe42931e076dbf3453089fc34b8438d937617f4dea1fabde` |
+| Private page census | `50a93631fa1a8223cfdfa507c4b563533fbba09f` |
+| Census Linux CLI | `05b5fda4273083722841d31301b36cfd7535d8267f39c436a5be332995033d33` |
+| Census guest driver | `385c890f33371032ee4fca092373b53d580b84410ee686d8c1fc72e9d1724736` |
+| Census 1 | `c4412faffa17e0eada53d1a7a7ec49271cb36af741ec45dbde8966eed3c823f7` |
+| Census 2 | `a90d7e3caea5a38c6751e183d2adb82dbb89f5b381d6b1aada898fa0f14f8922` |
 
 #### Reuse exact verification within a native namespace transaction
 

@@ -28921,12 +28921,12 @@ synced-truncate, space admission, geometry, or the selector.
 
 The [non-inventory sync trace](design/foreground-storage-redesign.md#measure-reclaim-page-checks-on-syncs-without-inventory-changes)
 found about 44,000 strict selected-page checks per 222 ordinary syncs,
-plus 11,000–12,000 checks in commit-tail drains. Encoding the new queue
-took less than 1% of application sync time. Count repeated exact page
-observations across the current publication and its tail before changing
-the queue or scheduling another copy of the same work. Keep checks for
-changed, damaged, or unverified pages. This attribution changed no
-runtime behavior.
+plus 11,000–12,000 checks in commit-tail drains. None repeat during
+checkpoint preparation. About 11% of all observations repeat under the
+same selected root and reclaim index; matching identities alone cannot
+substitute for a fresh read. Measure exact frame locality and I/O counts
+before testing coalesced reads with the same damage refusal. This
+attribution changed no runtime behavior.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
