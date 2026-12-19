@@ -32,18 +32,18 @@ mount_fs() {
         if [ "$how" = cold ]; then zpool import -d /dev/vda1 -o readonly=on -N benchsync; zfs mount -o ro benchsync;
         else zpool import -d /dev/vda1 -N benchsync; zfs mount benchsync; fi
     else
-        unset LD_PRELOAD TIDEFS_TEST_OBSERVE_FUSE TIDEFS_TEST_MARKER TIDEFS_TEST_MEMBER TIDEFS_QA_SYNCFS_REUSE_SEAL
+        unset TIDEFS_QA_SYNCFS_SPENDING LD_PRELOAD TIDEFS_TEST_OBSERVE_FUSE TIDEFS_TEST_MARKER TIDEFS_TEST_MEMBER TIDEFS_QA_SYNCFS_REUSE_SEAL
         cache= readonly=
         case "$arm" in cached*) cache='--coherency writeback --writeback-cache';; esac
         [ "$how" != cold ] || readonly=--read-only
         if [ "$how" = edit ]; then
             case "$arm" in *reuse) export TIDEFS_QA_SYNCFS_REUSE_SEAL=1;; esac
             if [ "$trace" = 1 ]; then
-                : > /tmp/marker
-                export LD_PRELOAD=/fault.so TIDEFS_TEST_OBSERVE_FUSE=1 TIDEFS_TEST_MARKER=/tmp/marker TIDEFS_TEST_MEMBER=/dev/vda1
+                : > /tmp/owner.log
+                export TIDEFS_QA_SYNCFS_SPENDING=1 LD_PRELOAD=/fault.so TIDEFS_TEST_OBSERVE_FUSE=1 TIDEFS_TEST_MARKER=/tmp/owner.log TIDEFS_TEST_MEMBER=/dev/vda1
             fi
         fi
-        tidefsctl pool import benchsync --foreground --exit-on-unmount --mountpoint /mnt --devices /dev/vda1 --fs-name benchsync $readonly $cache --options noatime,dev >/tmp/owner.log 2>&1 &
+        tidefsctl pool import benchsync --foreground --exit-on-unmount --mountpoint /mnt --devices /dev/vda1 --fs-name benchsync $readonly $cache --options noatime,dev >>/tmp/owner.log 2>&1 &
         owner=$!
         unset LD_PRELOAD
         for i in $($bb seq 1 270); do
@@ -87,7 +87,7 @@ run)
     $bb cat /tmp/bench.log /tmp/settle.log
     printf "BENCH-IO-before "; $bb cat /tmp/io-before
     printf "BENCH-IO-after "; $bb cat /tmp/io-after
-    if [ "$trace" = 1 ]; then $bb cat /tmp/marker; fi
+    if [ "$trace" = 1 ]; then $bb grep -E "^(CENSUS-|SPEND-)" /tmp/owner.log; fi
     ;;
 cold)
     mount_fs cold

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from elf import elf_runtime_paths
 from census import check_census
+from spending import check_spending
 
 HERE = Path(__file__).resolve().parent
 
@@ -108,7 +109,7 @@ def main():
         assert re.findall('^BENCH-INODE (.+)$', cold, re.M) == re.findall('^BENCH-INODE (.+)$', live, re.M)
         assert re.search(r'"pass"\s*:\s*true', cold), cold[-8000:]
         print(json.dumps(dict(arm=arm, verified=True, scrub=True, device=device_counts(live)) |
-                         check_census(live)), flush=True)
+                         check_census(live) | dict(spending=check_spending(live))), flush=True)
         disk.unlink()
 
 
