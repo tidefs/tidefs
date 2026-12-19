@@ -1234,6 +1234,45 @@ for verification at reply. It does not model media or the kernel.
 | Mounted fixture | `a6ca948603163c27cfa8a75119ed25f16bb9ddf7c8ad7347ce241c6ac5a4c9a9` |
 | Five mounted cuts | `8b18fcece2ae1ae73814be89e0c20e16058d3f9a99ade12402f80f478da4c2eb` |
 
+## Interrupt a mounted READ before its provider retires
+
+In two disposable Linux runs, a caller sent a signal without restarting
+its 4 KiB direct read. TideFS matched the kernel's `FUSE_INTERRUPT` to the
+parked read and replied `EINTR` before release of the first manifest
+`pread`. The mount kept the provider slot and raw placement pin. On the
+other shared READ worker, a preopened file on the same mount and a
+preopened file on a second Pool each returned the exact bytes before
+release. The worker trace showed one manifest and one data stage for
+each of those reads, with no inline fallback.
+
+After release, the interrupted operation drained the manifest's terminal
+status without posting a payload read or sending another reply. A retry
+used the shared READ path and returned the exact bytes. Both Pools passed
+online scrub and recovered the exact seed files on read-only reopen. The
+three selector regions on each Pool matched before and after the read
+sequence. Disabling only READ interrupt dispatch made the test fail at
+the `EINTR` check after the same held `pread`.
+
+The adapter consumes the exact reply once and leaves the provider work
+parked. If a timeout or transport error prevents terminal collection, the
+existing drop path fences raw reuse before it releases the pin. The Rocq
+model checks those state transitions, not Linux scheduling or physical
+descriptor release. These runs cover a two-worker trial with preopened
+plain files; they do not cover a full deferred ingress queue, interruption
+at the data stage, compressed reads, or matched performance. Keep the
+runtime private until those gates are resolved.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `c8adb61dbd5fdec4a343dd293de7d8259d3dbdb7` |
+| Private Rocq model | `010da27ede4b57748cab1571bdb2a295b383ea05` |
+| Linux CLI | `5405d6a33c745dfba178377c879ab746a79831bb548bd6b846e4ee10dbbdf5f9` |
+| Linux READ service | `103423637bc409ab122109067799cf5a8c340c8974e6ebfc5a34485d64fcf33b` |
+| Mounted fixture | `4739202acf8b6d87bc81f460621c853733a9546a813678a5a7361905cda0efa6` |
+| First passing run | `7127257fb9c0c22262dfd4afda7247eca14943bc19b3c1dbbc768077abb42551` |
+| Repeat | `dfc291a46551e8e467541962de38e5ca8e202ff35a8a258fa9e6def9fd6b852f` |
+| Dispatch mutation | `0d20d109c27b908d666681570108fb35f50d3e6576906bb6764a7b492b643c61` |
+
 ## Compare the LZ4 paths with OpenZFS
 
 A short disposable Linux comparison on December 18–19, 2026 tested the

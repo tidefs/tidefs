@@ -25493,9 +25493,11 @@ read-only file path. The [one-slot withdrawal test](design/foreground-storage-re
 discarded a late reply and held the slot until retirement on disposable
 media. The [copied codec handoff](design/foreground-storage-redesign.md#price-the-checked-lz4-grain-handoff)
 was about six times slower at the median than checked inline decode on the
-same grain in a busy guest. Keep the socket private. Test interrupt and
-terminal retirement on an eligible mounted READ independently of codecs.
-Mounted and cross-Pool codec routing remain open.
+same grain in a busy guest. Keep the socket private. The [mounted READ interrupt trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#interrupt-a-mounted-read-before-its-provider-retires)
+returned `EINTR` while the provider still held its slot. Same-mount and
+peer-Pool reads used the other worker. Test cancellation at the data stage
+and under a full ingress queue. Mounted and cross-Pool codec routing
+remain open.
 A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause

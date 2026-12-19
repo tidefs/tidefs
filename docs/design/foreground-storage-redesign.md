@@ -7217,14 +7217,14 @@ In the [pinned mounted trial](../../validation/performance/hosted-singleton/HOST
 the adapter can post a clean READ but the detached path admits plain
 frames only. `NativeCleanRead` holds the work and reply without registering
 the original request unique for interrupt handling. The native interrupt
-callback handles the parked sync and successor write, not that READ. Test
-withdrawal first on an eligible plain mounted READ. Deliver one interrupt
-reply, retain the provider slot and placement pin until terminal collection
-or a proven fence, and show that an unrelated same-mount or peer-Pool
-request can use an available credit. This tests the real request owner
-without depending on a codec transport. For compressed reads, compare a
-worker that already holds verified input with the inline control before
-adding another interprocess handoff.
+callback handles the parked sync and successor write, not that READ. A
+[follow-up mounted trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#interrupt-a-mounted-read-before-its-provider-retires)
+matched the kernel interrupt to the exact parked READ. The test separated
+reply withdrawal from provider retirement and observed same-mount and
+peer-Pool progress on the other worker. Test cancellation at the data
+stage and behind older deferred ingress before wider admission. For
+compressed reads, compare a worker that already holds verified input with
+the inline control before adding another interprocess handoff.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
