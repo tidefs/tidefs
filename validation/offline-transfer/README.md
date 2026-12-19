@@ -4298,6 +4298,49 @@ All four profiles exited zero. These are bounded local canonical paths and
 VM cuts, not an ordinary Pool performance result, physical power loss or
 cumulative M3 acceptance.
 
+### Installed local FUSE and native handback on `c96ff5bd4`
+
+A disconnected x86-64 QA host built the workspace from
+`c96ff5bd4eaf5d32e5b07f6fad3d085e70a269d7`, tree
+`79a51c64e978484b0212f927c8ef1378dcdcd415`, with the locked vendor graph.
+Nix compared the rebuilt workspace and both rebuilt native modules with the
+staged outputs on the same host. The pinned Linux 7.3.8 kernel was reused.
+The kernel and both module hashes match the `837133f1f` package; the CLI
+and standalone FUSE daemon hashes changed. The unsigned bundle and a signed
+bundle selected with an incorrect revision both refused without importing.
+The bundle signed by the ephemeral QA key installed all 42 closure paths
+in an empty Nix store with no network or builds; a second empty-store
+install supplied the mounted tests. Neither is an independent rebuild
+or a release signature.
+
+On the VM102 Linux 7.0.0-44 host, the installed FUSE CLI passed the same
+ext4-reference [held-descriptor fixtures](../fuse-zero-range-growth/README.md#unlinked-symlink-targets-on-held-descriptors)
+in Strict and Writeback. Held FIFOs, pathname sockets and removed
+directories kept their original identity with zero links after name reuse.
+Detached symlinks kept their exact target bytes, and per-mount statistics
+still matched both the Pool root and quota-limited named mount. A failed
+preflight ran nothing while the staging image still held space. A first
+mounted attempt passed the IPC test but the wrapper rejected residual
+administration directories. The successful run used a fresh private
+`/run` for each fixture and checked for leftover sockets before discarding it.
+The separate held regular-file attribute work is not covered.
+
+Using the same installed CLI and the bundled kernel and VFS module, the
+[four same-member histories](../fuse-to-native/README.md) passed: native
+reopen after FUSE publication (including the indexed neighboring ublk
+volume), FUSE recovery of an acknowledged native rename, and FUSE recovery
+on each side of the native descriptor selection boundary (generations 104
+and 105 respectively). Damage, stale roots, and attempts to bypass an
+active writer were refused in the reopen fixture. These are VM tests;
+this pass does not extend to power loss, performance, or clustered carriers.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Package checks, `exact-c96ff5bd4-stock.nXp9R4` | `32d5f339e21e9609d269fcfbe7c52d4034d3c820211b15c31a8ef955ca86b3fc` |
+| Installed manifest | `c1dfb4b55e1955c116174629cf000871121b20efa135348c89827da21c5ea571` |
+| Installed CLI | `eb0d52df4f567e62b944a61d68dd94e068dda13c2caf7891836e507f393daabe` |
+| Mounted checks, `c96ff5bd4-installed-fuse-native.s6nepT` | `b2180e79b39d01209c58d994175e68300d2fc47249f0eec546360117fdd9ff98` |
+
 ### Installed local owner loss on `837133f1f`
 
 On December 19, 2026 the stock QA CLI and Linux 7.3.8 kernel ran the

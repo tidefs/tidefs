@@ -41747,12 +41747,15 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
-**Taken — session b851, disconnected integration package at `c96ff5bd4`.**
-Build and install one exact master snapshot that includes the updated local
-FUSE lookup accounting. Check the installed FUSE held-attribute behavior
-and existing native/FUSE handback. No overlapping regular-file lookup
-implementation, canonical gate wiring, or release signing in this slice.
-The physical M2 bench remains a separate prerequisite.
+**Installed — disconnected FUSE and native handback on `c96ff5bd4`.**
+The [42-path QA package](../validation/offline-transfer/README.md#installed-local-fuse-and-native-handback-on-c96ff5bd4)
+installed into an empty disconnected store. Mounted Strict and Writeback
+matched ext4 for held FIFO, socket and directory attributes, detached
+symlink targets, and per-mount statistics. The stock Linux 7.3.8 kernel
+and native VFS module used the new CLI for the namespace and neighboring
+ublk handback, an acknowledged native rename, and the two native selector
+cuts. This qualifies those fixtures, not a release signature, independent
+rebuild, performance gate, or physical cut.
 
 **Checked — M2 correspondence inputs for `837133f1f`.** The three
 locked Cargo graphs, 23 reached source objects, and complete pinned vendor
