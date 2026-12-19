@@ -26297,11 +26297,14 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, one 128 KiB allocation with 4 KiB verification units.**
-Use the [one-allocation geometry trial](design/foreground-storage-redesign.md#keep-one-allocation-for-thirty-two-small-verification-units)
-on disposable singleton media. Preserve the existing durable write
-boundary and strict current-format behavior. Keep the candidate private;
-this does not claim ordinary detached READ, reclaim, or erasure work.
+**Private trial — 4 KiB units inside one ordinary allocation.** The
+[one-allocation trial](design/foreground-storage-redesign.md#keep-one-allocation-for-thirty-two-small-verification-units)
+cut member bytes per cold 4 KiB FUSE read from 133,628 to 7,708. It
+added two member calls per miss and kept the same flush count in a
+twelve-file write wave. Whole-write timing was inconclusive. The
+covered unit, full read, scrub and strict import still refused damage.
+Keep the layout off master; matched OpenZFS, placement turnover and
+host-wide routing remain unqualified.
 
 **Measured — a different cold page rechecks the whole frame.**
 The [mounted frame lifetime trial](design/foreground-storage-redesign.md#end-whole-frame-reuse-at-the-foreground-read-boundary)

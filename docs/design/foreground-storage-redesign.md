@@ -6831,6 +6831,75 @@ real cross-owner progress, and bounded retire and relocation coverage.
 | Current stock FUSE baseline at intake | `b5b10e58df` |
 | Experimental geometry base | `f9c3ecfe204e44925d8e199d7dd464311d1446bf` |
 
+**Result: smaller transfers without an extra write barrier.** On four
+disposable 512 MiB singleton images, use the same release executable
+with the experiment enabled or disabled, and either clean export or
+owner loss after acknowledged overwrite. The enabled arm writes a
+1,056-byte table in the existing parent and keeps one 128 KiB content
+allocation. Both shapes recovered the exact file, guard and retained
+snapshot after each closure. The read-only checks did not change media.
+These are owner-loss runs, not power cuts or pre-acknowledgment cuts.
+
+| Cold 4 KiB buffered reply | Same-build strict | Small units |
+| --- | ---: | ---: |
+| Positioned member bytes | 133,628 | 7,708 |
+| Positioned member calls | 7 | 9 |
+| Requested payload in the unit arm | — | 4,096 bytes |
+
+Both default buffering and `POSIX_FADV_RANDOM` produced those counts
+for separate pages. An already cached page made no member calls. The
+unit arm fetched the mapping, frame envelope and current receipt as well
+as the touched page; repeating the mapping work misses the two-range,
+6 KiB mapping-hit target. These numbers count syscalls, not media
+traffic. The earlier product build retained a verified manifest, so its
+lower call count is a separate baseline, not the strict arm above.
+
+After changing a byte in page 8 on the mounted test image, a different
+cold page still returned exact bytes in the new layout. An aligned
+`O_DIRECT` read of the damaged page and a full-file direct read returned
+`EIO`. The ordinary format still refused the different cold page in
+that same frame. A separate disposable image passed scrub before the
+fault, reported one unreadable or corrupt block with the fault present,
+and refused a fresh read-only import. Restoring the byte reproduced the
+exact selected file and image. The Rocq check covers unit ordinals and
+aligned-page geometry, not current receipt identity or the Rust path.
+
+The traced twelve-file create/write/fsync wave issued 85 writes,
+53 `fdatasync` calls and 14 `fsync` calls in either arm. It transferred
+1,767,019 bytes for strict and 1,778,718 bytes for small units. This
+trace counts through the directory sync, before export. Separate
+untraced runs timed through export and checked every read after reopen.
+For each run, take the median read latency, then compare paired runs:
+
+| Unit versus strict, percentage change | `strict → unit` | `unit → strict` | `unit → strict` | `strict → unit` |
+| --- | ---: | ---: | ---: | ---: |
+| Write through export | −17.2 | +53.9 | +22.6 | −4.3 |
+| 4 KiB buffered read | −9.1 | −75.5 | −87.5 | −77.7 |
+| 4 KiB direct read | −4.0 | −73.4 | −71.9 | −53.5 |
+| 128 KiB direct read | +37.9 | −18.1 | −63.8 | −63.3 |
+
+The strict/strict and unit/unit control pairs differed by +50.5% and
++6.1% through export. The experiment went second in both write wins and
+first in both losses. The CPU burner was unchanged, and no steal
+correction was applied. This is a read signal and a byte/flush count,
+not evidence of a write or bulk-read speedup. The write trace also does
+not isolate the contribution of the witness from other frame-size
+variation. A comparable OpenZFS run, pre-acknowledgment cuts, placement
+turnover, and the shared foreground services still need qualification.
+Keep the runtime on its experimental branch. Do not tune the unit size
+or add a new executor on the strength of the syscall reduction.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `1f6203caa0e1de915287eb5a84284bc7a7feae6c` |
+| Fixtures and geometry model | `a30d5d535dbd25133743bbb8c8cc6bb2625f3ab6` |
+| Linux release CLI | `ef83fdbcd475489ea22d94120571bfa0991773a31d82d00c68d881d66ab9ab6b` |
+| Mounted range and recovery matrix | `eea8aa39e15b2b3157f06c112582fc9b7ceb2b8b0586ae148a41f8f677c28ccf` |
+| Scrub, fresh import and restored image | `df3822b925c8aaa2ebfea9be52f3e2e998c94809f2a7d8ad000ae9a5e241cf3b` |
+| Owner member writes and syncs | `e2fea77e04ed00b1700b73ebcdca9291ce8c26dd21cd54cc9d3bd88f32063359` |
+| Twelve untraced timing rows | `c1a05a82be6eda4ec1eb078be08d7468c39111cc24590455dd682d101e89eb05` |
+| Rocq compile and kernel check | `6db7b0a69bc7117baa46a6993aa1e6962ed6c75b85a353f0bdd5c269c4fee77a` |
+
 #### Bound the metadata work for a fixed read window
 
 Use fixed logical leaf spans for the first prototype, not a split by the
