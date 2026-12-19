@@ -85,6 +85,25 @@ original properties. `pool set` must still wait for its receipt, then the
 new value must read back normally. The deadline starts once connected; it
 does not cancel owner work or govern offline inspection.
 
+## Refuse equivalent paths to an occupied mountpoint
+
+On Linux, use a disposable mount namespace with a private tmpfs at `/run`:
+
+```sh
+python3 validation/local-dataset-identity/check-mountpoint-spelling.py "$tidefsctl" "$scratch"
+```
+
+The fixture mounts an empty tmpfs at a path containing a space. The plain
+path, a trailing slash, and an extra leading slash must all report that the
+path is already mounted and leave the same tmpfs mount ID in place. The
+fixture temporarily substitutes `/dev/null` for `/dev/fuse` inside its
+namespace. A command that reaches FUSE startup fails differently. A
+symlink still refuses as not a plain directory. Once vacant, the same
+trailing-slash path mounts the expected dataset at the canonical path.
+
+This is a preflight check, not an atomic reservation against unrelated
+changes to the mount namespace.
+
 ## Check placement at the owner
 
 On Linux, set `CARGO_TARGET_DIR` outside the checkout and use a `TMPDIR`
