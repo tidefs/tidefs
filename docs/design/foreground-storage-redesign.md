@@ -4129,6 +4129,34 @@ has already selected.
 | Mixed mounted cuts and selector error | `ad6e7387ac7ac1782bd7d9768f2a4c294ac57011d515777981ef46b6bc36db8a` |
 | Single-file create and overwrite matrix | `6e08474bcb63ec24cc6d4db5796513de6e70252045080ad7882c9242abd7e4e9` |
 
+##### Repeat through 64 application barriers
+
+A longer run on the same TideFS binary and forwarding kernel tested
+whether the saved call persists beyond the first overwrite. Each round
+changed two existing 64 KiB files, created a new directory and called
+`syncfs()` on the mount. A clean shutdown and a separate read-only boot
+verified exact bytes, file sizes, inode identity, all 64 directories and
+an unchanged 8 MiB guard file. Scrub passed on all four arms.
+
+| FUSE mode | Member `fsync` in opcode 50 | Member `fdatasync` in opcode 50 | Device flushes through clean shutdown | 512-byte sectors written |
+| --- | ---: | ---: | ---: | ---: |
+| No kernel writeback cache, control | 65 | 131 | 342 | 25,216 |
+| No kernel writeback cache, reuse | 1 | 131 | 278 | 25,216 |
+| Kernel writeback cache, control | 64 | 0 | 481 | 30,000 |
+| Kernel writeback cache, reuse | 65 | 7 | 496 | 30,584 |
+
+The observer matched all 64 successful replies to their FUSE request IDs.
+The device counters include member work before opcode 50 and during the
+final Pool drain. Without kernel writeback, reuse saved 64 device flushes
+but did not reduce writes. With kernel writeback, the candidate had one
+publication inside opcode 50 and the control had none. That run does not
+establish a cached regression or a corresponding flush saving. This was
+one instrumented pass per arm, not a latency or crash-recovery result.
+
+The console archive has SHA-256
+`1786cbbd5fc227e6b31bc727c5484c07a7ed256a53730302603aeaf1a801d9af`.
+The matched untraced OpenZFS comparison remains separate.
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

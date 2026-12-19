@@ -26264,8 +26264,10 @@ removed one trailing member `fsync()` when opcode 50 selected a fresh root
 for two overwrites and a new directory. Kernel writeback selected the root
 before opcode 50 and retained the original barrier. An uncertain final
 selector reread returned `EIO` and fenced the owner; cold recovery verified
-both files and the namespace. There is no matched latency result or
-runtime change on `master`.
+both files and the namespace. A [64-barrier run](design/foreground-storage-redesign.md#repeat-through-64-application-barriers)
+saved 64 device flushes without kernel writeback, but showed no saving
+with writeback enabled. There is no matched latency result or runtime
+change on `master`.
 
 **Not shipped — one covering compact root barrier.** The private mount
 froze both funded writes and selected them in one checkpoint on root
