@@ -5692,11 +5692,18 @@ roster and lists `first@saved` and `second@saved`. A wrong key prints no
 inventory, and neither read changes the member. The root and volume-only
 checks still pass; live and raw-member listing are unchanged.
 
-**Taken — a013: connected live `snapshot holds` reply deadline.**
-Give text hold inspection the existing absolute five-second readout
-budget for the selected local Pool. Verify Pool-wide, bare-name, and
-qualified requests. Leave hold/release mutations, snapshot list, offline
-inspection, and installed native replacement/inventory validation alone.
+**Live `snapshot holds` stops waiting after five seconds.** Pool-wide,
+bare-name, and qualified inspection now share the existing connected
+readout budget. Stock published valid replies after 6.27 seconds; the
+fixed CLI returned status 1, named the selected Pool UUID, and printed
+no hold report. The deadline does not cancel owner work. Offline
+inspection, hold and release mutations, and snapshot listing are unchanged.
+
+On Linux, all 70 owner-socket tests and 10 mounted and offline hold tests
+passed. A separate mounted test failed on stock and fixed builds: `snapshot
+hold` on an unmounted child returned “unsupported live-owner command”
+instead of “not mounted.” The readout deadline does not change that refusal.
+Clippy and the Rocq kernel check passed.
 
 **Offline snapshot holds retain the exported roster.** With explicit devices,
 `snapshot holds` reads through the exact read-only members under the Pool
