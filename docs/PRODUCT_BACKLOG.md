@@ -11398,11 +11398,14 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
-**Taken — snajpagent a013, retain directory attributes for a local Linux FUSE lookup after rmdir.**
-Compare `fstat` through a held `O_PATH` directory descriptor against ext4
-when the kernel uses the `mkdir` entry reply. Keep the work on local FUSE
-lookup accounting. Directory handles, rename, and durable reclaim are outside
-this slice.
+**Local Linux FUSE preserves held directory attributes after rmdir.**
+The [mounted fixture](../validation/fuse-zero-range-growth/README.md#directory-attributes-after-rmdir)
+compared ext4 with local FUSE on Linux 6.8.0-147. Stock writeback returned
+`ESTALE` on a held `O_PATH` descriptor after `rmdir`; strict mode matched
+ext4. With delivered `mkdir` entries counted as lookups, both modes
+report the original inode and mode with zero links, even after the name
+is reused. The existing final `FORGET` removes the saved attributes.
+Directory handles, rename, and durable reclaim are unchanged.
 
 **Local Linux FUSE reports filesystem statistics through unlinked descriptors.**
 The [mounted fixture](../validation/fuse-zero-range-growth/README.md#filesystem-statistics-after-unlink)
