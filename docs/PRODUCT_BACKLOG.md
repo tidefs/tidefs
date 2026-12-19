@@ -624,11 +624,15 @@ were refused. This checks a local file-tree backup after clean unmount, not
 stream receive, a whole-Pool backup, or signed release acceptance.
 Procedure and runnable check: `7cf93c0fc5`.
 
-**Taken — a013: check ACLs and user attributes in a local snapshot backup.**
-The file-tree restore procedure checks mode bits but not access/default ACLs
-or user attributes. Verify the retained projection and a cold restore,
-including a named user's access and a new child's ACL inheritance. This is
-not a claim about privileged attributes, whole-Pool settings, or other carriers.
+**A local snapshot archive preserves tested ACLs and user attributes.**
+The [Linux FUSE restore check](../validation/snapshot-archive-restore/README.md#acls-and-user-extended-attributes)
+verified exact access and default ACLs and binary user attributes after
+read-only reopen on development build `3a1310b641`. The named user could
+read the saved file and a new child; an unrelated user could not. Without
+the archive metadata flags, both users lost access to the saved file and
+both gained access to the new child, despite matching restored bytes and
+mode bits. Procedure and test: `1d21a4e4d2`. No runtime change or
+signed release claim.
 
 ## Delivery order
 
