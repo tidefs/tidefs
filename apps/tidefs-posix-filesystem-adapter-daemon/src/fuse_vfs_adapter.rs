@@ -29297,6 +29297,39 @@ mod tests {
         assert_eq!(result, Ok(target.to_vec()));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn held_symlink_readlink_expires_at_last_forget() {
+        let fixture = adapter_fixture();
+        let adapter = fixture.adapter.with_local_linux_request_flags();
+        let ctx = root_ctx();
+        let root = 1;
+        let target = b"removed-target-\xff";
+        let ino = adapter
+            .dispatch_symlink(&ctx, root, b"link", target)
+            .unwrap()
+            .inode_id
+            .get();
+        adapter.bump_forget_refcount(ino);
+        adapter.bump_forget_refcount(ino);
+        adapter.dispatch_unlink(&ctx, root, b"link").unwrap();
+        assert_eq!(adapter.dispatch_readlink(&ctx, ino), Ok(target.to_vec()));
+        assert!(!adapter.dispatch_forget(ino, 1));
+        assert_eq!(adapter.dispatch_readlink(&ctx, ino), Ok(target.to_vec()));
+        assert!(adapter.dispatch_forget(ino, 1));
+        assert_eq!(adapter.dispatch_readlink(&ctx, ino), Err(Errno::ENOENT));
+        assert!(adapter.removed_symlink_targets.lock().unwrap().is_empty());
+
+        let ino = adapter
+            .dispatch_symlink(&ctx, root, b"unheld", target)
+            .unwrap()
+            .inode_id
+            .get();
+        adapter.dispatch_unlink(&ctx, root, b"unheld").unwrap();
+        assert_eq!(adapter.dispatch_readlink(&ctx, ino), Err(Errno::ENOENT));
+        assert!(adapter.removed_symlink_targets.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn vfs_adapter_engine_symlink_round_trips_empty_raw_target() {
         let fixture = adapter_fixture();
