@@ -249,6 +249,27 @@ check_invalid_setting('QEMU_MEMORY_MB', '000')
 check_invalid_setting('STORE_IMAGE_MB', '09223372036854775808')
 
 
+def check_invalid_timeout(operand, diagnostic):
+    with tempfile.TemporaryDirectory() as work:
+        workspace = Path(work).resolve()
+        report = workspace / 'validation.json'
+        report.write_bytes(b'previous report')
+        settings = workspace / 'passed-preflight'
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        env.update(LC_ALL='C', SETTINGS_FILE=str(settings))
+        args = ['--output', str(report), '--timeout', *operand]
+        launcher = 'set -euo pipefail\n' + CONFIG + CAPTURE_SETTINGS
+        result = subprocess.run(['bash', '-s', '--', *args], env=env,
+                                cwd=workspace, input=launcher.encode(), capture_output=True, timeout=10)
+        assert (result.returncode, result.stdout, result.stderr) == (2, b'', diagnostic), (operand, result)
+        assert list(workspace.iterdir()) == [report] and report.read_bytes() == b'previous report', operand
+
+
+check_invalid_timeout([], b'ERROR: --timeout requires a number of seconds\n')
+check_invalid_timeout([''], b'invalid --timeout/TIDEFS_FUSE_XFSTESTS_TIMEOUT: \n')
+check_invalid_timeout(['--keep-tmp'], b'invalid --timeout/TIDEFS_FUSE_XFSTESTS_TIMEOUT: --keep-tmp\n')
+
+
 def check_overflow(per_test, tests, offending):
     with tempfile.TemporaryDirectory() as work:
         settings = Path(work) / 'passed-preflight'
