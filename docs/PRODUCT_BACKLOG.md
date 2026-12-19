@@ -614,6 +614,13 @@ path. Actionlint and the `CandidateRuntimeEvidence.v` model passed. This
 checks report routing, not hosted upload, guest results, or release acceptance.
 Workflow and model `bbbd490ebd`; regression `6c38e8288c`.
 
+**Taken — a013: verify a standalone local backup restored to a fresh Pool.**
+Use an exported retained snapshot as the read-only backup source, store the
+archive on independent host storage, and verify exact supported file and
+namespace semantics after a cold destination reopen without source members.
+This owns the operator check and procedure, not stream receive, cluster
+replication, or signed release qualification.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
