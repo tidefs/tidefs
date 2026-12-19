@@ -15408,6 +15408,14 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
+**Taken — session b851, ordinary native last unlink with a held writer.**
+Compare a held `O_RDWR` file, the last unlink, same-name recreation and
+cold handback against ext4 using the installed ordinary native carrier.
+Distinguish the old descriptor from the replacement. This does not cover
+FUSE `RELEASE` attributes, directory unlink, raw retirement or layout
+changes. If the mount refuses the operation, establish the exact scope
+before choosing a fix.
+
 **M3 native VFS removes the last link to a regular file.** The bounded
 writer removes the directory edge, inode, allocation bit and selected
 content in one authenticated transaction. An already-open reader keeps
