@@ -488,7 +488,9 @@ an exact `TIDEFS_FUSE_XFSTESTS_DONE` line from the guest. The guest emits
 this line after teardown and the final `sync` return, before poweroff.
 Without it, even a zero QEMU exit blocks the overall run. A completed row
 keeps its own verdict, and an observed row failure still makes the run
-fail. The host control supplies
+fail. On timeout, the wrapper only adds a row failure if the last exact
+start line for a requested row has no verdict. It ignores start text inside
+other log lines and starts for unrequested rows. The host control supplies
 simulated VM outcomes to the wrapper's report code and checks the published
 JSON, manifest, and command status. It also runs the manifest command
 through the same launcher parser with different ambient defaults. The

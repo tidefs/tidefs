@@ -46400,10 +46400,14 @@ Host controls exercised the report, manifest and exit status using simulated
 VM outcomes; they did not boot a guest. Rocq checked the report model in
 [`RowRun.v`](../proofs/xfstests/RowRun.v).
 
-**Taken — a013: FUSE xfstests timeout row attribution.** On host timeout,
-only an exact start line for a requested row can turn its missing verdict
-into a row failure. Scope: the FUSE validation host report, its serial-log
-controls, and `RowRun.v`. Guest execution, K7, and scoreboard are separate.
+**FUSE xfstests timeouts only fail a requested row with an exact start line.**
+The old report turned a `Running` phrase inside a diagnostic into a row
+failure. The host now uses the latest exact start for a requested row and
+keeps any verdict already reported for that row. Without an attributable
+start, the VM timeout remains blocked. Twenty host controls checked the
+published verdicts and exit status on macOS and Linux, including GNU Awk.
+The xfstests proof suite and the `RowRun.v` kernel recheck passed. These
+controls did not boot a VM or run mounted xfstests.
 
 **A zero QEMU exit alone does not complete FUSE xfstests validation.**
 The old host report passed when the log ended after a verified row. The
