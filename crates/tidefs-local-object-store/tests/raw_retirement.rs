@@ -68,3 +68,57 @@ fn complete_raw_erasure_retires_only_the_funded_exact_prefix() {
     assert_eq!(cold.read_current_erasure_stripe(IoClass::Data, b).unwrap().unwrap().0, b"keep-b");
     assert!(boundary >= 5);
 }
+
+#[test]
+fn a_release_plan_and_its_root_cannot_borrow_held_raw_erasure_credit() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["a.img", "b.img", "c.img"].map(|name| dir.path().join(name));
+    for path in &paths {
+        fs::File::create(path).unwrap().set_len(16 << 20).unwrap();
+    }
+    let config = PoolConfig {
+        name: "raw-erasure-release-custody".into(),
+        root_path: dir.path().join("metadata"),
+        devices: paths.iter().map(|path| DeviceConfig {
+            media_class: Default::default(),
+            path: path.clone(),
+            backing: DeviceBacking::RegularFileDev,
+            class: DeviceClass::Data,
+            kind: DeviceKind::Block { path: path.clone() },
+            encryption: None,
+            compression: None,
+        }).collect(),
+    };
+    let properties = PoolProperties {
+        redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
+        ..PoolProperties::default()
+    };
+    let options = StoreOptions::default();
+    let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+    let plan = ObjectKey::from_name(b"immutable release plan");
+    let bytes = b"release plan";
+    let root = b"select release plan";
+    let snapshot = || paths.each_ref().map(|path| blake3::hash(&fs::read(path).unwrap()));
+    let before = snapshot();
+    let mut started = false;
+    // Give everything the quoted raw grant could already hold to a peer.
+    let full = pool.raw_data_append_credit().unwrap().unwrap();
+    let refused = pool.put_canonical_root_with_dependencies(
+        &[(plan, bytes)], root.len(), Some(full), &mut started,
+        |_| panic!("a plan cannot publish without headroom for its dependencies"),
+    );
+    assert!(matches!(refused, Err(tidefs_local_object_store::StoreError::NoSpace)));
+    assert!(!started);
+    assert_eq!(snapshot(), before);
+    let held = full / 2 + 1;
+    pool.put_canonical_root_with_dependencies(
+        &[(plan, bytes)], root.len(), Some(held), &mut started, |_| root.to_vec(),
+    ).unwrap();
+    assert!(started);
+    assert!(pool.raw_data_append_credit().unwrap().unwrap() >= held);
+    drop(pool);
+    let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+    assert_eq!(cold.read_current_erasure_stripe(IoClass::Data, plan).unwrap().unwrap().0, bytes);
+    assert_eq!(cold.read_current_erasure_stripe(IoClass::Data, Pool::canonical_root_key())
+        .unwrap().unwrap().0, root);
+}
