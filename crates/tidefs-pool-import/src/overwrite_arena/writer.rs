@@ -123,6 +123,11 @@ impl Writer {
 
     pub fn has_free_grain(&self) -> bool { !self.free.is_empty() }
 
+    fn preserves_held_writes(&self, extra_pages: usize) -> bool {
+        let pending = self.pending.iter().flatten().count();
+        ARENA_SLOTS as usize - self.state.pages.len() >= pending * WRITE_PAGES + CONTROL_FLOOR + extra_pages
+    }
+
     fn check_transport(&self) -> Result<()> {
         if self.owner.load(Ordering::Acquire) {
             return Err(refusal("arena host outcome uncertain; reopen under a new import claim"));
@@ -160,7 +165,7 @@ impl Writer {
         if pending.clone().any(|entry| entry.grant.mapping.0 == mapping.0) { return Ok(None); }
         let reserved = pending.count();
         if self.state.retired.len() + reserved >= RETIREMENT_LIMIT
-            || ARENA_SLOTS as usize - self.state.pages.len() < (reserved + 1) * WRITE_PAGES + CONTROL_FLOOR
+            || !self.preserves_held_writes(WRITE_PAGES)
         { return Ok(None); }
         let Some(&grain) = self.free.first() else { return Ok(None); };
         if self.state.ranges.contains_key(&grain) {

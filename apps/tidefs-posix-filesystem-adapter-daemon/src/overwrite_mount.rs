@@ -307,7 +307,7 @@ impl Filesystem for Arena {
     fn mkdir(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, mode: u32, umask: u32, reply: ReplyEntry) {
         if self.broken { reply.error(libc::EIO); return; }
         if parent != ROOT { reply.error(libc::EOPNOTSUPP); return; }
-        if self.selecting.is_some() || !self.waiting.is_empty() || self.writes.iter().any(Option::is_some) {
+        if self.selecting.is_some() || !self.waiting.is_empty() {
             reply.error(libc::EAGAIN);
             return;
         }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select one completed overwrite or one eligible retirement under the Pool owner.
 
-use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, CONTROL_FLOOR, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, WRITE_PAGES};
+use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, WRITE_PAGES};
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result, ROOT_INODE};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
@@ -282,8 +282,9 @@ impl Writer {
         })
     }
 
-    /// One empty root child. No foreground write claim can coexist with
-    /// this edit; neither the allocator control floor nor data grains are spent.
+    /// One empty root child. Already issued data writes keep their grain
+    /// and worst-case pages. No new write takes credit until this edit is
+    /// collected, and only this edit may use the publisher in the meantime.
     pub fn begin_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64)
         -> std::result::Result<(InodeKey, Publication), MkdirError> {
         use MkdirError::*;
@@ -291,12 +292,12 @@ impl Writer {
             || name.iter().any(|&byte| matches!(byte, 0 | b'/')) {
             return Err(Invalid);
         }
-        if self.member.publisher.is_none() || self.pending.iter().any(Option::is_some) { return Err(Busy); }
+        if self.publication_in_flight() { return Err(Busy); }
         self.check_transport().map_err(Io)?;
         let live = &self.state.live;
         let old_parent = live.root_inode.as_ref().ok_or(Unsupported)?;
         if live.inodes.values().any(|inode| inode.name == name) { return Err(Exists); }
-        if live.inodes.len() >= NAME_LIMIT || ARENA_SLOTS as usize - self.state.pages.len() < MKDIR_PAGES + CONTROL_FLOOR {
+        if live.inodes.len() >= NAME_LIMIT || !self.preserves_held_writes(MKDIR_PAGES) {
             return Err(NoSpace);
         }
         // No unlink or rename in this carrier. Increasing inode numbers
@@ -359,8 +360,7 @@ impl Writer {
     /// Charge one eligible exact retirement, without yet returning its grain.
     pub fn begin_retirement(&mut self) -> Result<Option<Publication>> {
         let Some((grain, retired)) = self.eligible_retirement() else { return Ok(None); };
-        let outstanding = self.pending.iter().flatten().count();
-        if ARENA_SLOTS as usize - self.state.pages.len() < outstanding * WRITE_PAGES + CONTROL_FLOOR { return Ok(None); }
+        if !self.preserves_held_writes(0) { return Ok(None); }
         self.begin_publication(DRAIN_PAGES, Mutation::Retire { grain, allocation: retired }).map(Some)
     }
 
@@ -483,6 +483,7 @@ fn stage_root(plan: &mut Plan<'_>, choice: &mut Choice, identity: tidefs_canonic
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::CONTROL_FLOOR;
     use crate::overwrite_arena::{admit, seed::create_disposable};
 
     #[test]
