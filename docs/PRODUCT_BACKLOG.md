@@ -24424,10 +24424,14 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, connect retained native ingress to a hosted WRITE.**
-Use the private detached append path to bind one retained native WRITE to
-real host-wide credit. Check cross-Pool custody, progress and exact recovery
-on scoped disposable mounts. Keep the candidate off `master`.
+**Verified in a private prototype — native WRITE waits for a real host credit.**
+One retained 64 KiB first-chunk WRITE dispatched once after a peer Pool
+returned the only credit. Killing the posted owner kept the credit held
+until worker drain; killing the waiting owner never posted its WRITE.
+Read-only reopen recovered the expected files. The trial still copies
+bytes after admission and does not qualify same-mount control progress or
+performance. Runtime stays off `master`. See
+[funding the retained WRITE](design/foreground-storage-redesign.md#fund-the-retained-write-before-append-preparation).
 
 **Verified in a private prototype — a mounted sync can wait for another Pool's host WRITE credit.**
 A third Pool's original `fsync` resumed without a caller retry after one of

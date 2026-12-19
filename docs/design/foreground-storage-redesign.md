@@ -14767,6 +14767,65 @@ across owner loss and matched OpenZFS performance before rollout.
 | Linux 7.0.0-44-generic provider trace and final outcomes | `54f7c180042817db2cab02de84c5201062a3d42f734431e45dca7bccc966042e` |
 | Rocq results | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
 
+#### Fund the retained WRITE before append preparation
+
+A private trial joined the native FUSE receive buffer to the detached
+first-chunk append path. Two Pool owners used one provider with two WRITE
+workers and a sole shared credit. The trial qualified a full 64 KiB plain
+first chunk of a clean empty file at offset zero. Before taking a credit,
+the owner parsed the WRITE and checked the file handle, request flags and
+inode stamp. A failed nonblocking credit probe kept the original frame in
+the receive buffer. It did not stage a body or reserve member placement.
+
+The FUSE loop polled for completion and rechecked admission every 25 ms
+while ordinary intake was disarmed. The owner rechecked the handle and
+inode stamp before dispatch. It kept the credit and sent a duplicate of its
+locked file description to the provider with the sealed body and import
+claim. The worker wrote, synchronized and read back the prefix. The Pool
+owner retained receipt acceptance and root selection. The credit did not
+return when just one holder died.
+
+On Linux 7.0.0-44-generic, with A held before its member barrier, B retained
+its WRITE without changing its member image. A separate read of A's guard
+file completed. Releasing A let B dispatch the original FUSE request ID
+once, write the 66,393-byte prefix through the provider and complete its
+subsequent `fsync`. Both files and their guards survived owner termination
+and read-only reopen. The unfunded control let B use the second WRITE worker
+before A returned, isolating the effect of this credit from worker saturation.
+
+| Owner cut | Observation | Reopened contents |
+| --- | --- | --- |
+| A killed with the provider stopped before its member barrier | The provider retained the sole credit. A's early reimport refused without changing its image. B arrived during the hold and dispatched once after the provider drained. | A's empty predecessor and B's synced successor. |
+| B killed while the WRITE was retained | B never posted. Its member image was byte-identical across the cut and read-only reopen. A's credit remained held through B's reopen. | B's empty predecessor and A's synced successor. |
+
+Keep this runtime off `master`. The probe uses one credit for one bounded
+prepared prefix, not a byte-accounted shared receive region. It copies
+after admission, uses marker-gated traffic and has an eight-second trial
+deadline. One early owner-loss run hit that deadline while the fixture did
+its import and whole-image checks; separating those checks from B's wait
+made the cut reproducible without a runtime change. The real carrier test
+did not qualify same-mount input ordering or interruption: two attempted
+probes did not establish that a follow-on request stayed queued. The model
+covers retained identity, disconnect before dispatch and last-holder
+custody abstractly. It does not prove event ordering or the kernel lock
+implementation. Use an admitted lease and an observed terminal event for
+retirement; a timer or transport error alone cannot return the credit.
+Before rollout, qualify control/interrupt progress, fairness, writeback
+and wider write shapes, exact power-cut recovery and matched OpenZFS
+performance. Do not copy the prototype's deadline into normal WRITE
+admission.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Pinned detached append base | `875fb9b226cede43124d71894122041850a3c9e3` |
+| Private runtime patch and model | `54c5ad3e393317a413b187f8dd634ca94f36601b37ad1f59682f5f3409bef5ed` |
+| Linux candidate CLI | `fe419ad6f0db026e2eaa29c6cbd2e1936975bba699c40514967e459fcfba2784` |
+| Linux candidate provider | `ccbb14d15580f68fba190feef5afd03c9203475f6f23c9589804aeb7b4785df6` |
+| Funded handoff | `937b0c13409ed62cd49ef168cb2f51a1c501752de13f46550241d0933f73b952` |
+| Unfunded control | `e86ce6b18e46aae3776898aa2b4b326a612bdfdd7e15ed9082782492a3cd4a34` |
+| Posted owner loss | `f661b5d1f0ff36ba2621f06089964caacf4e96a10f57feb5c4fa808966f1431c` |
+| Retained owner loss | `b1b22c8e21cabc0382fc2f7d6617c8109162e56e677648a1a85c6fed5009954e` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk
