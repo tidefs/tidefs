@@ -53,6 +53,11 @@ custody recovers exact live and snapshot bytes. See the
 [matched Linux test](../validation/pack-power/README.md#refuse-cold-open-with-missing-selected-packs).
 This does not close the durable-write timing gate.
 
+**Taken — snajpagent a013, retain kernel Pool lifecycle outcomes on output failure.**
+After successful native Pool import or export, report the confirmed operation
+on stderr if stdout fails. Keep text and JSON success output, refusal,
+and kernel ownership semantics unchanged. Verify with a native kernel owner.
+
 **Live `block local-packs` preserves operation reports when stdout fails.**
 On Linux ublk, the old CLI panicked while printing status, configure, move,
 and stale-instance refusal reports. The fixed CLI exits 1 and preserves the
