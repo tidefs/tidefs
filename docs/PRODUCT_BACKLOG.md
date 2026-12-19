@@ -25595,13 +25595,13 @@ on the dispatcher. Test ordinary same-mount progress and exact recovery.
 The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
 remains a constraint on any independent physical placement.
 
-**Taken — snajpagent, retest the oldest deferred native READ on worker retirement.**
-The private native FUSE carrier can post disjoint immutable reads to two
-shared slots. Test whether a third, already received at full capacity,
-can use the first retired slot without waiting for the other loan. Keep
-older non-READ work in order, keep the same frame and worker bounds,
-and do not change Pool publication or reclaim custody. This does not
-claim the rebake, guest transport or public mount paths.
+**Measured — an oldest deferred native READ can reuse a freed worker.**
+The [mounted retirement trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#retry-the-oldest-deferred-read-on-worker-retirement)
+completed a queued read while an older clean loan was held. An older
+`fsync` still blocked it. The peer Pool shared the freed capacity; both
+Pools passed scrub and exact reopen. Keep the runtime on its experiment
+branch. It covers preopened plain direct reads, not general admission or
+matched performance. The shared foreground redesign claim remains.
 
 **Measured — two mounted Pools share raw checkpoint transfer workers.**
 The [mounted prefix trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md)

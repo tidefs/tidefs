@@ -1711,6 +1711,53 @@ still stops at capacity when ordinary work cannot drain.
 | Dirty-inode repeat | `b4d6a19eb3a0b62b023478f9debd59bf694a1155d9435cb6a99b27c61526ed58` |
 | Deadline fence | `1fe99cecdab8e19bd07b0f791a8c9da716ea8f9be74a53537ce7b62184664b05` |
 
+### Retry the oldest deferred read on worker retirement
+
+The native FUSE trial reused a freed shared READ slot without waiting for
+another loan on the same mount. Two positioned reads of preopened, plain
+files held both workers at their payload reads. The kernel delivered a
+third read, for a different range of the second file, before either
+worker was released. Releasing the second worker let that file's queued
+read return the exact 4 KiB while the first read remained held. The
+control left that request queued until both loans retired. The peer Pool
+also read through the freed shared worker before the first hold ended.
+
+The receiver rechecks one queued READ, at the head only, after confirmed
+retirement. It uses the same pinned-view admission and leaves the frame
+queued on refusal. An older dirty-file `fsync()` prevented this overlap:
+neither it nor the later read finished before the first hold ended.
+The three selector regions on both members stayed unchanged during each
+hold. Both Pools passed scrub and exact read-only reopen. The conflict
+case recovered the deliberately synced replacement bytes; the other
+cases recovered the seeds.
+
+The same binary passed the interrupted-payload terminal and deadline
+checks. Normal retirement let the queued `fsync` publish; missing
+terminal status returned `EIO` and kept the worker's import claim until
+release, even after owner death. One deadline setup attempt never
+acquired a clean read view and did not reach the cut. The unchanged
+retry reached it. The causal fixture requires witnessed shared READ
+traffic before arming and records declined opens separately.
+
+Rocq checked the head-only rule, refusal, and the four-frame bound. The
+model assumes that the carrier distinguishes confirmed retirement from
+interruption, intermediate readiness and elapsed deadlines. This trial
+does not show general buffered READ admission, lower tail latency, or a
+separate interrupt lane. Keep the runtime off `master`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Pinned control | `88b4e23bd86f9c83446483058516410545ad7de1` |
+| Runtime and model | `9bd86c521cc3e2950eb738a0ddfa6ab448bbbec8` |
+| Fixture on `experiment/native-deferred-read-head` | `554174a5601efda6783e7042b354e5a1e100bc1e` |
+| Trial Linux CLI | `e0bad16d553c080d4ec1f75bdbf04fa26db11eed339488877f7f998f4a1ff341` |
+| Control | `79c9a7a31cd6023f8dec19dfd330797cccb56fee2c6b6e0933754f0e34d4f07b` |
+| Confirmed retirement | `7de60b2bc0ec6dd76fc21bd11b7ff9d08c5a0977986afeb29faf78cfd1687bd3` |
+| Older barrier | `6dfd0faf95d6963c3a6cf788dfba2b48367c18d4330774ef5df36682cc5dc601` |
+| Older barrier repeat | `cbdf1a2fb08a8e92df9a8e9fdc8ff8d172be08e7f49e0d3077da277a89e9948d` |
+| Interrupted, terminal | `cb2f06783293df570127decd4b60ca98722428c2166aa56b0f6cfd47e9407bd9` |
+| Interrupted, deadline | `76271f020ad8f4abe432fe3bb308d57ce02f537077c9d40de2e6b3fb42d29b10` |
+
 ## Compare the LZ4 paths with OpenZFS
 
 A short disposable Linux comparison on December 18–19, 2026 tested the

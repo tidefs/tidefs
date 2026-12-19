@@ -7646,7 +7646,12 @@ handles the identical-range case; the blanket owner turn remains. The
 showed that a different operation can drain without taking another
 worker credit. It declined a dirty inode and kept later clean requests
 behind that refusal. Keep that distinction between a bounded projection
-and an operation that may refill or touch media.
+and an operation that may refill or touch media. The
+[retirement trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#retry-the-oldest-deferred-read-on-worker-retirement)
+reused a freed reader for the oldest deferred READ. It kept the FIFO
+and loan bounds, including the stop behind an older `fsync`. This removes
+one cause of idle capacity within the existing held turn; it does not
+make the turn safe for general concurrent admission.
 
 **Next trial.** Separate the READ loan from the exclusive owner turn.
 Keep one native receiver and the existing shared READ and WRITE pools.
