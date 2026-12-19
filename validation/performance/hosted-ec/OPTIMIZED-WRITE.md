@@ -65,3 +65,44 @@ permission to omit any shard, receipt, frame, or selector check.
 | Build log | `2be325cc20a7790f3b462faac2a6e197297e86e18d012f25640c7c721c136aaa` |
 | Optimized run log | `6448027b4f13f3b9fe9a109e17aa38e24feaa8b2daa4e1f4b5b7f48c0362a344` |
 | Low-memory phase run log | `03577740053c4ee87cb18dc983acb6075ef4872840af068dba844575a21435a5` |
+
+## Staged-shard trial
+
+Do not ship the in-place verification trial. With the earlier optimized
+binary, a separate owner trace found one buffer drain at 52.82–53.34 ms,
+10 dependency-batch calls at 67.06–68.22 ms total, 30 raw frame scans at
+6.73–6.76 ms, and 72 strict EC reconstructions at 19.72–20.58 ms. These
+functions overlap by nesting; do not add their elapsed times.
+
+The trial borrowed post-barrier frame slices for newly staged non-root
+Data objects on a complete direct raw 2+1 roster. It retained every
+shard identity and digest, optional Store read checksums, logical payload
+verification, receipt copies and selector barriers. It did not touch
+writable-open recovery or existing-object retry. The private Rocq model
+checked that all three observations and exact receipts were needed, and
+that matching systematic slices gave the same logical payload. It did
+not verify the Rust implementation or the device observations.
+
+A separate three-run trace reached the new verifier 25 times per run
+and kept 47 reconstructions instead of the original 72. The new verifier
+took 5.47–5.54 ms; the remaining reconstructions took 12.83–13.15 ms.
+That accounts for only a small reduction in total observed verification
+work, not the full original reconstruction interval. Use the untraced
+runs for the performance decision:
+
+| Series | Stock MiB/s / p95 ms | Candidate MiB/s / p95 ms | RAIDZ1 MiB/s / p95 ms |
+| --- | ---: | ---: | ---: |
+| 1 | 64.50 / 123.73 | 64.74 / 123.30 | 798.49 / 9.83 |
+| 2 | 65.49 / 121.96 | 64.60 / 123.65 | 707.34 / 11.05 |
+
+Each cell is the median of three runs. All 18 runs checked 8 MiB twice
+after clean export and read-only reopen. The separate fault fixture lost
+the stock owner before the planned injection and did not qualify the
+candidate for fault recovery. No runtime or proof change was shipped.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Optimized candidate CLI | `1e9b880496760d4d9a84ba836d07d3ee4e34c96035e590b1b35df1381c328d5c` |
+| Stock stage trace log | `685a033288a055cc231b6a07c34f5f4532895908c701cf7e5b70531673463b16` |
+| Candidate stage trace log | `8397271ca296086724affccf2bff75cd3dba1c154d1d8594134b76456212b7cd` |
+| Matched series 1 / 2 | `2ba3d88df73cf1333d43e1956a2d8206ea00c672000624a971700eea86daa6c1` / `1d998849b6b2dcd284f01c2661f88f748f7ecde27af6f3972d3ec7531e94eec6` |
