@@ -14712,6 +14712,61 @@ carrier design.
 | Two mounted runs | `52315d96b24d85fc819af3bc2ab29b25a53434a78975d188d2634ce35c3ca03c` |
 | Mounted negative control | `87c0a006fca1a2fe07f525f4f25bdf6dde1acff120c60d6662fea9e190bb3eec` |
 
+#### Retry host WRITE admission without a local completion
+
+A mounted Pool can wait for credit that only another Pool can return. The
+private trial used the existing hosted raw-singleton prefix reservation
+and its mounted `fsync` consumer. When both credits were held, a third
+owner retained the original sync reply without starting materialization.
+The native FUSE loop woke on a timer and retried the same nonblocking
+credit acquisition. It rechecked the file handle and engine eligibility
+under the usual owner path. The wake did not grant credit. The retry did
+not send a prefix or reserve a selector until the owner acquired a lock.
+The original parked completion path still settled the posted commit.
+
+Linux trials used three disposable Pool owners and one host WRITE
+provider with two threads and two prefix credits. Pool A stayed stalled
+while B returned a credit. The original C `fsync` completed without a
+caller retry or another request to C after the pre-release checks. The
+provider trace captured C's single prefix and both normal selector writes
+in the shared WRITE process. A separate host READ process returned the
+exact 4 KiB probe while both credits were held. The same candidate binary
+with waiting disabled returned `EAGAIN` twice on C before staging.
+With waiting enabled and neither credit returned, C got `ETIMEDOUT`
+without starting materialization or changing its selector. Both foreign
+credits remained held. An explicit sync after credit returned saved C's
+accepted bytes without another write. The successful cases compared
+whole files and retained snapshots byte-for-byte after clean export and
+read-only reopen on all three Pools.
+
+The trial retains one pre-stage sync reply per adapter. It retries at
+25 ms intervals with an eight-second pre-stage deadline. That is a
+reference for progress without a local completion, not a production
+wait policy: it has no fairness guarantee, adds idle wakes under load,
+and returns `EBUSY` for a second sync on the same adapter. The test did
+not exercise interrupt, unmount or owner loss during this wait. The
+Rocq model checks only the abstract pre-stage transition: retry does not
+stage without a lock, a stale attempt cannot resume, and cancellation
+abandons the original request rather than a foreign reservation. It does
+not model Linux timers, FUSE, or durability.
+
+This test starts after FUSE accepted the WRITE bytes. It does not fund or
+lease receive buffers, route foreground WRITE preparation, or qualify
+same-mount parallel write progress. Use the independent wake as a reference
+when connecting the retained native WRITE to a real reservation. Do not
+carry over the sync prototype's pressure errors or promote a timer to a
+fair scheduler. Retain the existing publication order and test recovery
+across owner loss and matched OpenZFS performance before rollout.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experimental host reservation base | `1a3cf497aa578a50b0271b250b1d198a344fa980` |
+| Private candidate patch and model | `44f3b2d33d36126418339cb189b61bb7c78d9febed514580b18579bdc4658f7c` |
+| Linux candidate CLI | `6d63dfca1664d5a645c5bf6276851c66576b36fba4ec4b09015db62eddb1bd2d` |
+| Shared provider, unchanged from base | `f5832012f0fb8abb369c5dcb70d3fcf35bfa481b21ff036d469afa57ec250ee3` |
+| Linux 7.0.0-44-generic provider trace and final outcomes | `54f7c180042817db2cab02de84c5201062a3d42f734431e45dca7bccc966042e` |
+| Rocq results | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk
