@@ -26374,17 +26374,17 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, compare raw and ext4-backed arena members.**
-Use an isolated scratch guest and keep both persistence barriers. Check
-old and new recovery cuts on the raw member before measuring the same
-mixed turn through export. Keep the experiment off the product path.
+**Measured — raw arena flushes less but runs slower.**
+The [raw comparison](design/foreground-storage-redesign.md#compare-the-same-two-barriers-on-a-raw-member)
+measured 3.12 MiB/s settled on raw, 4.21 on ext4, and 5.69 on OpenZFS.
+Raw process cuts recovered the exact old and new turns; a damaged
+selected root refused import. No product carrier changed.
 
 **Measured — member flushes dominate the traced buffered barrier.**
 The [phase trial](design/foreground-storage-redesign.md#attribute-the-mixed-arena-barrier)
 placed 78% of traced `syncfs` time in two `fdatasync` calls. Exact cold
 recovery held with tracing on and off. Tracing slowed all four pairs,
-so keep the timings diagnostic. Compare raw and file-backed members
-under the same two barriers before changing the selector protocol.
+so keep the timings diagnostic.
 
 **Measured — one mixed arena selection cuts flushes but trails OpenZFS.**
 The [block-backed comparison](design/foreground-storage-redesign.md#compare-the-mixed-turn-with-openzfs)

@@ -4797,13 +4797,9 @@ the virtio block layer and the underlying device inside a syscall.
 | Both member flushes, paired within each turn | 61.66 | 29.59 |
 | Both ordinary `pwrite` calls | 53.62 | 36.34 |
 
-Keep both persistence boundaries. First compare the same arena protocol
-on a disposable raw member against its file-backed control and OpenZFS.
-Fit the scratch partition to the arena's exact seeded geometry. Exercise
-old and new recovery cuts on the raw carrier before comparing speed.
-If the raw control still spends most of its time in the two waits,
-qualify a cheaper ordered-member contract before changing publication.
-Do not treat the traced writes or flush counts as a physical loss test.
+Keep both persistence boundaries. The [raw-member control](#compare-the-same-two-barriers-on-a-raw-member)
+changes the backing without changing publication. Do not treat the
+traced writes or flush counts as a physical loss test.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -4811,6 +4807,53 @@ Do not treat the traced writes or flush counts as a physical loss test.
 | `validation/mounted-overwrite-arena/matched/phase-results.jsonl` | `0c5cb4c542cb2479f6738c85254ac9261caacd1cfdb9331c92d5079265bc6cd5` |
 | `validation/mounted-overwrite-arena/matched/phase-durations.json` | `a27c7a6f22dbeb796b163a49025b0f4807d654b4435ac29c320f64a05a097863` |
 | Paired matrix log | `dc30bbb27ba54a2cdb617c64898db5b98eaae4ac1c0b086d751453ab4f5afd19` |
+
+##### Compare the same two barriers on a raw member
+
+Removing ext4 cut device flushes from 154 to 128, but the raw arena
+was slower than the ext4-backed arena in all three untraced rounds.
+OpenZFS led both. Removing the backing filesystem alone did not close
+this gap. Device flush counts do not explain the latency on their own.
+
+Both arena arms used the same buffered binary, eight data grains and
+unchanged publication order. The raw partition matched the 69,468,160
+bytes of the ext4-backed arena file. The ext4 and OpenZFS partitions
+were larger. All virtual disks were preallocated 2 GiB images with
+`cache=none` on the same Linux 7.3.8 guest setup. This compares the
+arena at identical usable geometry. OpenZFS matched the application,
+virtual device and sync boundary, not the arena's usable occupancy.
+Each arm ran 64 turns in every rotating round and settled through export.
+
+| Median across three runs | Arena on ext4 | Arena on raw | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Settled throughput (MiB/s) | 4.209 | 3.123 | 5.689 |
+| Settled time (s) | 3.802 | 5.123 | 2.813 |
+| Turn p95 (ms) | 176.65 | 272.24 | 86.31 |
+| `syncfs` p95 (ms) | 119.60 | 153.94 | 75.55 |
+| Sectors written (512 B) | 39,112 | 38,528 | 38,944 |
+| Device flushes | 154 | 128 | 80 |
+
+Fresh guests verified all names, the two complete live bodies, and
+retained seed bytes after each run. OpenZFS also passed scrub. Raw
+process cuts left normal/normal/witness generations 3/3/4 after the
+witness flush and 4/3/4 after the first normal copy. Fresh recovery
+returned the complete old or new turn respectively. A damaged selected
+root refused import without changing the image. The default binary also
+refused the valid raw member without changing it. The cut harness saves
+the observed process-cut image before booting a fresh guest; it does not
+establish what the first normal write survives on power loss.
+
+Keep the raw path off the product branch. Use the existing two barriers
+until a member-interface or publication change meets the same recovery
+contract. The raw test removes one layer, but does not attribute the
+remaining time to either barrier or to the host WRITE round trip.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Fixture and results, `experiment/arena-mixed-raw` | `a91a14f09fd888d38fbe991d09324c1fd0e7785c` |
+| `validation/mounted-overwrite-arena/matched/raw-results.jsonl` | `6048e49b7a3defb7ee8a083d6694ea83e6ec480fc5a931e8b4df7fc75dc1e633` |
+| Matrix log | `935a813d848382c9c26eed76416fe79442e120d0e5a85f11a662f065ebdfaa13` |
+| Mounted cut and refusal log | `9be736fc6c3e5dc8c32622d0b1bf6a0d336690a680a0ab2b43c3fcc5e54847eb` |
 
 #### Replace a pending same-range overwrite before placing it
 
