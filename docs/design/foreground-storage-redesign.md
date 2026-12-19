@@ -14873,6 +14873,66 @@ healthy saturation an error or count another uncredited slot as a fix.
 | Full lookahead: independent sync and interrupt | `02634c8ebb919e7bf5175ca09c8cb33c13d48ff2ee8b81c9e8253c0a4ec0bc37`, `d060891286af99f9b1e1bd49f61582fe0018ff724e3fbb2373489fab291a5a8f` |
 | Exact waiting mount disconnect | `d12dcd9fdfe43a4e43a9caf8a6c6cdaaf47fe9ff9d1a803b822fd917afa78b65` |
 
+#### Separate READ execution from native receive progress
+
+Separate host workers can serve a READ while a WRITE is in member I/O on
+that same mount. They cannot serve a READ that the native dispatcher has
+not submitted. A trial on Linux `7.0.0-44-generic` distinguished those
+cases using the optimized singleton binaries, two writable Pool owners,
+and one shared provider with one READ worker, two WRITE workers and one
+WRITE execution credit. It held Pool A's first-chunk WRITE in the provider
+before `fdatasync`. This did not stop A's buffered `pread` on a different
+inode. The READ worker read the marked member frame and the application
+received the exact 64 KiB before the WRITE barrier ran.
+
+Pool B used the same buffered `pread` on a matching file. Its first
+WRITE waited for A's credit in the native receiver. The application
+opened the read handle before the hold and did not warm the file data
+on the live mount. The provider witness required the probe payload on
+B's member and the READ worker's thread name, not merely a successful
+application reply.
+
+| Pool B receive state | While A held the WRITE credit | After credit returned |
+| --- | --- | --- |
+| One retained WRITE, lookahead free at READ issue | Lookahead received the READ but saved it for later dispatch. The connection reported two waiting requests. | The original WRITE dispatched once. The READ reached the provider and returned exact bytes. |
+| One retained WRITE, second WRITE in lookahead | The dispatcher stopped receiving with both slots occupied. The connection reported three waiting requests. No READ was submitted to the provider. | Both WRITEs dispatched once and the READ reached the provider and returned exact bytes. |
+
+Both runs checked that neither marked WRITE reached B's provider member
+path during the hold and that both of B's selector copies stayed unchanged.
+After releasing the barrier, the issued WRITEs synced without a caller
+retry. A fresh read-only import after owner loss recovered the exact
+written files, probe files, guards, and warm files on both Pools. Earlier
+fixture runs exposed an expected close error on a killed connection and
+a whole-image comparison that could not distinguish unrelated member
+activity. The final fixture limits the hold assertions to the marked
+writes and selectors. It does not claim whole-member immutability.
+
+The native loop's lookahead special cases cover a matching interrupt and
+a qualified disjoint `fsync`, not a READ. Letting it dispatch more opcodes
+from a free lookahead slot could address the first row only. A second
+WRITE can still take that slot before the READ arrives. Do not select a
+larger unfiltered receive reserve or more READ workers as a solution.
+Credit retirement must not need a later request from the blocked receive
+queue. A carrier promising independent READ or control service while the
+WRITE service remains stalled must separate admission before that queue
+fills, or provide a bounded, lossless way to make earlier frames terminal
+without waiting for a later request. A read or sync that depends on a
+stalled write must still respect that dependency.
+
+Before promoting a carrier, repeat the full-slot case with an idle READ
+worker and hold the WRITE barrier until the disjoint READ completes. Run
+separate interrupt and `fsync` cases, then release the barrier and check
+exact single dispatch and recovery. The trial here covers the receive
+boundary of the private singleton path. It does not qualify same-mount
+parallel WRITEs, dirty writeback READs, or comparative performance.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Optimized CLI and provider | `ac086d8526130af8bcff084714423bf3cd7e19d1cb19f8b509a6f8d21fe87a2b`, `b78d848a3a647a7461abc628f695f0fe484a84dcbd8293dc70226782cf9adfac` |
+| Fixture and runner | `228543e453b17bd0fe30c6b4712413b0f3ca4f59d34f15f2269b128c5a868550`, `59924eb5ebd870724b8467495abc6510b6e45808382d97554d636daafd63a4b6` |
+| Provider witness source and shared object | `535e1165a49437be0e5fbd6c0270aeba36b037034947af236e6f953ad76360f2`, `0071831516163ec9501e186f4cc2e2c2ff6cbd691410c59a32c3c886ba8280fc` |
+| Lookahead arms, READ first and second WRITE first | `5cfa42892f5009e21e1718aea6942b49268cecfaae7bc31ffc85c3d742ad1aa9`, `1210ad2a34f516f38e3ebb3d662ce10ef0b6894b6a7e87c606572d294c30bae1` |
+
 #### Return execution credit at provider terminal
 
 Changing the FUSE transport does not separate every control from WRITE
