@@ -264,6 +264,16 @@ links, even after recreating the pathname. The old pathname itself must
 return `ENOENT` before recreation. Use `--stock` to require `ESTALE` on
 stock writeback while strict mode and ext4 retain the old attributes.
 
+## Access checks after unlink and rmdir
+
+Run `held_existence.py` with the same private mount command and ext4
+scratch directory. It holds only `O_PATH` descriptors and runs
+`faccessat2(AT_EMPTY_PATH)` as an unprivileged user. After removing the
+file or directory, the original descriptor still passes `F_OK`. The
+kernel's `W_OK` decision follows the original mode or named-user ACL,
+including after the pathname is reused with different permissions. Use
+`--stock` to require `ENOENT` on the detached TideFS descriptors.
+
 ## Filesystem statistics after unlink
 
 Use the same private mount command and ext4 scratch directory as for
