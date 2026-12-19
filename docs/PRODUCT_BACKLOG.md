@@ -35699,6 +35699,11 @@ last delayed the cascade rather than preventing it. Reverse order saved
 three total misses but filled 52 times as many bytes. Future trials
 must account for victim sizes and bytes filled, not just miss counts.
 
+**Taken — show read-cache miss request bytes in live Pool status (`1550dd71`).**
+Count the lengths of requests that miss the owner cache. Verify mixed-width
+FUSE reads, aggregation after a child unmount, and isolation from a second
+Pool. Do not change admission or count the result as member I/O.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
