@@ -1630,6 +1630,78 @@ fn direct_status_does_not_wait_for_a_late_partial_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn scoped_live_inventory_refuses_a_late_complete_reply() {
+    for (surface, mode) in [
+        ("dataset", LivePoolAdminOutput::MachineJson),
+        ("filesystem", LivePoolAdminOutput::Human),
+        ("volume", LivePoolAdminOutput::MachineJson),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let server = serve_owner(
+            root.path(),
+            "exact",
+            EXACT,
+            LivePoolAdminCommand::DatasetList,
+            mode,
+            move |mut stream| {
+                stream.write_all(b" ").unwrap();
+                thread::sleep(Duration::from_secs(3));
+                stream.write_all(b" ").unwrap();
+                // A fresh five seconds per read would accept the complete
+                // reply. With one budget the CLI closes at five seconds.
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(3250)))
+                    .unwrap();
+                match stream.read(&mut [0]) {
+                    Ok(0) => (),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        let response = if mode == LivePoolAdminOutput::MachineJson {
+                            LivePoolAdminResponse::ok_machine_json(
+                                json!({"ok": true, "pool": "exact", "pool_name": "exact", "pool_uuid": EXACT, "items": []}).to_string(),
+                            )
+                        } else {
+                            LivePoolAdminResponse::ok_text("no items")
+                        };
+                        writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+                    }
+                    other => panic!("expected a closed or waiting inventory client, got {other:?}"),
+                }
+            },
+        );
+        let json = mode == LivePoolAdminOutput::MachineJson;
+        let output = run_command(root.path(), &[surface, "list", "--pool", "exact"], json);
+        server
+            .join()
+            .unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        assert_eq!(output.status.code(), Some(1), "{surface}: {output:?}");
+        let reason = "did not finish its inventory reply within five seconds";
+        if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], EXACT, "{report}");
+            assert!(report.get("items").is_none(), "{report}");
+            assert!(
+                report["error"].as_str().unwrap().contains(reason),
+                "{report}"
+            );
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(reason),
+                "{output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn pool_list_preserves_live_rows_after_an_incomplete_reply_times_out() {
     const STALLED: &str = "00000000000000000000000000000002";
     let root = tempfile::tempdir().unwrap();
