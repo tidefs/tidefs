@@ -26212,6 +26212,15 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, reserve two buffered compact overwrites before replying.**
+Use the private compact mount only. Before accepting an ordinary WRITE,
+charge both inodes' complete turns against the same selected allocator
+and freeze each independently on `fsync` or close. Hold the other charge
+through publication. Verify exact live reads, refusal before accepting
+unfunded bytes, and exact old/new cold content at process cuts. Compare
+normal WRITE plus covering sync, not WRITE latency alone. This is separate
+from the ordinary-format mounted and named-volume work.
+
 **Not shipped — bounded close waiters in the compact arena.** The
 [held publication test](design/foreground-storage-redesign.md#bound-close-waiters-on-one-compact-write)
 reproduced `EAGAIN` on the second same-inode close. The experimental
