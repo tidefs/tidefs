@@ -26573,6 +26573,14 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, measure the opportunity to share arena flushes.**
+On the private one-successor mounted carrier, count which successor body
+writes finish before the older cut enters its final member flush. Check
+whether independent cuts can share a persistence boundary without writing
+future selectors early or delaying a lone sync. Keep both barriers until
+there is a recovery contract and an observed opportunity. No product
+runtime change in this slice.
+
 **Measured — one later body can overlap an arena publication.**
 The [mounted successor trial](design/foreground-storage-redesign.md#place-one-successor-outside-a-sealed-cut)
 let the older `syncfs` finish while the later WRITE worker remained held.
