@@ -104,7 +104,7 @@ def paced_scanner(connection, unused, readers, bodies):
         connection.send(reads)
 
 
-def paced_pair(readers, bodies, hot, count):
+def paced_pair(readers, bodies, hot, count, *, scan_delay_ns=0):
     if not count:
         origin = perf_counter_ns()
         return origin, paced_reads(readers, bodies, hot, origin, PACED_WARM_HZ), [], None
@@ -121,7 +121,7 @@ def paced_pair(readers, bodies, hot, count):
             process_id = parent.recv()
             assert process_id == peer.pid and process_id != os.getpid()
             origin = perf_counter_ns() + 50_000_000
-            parent.send(origin)
+            parent.send(origin + scan_delay_ns)
             warm = paced_reads(readers, bodies, hot, origin, PACED_WARM_HZ)
             parent.send(None)
             assert parent.poll(30), 'scanner completion timed out'

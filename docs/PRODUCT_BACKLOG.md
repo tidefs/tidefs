@@ -35591,9 +35591,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — trace the warm latency response to scan phase (`1550dd71`).**
-Hold cache contents and offered rates fixed; shift when the cold
-read lands and compare syscall latency and FUSE delivery stages.
+**Trace the warm latency response to scan phase.**
+At fixed offered rates and cache residency, delaying the scanner by
+1 ms lowered warm `pread` p95 in all eight untraced pairs. The aligned
+scanner increased the time before the daemon received the request.
+Scheduled completion improved in five of eight pairs. No runtime change.
 
 **Compare warm reads with a paced scan in a separate process.**
 At 300 warm and 100 scan reads/s, TideFS served every warm read as an

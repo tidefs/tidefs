@@ -13,13 +13,15 @@ import tempfile
 from threading import Event, get_native_id
 
 from concurrent_warm import cpu_steal, seed, tide_mount
-from rotated import HOT_PASSES
+from rotated import HOT_PASSES, PACED_SCAN_HZ, PACED_WARM_HZ, paced_pair, schedule_stats
 from simultaneous import check_status, overlap
 from warm_read_delivery import attribute, stage
 from warm_timing import (capture, read_pass, scan, summary, task_ids, trace_tasks, tracer,
                          HOT, MAX_SCAN, WIDTH)
 
 MODES = ('idle', 'scan')
+PHASE_MODES = (*MODES, 'shifted')
+SCAN_DELAY_NS = 1_000_000
 
 
 def stats(pool):
@@ -43,11 +45,12 @@ def stage_arm(pool, path):
             del pool.env['TIDEFS_QA_SCAN_STAGES']
 
 
-def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir):
+def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir, scan_phase):
     stage_path = stage_dir / f'{trial}.stages' if stage_dir and mode == 'scan' else None
     with stage_arm(pool, stage_path), tide_mount(pool, f'{trial}-{mode}-{traced}', *options) as root, ExitStack() as stack:
-        fds = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0)).fileno()
-               for i in range(len(bodies) if mode == 'scan' else HOT)]
+        readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
+                   for i in range(len(bodies) if mode != 'idle' else HOT)]
+        fds = [reader.fileno() for reader in readers]
         if stage_path is not None:
             inodes = [os.fstat(fd).st_ino for fd in fds[HOT:]]
             assert len(set(inodes)) == MAX_SCAN
@@ -61,7 +64,7 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
         assert (before['whole_files'], before['windows'], before['two_chance_bytes']) == (HOT, 0, HOT * WIDTH)
         assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + WIDTH
         scanner = None
-        if mode == 'scan':
+        if mode == 'scan' and not scan_phase:
             tasks = stack.enter_context(ThreadPoolExecutor(max_workers=1))
             started = Future()
             go = Event()
@@ -90,10 +93,17 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
             (events / 'fuse/fuse_request_send/filter').write_text(f'{callers} && opcode == 15\n')
         stolen, ticks = cpu_steal()['cpu']
         with capture(trace) if traced else nullcontext():
-            if scanner is not None:
-                go.set()
-            warm = read_pass(fds, bodies, hot * HOT_PASSES)
-            cold = peer.result() if scanner is not None else []
+            if scan_phase:
+                phase = SCAN_DELAY_NS if mode == 'shifted' else 0
+                count = 0 if mode == 'idle' else MAX_SCAN
+                origin, warm, cold, scan_pid = paced_pair(readers, bodies, hot * HOT_PASSES,
+                                                         count, scan_delay_ns=phase)
+                assert (len(warm), len(cold)) == (HOT * HOT_PASSES, count)
+            else:
+                if scanner is not None:
+                    go.set()
+                warm = read_pass(fds, bodies, hot * HOT_PASSES)
+                cold = peer.result() if scanner is not None else []
         later_steal, later_ticks = cpu_steal()['cpu']
         after = stats(pool)
         delta = {key: after[key] - before[key] for key in before}
@@ -101,7 +111,7 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
         assert delta['misses'] == delta['scan_bypasses'] == len(cold), delta
         assert not any(delta[k] for k in ('retained_bytes', 'fills', 'evictions', 'sibling_grants')), delta
         both = overlap(warm, cold)
-        assert not cold or min(len(both), len(overlap(cold, warm))) >= HOT, (trial, len(both))
+        assert scan_phase or not cold or min(len(both), len(overlap(cold, warm))) >= HOT, (trial, len(both))
         row = dict(trial=trial, mode=mode, traced=traced, reads=len(warm), scan_reads=len(cold),
                    application=summary(stop - start for start, stop in warm),
                    overlap_application=summary(stop - start for start, stop in both) if both else None,
@@ -109,11 +119,16 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
                    scan_span_ns=cold[-1][1] - cold[0][0] if cold else None,
                    charge=after['retained_bytes'], counters=delta, guest_steal_ticks=later_steal - stolen,
                    guest_cpu_ticks=later_ticks - ticks)
+        if scan_phase:
+            row.update(scan_delay_ns=phase, scanner_pid=scan_pid,
+                       warm_schedule=schedule_stats(warm, origin, PACED_WARM_HZ),
+                       scan_schedule=schedule_stats(cold, origin + phase, PACED_SCAN_HZ) if cold else None)
         if traced:
             raw = (trace / 'trace').read_text()
             try:
                 competitor = (scanner, cold) if dispatch and scanner is not None else None
-                row.update(attribute(raw, warm, caller, channels, False, subset=set(both), competitor=competitor))
+                row.update(attribute(raw, warm, caller, channels, False, subset=set(both),
+                                     competitor=competitor, tail=scan_phase))
             except AssertionError:
                 (scratch / f'failed-{trial}-{mode}.trace').write_text(raw)
                 (scratch / f'failed-{trial}-{mode}.json').write_text(json.dumps(dict(warm=warm, cold=cold)))
@@ -125,7 +140,7 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
         assert stage_path.is_file(), stage_path
 
 
-def run(cli, scratch, rounds, reverse, dispatch, worker_comparison, stage_dir):
+def run(cli, scratch, rounds, reverse, dispatch, worker_comparison, stage_dir, scan_phase):
     scan.require_private_runtime()
     scan.configure('one')
     options = ()
@@ -144,11 +159,12 @@ def run(cli, scratch, rounds, reverse, dispatch, worker_comparison, stage_dir):
             with tide_mount(pool, 'seed-files') as mounted:
                 seed(mounted, bodies)
             for trial in range(rounds):
-                order = MODES[::-1] if bool(trial % 2) != reverse else MODES
+                modes = PHASE_MODES if scan_phase else MODES
+                order = modes[::-1] if bool(trial % 2) != reverse else modes
                 for mode in order:
-                    flags = (True, False) if bool((trial + MODES.index(mode)) % 2) != reverse else (False, True)
+                    flags = (True, False) if bool((trial + modes.index(mode)) % 2) != reverse else (False, True)
                     for traced in ((False,) if worker_comparison else flags):
-                        measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir)
+                        measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir, scan_phase)
             with tide_mount(pool, 'verify', '--read-only') as mounted:
                 for i, body in enumerate(bodies):
                     assert (mounted / f'entry-{i}').read_bytes() == body
@@ -166,6 +182,7 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--dispatch', action='store_true', help='join competing inline dispatch and scheduler state')
     modes.add_argument('--worker-comparison', action='store_true', help='use identical worker credit without inline-only tracing')
+    modes.add_argument('--scan-phase', action='store_true', help='pace separate readers with and without a scan delay')
     parser.add_argument('--stage-dir', type=Path, help='existing empty QA timing directory')
     args = parser.parse_args()
     if args.stage_dir is not None:
@@ -173,4 +190,4 @@ if __name__ == '__main__':
         args.stage_dir = args.stage_dir.resolve(strict=True)
         assert args.stage_dir.is_dir() and not any(args.stage_dir.iterdir())
     assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch, args.worker_comparison, args.stage_dir)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch, args.worker_comparison, args.stage_dir, args.scan_phase)

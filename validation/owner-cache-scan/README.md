@@ -2007,6 +2007,60 @@ from the [four-carrier comparison](#compare-foreground-reads-during-a-scan).
 It does not explain the entire gap to OpenZFS or test a runtime change.
 
 
+### Shift when the scan starts without changing its rate
+
+Delaying the scanner by 1 ms lowered warm `pread` p95 in every paired
+trial on this TideFS mount. The trace showed the largest change before
+the daemon received the warm request. Cache hits and residency stayed
+the same.
+
+Use the [private mount namespace](#run-the-workload) and the tracefs
+events required by the [warm delivery trace](#locate-the-delay-on-an-overlapping-warm-hit).
+Run once in each order:
+
+```sh
+python3 -B validation/owner-cache-scan/warm_scan_delivery.py TIDEFSCTL SCRATCH --scan-phase --rounds 4
+python3 -B validation/owner-cache-scan/warm_scan_delivery.py TIDEFSCTL SCRATCH --scan-phase --rounds 4 --reverse
+```
+
+The reader and scanner use separate processes and offer 300 warm and
+100 cold reads/s. In the aligned arm, each cold slot coincides with
+every third warm slot. In the shifted arm, each cold slot starts 1 ms
+later. For each phase, run with and without tracing. Keep late reads
+in order and measure both `pread` time and time from the scheduled slot.
+
+On Linux `7.0.0-44-generic`, we used the same frozen TideFS build as
+the [five-carrier comparison](#compare-cephfsfuse-at-two-object-cache-limits).
+Across both orders, 54,864 warm reads, 12,192 scan reads, and 1,016
+file checks after read-only reimport matched byte-for-byte. Each scan
+arm kept 16,657,680 charged bytes, served 1,143 warm hits, and bypassed
+381 scan fills. No reads were deferred to fixed-read workers. Guest
+CPU steal peaked at 0.68% in the forward order and 5.71% in reverse.
+
+Each cell is the median of four trial p95s (forward / reverse).
+
+| Measure (ms) | Idle | Aligned scan | Shifted scan |
+| --- | ---: | ---: | ---: |
+| Warm `pread`, untraced | 0.69 / 0.99 | 1.47 / 1.73 | 1.02 / 1.15 |
+| Warm scheduled completion, untraced | 0.90 / 1.29 | 1.98 / 2.86 | 1.78 / 2.48 |
+| FUSE send to daemon receive, traced | 0.083 / 0.094 | 0.989 / 0.979 | 0.090 / 0.106 |
+| Daemon receive to reply, traced | 0.421 / 0.500 | 0.430 / 0.438 | 0.333 / 0.437 |
+
+Among untraced arms, the shift reduced the number of warm `pread`s
+that overlapped a cold `pread` from 386–438 per trial to 38–88. Warm
+syscall p95 fell in all eight untraced pairs; scheduled p95 fell in
+five of eight. In the aligned trace, send-to-receive accounted for
+69–73% of summed time in the slowest 5% of warm reads. Even with the
+shift, the slowest reads still spent 66–69% of their time in that
+interval. The trace does not say how much of that wait was cold work
+versus scheduler delay. Shifting the scanner controls this experiment;
+it is not a scheduling recommendation or a runtime change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Forward run | `c02ed1e872c1a54c4557c03020eb57247492ac6d348c4b949dfb40578514981c` |
+| Reverse run | `d01ff47b4cc8b537dabd6c1214cdd4e38b26fe26802f53ae3777db53889f2d6f` |
+
 ### Split the wait by cold dispatch and scheduler state
 
 On this writable mount, the same dispatcher is usually still serving
