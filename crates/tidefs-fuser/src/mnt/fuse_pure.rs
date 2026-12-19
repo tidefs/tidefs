@@ -288,10 +288,9 @@ fn fuse_mount_fusermount(
             let output = match fusermount_child.wait_with_output() {
                 Ok(output) => output,
                 Err(e) => {
-                    return Err(Error::new(
-                        ErrorKind::Other,
-                        format!("{receive_error}; could not collect fusermount result: {e}"),
-                    ))
+                    return Err(Error::other(format!(
+                        "{receive_error}; could not collect fusermount result: {e}"
+                    )))
                 }
             };
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -450,7 +449,7 @@ fn fuse_mount_sys(mountpoint: &OsStr, options: &[MountOption]) -> Result<Option<
         Ok(file) => file,
         Err(error) => {
             if error.kind() == ErrorKind::NotFound {
-                error!("{} not found. Try 'modprobe fuse'", fuse_device_name);
+                error!("{fuse_device_name} not found. Try 'modprobe fuse'");
             }
             return Err(error);
         }
