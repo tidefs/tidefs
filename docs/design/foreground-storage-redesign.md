@@ -3987,6 +3987,76 @@ retained snapshot. The same headroom caveat applies.
 | Last-grain results | `27b6c49a1a379f646d504b2ca29a3ee59e8b897cc6eb01de2ee239b5ae5439a7` |
 | Rocq source, four closed results and kernel check | `5c778de9fda3005f0ebbdde9601da03c8d0ce22962574ac190c015bf64bbe035` |
 
+#### Cover both funded compact writes in one root barrier
+
+A caller that already needs both edits durable can cover them in one
+publication without making a per-file sync wait for a partner. The private
+buffered mount treats `fsync()` on its fixed root directory as a covering
+barrier. It requests `SYNCFS` if the kernel offers it, but the tested kernel
+only forwarded directory sync. A zero return from a syscall without a
+covering handler does not establish durability: the mounted control returned
+zero and recovered both old files after owner termination.
+
+At entry the owner requires an empty posted queue and freezes the funded
+edits while the cover is active. The shared WRITE service posts up to two
+jobs and three grains. When both placements have reported ready, the existing
+pair checkpoint publishes through the same two barriers. New writes and
+competing covers get `EAGAIN` while a successful cover is outstanding. A
+pre-post refusal can leave a partly posted turn and reports `EAGAIN`, not
+success. Per-file sync keeps its existing path. The exact collection owns the
+covering reply; terminal failures fence it. The model checks the frozen pair
+and reply boundary under the existing exact-selection assumption. It does
+not model media or prove refinement of the implementation.
+
+On disposable Linux `7.0.0-44-generic`, a held tail prevented the ready head
+from starting publication. With both bodies posted, a process kill before
+the witness recovered both old files, and a kill after the first new normal
+copy recovered both new files. Witness write failure returned `EIO` and
+recovered both old files. Once the root barrier replied, killing the owner
+before either writer closed recovered both new files. Each cold check also
+compared the three pinned original grains. A second Pool completed its own
+WRITE, file sync and close while publication was held. These tests do not
+simulate power loss.
+
+Three rotated rounds per size wrote the same aligned 256 KiB and 128 KiB
+pair 128 times. The control synced both files separately after each pair;
+the candidate synced the compact root once. Both used the same buffered
+admission and untraced workers. The candidate made 128 publications instead
+of 256 and beat the control through unmount in all six paired rounds.
+
+| Compact grains | Settled, split → cover | Pair p95, split → cover | Settled, OpenZFS |
+| --- | ---: | ---: | ---: |
+| 32 | 4.842 → 3.242 s | 116.2 → 60.3 ms | 10.474 s |
+| 256 | 6.706 → 3.952 s | 164.0 → 94.9 ms | 9.894 s |
+
+Each entry is the median across three runs. All 18 arms reopened the exact
+current files. OpenZFS used two file syncs per pair, included final sync and
+export, and verified the retained snapshot. It used a 64 MiB direct-file
+vdev with about 23 MiB available at entry. The compact images used about
+69 and 97 MiB of backing file space and had about 3.6 and 31.6 MiB of free data
+grains. This reference matches payload, initial retained content and the
+application's durability requirement, not the syscall count, allocator
+headroom or cache path. The compact starting census matched, but the grouped
+arm finished with one fewer free grain and one more retired grain. The result
+supports explicit covering turns. It does not show cheaper independent file
+syncs, or parity with OpenZFS on ordinary mounted overwrites.
+
+Keep the runtime off `master`. Before carrying the idea to the ordinary
+mount, test a forwarded filesystem sync on a qualified kernel. The ordinary
+Pool must freeze the set of already-admitted file and namespace edits,
+account for the entire turn, and refuse or classify later conflicting work
+without another publication authority. Compare the same ordinary durability
+contract through exact cold recovery, scrub and final settlement.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and mounted runners, `experiment/compact-cover-syncfs` | `8d0465a026dafe570452ca06001c006d2f912d60` |
+| Linux mount executable | `9df4a0aff93573871caf223caed4c7c60dc7f6fa5bc94ca79e3d4c80a5b1f3b3` |
+| `CompactCover.v`, four closed results and kernel check | `73cf3c6036669da5a478d340352b3f42cc7e9d46d3ed041903acd879bb158add` |
+| Mounted cuts | `84c5c208642fa14547d52af06cc6ea8609b2998ee1c0a5e2688d30a0bfa1b77a` |
+| Untraced comparison | `701d2b4b2f92aa4b01ef17c24b37ee00a981e826c7488220d0e6359e5ba807e1` |
+| Per-file, near-full, grouping and prepaid regressions | `18ec9c510773b5f55654b72c5ff8531ddaae573038147ed0b0f79657dfee5477` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
