@@ -35338,6 +35338,10 @@ reproduced the warm-read slowdown without sending reads to the second
 owner. Both readers share a Python process. Use separate processes
 before attributing the slowdown to host resources or owner work.
 
+**Taken — isolate the cross-Pool scanner in its own process (`1550dd71`).**
+Pair threaded and separate-process readers on the same TideFS and tmpfs
+scan workloads to remove the shared benchmark interpreter as a variable.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
