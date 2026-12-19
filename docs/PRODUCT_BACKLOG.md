@@ -17898,13 +17898,14 @@ No runtime or format change. A compact authoritative metadata footprint,
 the post-selection mounted negative control and full-row parity remain
 open in the shared edit design.
 
-**Taken — session b851, retained-layout read error after native selection.**
-Use the exact installed ordinary native writer as the reference for the
-bounded editor's late fault. On its disposable whole guest member, allow
-planning and both normal selector readbacks, then fault a read of an
-unrelated retained layout. Require no successful rename reply, same-owner
-fencing, and exact native and FUSE read-only handback when reads work
-again. No shared raw code, FUSE-origin rename, or new format in this slice.
+**Late native retained-layout fault: device-only fixture does not reach it.**
+The [installed control](../validation/ordinary-native-vfs/README.md#distinguish-verifier-readback-from-a-device-read)
+passed rename and cold native/FUSE handback. In its QEMU trace there was
+no read after the final normal selector write, so a lower sector fault
+would not test the installed-state verifier. Keep the required late
+refusal/fencing test open. It needs a controlled fault at the member read
+boundary or a confirmed eviction there; do not treat a cache hit as a
+new observation of the device.
 
 **Exact installed `837133f1f` ordinary cross-directory rename.** All
 four vacant/replacement and inline/indexed cases passed in 44 disconnected

@@ -1135,7 +1135,11 @@ stand in for an independently required selected record. The proposal
 needs agreement with the shared manifest and raw placement owners; it
 adds no layout or writer in this change. Wider reads of the existing
 scattered frames are not a substitute: the prior adjacent-read trial
-saved at most 2.9% in its native rename workload.
+saved at most 2.9% in its native rename workload. Here a current
+observation means the required read through the held member interface.
+The [installed I/O control] saw buffered hits across selection. A fresh
+physical read requires a different, demonstrated cache boundary; the
+current verifier and this model do not promise one.
 
 Test the first shared implementation with an unrelated selected layout
 and its receipt, independently unreadable before planning and after the
@@ -1153,6 +1157,7 @@ a changed-path counter alone cannot offset complete-row planning,
 checking, publication and rotation costs.
 
 [mounted warm negative controls]: ../../validation/ordinary-native-vfs/README.md#warm-body-does-not-authorize-stale-file-layout-or-placement
+[installed I/O control]: ../../validation/ordinary-native-vfs/README.md#distinguish-verifier-readback-from-a-device-read
 
 ## Check changed object keys against the selected ranges
 

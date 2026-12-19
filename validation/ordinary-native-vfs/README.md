@@ -1339,6 +1339,38 @@ The first attempt stopped while unpacking the fixture, before any boot;
 the successful run appended a new initrd layer and verified the exact
 CLI and module in each guest.
 
+#### Distinguish verifier readback from a device read
+
+On the exact disconnected `837133f1f` CLI, Linux 7.3.8 and native VFS
+module, FUSE seeded a regular file and an unrelated two-grain sparse file
+on a disposable 128 MiB virtio member. The clean native writer opened the
+source, verified the sparse bytes, renamed the source, and synced the
+parent directory. After QEMU process kill, all three raw selector copies
+agreed at generation 9 (predecessor 8). The unrelated layout had the
+same record and receipt positions in both. Fresh read-only native and
+FUSE boots found the original inode and exact bytes at its new name,
+found no old name, and left the entire member unchanged.
+
+The QEMU trace saw reads of the 4 KiB regions containing the retained
+layout and its placement receipt during admission. After the normal
+selector writes, it saw no further device read before the acknowledged
+rename and directory sync. The native publication readback and subsequent
+namespace verifier use buffered member reads here; all checks may run
+without a new lower-device observation. QEMU `cache=none` does not bypass
+the guest block page cache. Do not arm a lower `blkdebug` sector error
+and count its mere configuration as testing the post-selection verifier.
+A diagnostic fixture needs a precisely placed read error or verified cache
+eviction at that stage, plus evidence that the unaffected control and
+the post-effect fence were both exercised. No late fault was executed in
+this clean control, and it establishes neither a physical reread guarantee
+nor power-loss behavior.
+
+Checked guest evidence: `exact-837133f1f-native-late-layout.tkqTa8`.
+Boots, trace, inputs and member images SHA-256:
+`8da1b9ffa33bf72629ca9cc72cca8feb373c5fe26c6d1bf7e6176a54ec0138d7`.
+Extracted CLI/module and kernel checklist SHA-256:
+`2d01c39d03259128407aa61ae3621fa84c2e23bd1802b06ac32f58f30e4f2c2a`.
+
 #### Price native read windows against full mutations
 
 The pinned native `generic/001` workload passed and unmounted in a
