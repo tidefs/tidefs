@@ -49591,6 +49591,14 @@ opened no append window, and still refused the next discard. No runtime fix
 has landed. The [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 keeps this result separate from the proposed cohort release.
 
+**Taken — session three, price hole-only named-volume leaves from the successor.**
+Own the sparse-leaf admission bound in `tidefs-pool-runtime`. Check whether
+pricing the retained mapping after a discard admits the real first refused
+256 KiB operation on the complete raw 2+1 carrier. Keep dirty payload,
+map ancestors, root, receipt and file reservation backing charged. Verify
+staged edits, refusal and exact recovery through the mounted FUSE/ublk owner;
+removing an admission overestimate alone does not pass sustained refill.
+
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
 for the raw singleton. Pool/Store owns the exact body/receipt release and
