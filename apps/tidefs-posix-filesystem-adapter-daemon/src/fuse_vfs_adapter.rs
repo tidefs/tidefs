@@ -2256,7 +2256,7 @@ fn plan_lookup_reply(
     (ctx, plan)
 }
 
-fn emit_lookup_reply(reply: ReplyEntry, plan: LookupReplyPlan) {
+fn emit_lookup_reply(adapter: &FuseVfsAdapter, reply: ReplyEntry, plan: LookupReplyPlan) {
     let LookupReplyPlan {
         outcome,
         attr,
@@ -2267,13 +2267,14 @@ fn emit_lookup_reply(reply: ReplyEntry, plan: LookupReplyPlan) {
     } = plan;
     match outcome {
         LookupOutcome::Found { .. } => match (attr, wire_entry) {
-            (Some(attr), Some(entry)) => reply.entry_with_ttls(
+            (Some(attr), Some(entry)) => adapter.reply_lookup_entry(
+                reply,
                 &lookup_entry_ttl(&entry),
                 &lookup_attr_ttl(&entry),
                 &attr,
                 generation,
             ),
-            (Some(attr), None) => reply.entry(&ttl, &attr, generation),
+            (Some(attr), None) => adapter.reply_lookup_entry(reply, &ttl, &ttl, &attr, generation),
             _ => reply.reply_errno(Errno::EIO),
         },
         LookupOutcome::NotFound => reply.reply_errno(error.unwrap_or(Errno::ENOENT)),
@@ -2442,11 +2443,19 @@ fn plan_symlink_entry_reply(
     }
 }
 
-fn emit_symlink_entry_reply(reply: ReplyEntry, plan: SymlinkEntryReplyPlan) {
+fn emit_symlink_entry_reply(
+    adapter: &FuseVfsAdapter,
+    reply: ReplyEntry,
+    plan: SymlinkEntryReplyPlan,
+) {
     match (plan.attr, plan.error) {
-        (Some(attr), None) => {
-            reply.entry_with_ttls(&plan.entry_ttl, &plan.attr_ttl, &attr, plan.generation)
-        }
+        (Some(attr), None) => adapter.reply_lookup_entry(
+            reply,
+            &plan.entry_ttl,
+            &plan.attr_ttl,
+            &attr,
+            plan.generation,
+        ),
         (_, Some(errno)) => reply.reply_errno(errno),
         (None, None) => reply.reply_errno(Errno::EIO),
     }
@@ -5214,7 +5223,10 @@ impl FuseVfsAdapter {
             // expiry. The actual unlink remains owned by the engine.
             let refs = self.forget_refcounts.lock().unwrap();
             if refs.contains_key(&ino) {
-                self.removed_symlink_targets.lock().unwrap().insert(ino, target);
+                self.removed_symlink_targets
+                    .lock()
+                    .unwrap()
+                    .insert(ino, target);
             }
         }
         let unreachable = child_attr.posix.nlink <= 1
@@ -9809,6 +9821,22 @@ impl FuseVfsAdapter {
             .remove(ino, fh, lock_owner)
     }
 
+    fn reply_lookup_entry(
+        &self,
+        reply: ReplyEntry,
+        entry_ttl: &Duration,
+        attr_ttl: &Duration,
+        attr: &FileAttr,
+        generation: u64,
+    ) {
+        if let Err(error) = reply.try_entry_with_ttls(entry_ttl, attr_ttl, attr, generation) {
+            tracing::error!(%error, "Failed to send FUSE reply");
+            return;
+        }
+        // As with READDIRPLUS, FORGET cannot overtake the entry callback.
+        self.bump_forget_refcount(attr.ino);
+    }
+
     /// Record a kernel lookup so that future `forget` messages
     /// can decrement the kernel reference count correctly.
     fn bump_forget_refcount(&self, ino: u64) {
@@ -10528,10 +10556,6 @@ impl Filesystem for FuseVfsAdapter {
         let ctx_mirror =
             Self::classify_fuse_lookup(req.unique(), parent, req.uid(), req.gid(), req.pid());
         let lookup_result = self.dispatch_lookup(&ctx, parent, name.as_bytes());
-        // Track kernel reference count for forget coordination.
-        if let Ok(ref attr) = lookup_result {
-            self.bump_forget_refcount(attr.inode_id.get());
-        }
         let (_ctx_mirror, plan) = plan_lookup_reply(
             ctx_mirror,
             parent,
@@ -10539,7 +10563,7 @@ impl Filesystem for FuseVfsAdapter {
             lookup_result,
             self.lookup_reply_policy(),
         );
-        emit_lookup_reply(reply, plan);
+        emit_lookup_reply(self, reply, plan);
     }
 
     fn getattr(&mut self, req: &Request<'_>, ino: u64, reply: ReplyAttr) {
@@ -10760,7 +10784,7 @@ impl Filesystem for FuseVfsAdapter {
             Self::classify_fuse_symlink(req.unique(), parent, req.uid(), req.gid(), req.pid());
         let plan =
             self.dispatch_symlink_entry(&ctx, parent, name.as_bytes(), link.as_os_str().as_bytes());
-        emit_symlink_entry_reply(reply, plan);
+        emit_symlink_entry_reply(self, reply, plan);
     }
 
     fn rename(
@@ -10836,12 +10860,14 @@ impl Filesystem for FuseVfsAdapter {
         match self.dispatch_link(&ctx, ino, newparent, newname.as_bytes()) {
             Ok(attr) => {
                 let fa = file_attr_from_inode_attr(&attr);
-                reply.entry_with_ttls(
-                    &self.dentry_policy.positive_entry_ttl,
-                    &self.dentry_policy.positive_attr_ttl,
-                    &fa,
-                    attr.generation.get(),
-                );
+                let entry_ttl = &self.dentry_policy.positive_entry_ttl;
+                let attr_ttl = &self.dentry_policy.positive_attr_ttl;
+                let generation = attr.generation.get();
+                if attr.kind == NodeKind::Symlink {
+                    self.reply_lookup_entry(reply, entry_ttl, attr_ttl, &fa, generation);
+                } else {
+                    reply.entry_with_ttls(entry_ttl, attr_ttl, &fa, generation);
+                }
             }
             Err(errno) => reply.reply_errno(errno),
         }

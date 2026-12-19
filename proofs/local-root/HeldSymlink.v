@@ -41,7 +41,21 @@ Theorem authoritative_reply_wins refs exact retained current :
   read_target Error refs exact retained = None.
 Proof. split; reflexivity. Qed.
 
+(* A successfully delivered LOOKUP, SYMLINK, or symlink LINK reply gives
+   Linux the same kind of reference. Failed delivery gives none. *)
+Definition entry_credit (delivered : bool) (refs : nat) :=
+  if delivered then S refs else refs.
+
+Theorem no_credit_for_unsent_entry refs : entry_credit false refs = refs.
+Proof. reflexivity. Qed.
+
+Theorem delivered_entry_retains_target captured :
+  retain_target true true (entry_credit true 0) captured = captured.
+Proof. reflexivity. Qed.
+
 Print Assumptions retention_needs_committed_last_unlink.
+Print Assumptions no_credit_for_unsent_entry.
+Print Assumptions delivered_entry_retains_target.
 Print Assumptions missing_inode_returns_exact_capture.
 Print Assumptions last_forget_or_other_identity_refuses.
 Print Assumptions authoritative_reply_wins.

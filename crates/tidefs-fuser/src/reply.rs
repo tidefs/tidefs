@@ -277,13 +277,36 @@ impl ReplyEntry {
         attr: &FileAttr,
         generation: u64,
     ) {
-        self.reply.reply_raw(&ll::Response::new_entry(
+        if let Err(err) = self.try_reply_entry_with_ttls(entry_ttl, attr_ttl, attr, generation) {
+            error!("Failed to send FUSE reply: {err}");
+        }
+    }
+
+    /// Send an entry and report delivery so the caller can account for its lookup reference.
+    pub fn try_entry_with_ttls(
+        mut self,
+        entry_ttl: &Duration,
+        attr_ttl: &Duration,
+        attr: &FileAttr,
+        generation: u64,
+    ) -> std::io::Result<()> {
+        self.try_reply_entry_with_ttls(entry_ttl, attr_ttl, attr, generation)
+    }
+
+    fn try_reply_entry_with_ttls(
+        &mut self,
+        entry_ttl: &Duration,
+        attr_ttl: &Duration,
+        attr: &FileAttr,
+        generation: u64,
+    ) -> std::io::Result<()> {
+        self.reply.try_send_ll(&ll::Response::new_entry(
             ll::INodeNo(attr.ino),
             ll::Generation(generation),
             &attr.into(),
             *attr_ttl,
             *entry_ttl,
-        ));
+        ))
     }
 
     /// Reply to a lookup miss with a cacheable negative dentry.
