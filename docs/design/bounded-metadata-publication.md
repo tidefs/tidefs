@@ -1149,15 +1149,19 @@ second, return no successful mutation or new live view and fence the
 owner. On a fresh mount do not fall back past an already selected damaged
 successor; after restoring only the held fault, verify the exact selected
 state through native and FUSE. Include a clean control and the existing
-resident-body distinction. The second arm is a required test of the new
-path, not an exercised result. Measure protected metadata bytes, lower
-requests and verifier work across unrelated live-set sizes. Then run the
+resident-body distinction. The [post-selection fault control] exercises
+the second arm on the existing verifier: the injected read errors fence
+the live writer, and persistent damage refuses cold admission rather
+than undoing selection. Repeat it against the bounded editor. Measure
+protected metadata bytes, lower requests and verifier work across
+unrelated live-set sizes. Then run the
 unchanged native `generic/001` and the matched durable OpenZFS workload;
 a changed-path counter alone cannot offset complete-row planning,
 checking, publication and rotation costs.
 
 [mounted warm negative controls]: ../../validation/ordinary-native-vfs/README.md#warm-body-does-not-authorize-stale-file-layout-or-placement
 [installed I/O control]: ../../validation/ordinary-native-vfs/README.md#distinguish-verifier-readback-from-a-device-read
+[post-selection fault control]: ../../validation/ordinary-native-vfs/README.md#inject-a-member-read-error-after-selection
 
 ## Check changed object keys against the selected ranges
 

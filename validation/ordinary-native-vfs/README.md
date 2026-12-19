@@ -1371,6 +1371,55 @@ Boots, trace, inputs and member images SHA-256:
 Extracted CLI/module and kernel checklist SHA-256:
 `2d01c39d03259128407aa61ae3621fa84c2e23bd1802b06ac32f58f30e4f2c2a`.
 
+#### Inject a member-read error after selection
+
+A private VFS module used the exact `837133f1f` source and stock Linux
+7.3.8 kernel. Offline Nix rebuilt only that module; it did not rebuild the
+kernel or CLI. The probe scoped the fault to the task performing original
+installed-state verification, after original publication and selector
+readbacks. It failed each read intersecting one selected byte, including
+the retry from a whole-frame read to separate reads, and left all other
+I/O and checks unchanged. There was no fault during predecessor planning,
+no member write from the probe, and no diagnostic code in the stock cold
+readers. The stock binaries and module were used for the seed and cold
+controls; the three live arms used the private module.
+
+| Live arm | Post-selection read errors | Same mounted writer |
+| --- | ---: | --- |
+| Unmatched byte | 0 | Rename and directory `fsync` succeeded |
+| Unrelated sparse layout | 2 | Rename, directory `fsync`, and later `mkdir` each returned `EIO` |
+| Its placement receipt | 2 | Rename, directory `fsync`, and later `mkdir` each returned `EIO` |
+
+All three QEMU processes were killed with the writer still mounted. All
+selector copies already named generation 9, birth 215, from predecessor
+generation 8, birth 200. Native VFS and FUSE read-only boots both recovered
+inode 3 at the destination, exact source and sparse-file bytes, no old
+name and no later `mkdir` entry. Both readers left each member unchanged.
+The failed rename reply did not undo an already selected successor.
+
+On clones of the two failed-reply members, persistently changing one
+byte in the selected retained record made both stock readers refuse
+without moving the selectors or writing any other byte. Native refused
+mount on the corresponding checksum failure. FUSE refused the named
+layout mount without direct-device fallback; the damaged receipt refused
+Pool import itself. Restoring only the altered byte restored the whole
+image hash. Both stock carriers then recovered the exact successor again.
+These are 17 successful diagnostic, refusal and handback boots, not a
+physical power cut or evidence that the publisher performs an uncached
+read. Two earlier refusal-wrapper attempts stopped on different expected
+FUSE refusal diagnostics; the final wrapper requires both distinct
+refusal stages instead of accepting any failed command. An earlier live
+attempt stopped after its clean control because console log filtering
+hid the probe; the successful wrapper reads the guest kernel log.
+
+Checked guest evidence: `native-late-read-probe.7nlXCJ`.
+
+| Evidence checklist | SHA-256 |
+| --- | --- |
+| Probe sources and offline module build | `2357cbd42d6f0426b632224e85fc0704fdbcf9e163f8d8a3885d648f0220fbaa` |
+| Live faults and stock handback | `fd17cd944a16ebe1d0c5e7285662d300053b4d14d1c235c8a868a8c1660cec8c` |
+| Persistent damage refusal and exact restoration | `207b117628ac35e6dcaca9015564c749709214687491017c18e903f0d8f3ee94` |
+
 #### Price native read windows against full mutations
 
 The pinned native `generic/001` workload passed and unmounted in a

@@ -17908,21 +17908,17 @@ No runtime or format change. A compact authoritative metadata footprint,
 the post-selection mounted negative control and full-row parity remain
 open in the shared edit design.
 
-**Late native retained-layout fault: device-only fixture does not reach it.**
-The [installed control](../validation/ordinary-native-vfs/README.md#distinguish-verifier-readback-from-a-device-read)
-passed rename and cold native/FUSE handback. In its QEMU trace there was
-no read after the final normal selector write, so a lower sector fault
-would not test the installed-state verifier. Keep the required late
-refusal/fencing test open. It needs a controlled fault at the member read
-boundary or a confirmed eviction there; do not treat a cache hit as a
-new observation of the device.
-
-**Taken — session b851, post-selection member-read fault fixture.**
-Use a private diagnostic VFS module built from the installed control's source
-and stock kernel. Inject one `EIO` into the unrelated layout or receipt read
-only during installed-state verification, after both selector readbacks.
-Keep the rest of the mounted path unchanged and use stock binaries for cold
-handback. This is native-origin QA, not a new storage or validation mode.
+**Native selected-layout and placement readback fault checked.**
+The [stock control and member-read fault](../validation/ordinary-native-vfs/README.md#inject-a-member-read-error-after-selection)
+separate Linux block-cache behavior from the native verifier. A private VFS
+module on the stock `837133f1f` kernel injected `EIO` into each retained
+record only after selector readback. Rename, directory `fsync` and a later
+`mkdir` failed on the same mount. Stock native and FUSE read-only mounts
+recovered the exact selected rename after the process cut. With persistent
+layout or receipt damage they refused instead of falling back, without
+changing the member. Restoring the changed byte recovered the same inode
+and bytes. No runtime change landed. Repeat the fault against any shared
+bounded editor; the native full-row performance gap remains open.
 
 **Exact installed `837133f1f` ordinary cross-directory rename.** All
 four vacant/replacement and inline/indexed cases passed in 44 disconnected
