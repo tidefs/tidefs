@@ -1240,6 +1240,66 @@ read-cache sampler.
 | Other Pool | Other | 87 / 34 / 2 | 247 / 687 ms |
 
 
+### Watch either Pool during a cross-Pool scan
+
+Run the comparison in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/cross_pool_watch.py TIDEFSCTL SCRATCH
+python3 -B validation/owner-cache-scan/cross_pool_watch.py TIDEFSCTL SCRATCH --reverse
+```
+
+Two writable FUSE Pools run in separate owner processes with one host
+cache reservation each. In each round, compare the warm reader alone
+with three arms that run the same concurrent scan: no watch, a persistent
+20 ms activity-only watch on the warm Pool, and the same watch on the
+scanning Pool. Rotate the four arms and reverse the starting order for
+the second run. Seed each image once per run and reimport both Pools for
+each arm. The watch starts before the measured reads; the control arms
+make no status calls during them.
+
+Each arm reads 127 warm 128 KiB files 27 times. The scanning reader
+reads 1,143 distinct 128 KiB files once. Check returned bytes in both
+readers and recheck all files after a fresh read-only import. Time
+`pread` without page-drop advice or file open, and record overlap with
+cold `pread` separately. Report partial cache samples and skipped polls
+separately. The watch reports activity and admission; one-shot cache-only
+status before and after each arm checks byte charges and residency.
+
+Two four-round runs on Linux `7.0.0-44-generic` used the release CLI
+with the runtime of `tidefs/tidefs@5fd770b8f9`. Guest CPU steal was
+0.20% and 0.17%. The runs verified 109,728 warm reads and 27,432 scan
+reads, with 75,814 warm `pread` intervals overlapping a cold `pread`.
+The warm owner recorded one hit per read and the exact sum of hit bytes.
+It retained 16,657,680 charged bytes without filling or evicting any
+copies during the measured reads. The scanning owner recorded 1,143
+fills and 1,016 evictions per scan. Each run verified all 1,270 files
+after a read-only reimport.
+
+Each cell gives the median ratio across four paired rounds. A ratio
+above 1 means slower warm reads. The scan raised warm p95 in all eight
+rounds without changing warm residency. The added watch cost varied
+between runs, even though both watches produced about 49–50 rows per
+second. These timings do not isolate the cause of the scan slowdown or
+establish a safe polling interval.
+
+| Workload versus control | Warm p95, first / reverse | Warm p99, first / reverse |
+| --- | ---: | ---: |
+| Scan with no watch versus warm reader alone | 1.16 / 1.12 | 1.12 / 1.17 |
+| Watch warm Pool versus scan with no watch | 1.02 / 1.00 | 1.06 / 1.11 |
+| Watch scanning Pool versus scan with no watch | 1.13 / 0.99 | 1.34 / 1.04 |
+
+The warm watch withheld cache activity in 190 of 1,016 rows. The scan
+watch withheld it in 44 of 1,034 rows. The emitted rows reported no
+skipped polls for either owner contention or a full listener queue.
+This test did not change cache or sampling policy.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `8ce58426893878c8c795bd3d05ab18ea7f9ab40819cce5805e812104a6dc420c` |
+| First run | `8f387b73a9f1abc18f44e109a97bc081bef518083407ac6554bc0ecaafd4e7ce` |
+| Reverse run | `2e92a6c7e9e028503f100ca2e613df6b87e72f4c1c9494b6fa9afa13fa43cc52` |
+
 ### Compare foreground reads during a scan
 
 OpenZFS served the warm reader faster than TideFS in both runs, even
