@@ -35264,6 +35264,10 @@ found higher warm-read p95 under a cold scan without losing warm cache
 residency. The extra cost of a 20 ms watch varied between runs. The
 warm Pool returned more incomplete samples than the scanning Pool.
 
+**Taken — retry a busy cache activity sample once (`1550dd71`).**
+Test a fresh nonblocking observation after a short delay, without holding
+the mount registry between attempts or adding foreground bookkeeping.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
