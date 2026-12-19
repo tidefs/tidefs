@@ -57,3 +57,38 @@ Print Assumptions representable_times_survive_split_and_compose.
 Print Assumptions out_of_range_values_saturate.
 Print Assumptions premature_clamp_changes_the_minimum.
 Print Assumptions before_epoch_magnitude_round_trips.
+
+(* The retained Pool owner remembers the requested root mount policy.
+   Replacing a carrier does not replace that policy, and a read-only
+   attachment temporarily projects NoAtime without changing the owner. *)
+Inductive atime_policy := StrictAtime | RelativeAtime | NoAtime.
+
+Record mounted_atime := {
+  file_atime : atime_policy;
+  suppress_dir_atime : bool;
+}.
+
+Definition select_atime (saved : option mounted_atime) (read_only : bool)
+    : mounted_atime :=
+  let requested := match saved with
+                   | Some root => root
+                   | None => {| file_atime := NoAtime; suppress_dir_atime := false |}
+                   end in
+  {| file_atime := if read_only then NoAtime else file_atime requested;
+     suppress_dir_atime := suppress_dir_atime requested |}.
+
+Theorem writable_remount_preserves_root_atime root :
+  select_atime (Some root) false = root.
+Proof. now destruct root. Qed.
+
+Theorem read_only_carrier_suppresses_atime saved :
+  file_atime (select_atime saved true) = NoAtime.
+Proof. reflexivity. Qed.
+
+Theorem named_mount_keeps_noatime read_only :
+  file_atime (select_atime None read_only) = NoAtime.
+Proof. now destruct read_only. Qed.
+
+Print Assumptions writable_remount_preserves_root_atime.
+Print Assumptions read_only_carrier_suppresses_atime.
+Print Assumptions named_mount_keeps_noatime.

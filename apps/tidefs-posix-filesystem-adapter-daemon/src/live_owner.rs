@@ -772,6 +772,7 @@ impl SecondaryFilesystemMount {
         root_policy: Option<ManagedRootPolicy>,
     ) -> Result<Self, crate::MountStartupError> {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
+        use crate::mount_options::TimestampPolicy;
         use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
 
         let root = root_policy.is_some();
@@ -798,14 +799,16 @@ impl SecondaryFilesystemMount {
                 )
             };
             let id = tidefs_dataset_lifecycle::DatasetId::from_bytes(id);
+            let timestamp_policy = root_policy
+                .map_or(TimestampPolicy::NoAtime, |policy| policy.timestamp_policy)
+                .for_mount_mode(read_only);
+            let suppress_dir_atime = root_policy.is_some_and(|policy| policy.suppress_dir_atime);
             let mut engine = VfsLocalFileSystem::from_shared_filesystem(selected.clone())
                 .with_live_mountpoint(path.display().to_string())
                 .with_sync_guarantee(sync);
-            if !root {
-                engine
-                    .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
-                    .map_err(|e| e.to_string())?;
-            }
+            engine
+                .set_timestamp_policy(timestamp_policy.to_engine())
+                .map_err(|e| e.to_string())?;
             if read_only {
                 engine = engine.with_read_only();
                 // A read-only root on a writable import is not fixed.
@@ -819,7 +822,8 @@ impl SecondaryFilesystemMount {
                 .with_read_cache_budget(&selected)
                 .with_dataset_id(id)
                 .with_writeback_cache_disabled()
-                .with_timestamp_policy(crate::mount_options::TimestampPolicy::NoAtime);
+                .with_timestamp_policy(timestamp_policy)
+                .with_suppress_dir_atime(suppress_dir_atime);
             if let Some(policy) = root_policy {
                 adapter = adapter.with_coherency_profile(policy.profile);
             } else {
@@ -835,16 +839,19 @@ impl SecondaryFilesystemMount {
             if root_policy.is_some_and(|policy| policy.fixed_read_cache) {
                 adapter = adapter.with_local_read_cache_retention(true);
             }
-            let options = [
+            let mut options = vec![
                 if read_only {
                     fuser::MountOption::RO
                 } else {
                     fuser::MountOption::RW
                 },
                 fuser::MountOption::FSName("tidefs".into()),
-                fuser::MountOption::NoAtime,
                 fuser::MountOption::DefaultPermissions,
             ];
+            options.extend(timestamp_policy.to_fuse_mount_option());
+            if suppress_dir_atime {
+                options.push(fuser::MountOption::NoDirAtime);
+            }
             let engine = adapter.engine_handle();
             let dataset_replacement = adapter.dataset_replacement_handle();
             let session = fuser::spawn_mount2(adapter, path, &options)
@@ -1537,6 +1544,8 @@ pub fn start_fuse_owner(
 pub(crate) struct ManagedRootPolicy {
     pub(crate) profile: CoherencyProfile,
     pub(crate) fixed_read_cache: bool,
+    pub(crate) timestamp_policy: crate::mount_options::TimestampPolicy,
+    pub(crate) suppress_dir_atime: bool,
 }
 
 pub(crate) enum RootCarrierStartup<'a> {

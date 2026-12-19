@@ -1429,9 +1429,7 @@ fn fuse_mount_options_for_mode(
     read_only: bool,
 ) -> Vec<fuser::MountOption> {
     let mut effective = mount_options.clone();
-    if read_only {
-        effective.timestamp_policy = mount_options::TimestampPolicy::NoAtime;
-    }
+    effective.timestamp_policy = effective.timestamp_policy.for_mount_mode(read_only);
     effective.to_fuse_mount_options()
 }
 
@@ -2128,7 +2126,7 @@ fn prepare_mount(
         }
         if effective_mode.read_only {
             engine
-                .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
+                .set_timestamp_policy(mount_options::TimestampPolicy::NoAtime.to_engine())
                 .map_err(|e| format!("set read-only timestamp policy: {e}"))?;
             engine = engine.with_read_only();
             #[cfg(target_os = "linux")]
@@ -2145,19 +2143,8 @@ fn prepare_mount(
                 engine = engine.with_retained_buffered_manifest();
             }
         } else {
-            let timestamp_policy = match config.runtime.mount_options.timestamp_policy {
-                mount_options::TimestampPolicy::StrictAtime => {
-                    tidefs_inode_attributes::timestamp::TimestampPolicy::Strictatime
-                }
-                mount_options::TimestampPolicy::RelativeAtime => {
-                    tidefs_inode_attributes::timestamp::TimestampPolicy::Relatime
-                }
-                mount_options::TimestampPolicy::NoAtime => {
-                    tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime
-                }
-            };
             engine
-                .set_timestamp_policy(timestamp_policy)
+                .set_timestamp_policy(config.runtime.mount_options.timestamp_policy.to_engine())
                 .map_err(|e| format!("set mounted timestamp policy: {e}"))?;
         }
         (engine, tracker, dataset_id)
@@ -2231,11 +2218,11 @@ fn prepare_mount(
     if config.runtime.mount_options.sync {
         adapter = adapter.with_force_sync_writes();
     }
-    let adapter_timestamp_policy = if effective_mode.read_only {
-        mount_options::TimestampPolicy::NoAtime
-    } else {
-        config.runtime.mount_options.timestamp_policy
-    };
+    let adapter_timestamp_policy = config
+        .runtime
+        .mount_options
+        .timestamp_policy
+        .for_mount_mode(effective_mode.read_only);
     adapter = adapter
         .with_timestamp_policy(adapter_timestamp_policy)
         .with_suppress_dir_atime(config.runtime.mount_options.suppress_dir_atime);
@@ -2458,6 +2445,11 @@ fn start_mount(
                                 policy: live_owner::ManagedRootPolicy {
                                     profile: config.coherency_profile,
                                     fixed_read_cache,
+                                    timestamp_policy: config.runtime.mount_options.timestamp_policy,
+                                    suppress_dir_atime: config
+                                        .runtime
+                                        .mount_options
+                                        .suppress_dir_atime,
                                 },
                             }
                         } else {

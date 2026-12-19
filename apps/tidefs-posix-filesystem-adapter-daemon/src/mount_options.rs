@@ -26,6 +26,23 @@ pub enum TimestampPolicy {
 }
 
 impl TimestampPolicy {
+    pub(crate) fn for_mount_mode(self, read_only: bool) -> Self {
+        if read_only {
+            Self::NoAtime
+        } else {
+            self
+        }
+    }
+
+    pub(crate) fn to_engine(self) -> tidefs_inode_attributes::timestamp::TimestampPolicy {
+        use tidefs_inode_attributes::timestamp::TimestampPolicy as EnginePolicy;
+        match self {
+            Self::StrictAtime => EnginePolicy::Strictatime,
+            Self::RelativeAtime => EnginePolicy::Relatime,
+            Self::NoAtime => EnginePolicy::Noatime,
+        }
+    }
+
     /// Return the FUSE kernel mount option needed for this timestamp policy.
     ///
     /// The daemon also records read access in the backing VFS engine, but the
