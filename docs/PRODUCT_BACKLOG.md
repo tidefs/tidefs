@@ -17118,9 +17118,14 @@ without a member write. The exact `1c8c66628` package reproduced the results
 on a second empty disconnected receiver. Native read-only observation is
 unchanged. No wire, selector-election or block admission change.
 
-Session b851 retains remaining same-member handoffs before an EOF producer,
-including logical key reuse, natural space pressure, and sustained append and
-fold against equal-durability OpenZFS. Native writable fold stays private.
+**Taken — session b851, installed native reuse after FUSE cover retirement.**
+Use the two-row member with the same selected installed EOF after clear.
+Start a native range-write owner from clones with no deletion, only the head
+deleted, and all old keys retired. Check which old intent keys the first
+`O_DSYNC` overwrite actually reuses, how the untouched second row is kept
+out of replay, and which root and bytes the two cold carriers select.
+Do not enable the producer or writable native EOF fold. Natural space
+pressure and sustained append/fold against equal-durability OpenZFS remain.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
