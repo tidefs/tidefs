@@ -3998,6 +3998,35 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### External NVMe boot rehearsal on `11df69af9`
+
+Using the same verified QA package as the installed raw-erasure and
+clustered block runs, the [namespace-guarded fixture](../power-cut/PHYSICAL.md)
+refused the wrong filesystem UUID, missing device, missing and zero WWID,
+and a clone with the same filesystem UUID but a different namespace WWID.
+All refusal boots left the scratch and clone images unchanged. The selected
+namespace recovered the acknowledged rename and volume flush after a VM cut
+and a second VM cut during recovery. In the corruption boot, file and volume
+reads returned `EIO` and fresh writable admission refused.
+
+The rehearsal exited zero. The outer wrapper exited 1 afterward because it
+compared the independently generated staged and rehearsed compressed
+initramfs files byte for byte. A separate check verified that all 35 archive
+entries match by name, mode, owner, link count, device fields and exact
+payload. The copy in `tested-boot/` is the exact **booted** initramfs and the
+installed kernel, not the independently staged initramfs. The originals,
+both cut images and all nine boot logs are retained with the wrapper failure.
+
+| Artifact in `11df69af9-m2-bench.Gc1DRt` | SHA-256 |
+| --- | --- |
+| Boot pair manifest (`tested-boot/BOOT.SHA256`) | `0b03c87b256efbe0a1c43e8be3e6626b06b5242809b45afa506dfb23dddb11c9` |
+| Checked evidence (`checks-final.sha256`) | `94ea1e6688ec1a95eacf94d717fbb9ece2a237e64da09603eecc0e3ddaca2acf` |
+
+Before a physical run, identify and authorize the sacrificial NVMe namespace,
+record its serial, firmware, WWID and ext4 UUID, and verify independent console
+capture and power removal to both host and drive. The VM rehearsal does not
+qualify those dependencies, and this QA pin is not a selected release.
+
 ### Installed same-host clustered native block on `11df69af9`
 
 A fresh offline receiver used the same signed QA bundle as the raw-erasure

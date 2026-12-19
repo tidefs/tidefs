@@ -46856,10 +46856,12 @@ results. Every run reopened with exact data. Do not ship the candidate:
 there is no repeatable gain, the carrier fault cut was not run, and the
 write baseline still misses RAIDZ1.
 
-**Taken — session b851, M2 physical-boot inputs and emulated NVMe rehearsal on `11df69af9`.**
-Stage the external boot inputs from the same package as the raw-erasure
-and clustered block checks. Rehearse namespace refusal and the two
-recovery cuts without authorizing or touching physical scratch media.
+**M2 NVMe rehearsal passed and the exercised boot pair is staged on `11df69af9`.**
+The [boot and cut record](../validation/offline-transfer/README.md#external-nvme-boot-rehearsal-on-11df69af9)
+uses the same offline bundle as the raw-erasure and clustered block checks.
+It refused five wrong-device cases and recovered after two VM cuts. The
+exact exercised initramfs and kernel are retained; no physical media was
+used or authorized.
 
 **Installed same-host clustered native block passed on `11df69af9`.**
 The [installed block checks](../validation/offline-transfer/README.md#installed-same-host-clustered-native-block-on-11df69af9)
