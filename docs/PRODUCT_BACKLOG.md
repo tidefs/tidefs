@@ -46731,11 +46731,14 @@ if a row already failed. A regular report file can still be replaced and
 replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
 no guest was booted.
 
-**Taken — a013: sparse seek while local FUSE writeback is still in the kernel.**
-Compare a held reader's sparse seeks and bytes before and after the writer
-syncs, on ext4 and both local FUSE profiles. Record where `FUSE_LSEEK`
-gets its state and what would be required to fix the remaining gap.
-Do not change writeback admission or claim a daemon-only fix.
+**Open — sparse seeks miss edits still in the Linux FUSE page cache.**
+On Linux `6.8.0-147-generic`, a held reader saw the new bytes from `pwrite`
+or shared `mmap` even when `SEEK_DATA` returned `ENXIO`. Ext4 and Strict
+FUSE found the data immediately. Both writeback cases found it after
+writer `fsync`. The [carrier comparison](../validation/sparse-extent-reopen/README.md#sparse-seeks-before-writeback-reaches-the-daemon)
+now checks this before and after unlink. Linux sends `FUSE_LSEEK` without
+first writing back those pages. Keep the product gap open for a kernel
+ordering or dirty-range solution; no runtime behavior changed.
 
 **FUSE xfstests distinguishes report publication errors from test failures.**
 The launcher previously reported PASS after copying the boot log inside
