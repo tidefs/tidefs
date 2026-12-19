@@ -609,3 +609,38 @@ Section TextInventory.
     show_field false x = show_field false y -> x = y.
   Proof. intros H. now inversion H. Qed.
 End TextInventory.
+
+(* The standalone scanner enumerates only when --devices was omitted.
+   A supplied list must parse to at least one path. Opening the paths comes
+   later; a failed open is a report row, not a change of scope. *)
+Section StandaloneScanScope.
+  Context {path : Type}.
+
+  Inductive scan_scope := Enumerate | Explicit (paths : list path).
+
+  Definition select_scan_scope (supplied : option (option (list path)))
+      : option scan_scope :=
+    match supplied with
+    | None => Some Enumerate
+    | Some (Some (p :: rest)) => Some (Explicit (p :: rest))
+    | _ => None
+    end.
+
+  Theorem scan_enumeration_requires_omitted_list supplied :
+    select_scan_scope supplied = Some Enumerate <-> supplied = None.
+  Proof. destruct supplied as [[[|p rest]|]|]; simpl; split; congruence. Qed.
+
+  Theorem scan_preserves_supplied_paths first rest :
+    select_scan_scope (Some (Some (first :: rest))) =
+      Some (Explicit (first :: rest)).
+  Proof. reflexivity. Qed.
+
+  Theorem scan_refuses_invalid_or_empty_list :
+    select_scan_scope (Some None) = None /\
+    select_scan_scope (Some (Some nil)) = None.
+  Proof. auto. Qed.
+End StandaloneScanScope.
+
+Print Assumptions scan_enumeration_requires_omitted_list.
+Print Assumptions scan_preserves_supplied_paths.
+Print Assumptions scan_refuses_invalid_or_empty_list.

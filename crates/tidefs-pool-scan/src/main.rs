@@ -3,7 +3,7 @@
 //!
 //! Usage:
 //!   tidefs-pool-scan scan                    # scan all block devices
-//!   tidefs-pool-scan scan --devices /dev/sda,/dev/sdb
+//!   tidefs-pool-scan scan --devices /dev/sda,/dev/sdb  # scan only these paths
 //!   tidefs-pool-scan scan --include-virtual   # include loop/ram devices
 //!   tidefs-pool-scan scan --json              # JSON output
 //!   tidefs-pool-scan assemble                 # assemble from scan report
@@ -35,7 +35,7 @@ fn main() {
 }
 
 fn cmd_scan(args: &[String]) {
-    let mut device_paths: Vec<PathBuf> = Vec::new();
+    let mut device_paths = None;
     let mut include_virtual = false;
     let mut json_output = false;
 
@@ -43,14 +43,24 @@ fn cmd_scan(args: &[String]) {
     while i < args.len() {
         match args[i].as_str() {
             "--devices" => {
-                i += 1;
-                if i < args.len() {
-                    device_paths = args[i]
-                        .split(',')
-                        .map(|s| PathBuf::from(s.trim()))
-                        .filter(|p| p.exists())
-                        .collect();
+                if device_paths.is_some() {
+                    eprintln!("--devices can be supplied only once");
+                    process::exit(1);
                 }
+                i += 1;
+                let Some(list) = args.get(i).filter(|arg| !arg.starts_with("--")) else {
+                    eprintln!("--devices requires a comma-separated list of paths");
+                    process::exit(1);
+                };
+                let mut paths = Vec::new();
+                for path in list.split(',').map(str::trim) {
+                    if path.is_empty() {
+                        eprintln!("--devices must not contain empty paths");
+                        process::exit(1);
+                    }
+                    paths.push(PathBuf::from(path));
+                }
+                device_paths = Some(paths);
             }
             "--include-virtual" => {
                 include_virtual = true;
@@ -66,7 +76,8 @@ fn cmd_scan(args: &[String]) {
         i += 1;
     }
 
-    let report = match scan_devices(&device_paths, include_virtual) {
+    // An empty slice means discovery. Never let a failed open change the scope.
+    let report = match scan_devices(device_paths.as_deref().unwrap_or(&[]), include_virtual) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("scan failed: {e}");
