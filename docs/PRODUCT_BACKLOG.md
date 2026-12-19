@@ -35047,11 +35047,12 @@ status returned complete samples before release once the fixture used
 a launcher without the reader's descriptors. No runtime change or
 mount layout recommendation follows from the forced hold.
 
-**Taken — compare an ordinary scan on the same and sibling FUSE mounts (session `1550dd71`).**
-On one writable Pool, keep both mounts and their warm sets in every
-arm. Move only the scan to the other receiver. Compare foreground
-latency and scan throughput in both orders, and check exact bytes and
-per-dataset hit, bypass, and admission counters at the same cache budget.
+**Measured — a sibling scan lowers the warm tail but can slow the scan.**
+On [two writable mounts of one Pool](../validation/owner-cache-scan/README.md#compare-the-same-and-sibling-fuse-receivers-during-a-scan),
+moving the scan lowered overlapping warm p95 in all eight pairs and
+scan throughput in six. Both layouts retained the same warm files
+and bypassed the same number of scan fills. No runtime or layout default
+changed.
 
 **Compare fixed native and FUSE read-only reopens.**
 The [matched comparison](../validation/owner-cache-scan/README.md#compare-native-and-fuse-read-only-reopens)

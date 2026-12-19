@@ -1068,6 +1068,67 @@ runtime policy.
 | Forward run | `f80614770956011ef525c96154fe6ea36d3b53ac529a87c593d8d6dc326195f2` |
 | Reverse run | `c9cb4788f8085949fbc21b399605f2314a8b401f82afcbf825028981a0e3ca2d` |
 
+### Compare the same and sibling FUSE receivers during a scan
+
+Moving the scan to the sibling mount lowered overlapping warm-read
+p95 in all eight pairs. The scan ran slower in six pairs. Both layouts
+kept the same amount of cache data resident, so the latency gain did
+not come from retaining more files.
+
+Run the comparison as root on a disposable Linux guest with room for
+a 256 MiB file-backed member. Use an existing absolute scratch path:
+
+```sh
+unshare --mount --propagation private --net bash -ec '
+    ulimit -n 4096
+    mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+    mkdir /run/tidefs
+    exec python3 -B validation/owner-cache-scan/sibling_scan.py "$@"
+' sh TIDEFSCTL SCRATCH --rounds 4
+```
+
+Repeat with `--reverse`. Each pair freshly imports the same writable
+Pool for each layout. Both mounts use `noatime` and keep 127 warm
+128 KiB files each. Each dataset also holds 381 distinct scan files of
+the same size. Keep the warm reader on the same mount for both arms,
+and alternate root and child across pairs. Open the same descriptors,
+give discard advice before each checked `pread`, and sample status
+outside the timed interval. No transfer is held.
+
+Two four-pair runs used Linux `7.0.0-44-generic` and the release build
+from `tidefs/tidefs@ffc5d4ab3e`. Each row shows the median of four
+batch results. Overlap p95 includes only warm `pread` calls concurrent
+with a scan `pread`; the number of such calls differs by layout.
+Throughput spans the first `pread` through the last return for each
+reader, including advice and byte checks between calls.
+
+| Run | Scan mount | All warm p95 (ms) | Overlap p95 (ms) | Warm MiB/s | Scan MiB/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | Same | 1.335 | 1.453 | 125.4 | 77.5 |
+| First | Sibling | 0.811 | 0.843 | 142.4 | 71.1 |
+| Repeat | Same | 1.424 | 1.675 | 121.8 | 74.4 |
+| Repeat | Sibling | 0.770 | 0.814 | 144.4 | 73.1 |
+
+Each arm recorded 1,143 warm owner hits and 381 scan misses and
+bypasses on the expected datasets. No timed read filled the cache,
+evicted an entry, received a sibling grant, or used the fixed worker
+lane. Retained charge stayed at 33,315,360 bytes per Pool and
+16,657,680 bytes per dataset. All 24,384 timed reads and 2,032 file
+checks after read-only reimport matched the expected bytes. Aggregate
+guest CPU steal was 0.12% and 0.10% in the measured runs. Two pilots
+contributed no timings.
+
+This compares two layouts of one writable TideFS Pool, not different
+cache budgets or filesystems. It measures a lower warm tail alongside
+a scan-throughput cost in this workload, not a general mount-layout
+recommendation or physical storage rate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `5e7fabd655dd118b6e9c43afe34e44a9efe2f26c2be01ed5f3d41bcfc5679ea2` |
+| Reversed order | `3893cef40930284be38edf3321d2ee88e3d1c3670be195fa56d4a3ecba7b429e` |
+
+
 ### Compare warm page advice during a paced scan
 
 Keeping Linux pages removed the warm TideFS payload-cache reads in this
