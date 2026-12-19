@@ -32027,19 +32027,16 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
-**Taken — snajpagent, cross-Pool capacity in the arena trim trial.**
-Use the unchanged file-backed arena carrier and separate host listeners.
-Saturate the same TRIM listener with two controlled Pools, then submit
-real mounted work from a third Pool with and without a spare trim slot.
-Check disjoint foreground progress and exact recovery in both cases.
-No runtime or stock trim change.
-
 **Measured — a mounted arena can trim one selected free grain.** The
 [held worker trial](design/foreground-storage-redesign.md#trim-one-selected-free-grain-without-waiting-in-foreground)
 released one 128 KiB range on ext4, kept disjoint mounted I/O progressing,
 and refused takeover while the worker held custody. Losing trim status
 kept the grain out of reuse. All three arms reopened byte-exact. No stock
 mounted runtime change, raw discard, or latency qualification.
+The [three-Pool test](design/foreground-storage-redesign.md#share-the-trim-service-across-pool-owners)
+also showed that a third Pool could trim with a spare host slot, or
+continue foreground writes and sync with both slots held. All six cold
+Pool checks passed.
 
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower

@@ -4985,8 +4985,8 @@ refinement. The worker-death arm kills before the syscall; it does not
 establish fencing across a kernel/device crash, physical discard, or a
 power cut. This is a correctness test, not a foreground latency or
 capacity comparison. Leave the runtime experimental. Qualification still
-needs uninstrumented trim, spare-space pressure, cross-Pool trim sharing,
-and a matched foreground comparison with and without maintenance.
+needs uninstrumented trim, spare-space pressure, and a matched
+foreground comparison with and without maintenance.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -4997,6 +4997,38 @@ and a matched foreground comparison with and without maintenance.
 | Linux host executable | `33bb5aca4fa009f32d6b569bc323282508e404b160c0d43a517bd8bb05d4abc7` |
 | Trim run summary | `25cfa62e1a4bd1fb49afac21adb931fda677932d5311540e611834d5b8695f54` |
 | Trim-disabled regression summary | `c688e54569d88527bc5592f38a70391aa085ec2197530049006b237582aa048c` |
+
+###### Share the trim service across Pool owners
+
+Three independent FUSE owners used three preallocated member files on the
+same disposable ext4 filesystem. They used the same host READ, WRITE and
+TRIM listeners. The fixture held Pool A and Pool B inside TRIM, after each
+took a distinct import claim and before either issued a hole punch. Pool C
+then retired the same grain number on its own member. Only the host TRIM
+limit changed between arms; the per-Pool limit was one in both.
+
+| TRIM slots | Pool C before either hold was released |
+| --- | --- |
+| 2 | Received a terminal refusal. Its old physical bytes remained intact, and the next mounted write reused its returned grain. |
+| 3 | Punched the exact 128 KiB range before the next write reused that grain. |
+
+All three Pools completed an ordinary separate-file `pwrite` and `syncfs`
+and read the exact resulting bytes while the two holds remained. After
+release, A and B punched their grains. Both arms reopened all three Pools
+cold and checked every live file, the retained seed data, and the physical
+state of the three target grains. This identifies shared host admission by
+its effect on real mounted work. It does not measure throughput, exercise
+more than one offer from a single Pool, or qualify raw device trim. The
+runtime is unchanged and remains experimental.
+The same fixture also reran release, owner death and worker death with
+one Pool. It now samples allocation after the worker drops custody, so
+reading zeros cannot race an earlier block-count sample.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Fixture, `matched/run.py --mode trim-sharing --active 4` | `aa0c8a559572085256aeebfd6f6e665850dcdb5c` |
+| Full/spare run summary | `1d86d6318e0efbdaf461de270c67f79ec9275eed9018620a0404c83366fac620` |
+| Single-Pool regression summary | `a35a265830ef7afa4680ee17eea24d02f697ed6d370d872d9a08978b456b5f96` |
 
 ##### Offer the successor without holding publication
 
