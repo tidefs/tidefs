@@ -219,6 +219,17 @@ reopen. The fixture runs against ext4 and local TideFS in strict and
 kernel writeback modes. Use `--stock` to require `ENOENT` on the held
 TideFS descriptors while ext4 succeeds.
 
+## Final regular-file attributes after an unlinked writer closes
+
+Use the same private mount command and ext4 scratch directory as for
+[symlink hard links](#symlink-hard-links), but run `orphan_close_attr.py`.
+The fixture keeps an `O_PATH` descriptor while a writer unlinks the
+file, appends data, changes its mode, syncs, and closes. After the
+writeback attribute TTL expires, the held descriptor must report the
+final size, mode, and modification time with zero links, even after
+pathname reuse. Use `--stock` to require the old mode in both profiles
+and the old size and modification time in strict mode.
+
 ## Regular-file attributes after unlink
 
 Use the same private mount command and ext4 scratch directory as for
