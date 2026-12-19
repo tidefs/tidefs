@@ -66,13 +66,14 @@ static void record(const void *buffer, size_t count)
         op = 'W';
         break;
     }
+    case FUSE_FSYNCDIR:
     case FUSE_FSYNC: {
         struct fuse_fsync_in sync;
         if (left < sizeof(sync)) _exit(196);
         memcpy(&sync, body, sizeof(sync));
         fh = sync.fh;
         flags = sync.fsync_flags;
-        op = 'S';
+        op = header.opcode == FUSE_FSYNC ? 'S' : 'D';
         break;
     }
     case FUSE_FLUSH:

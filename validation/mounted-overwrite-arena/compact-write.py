@@ -133,7 +133,7 @@ class Case:
             if writable and not separate:
                 env["TIDEFS_COMPACT_QA_CHECKPOINT_GROUP"] = "1"
         if prepaid:
-            assert writable and separate
+            assert writable
             flags = ("--write-prepaid",)
         else:
             flags = (("--write-overlap" if self.overlap or self.group else "--write"),) if writable else ()
