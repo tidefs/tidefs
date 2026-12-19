@@ -87,12 +87,17 @@ impl ParityWorkers {
         let live = lane.threads.len();
         let shrink = live > target && lane.fewer_jobs.saturating_add(1) == SHRINK_AFTER;
         let requested = if shrink { target } else { live.max(target) };
-        let Some(_permit) = self.budget.try_reserve(requested) else {
+        // A refused exact reservation rolls back before the next probe.
+        // Never install a wider executor than the slots this batch owns.
+        let Some((width, _permit)) = (2..=requested)
+            .rev()
+            .find_map(|width| self.budget.try_reserve(width).map(|permit| (width, permit)))
+        else {
             return f(None);
         };
         lane.fewer_jobs = if live > target { lane.fewer_jobs + 1 } else { 0 };
-        if live < target || shrink {
-            lane.resize(target);
+        if live != width {
+            lane.resize(width);
         }
         // The job joins before this lane can change size. No worker
         // acquires this gate or enters the Pool.
