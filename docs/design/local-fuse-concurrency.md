@@ -172,6 +172,16 @@ custody, control and unmount progress, and one-reader and concurrent
 loads on the same kernel. Do not copy retained payload into
 another cache to address a delay outside the cache probe.
 
+The [libfuse transport control](../../validation/fuse-ring-control/README.md)
+confirmed that ring delivery can help a 4 KiB reply from resident
+userspace bytes on Linux 7.0.0-44. It spent nine extra daemon threads
+on a nine-vCPU guest and gained less at 128 KiB. A TideFS candidate
+must account for per-mount control and ring resources, and preserve
+the existing handle, reply, and drain rules. Compare ordinary buffered
+owner hits against the current receiver at the same cache and worker
+budget. Include concurrent reads, cancellation, and unmount under
+load before considering a runtime cutover.
+
 The existing two-worker member lane addresses a different delay. Keep
 at most two outstanding buffered read replies per fixed local import.
 Both must own existing Pool and host worker credits; keep the existing
