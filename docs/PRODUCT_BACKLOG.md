@@ -79,12 +79,6 @@ missing source still returned `ENOENT`. An unarmed rename survived owner
 kill and fresh read-only import in all six rows. This changes neither
 publication nor cache policy and does not qualify physical power loss.
 
-**Taken — session b851, offline-installed native mount outcome.**
-Pin QA source `a1938ec39`, then compare the old and fixed installed
-CLI using the same packaged kernel and native module. The mounted text
-and JSON controls must distinguish a completed mount from stdout failure;
-keep the adjacent FUSE/native VFS rename handoff and block replay in scope.
-
 **Fixed — native filesystem mount reports completion when stdout fails.**
 On Linux `7.3.8`, the [native owner regression](../validation/ordinary-native-vfs/README.md)
 reproduced a panic after `filesystem mount --owner kernel --read-only`
@@ -93,6 +87,9 @@ the fixed CLI exits 1 and reports the completed mount and delivery error
 on stderr. The mount still returns the exact named file. Normal reports,
 Pool custody, and the full member image remain unchanged. The guest did
 not exercise range-write mounts with failed stdout.
+The [installed QA check on `a1938ec39`](../validation/offline-transfer/README.md#installed-native-mount-outcome-and-handoffs-on-a1938ec39)
+reproduced the old panic and passed both delivery cases on the new CLI,
+plus the native rename-to-FUSE and native block-to-ublk recovery rows.
 
 **Fixed — kernel Pool import and export report confirmed outcomes when stdout fails.**
 On Linux 7.3.8, the old CLI panicked after the kernel had already acquired or

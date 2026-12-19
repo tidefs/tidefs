@@ -5045,3 +5045,56 @@ shared mapping, or named child remount was qualified by these tests.
 | Installed `tidefsctl` | `6d27a2f61fc37f44abe895fa72c606deb34ceb2c6aa877600c8c556c09a76f95` |
 | Fixture and model manifest | `4f80a4beb22ec6a74fdc1e8a9dc70f261167d80e4cac2965fa7b6d0cd56a8ab0` |
 | Installed checks (37 entries) | `a94c812085994066d46e8bcca6473d710a509fc912ff1cf5c8d162fa2aa114b1` |
+
+### Installed native mount outcome and handoffs on a1938ec39
+
+VM102 built `a1938ec39230827c385f005ad60d5d278aff760c` (tree
+`d7844dd674c765b1eb0e87c76219367dac31856e`) without network access.
+The workspace output was absent before the build. No dependency roots
+were fetched at staging, and both module derivations were rebuilt. The
+packaged Linux `7.3.8` kernel and both module paths and bytes matched
+`be9dd2b85`. An empty disconnected receiver verified all 42 closure
+paths. The unsigned and wrong-revision controls refused before import.
+The package was QA-signed, not release-signed.
+
+A second disconnected receiver installed the old and new packages and
+ran the unchanged `--owner-output-only` fixture from `96a109a87`. On
+`be9dd2b85`, both read-only mount commands with stdout sent to
+`/dev/full` had attached the filesystem but panicked and exited 101.
+On `a1938ec39`, both the text and JSON commands exited 1, reporting the
+completed mount and the delivery error on stderr. Mountinfo and the
+exact named file confirmed the mount; the fixture checked normal
+reports, blocked competing raw writers during custody, confirmed
+release on export, and checked the full member hash. The two existing
+`OperatorLifecycle` report-delivery properties checked closed in Rocq
+9.3.0; the guest exercise, not the model, establishes the CLI outcome.
+No range-write mount was run with failed stdout.
+
+Three adjacent recovery rows passed from the same package:
+
+- Native VFS replaced and exchanged files originally seeded through
+  FUSE. Open descriptors retained their inode identities and detached
+  bytes. After the acknowledged sync and VM cut, FUSE reopened the
+  exact namespace and data.
+- A separate cut held the backup descriptor write. Five staged frames
+  and the old descriptor pair were observed. Cold FUSE reopened the
+  exact selected predecessor, with the original replacement victim
+  and source intact.
+- The native block row reopened the pending height transition through
+  ublk with all 2,048 expected blocks exact after replay.
+
+The first wrapper omitted the neighbor ublk argument in the rename
+row, so it stopped at argument validation after both mount controls.
+The corrected wrapper reran the three handoffs with built-in ublk.
+These are local VM checks, not physical persistence or timing evidence.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Git archive | `806670b4aaddd8c811efcfaeac9aa7cc34e5fd6c2d5a6007869bd4c0275d8198` |
+| QA bundle manifest | `58a688003d07e9b152bccc4cbe052299a770f4c50212767be13c31a7c0a3eee0` |
+| QA bundle transfer | `c203807650c7cd4dfc7f64d3242e24036473dd59a6cb18a2ad1565c2d5446f48` |
+| Package checks | `1d433619b159eac05019bcf286cb3110d269509a1aa434a7069293b802991eef` |
+| Installed CLI | `08c28b1dc3aa590149d16a009251c38c29b1dfc9395734e2a2c8e34167f2a004` |
+| Matched mount controls (33 entries) | `9a3f982a5027b57c31a69f47d5525802f72c895d7c9af5597990595cd9feba8b` |
+| Corrected handoffs (31 entries) | `dab1103839f4b773a065768c77a987df4a02c51927468ec6c373ff2ebebf1f9d` |
+| Rocq report-delivery checks | `c531e9484a15fc0de0ed6f3bc1c3355227763268de124523b288cbd588487a69` |
