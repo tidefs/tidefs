@@ -32414,6 +32414,14 @@ replacement at the old name survived reopen. Guest and clustered admission,
 the missing-handle fallback, and the whole-file clone implementation are
 unchanged.
 
+**In progress (session three) — whole mounted copies and source `O_NOATIME`.**
+The optimized local Writeback FUSE control on VM104 advanced and persisted
+the source atime on both dense and sparse whole-file copies despite
+`O_NOATIME`. Offset and entirely sparse hole-copy controls preserved it.
+Use the already-validated source timestamp decision in the whole-file
+reflink path; check the same mounted operation and recovery with both
+flags and both coherency profiles.
+
 **Partial mounted copies honor source `O_NOATIME` at open.**
 On strict-atime Linux FUSE, partial `copy_file_range` previously advanced
 source atime for descriptors opened with `O_NOATIME`. The
