@@ -14,6 +14,7 @@ use super::{
 };
 use kernel::{error::code, prelude::*};
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct RawAppend {
     id: BlockStoreIdentity,
     choice: Choice,
@@ -139,16 +140,38 @@ impl RawAppend {
         Ok(())
     }
 
+    pub(crate) fn quote_rollover(member: &Member, member_end: u64, need: Credit) -> Result<Credit> {
+        let capacity = |bytes: u64| bytes.saturating_sub(raw_receipt_wire::DATA_START);
+        let reserve = |bytes| u64::MAX - raw_span_wire::data_append_credit(capacity(bytes), u64::MAX);
+        // The shared rollover planner measures usable member geometry;
+        // ordinary range writes include the trailing label in the reserve.
+        let extra = reserve(member.byte_len()).checked_sub(reserve(member_end)).ok_or_else(dirty)?;
+        let bytes = need.bytes.checked_add(extra).ok_or(code::EOVERFLOW)?;
+        Ok(Credit { records: need.records, bytes })
+    }
+
+    pub(crate) fn range_credit(payload: usize, entry: usize, fold: Credit) -> Option<Credit> {
+        let range = (payload as u64).checked_add(entry as u64)?
+            .checked_add(8 + 3 * wire::RECORD_OVERHEAD_BYTES)?;
+        Some(Credit { records: fold.records.checked_add(3)?, bytes: fold.bytes.checked_add(range)? })
+    }
+
+    pub(crate) fn can_move_for_range(&self, need: Credit) -> bool {
+        self.choice.intent.is_none()
+            && self.choice.generation.checked_add(3).is_some()
+            && self.sequence.checked_add(need.records as u64).is_some_and(|n| n < u64::MAX)
+    }
+
     pub(crate) fn fits_range(&self, member: &Member, payload: usize, entry: usize, fold: Credit) -> bool {
-        let bytes = payload as u64 + entry as u64 + 8 + 3 * wire::RECORD_OVERHEAD_BYTES;
+        let Some(need) = Self::range_credit(payload, entry, fold) else { return false; };
         let limit = raw_span_wire::data_append_credit(
             member.byte_len().saturating_sub(raw_receipt_wire::DATA_START),
             self.space_end.saturating_sub(self.position),
         ).min(self.end.saturating_sub(self.position));
         self.choice.generation.checked_add(3).is_some()
-            && self.records.checked_add(3).and_then(|n| n.checked_add(fold.records)).is_some_and(|n| n <= MAX_RECORDS)
-            && self.sequence.checked_add(3).and_then(|n| n.checked_add(fold.records as u64)).is_some_and(|n| n < u64::MAX)
-            && bytes.checked_add(fold.bytes).is_some_and(|n| n <= limit)
+            && self.records.checked_add(need.records).is_some_and(|n| n <= MAX_RECORDS)
+            && self.sequence.checked_add(need.records as u64).is_some_and(|n| n < u64::MAX)
+            && need.bytes <= limit
             && self.choice.intent.is_none_or(|bound| {
                 bound.end == self.position && bound.head_sequence.checked_add(1) == Some(self.sequence)
             })

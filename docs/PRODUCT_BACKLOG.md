@@ -17171,26 +17171,23 @@ production on this evidence.
 **Taken — session b851, sustained native file overwrite.** The
 [matched file test](../validation/ordinary-native-vfs/README.md#matched-openzfs-file-comparison)
 missed on the 4 KiB control, both 8 KiB shapes and the 128 KiB batched
-row. Full sync on every 128 KiB-file overwrite refused write 58 at the
-initial span with 119 MiB still beyond the stop. Exact acknowledged
-bytes survived. Diagnose the cost of the obsolete whole-grain copies
-and repeated selected-root readmission; check safe replenishment before
-admitting the next overwrite, using the existing raw transition, not
-larger media or an increased scan bound. The private candidate completed
-320 full-sync writes, but a second-selector error left cold reads exact
-and native writable import refused. Keep it off master. The existing
-FUSE owner repaired that split, committed a new write, and handed back
-to native. This does not replace native repair. Coordinate the missing
-native repair with the shared checkpoint owner. Three matched private
-native timing pairs attributed 18.3% to the repeated range quote, 24.5%
-to fold and successor admission, and 35.4% to member barrier waits in QEMU. The last share overlaps fold
-publication and intent clear. Do not retain a quote in place of its fresh
-admission: that would drop the current pre-write damage checks for an
-upper bound of only 18.3% savings. Preserve file bytes, metadata,
-EOF, backing capacity and durability in the next comparison. Coordinate
-shared page turnover with its owner; this does not take it over, the EOF
-producer, FUSE mixed `syncfs`, or named block throughput. Stock install
-and matched-kernel comparison remain distinct.
+row. Full sync on every 128 KiB-file overwrite used to refuse write 58
+with 119 MiB still beyond the stop. The native writer now replenishes an
+empty, unbound range via the shared inventory transition. In the
+[replenishment matrix](../validation/ordinary-native-vfs/README.md#replenish-a-mounted-empty-range),
+the exact installed baseline still refused write 58 without changing the
+member. The candidate completed 320 full-sync writes, recovered write 57
+exactly through both selector-write errors and a second repair error,
+and resumed at write 58. Three small members still returned real ENOSPC.
+This addresses the premature capacity failure, not the throughput gate.
+Three matched private timing pairs attributed 18.3% to range quoting,
+24.5% to fold and successor admission, and 35.4% to member barriers
+(overlapping fold publication and intent clear). Retaining a quote would
+drop the fresh pre-write damage checks for at most 18.3% savings. Retest
+on an exact package and repeat the matched comparison; preserve file
+bytes, metadata, EOF, backing capacity and durability. Shared page
+turnover, EOF production, FUSE mixed `syncfs` and named block throughput
+remain separately owned.
 
 **Native named mount repairs a split empty inventory selector.** The
 [virtual cut and retry](../validation/ordinary-native-vfs/README.md#repair-the-split-inventory-with-native-vfs)
@@ -17200,7 +17197,7 @@ mount repaired only the older selector, then a later native write and
 full sync reopened exact through both readers. A second I/O failure
 fenced the owner; fresh admission retried and completed. A missing mate
 and damaged selected inventory still refuse writable admission. Scope
-excludes native block, userspace and the private replenishment caller.
+excludes native block and userspace.
 The exact `5ca602b8b` QA package installed offline and repeated the
 26-boot matrix with its installed binaries. Replenishment integration,
 physical cuts and signed release acceptance remain open.

@@ -912,6 +912,52 @@ operator. It remains virtual-cut evidence.
 | Exact package and offline install check-list | `6670078563ddc2310526a6a10d6bfb9a17453b4a6adaa4c8fb2c510763409208` |
 | Installed mounted repair and refusal check-list | `88e12017d003f029aaf6a07fc6415125324eeb025d831b26ad43312f4a795c82` |
 
+## Replenish a mounted empty range
+
+The native writer first checks that the overwrite is supported and quotes
+its real one-extent fold. When the current range is empty and unbound but
+has insufficient credit, it quotes a successor for the new range, the
+previous unbound cleanup, cold fold and stop, and the next cleanup. The
+quote includes the difference between the planner's data-area reserve and
+the append reserve, which also counts the trailing label. Transition and
+retirement use the existing inventory path. The writer does not swap
+cursors until strict re-admission confirms the settled span, the unchanged
+named root and file generation, and the same cleanup head. An I/O error
+reading that head is not zero pending cleanup. An error after a write
+attempt fences the current owner. No change to format or scan bounds.
+
+Against stock Linux 7.3.8, 41 QEMU boots covered the installed `5ca602b8b`
+baseline, candidate, and both cold readers. A 128 MiB member seeded by
+FUSE stopped at write 58 with the baseline and its bytes did not change.
+The candidate completed 320 4 KiB overwrites with full sync on a 128 KiB
+file and reached at least span generation four. After a hard VM stop,
+native and FUSE matched byte for byte and agreed on mode, link count, UID,
+GID and nanosecond mtime and ctime. With I/O errors at each of the two
+selector writes, both recovered the same last acknowledged write (57).
+A second I/O error during native mount repair left the split image
+unchanged and fenced that owner. A fresh owner repaired it and write 58
+completed. On 1792, 2048 and 2304 KiB members, the candidate returned
+repeatable ENOSPC after 7, 9 and 10 full-sync writes; both cold readers
+found those exact acknowledged contents and metadata. No artificial space
+quota or cap was used in those three rows.
+
+Rocq 9.3 reported 54 closed assumptions checks across the intent and
+fold models, including six replenishment admission/recovery properties
+and the planner/append reserve inequality. Both native modules compiled
+against the pinned stock kernel. Rustfmt 1.88 reports differences on the
+three touched files even in the base revision; there is no clean
+workspace-format result. This run used private modules with the exact
+installed baseline CLI and kernel. It is not an exact install of this
+change, a physical cut, or a matched OpenZFS performance result.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mounted checks | `ff1a9bc3c020871107e7bffea3b5d46a17a565db7f72c29e159042bf83802c7e` |
+| Source check-list | `1f91c60d64966afe37fd00f024d99d66a60bace0d2fa1d2edecea3a17401f966` |
+| Rocq log | `31342c7e8c899fc593023290c00283816997bdf365c91f88894f2e28c55be716` |
+| Native VFS module | `3fdf304ac0de88b0c0b64c5bc3e9181b787605465629aedc6e8e516baec652b3` |
+| Native block module (build only) | `4029a9e00d8097047959c6649e0a1ecefe3640abea1be47c2d4efe25a5eb181c` |
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh

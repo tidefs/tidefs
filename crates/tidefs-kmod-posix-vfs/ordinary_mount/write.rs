@@ -120,6 +120,41 @@ impl Writer {
         Ok((!self.cursor.fits_range(member, len, wire::SYNC_RANGE_INTENT_BYTES, credit)).then_some(last.inode))
     }
 
+    pub(super) fn replenish_credit(&self, member: &Member, inode: u64, len: usize) -> Result<Option<Credit>> {
+        self.check()?;
+        if !self.ranges.is_empty() || self.next_entry_id != 0 {
+            return Ok(None);
+        }
+        let fold = self.quoted_fold(inode).ok_or_else(unsupported)?;
+        let old = if self.covered_head == 0 { 0 } else { 1 + 2 * self.covered_head as usize };
+        let all_retirement = fold.with_tombstones(old + 3)?;
+        let entry = wire::SYNC_RANGE_INTENT_BYTES;
+        if self.cursor.fits_range(member, len, entry, all_retirement) {
+            return Ok(None);
+        }
+        let need = RawAppend::range_credit(len, entry, all_retirement).ok_or(code::EOVERFLOW)?;
+        Ok(self.cursor.can_move_for_range(need).then_some(need))
+    }
+
+    pub(super) fn check_empty_cursor(&self, cursor: &RawAppend, objects: &Objects<'_>) -> Result<()> {
+        if &self.cursor != cursor || !self.ranges.is_empty() || self.next_entry_id != 0 {
+            return Err(dirty());
+        }
+        let cleanup = checked_raw_cleanup_count(objects, self.id)?;
+        if self.covered_head != cleanup { return Err(dirty()); }
+        Ok(())
+    }
+
+    pub(super) fn check_replenished(&self, next: &Self) -> Result<()> {
+        if self.id != next.id || self.root != next.root || self.base_root != next.base_root
+            || self.generation != next.generation || self.covered_head != next.covered_head
+            || next.next_entry_id != 0 || !next.ranges.is_empty()
+        {
+            return Err(dirty());
+        }
+        Ok(())
+    }
+
     pub(super) fn quoted_fold(&self, inode: u64) -> Option<Credit> {
         self.fold_credit.filter(|(i, _)| *i == inode).map(|(_, quote)| quote)
     }
@@ -283,6 +318,17 @@ pub(super) fn target_generation(root: &wire::Commit, maximum: u64) -> Result<u64
         .max(maximum)
         .checked_add(1)
         .ok_or(code::EOVERFLOW)
+}
+
+pub(super) fn checked_raw_cleanup_count(objects: &Objects<'_>, id: [u8; 16]) -> Result<u64> {
+    match objects.read_raw_optional(pool_keys_wire::ordinary_intent_head_key(id), 8)? {
+        None => Ok(0),
+        Some(bytes) => {
+            let count = u64::from_le_bytes(bytes.as_slice().try_into().map_err(|_| dirty())?);
+            if count > MAX_RANGES as u64 { return Err(dirty()); }
+            Ok(count)
+        }
+    }
 }
 
 pub(super) fn raw_cleanup_count(objects: &Objects<'_>, id: [u8; 16]) -> u64 {

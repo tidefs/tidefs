@@ -821,6 +821,51 @@ impl Live {
     }
 
     #[inline(never)]
+    fn replenish_for_overwrite(&mut self, member: &Member, inode: u64, len: usize) -> Result<()> {
+        let Some(need) = self.writer.replenish_credit(member, inode, len)? else { return Ok(()); };
+        self.frontier = None;
+        let mut started = false;
+        match self.replenish_empty_span(member, inode, need, &mut started) {
+            Ok(writer) => { self.writer = writer; Ok(()) }
+            Err(error) => {
+                if started { self.writer.fence(); }
+                Err(error)
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn replenish_empty_span(&self, member: &Member, inode: u64, need: ordinary::publish::Credit,
+        started: &mut bool) -> Result<write::Writer> {
+        let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
+        // Existing mounted custody: neither admission may repair the medium.
+        let selected = select_mount(member, target, &self.key, true, true, false, false, None)?;
+        if selected.held.prepared.is_some() || selected.held.intent.is_some()
+            || selected.head != 0 || !selected.ranges.is_empty() {
+            return Err(ordinary::dirty());
+        }
+        self.writer.check_empty_cursor(&RawAppend::from_held(&selected.held)?, &selected.held.objects())?;
+        let SelectedMount { held, row, reference, .. } = KBox::into_inner(selected);
+        let mut base = WriteBase::from_held(held, row, reference)?;
+        let quote = RawAppend::quote_rollover(member, base.member_end, need)?;
+        ordinary::rollover::rotate_quoted(member, &mut base, started, quote,
+            |member, base, rows| retirement::project(member, base, rows, &self.key))?;
+        let selected = select_mount(member, target, &self.key, true, true, false, false, None)?;
+        if selected.held.prepared.is_some() || selected.held.intent.is_some()
+            || selected.head != 0 || !selected.ranges.is_empty() || selected.reference.encode() != reference.encode()
+            || RawAppend::from_held(&selected.held)? != RawAppend::from_publication(&base) {
+            return Err(ordinary::dirty());
+        }
+        let cleanup = write::checked_raw_cleanup_count(&selected.held.objects(), reference.id)?;
+        let mut writer = write::Writer::new(RawAppend::from_held(&selected.held)?, reference.id,
+            &selected.root, selected.state.namespace.max_data_version(), 0, cleanup, write::Ranges::default())?;
+        self.writer.check_replenished(&writer)?;
+        writer.bind_fold_quote(&selected.root, reference.id, inode,
+            self.writer.quoted_fold(inode).ok_or_else(ordinary::dirty)?)?;
+        Ok(writer)
+    }
+
+    #[inline(never)]
     fn checkpoint(&mut self, member: &Member, mode: write::Checkpoint) -> Result<()> {
         self.frontier = None;
         let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
@@ -1597,6 +1642,7 @@ unsafe extern "C" fn tidefs_ordinary_write(
                 live.checkpoint(member, write::Checkpoint::Fsync(pending_inode))?;
             }
             live.quote_overwrite(member, inode)?;
+            live.replenish_for_overwrite(member, inode, len)?;
             // The range publisher does not supply an index delta here.
             live.frontier = None;
             live.writer.overwrite(

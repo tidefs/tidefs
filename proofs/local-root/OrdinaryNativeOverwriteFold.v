@@ -98,3 +98,99 @@ Print Assumptions shape_of_all_recovered_patches.
 Print Assumptions same_fold_width_on_cold_replay.
 Print Assumptions acknowledged_overwrite_keeps_funded_fold.
 Print Assumptions accepts_8k_file_without_growing_4k_request.
+(* Only the cursor and credit change on a settled span move. The existing
+   frontier verifier supplies equality of these admitted obligations. *)
+Record LeaseView := {
+  root_receipt : nat;
+  file_version : nat;
+  unfinished_cleanup : Credit;
+}.
+
+Inductive ReplenishPhase := BeforeMove | FirstSpanCopy | BothSpanCopies.
+
+Definition replenish (view : LeaseView) (bound : bool) (phase : ReplenishPhase)
+    (range fold cleanup available : Credit) : option (LeaseView * Credit) :=
+  match bound, phase with
+  | false, BothSpanCopies =>
+      option_map (fun left => (view, left))
+        (funded_overwrite (unfinished_cleanup view) range fold cleanup available)
+  | _, _ => None
+  end.
+
+Theorem no_replenish_during_a_bound view phase a f c free :
+  replenish view true phase a f c free = None.
+Proof. reflexivity. Qed.
+
+Theorem one_span_copy_never_admits view held a f c free :
+  replenish view held FirstSpanCopy a f c free = None.
+Proof. destruct held; reflexivity. Qed.
+
+Theorem insufficient_successor_credit_cannot_admit view a f c free :
+  funded_overwrite (unfinished_cleanup view) a f c free = None ->
+  replenish view false BothSpanCopies a f c free = None.
+Proof. intros H. unfold replenish. now rewrite H. Qed.
+
+Theorem settled_span_does_not_spend_prior_cleanup_or_fold_unfunded
+    view held phase a f c free next left :
+  replenish view held phase a f c free = Some (next, left) ->
+  held = false /\ phase = BothSpanCopies /\ view = next /\
+  exists after_prior after_fold terminal,
+    spend (unfinished_cleanup view) free = Some after_prior /\
+    spend f left = Some after_fold /\ spend c after_fold = Some terminal.
+Proof.
+  destruct held, phase; try discriminate.
+  unfold replenish.
+  destruct (funded_overwrite (unfinished_cleanup view) a f c free) eqn:F;
+    try discriminate.
+  intros H; inversion H; subst next left.
+  repeat split.
+  eapply acknowledged_overwrite_keeps_funded_fold; eauto.
+Qed.
+
+Print Assumptions no_replenish_during_a_bound.
+Print Assumptions one_span_copy_never_admits.
+Print Assumptions insufficient_successor_credit_cannot_admit.
+Print Assumptions settled_span_does_not_spend_prior_cleanup_or_fold_unfunded.
+
+(* The cold scan and the post-rollover scan must both read the same
+   cleanup obligation. None is a failed observation, not an empty head. *)
+Definition verified_replenish (expected : nat) (before after : option nat)
+    (view : LeaseView) (bound : bool) (phase : ReplenishPhase)
+    (a f c free : Credit) :=
+  match before, after with
+  | Some prior, Some next =>
+      if andb (Nat.eqb expected prior) (Nat.eqb expected next)
+      then replenish view bound phase a f c free else None
+  | _, _ => None
+  end.
+
+Theorem no_replenish_after_cleanup_read_fault expected before view held phase a f c free :
+  verified_replenish expected before None view held phase a f c free = None.
+Proof. destruct before; reflexivity. Qed.
+
+Theorem verified_replenish_matches_both_cleanup_reads
+    expected before after view held phase a f c free result :
+  verified_replenish expected before after view held phase a f c free = Some result ->
+  before = Some expected /\ after = Some expected.
+Proof.
+  unfold verified_replenish.
+  destruct before as [x|], after as [y|]; try discriminate.
+  destruct (andb (Nat.eqb expected x) (Nat.eqb expected y)) eqn:E; try discriminate.
+  intros _. apply Bool.andb_true_iff in E. destruct E as [X Y].
+  apply Nat.eqb_eq in X. apply Nat.eqb_eq in Y. subst. auto.
+Qed.
+
+Print Assumptions no_replenish_after_cleanup_read_fault.
+Print Assumptions verified_replenish_matches_both_cleanup_reads.
+
+(* The shared planner discounts the data-addressable member. Raw append
+   additionally counts the trailing label when reserving recovery credit.
+   Add only their difference at the planner boundary. A positive quote
+   excludes the degenerate saturating-subtraction case. *)
+Theorem planner_credit_covers_the_append_reserve window needed planner append :
+  0 < needed -> planner <= append ->
+  needed + (append - planner) <= window - planner ->
+  needed <= window - append.
+Proof. lia. Qed.
+
+Print Assumptions planner_credit_covers_the_append_reserve.
