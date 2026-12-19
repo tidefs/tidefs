@@ -15456,22 +15456,17 @@ local FUSE regular-file lookup and final-release attributes in Strict
 and Writeback. This is not a full POSIX or performance pass, an
 independent rebuild, or a release signature.
 
-**Taken — session b851, exact offline install of native replacement.**
-Use an empty disconnected receiver for `a67641d92`. Exercise the installed
-native replacement with a displaced writer, fault and cold FUSE handback.
-Check the changed scoped inventory deadline on a real stalled FUSE owner
-and verify the recovered owner lists the same named datasets. Do not duplicate
-the FUSE xfstests report or timeout work, cluster validation, or signing policy.
-
 **M3 ordinary native replacement keeps a clean displaced writer.**
 The [native replacement tests](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-native-replacement-rename)
 cover regular files with one link in the existing same- and cross-directory
 rename lane. Detached writes remain private and the destination keeps the
 moved source. First-selector write errors still fence; cold readers only
 see the state selected by the unchanged recovery protocol. No change to
-pending ranges, shared raw selection, or FUSE-origin rename. The new
-module passed with the previous installed CLI and kernel; package and
-performance acceptance are still open.
+pending ranges, shared raw selection, or FUSE-origin rename. The
+[exact offline install](../validation/offline-transfer/README.md#installed-native-replacement-and-inventory-on-a67641d92)
+passed with the same module and the updated CLI. The three scoped dataset
+listings also refused a stopped real FUSE owner and recovered the same
+inventory after resume. This is local QA; performance remains open.
 
 **M3 ordinary native last unlink keeps a clean held writer.**
 The [installed baseline and candidate checks](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)

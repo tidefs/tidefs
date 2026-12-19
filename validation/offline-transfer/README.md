@@ -5355,3 +5355,48 @@ closed. No shared-mapping, physical persistence or performance claim.
 | Installed CLI | `6a853e39a73090a5442e0859932baaa5f439d5c334c46742e351dc394820f16d` |
 | Mounted policy controls (33 entries, including preflight failures) | `ad25c9201dddffbe0925f79163d12a79e691963aa3a67b8ad4f8884857446170` |
 | Corrected clean rename (20 entries) | `606a19f3798efab1feac68fcb1e738b63f40afcaf82a502b541d5b5a00911ecb` |
+
+### Installed native replacement and inventory on `a67641d92`
+
+On December 19, 2026, two empty disconnected receivers installed all four
+outputs from `tidefs/tidefs@a67641d9296103dd0050ab03b0043800e9c8634c`
+(tree `f08cf78c94324834a32999a28a14d926a6b4ed07`). Each verified 42 closure
+paths. The first refused unsigned and wrong-revision inputs before import.
+The archived and detached source resolved to the same derivations. The
+workspace and both native modules passed same-host `--rebuild` checks;
+the stock Linux 7.3.8 kernel was reused. The CLI and VFS module changed
+from `2259ce6ea`; the filesystem adapter daemon, kernel and block module
+were byte-identical. The installed VFS module matched the earlier native
+replacement test module byte for byte.
+
+The second receiver booted its installed kernel and VFS module with its
+installed CLI. Same- and cross-directory replacement matched the ext4
+control: the old writable descriptor kept the displaced inode, and its
+private writes, truncates and syncs left the moved source and the member
+unchanged. After abrupt VM stops, cold native VFS and FUSE both read the
+moved source. The cross-directory selector fault cases also passed for
+vacant and occupied destinations, with inline and indexed manifests:
+failed publication fenced the writer, quiet cold reads selected the
+predecessor, and repair exposed the intact successor to both carriers.
+There were 20 comparison and recovery boots and 44 fault-matrix boots.
+
+The same installed CLI exercised scoped `dataset list`, `filesystem list`
+and `volume list` with a real local FUSE owner paused by `SIGSTOP`. Each
+exited 1 without rows after 5.469, 5.089 and 5.115 seconds respectively.
+JSON named the selected Pool UUID and the text refusal named the Pool.
+After resume and after read-only reimport, the inventories matched the
+original dataset IDs, paths and types, and the mounted file bytes matched.
+The offline listing also matched paths and types; it does not report IDs.
+This run did not exercise the later snapshot-holds change.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Package check list (`exact-a67641d92-stock.nC45hW`) | `35d9db90ad9c06f651411c114f3545cfb0a9193f92a06c9007a966600ea0b604` |
+| QA bundle manifest | `072daaa9909e5d4cc53801421523a6e6ca1d4b1b20f13f25effd9950fb203550` |
+| Installed CLI | `b7041c6bde542af7e751fa85c1a25913dc0f771125b1675d9d7b7b913846d19c` |
+| Installed VFS module | `5b21ec42d7d7faab85113c0742a779146dfcdf428b25da7c0c7543c30c472501` |
+| Receiver check list (`a67641d92-installed-replacement.VdHmem`) | `1acbd42da6e1dc7d4a1d4f603b29d90188c9f78843e9878d04204b520d1bcf32` |
+
+Both receivers ran on the same QA host with a disposable signer. This is
+not an independent rebuild, release signing, a physical power cut, or
+performance acceptance.
