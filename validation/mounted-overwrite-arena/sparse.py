@@ -63,7 +63,7 @@ def timed_writes(path):
                 p50_ms=statistics.median(samples) / 1e6, steal=ticks[7] / sum(ticks))
 
 
-def run(binaries, scratch, name, magic, grains, foreign, timed=False):
+def run(binaries, scratch, name, magic, grains, foreign, timed=False, census=False):
     target, sockets, locks = (scratch / n for n in ('mount', 'sock', 'locks'))
     for path in (target, sockets, locks):
         path.mkdir(mode=0o700)
@@ -119,8 +119,18 @@ def run(binaries, scratch, name, magic, grains, foreign, timed=False):
             assert member.stat().st_size == expected_size
             print(json.dumps(dict(arm=name, writes=256, cold_exact=True, **timing)), flush=True)
             return
+        stages = []
+
+        def visit_turn(turn):
+            if not census:
+                return
+            rows, pages, _, (choice, _, _) = physical_rows(member, magic, grains)
+            stages.append((turn, len(rows), pages, word(choice, 40), word(choice, 56), word(choice, 64)))
+
         overwrite(target / 'alpha', 0x73)
+        visit_turn(1)
         overwrite(target / 'beta', 0x8a)
+        visit_turn(2)
         check_bytes(0x73, 0x8a)
         rows, selected_pages, _, _ = physical_rows(member, magic, grains)
         assert {k: v for k, v in rows.items() if v} == {0: 2, 1: 2, 2: 1, 3: 1}, rows
@@ -131,6 +141,7 @@ def run(binaries, scratch, name, magic, grains, foreign, timed=False):
             for n in range(144):
                 expected_a = (n + 11) % 256
                 overwrite(target / 'alpha', expected_a)
+                visit_turn(n + 3)
                 if n == 31:
                     r, pages, _, _ = physical_rows(member, magic, grains)
                     assert len(r) == 36 and pages > 1, (len(r), pages)
@@ -164,6 +175,7 @@ def run(binaries, scratch, name, magic, grains, foreign, timed=False):
                               wide_rows=wide_rows, wide_pages=wide_pages, member_bytes=expected_size,
                               backing_bytes=member.stat().st_blocks * 512,
                               cold_exact=True, damage_refused=True, foreign_refused=bool(foreign))), flush=True)
+        return stages
     finally:
         if os.path.ismount(target):
             subprocess.run(['umount', '-l', target], check=True, timeout=10)
@@ -173,17 +185,50 @@ def run(binaries, scratch, name, magic, grains, foreign, timed=False):
             child.wait(timeout=10)
 
 
+def qualify_physical_leaf(work, timed):
+    orders = (('baseline', 'candidate'), ('candidate', 'baseline'),
+              ('baseline', 'baseline'), ('candidate', 'candidate'),
+              ('candidate', 'baseline'), ('baseline', 'candidate'))
+    if timed:
+        for pair, arms in enumerate(orders):
+            for run_index, arm in enumerate(arms):
+                with tempfile.TemporaryDirectory(prefix='leaf-timed-', dir=work) as directory:
+                    run(work / arm, pathlib.Path(directory), f'arena-qa-{arm}-{pair}-{run_index}',
+                        b'TIDAROT3', 32, None, timed=True)
+        return
+    samples = {}
+    for arm in ('baseline', 'candidate'):
+        with tempfile.TemporaryDirectory(prefix='leaf-wide-', dir=work) as directory:
+            samples[arm] = run(work / arm, pathlib.Path(directory), f'arena-qa-{arm}-leaf',
+                               b'TIDAROT3', 262144, None, census=True)
+    stock, direct = samples['baseline'], samples['candidate']
+    for a, b in zip(stock, direct):
+        turn, rows, pages, generation, epoch, sequence = a
+        assert a[:-1] == b[:-1], (a, b)
+        saving = sequence - b[-1]
+        # The input leaf remains the root through the first split. Later
+        # turns start at an interior root and execute the original edits.
+        assert saving == int(turn <= 31), (a, b)
+    print(json.dumps(dict(physical_leaf_turns=30, split_turn=31, interior_turns=115,
+                          avoided_intermediate_encodes=31, cold_exact=True)), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=pathlib.Path)
     parser.add_argument('--disposable-host', required=True)
     parser.add_argument('--timed', action='store_true')
+    parser.add_argument('--physical-leaf', action='store_true')
     args = parser.parse_args()
     if os.geteuid() != 0 or os.uname().nodename != args.disposable_host:
         parser.error('requires root on the named disposable host')
     work = args.work.resolve(strict=True)
-    if args.disposable_host != 'snajpaqa151' or work.parent != pathlib.Path('/tmp') or not work.name.startswith('tf-arena-sparse.'):
+    prefix = 'tf-arena-leaf.' if args.physical_leaf else 'tf-arena-sparse.'
+    if args.disposable_host != 'snajpaqa151' or work.parent != pathlib.Path('/tmp') or not work.name.startswith(prefix):
         parser.error('requires the private VM151 test directory')
+    if args.physical_leaf:
+        qualify_physical_leaf(work, args.timed)
+        return
     if args.timed:
         orders = (('baseline', 'candidate'), ('candidate', 'baseline'),
                   ('baseline', 'baseline'), ('candidate', 'candidate'),
