@@ -46845,12 +46845,14 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
-**Taken — session three, identify the limiting stage of ordinary raw 2+1 durable FUSE writes.**
-Use the fixed eight-client workload that rejected both batching candidates.
-Separate client write and sync, owner CPU and member waits; identify the
-existing authority boundary that keeps the work on the critical path before
-changing it. This does not claim named near-full admission, hosted writes,
-or native dispatch.
+**Optimized raw 2+1 FUSE still spends most durable-write time in file sync.**
+The [VM104 baseline](../validation/performance/hosted-ec/OPTIMIZED-WRITE.md)
+measured 65.40 MiB/s and 122.16 ms p95 vs RAIDZ1 at 775.26 MiB/s and
+10.00 ms p95. The application write phase used 20.30 ms and the file sync
+phase 101.62 ms. One TideFS owner thread used 81.42 ms of CPU time during
+the entire write and sync batch. The three backing descriptors spent
+about 40 ms inside traced sync calls, including any CPU in them. No runtime
+change and no claim of release parity.
 
 **Keep the single-grain scope of the mounted file group.**
 The [raw 2+1 two-grain trial](../validation/performance/hosted-ec/TWO-GRAIN-DRAIN.md)
