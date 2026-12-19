@@ -34910,9 +34910,10 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — isolate source and scratch touches before the warm copy (`1550dd71`).**
-Use the real mount with no touch, source only, destination only, and
-both. Count the touch cost as well as the copy before judging a gain.
+**Locate the cost on the source side of the warm reply copy.**
+Reading the [source before copying](../validation/owner-cache-scan/README.md#separate-source-reads-from-scratch-writes)
+shortened the copy but shifted the cost earlier. Touching scratch left
+most of the copy cost in place. Keep these touches out of runtime.
 
 **Repeat the warm reply copy without changing the buffers.**
 On the [live mount](../validation/owner-cache-scan/README.md#repeat-the-copy-on-the-same-mounted-buffers),

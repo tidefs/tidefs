@@ -838,6 +838,46 @@ each reimport. The second copy stays out of runtime.
 | Two copies, first | `5ab8fdb83b67f8f8f035d929c3b256647a7e104af4e35139d57989854b50580c` |
 | Two copies, repeat | `3d0f6685211ccd984f2b3c53e21f99f98c39c0f9b54c30fbb86c5b5baa2f17b9` |
 
+#### Separate source reads from scratch writes
+
+Reading the source before the copy made the 128 KiB copy much shorter,
+but it did not consistently reduce total time. Writing to scratch
+first left most of the copy cost in place. Keep both touches out of
+the shipped path.
+
+A single private release diagnostic based on `tidefs/tidefs@8abdd2bfcf`
+ran four modes in order and then in reverse. Each mode sent one reply
+using the same copy call and resident source. The diagnostic read one
+source byte, wrote one scratch byte, or did both at 64-byte strides
+and at the end of the range. The copy overwrote every scratch byte
+before reply. The no-touch mode measured the same timing boundaries.
+
+Results below are for 128 KiB with tracing off on Linux `7.0.0-44-generic`.
+Times are in µs. Stage means include all 896 hits per run. Application
+p95 is the median of eight per-pass values.
+
+| Mode | Touch mean, first / repeat | Copy mean | Combined mean | `pread` p95 |
+| --- | ---: | ---: | ---: | ---: |
+| No touch | 0.9 / 0.7 | 287 / 216 | 288 / 217 | 685 / 581 |
+| Source only | 214 / 234 | 10.0 / 10.6 | 224 / 244 | 615 / 662 |
+| Scratch only | 8.3 / 7.9 | 247 / 213 | 255 / 221 | 635 / 576 |
+| Source then scratch | 229 / 217 | 9.7 / 9.4 | 239 / 226 | 659 / 599 |
+
+No mode improved both combined time and application p95 in both
+runs. Guest steal peaked at 4.8% in the untraced arms. The no-touch
+baseline shifted between runs, so use the result to identify the
+source-side cost, not to rank small p95 differences. The runs checked
+28,672 owner hits and 28,672 Linux page hits, with no fills or
+evictions in the timed passes. Each run checked all 112 files after
+read-only reimport. This trial changes no runtime behavior.
+
+| JSONL evidence | First SHA-256 | Repeat SHA-256 |
+| --- | --- | --- |
+| No touch | `16d97cb2266c014bb754460919b17f017efc9ccbef38f568fc7ccd22953211ff` | `5a5de78b2c1e6e2b4a6c2ad7f3bbc0ec3d9e687f821b5ae807d13b44564578ac` |
+| Source only | `faaff2d1fae8d734418ab85767d230c5684b4144f4524572958fea9b6a23a8fc` | `d7894876cde407aea881e5c468060d6ff86d6e68cff6d6840dfb42a14362b416` |
+| Scratch only | `3fda977b287c06eed75403330f43f9677f9e7fd25b962a3ecac38bbb3507d518` | `c5cdc69872af540e893265d4ed02463853e98db9194f5f45f75e95f8c0068379` |
+| Both | `6770f50b39840eaeb2a4db9bf5cfe91e89bb54909cfbdf445025286f4079cdc4` | `a330bcfe58d010af497a3d0f097adc87a00f59fbc876d63b3f560f1596da04a4` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`
