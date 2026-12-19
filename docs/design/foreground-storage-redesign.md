@@ -5504,6 +5504,51 @@ suite also passed six existing recovery and progress cases.
 | Complete matched samples | `2e11d92cb8f1afb22d5138b5910724e67d6479bd3def6a47f5a8304198126da0` |
 | Switch-off recovery and progress | `331a7928bf632518507457ecb55a415610e154f0c2beb156c791454b2f157414` |
 
+##### Ordinary buffering already collapses the same range
+
+The ordinary local FUSE mount already merges superseded writes before
+placement in this workload. `write_open_handle` feeds the file's existing
+`WriteBuffer`. File sync materializes the dirty bytes and publishes the
+selected root. The compact trial's switch-off path placed each write and
+is not an ordinary-mount baseline.
+
+The [mounted census](../../validation/mounted-ready-file-sync/overwrite.py)
+ran on three fresh 256 MiB singleton loop members on Linux
+`7.0.0-44-generic`. A normal application file handle overwrote one existing
+128 KiB range with distinct values. Each run alternated one and eight
+writes per explicit sync, four turns each. One run reversed the order.
+The recorder checked the actual FUSE WRITE and FSYNC sequence and all three
+selector writes for each chosen generation. Member counters came from the
+dedicated loop device, so they also count I/O outside the traced libc calls.
+
+| Application writes per `fsync()` | Syncs | Member write bytes / flushes before sync | Member write I/Os / KiB / flushes during sync | Selected generations per sync |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 12 | 0 / 0 | 7 / 164–168 / 3 | 1 |
+| 8 | 12 | 0 / 0 | 7 / 164–168 / 3 | 1 |
+
+A second handle read each acknowledged final value. After the last sync,
+the harness killed the owner before closing the writer. Each fresh
+read-only owner recovered the exact file and guard. Snapshot extraction
+through that owner returned the exact pre-test file. These are owner cuts,
+not power-loss tests. The private mount runtime ran without RAM read-cache
+retention. The census includes no timings, OpenZFS comparison, pressure
+sweep, or claim about other write shapes.
+
+Do not add another same-range overlay to the ordinary path for this case.
+The turns left to investigate are the ones that drive extra work under a
+real resource constraint or during the remaining sync. Count the actual
+prepare, selection, and other flushes before treating any one of the three
+loop-device events as removable.
+
+| Ordinary census evidence | Revision or SHA-256 |
+| --- | --- |
+| Unchanged runtime source | `c8a5d93649b35315296b1c6cbf25c43127446727` |
+| Linux `tidefsctl` | `f4bd8f299b1e4d43e772cbe8f3592904cc133e8946a8b91bd0032fc35f9bc6c0` |
+| Runner | `093d3c8ed6e5b810919ab5b40d51f9840cfa4b50c3d4a7283a324f9bac88ca3d` |
+| Selector recorder | `7c900f5f034bc5f19387cb9529d0b9329deece29fd7150772d43c0f36fe60ee5` |
+| All 24 qualified turns and three cold checks | `39d7ba5f1f3858163e4e9fe07140f80029ec6d690ebc77030b7e39b4dee5f630` |
+
+
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |

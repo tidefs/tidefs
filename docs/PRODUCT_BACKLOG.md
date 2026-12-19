@@ -26193,12 +26193,12 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, count ordinary writes superseded before sync.**
-Use an unchanged ordinary mounted singleton to count data writes and
-member syncs across one-write and eight-write same-range prefixes. Check
-live and retained bytes on fresh disposable media. Distinguish ordinary
-buffering from the compact arena trial. Do not change runtime or formats
-in this census.
+**Measured — ordinary buffering already collapses same-range overwrites.**
+The [mounted census](design/foreground-storage-redesign.md#ordinary-buffering-already-collapses-the-same-range)
+found no member writes before `fsync()` and one selected generation per
+sync, whether it followed one or eight writes. Each sync still issued
+three loop-device flushes. Preserve ordinary buffering; the compact
+trial does not justify a second buffer in the ordinary owner.
 
 **Measured — one fewer in-memory allocation page per leaf edit.**
 The [mounted direct-leaf trial](design/foreground-storage-redesign.md#build-the-final-allocation-leaf-once)
