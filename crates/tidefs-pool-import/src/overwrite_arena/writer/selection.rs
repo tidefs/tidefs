@@ -196,7 +196,7 @@ impl Overwrite {
         root.inode = edit::change(plan, root.inode, root.dataset, Tree::Inode, Some(old_inode), &inode_row(mapping.0, inode)).map_err(stage_error)?;
         root.logical = edit::change(plan, root.logical, root.dataset, Tree::LogicalGrain, Some(&logical_row((*mapping, *old))), &logical_row((*mapping, *placed))).map_err(stage_error)?;
         root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(old.grain, *before)), &range_row(old.grain, after)).map_err(stage_error)?;
-        root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&row::<48>(&[placed.grain])), &range_row(placed.grain, allocated)).map_err(stage_error)?;
+        root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, None, &range_row(placed.grain, allocated)).map_err(stage_error)?;
         root.retirement = edit::change(plan, root.retirement, root.dataset, Tree::Retirement, None, &retirement_row(old.grain, after)).map_err(stage_error)?;
         Ok(())
     }
@@ -411,7 +411,7 @@ impl Writer {
                 return Err(refusal("duplicate inode in arena write cut"));
             }
             // Return selected retirement credit only after collection.
-            let fold = if self.free.len() < self.window.limit() { folds.next() } else { None };
+            let fold = if self.free.len() < self.window.limit() as u64 { folds.next() } else { None };
             let write = self.overwrite_edit(mapping, placed, changed_ns, fold)?;
             pages += write.edit_pages();
             writes[index] = Some(write);
@@ -525,7 +525,7 @@ impl Writer {
     fn release_retirement(&mut self, grain: u64) -> FreedGrain {
         self.state.retired.remove(&grain);
         let _allocation = self.state.ranges.remove(&grain).expect("selected retirement allocation");
-        self.free.insert(grain);
+        assert!(self.free.insert(grain));
         FreedGrain {
             #[cfg(any(test, target_os = "linux"))]
             grain,
@@ -554,8 +554,8 @@ impl Writer {
 fn stage_retirement(plan: &mut Plan<'_>, root: &mut Root, grain: u64, allocation: Allocation) -> Result<()> {
     let error = |error| refusal(format!("stage arena retirement: {error}"));
     root.retirement = edit::remove(plan, root.retirement, root.dataset, Tree::Retirement, &retirement_row(grain, allocation)).map_err(error)?;
-    root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain,
-        Some(&range_row(grain, allocation)), &row::<48>(&[grain])).map_err(error)?;
+    root.physical = edit::remove(plan, root.physical, root.dataset, Tree::PhysicalGrain,
+        &range_row(grain, allocation)).map_err(error)?;
     Ok(())
 }
 

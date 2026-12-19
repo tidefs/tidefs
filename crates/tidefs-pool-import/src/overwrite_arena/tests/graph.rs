@@ -74,7 +74,6 @@ fn install(file: &File, graph: Graph) -> (Choice, Root, [u8; FRAME_BYTES]) {
         logical: logical_at(5, 1, replacement, 0x5a),
         physical: leaf(file, 6, Tree::PhysicalGrain, &[
             row::<48>(&[0, 2, 1, 41, 1, 2]), row(&[1, 1, 1, replacement, 2, 0]),
-            row(&[2]), row(&[3]),
         ].concat()),
         retirement: leaf(file, 7, Tree::Retirement, if matches!(graph, Graph::MissingRetirement) { &[] } else { &retirement_row }),
         retained: leaf(file, 8, Tree::Retained, &snapshot_row),
@@ -117,7 +116,7 @@ fn install_pair_as(file: &File, identity: Identity) {
         inode: leaf(file, 2, Tree::Inode, &[inode(2), inode(3)].concat()),
         logical: leaf(file, 3, Tree::LogicalGrain, &[logical(2, 0, 40, 4), logical(3, 1, 41, 5)].concat()),
         physical: leaf(file, 4, Tree::PhysicalGrain, &[
-            row::<48>(&[0, 1, 1, 40, 1, 0]), row(&[1, 1, 1, 41, 1, 0]), row(&[2]), row(&[3]),
+            row::<48>(&[0, 1, 1, 40, 1, 0]), row(&[1, 1, 1, 41, 1, 0]),
         ].concat()),
         retirement: leaf(file, 5, Tree::Retirement, &[]),
         retained: leaf(file, 6, Tree::Retained, &[]),

@@ -3,6 +3,7 @@
 //! A worker holds only the positioned operation and exact import custody.
 
 mod edit;
+mod free;
 mod read;
 pub use read::{ReadAdmission, ReadBuffer, ReadCompletion, ReadReply, ReadView, ReadWork};
 pub(super) mod selection;
@@ -17,7 +18,8 @@ pub use read::PendingRead;
 pub use selection::{FreedGrain, MkdirError, Publication, Published};
 
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
-use std::{collections::BTreeSet, fs::File, io, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use free::FreeGrains;
+use std::{fs::File, io, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use tidefs_canonical_frame::overwrite_arena::{Choice, ARENA_SLOTS, GRAIN_BYTES};
 #[cfg(target_os = "linux")]
 use tidefs_canonical_frame::overwrite_arena::Identity;
@@ -44,7 +46,7 @@ pub struct Writer {
     member: AdmittedMember,
     choice: Choice,
     state: RecoveredState,
-    free: BTreeSet<u64>,
+    free: FreeGrains,
     owner: Arc<AtomicBool>,
     next_sequence: u64,
     mkdir_in_flight: bool,
@@ -128,8 +130,7 @@ impl Writer {
     pub fn start_with_window(member: &mut Option<AdmittedMember>, key: &[u8; 32], window: WriteWindow) -> Result<Self> {
         let admitted = member.as_mut().ok_or_else(|| refusal("no arena import claim"))?;
         let epoch = admitted.begin_writable_epoch(key)?;
-        let free = (0..admitted.geometry().grains())
-            .filter(|grain| !epoch.state.ranges.contains_key(grain)).collect();
+        let free = FreeGrains::from_selected(admitted.geometry().grains(), epoch.state.ranges.keys().copied());
         Ok(Self {
             member: member.take().expect("writable epoch has its import claim"),
             choice: epoch.choice, state: epoch.state, free, owner: Arc::new(AtomicBool::new(false)),
@@ -189,7 +190,7 @@ impl Writer {
         if self.state.retired.len() + reserved >= RETIREMENT_LIMIT
             || !self.preserves_held_writes(WRITE_PAGES)
         { return Ok(None); }
-        let Some(&grain) = self.free.first() else { return Ok(None); };
+        let Some(grain) = self.free.first() else { return Ok(None); };
         if self.state.ranges.contains_key(&grain) {
             return Err(refusal("arena free-space summary disagrees with the selected range map"));
         }
@@ -201,7 +202,7 @@ impl Writer {
         let birth = (self.choice.root.epoch, self.next_sequence);
         self.next_sequence = self.next_sequence.checked_add(1).ok_or_else(|| refusal("arena birth sequence exhausted"))?;
         let grant = Grant { mapping, predecessor, grain, birth };
-        self.free.remove(&grain);
+        assert!(self.free.remove(grain));
         self.pending[index] = Some(Reservation { grant, state: PlacementState::Issued });
         Ok(Some(Placement { custody, owner: Arc::clone(&self.owner), grant,
             #[cfg(any(test, target_os = "linux"))] member,
@@ -227,7 +228,7 @@ impl Writer {
         // A cancelled or failed positioned operation is terminal. Its
         // destination was free in every selected view and remains invisible.
         *entry = None;
-        self.free.insert(grant.grain);
+        assert!(self.free.insert(grant.grain));
         completion.outcome.map(|_| None).map_err(|error| refusal(format!("place arena grain: {error}")))
     }
 
@@ -258,7 +259,7 @@ impl Writer {
             return Err(refusal("cannot discard a live-readable arena placement"));
         }
         self.pending[index] = None;
-        self.free.insert(placed.grain);
+        assert!(self.free.insert(placed.grain));
         Ok(())
     }
 

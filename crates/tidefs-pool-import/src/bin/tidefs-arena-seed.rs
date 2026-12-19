@@ -16,7 +16,7 @@ fn id(value: &str) -> Option<[u8; 16]> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let usage = || io::Error::new(io::ErrorKind::InvalidInput,
-        "tidefs-arena-seed <new-member> <arena-qa-name> <pool-hex> <member-hex> <dataset-hex> <4..32-grains> [--four-files] < <32-byte-key-file>");
+        "tidefs-arena-seed <new-member> <arena-qa-name> <pool-hex> <member-hex> <dataset-hex> <4..262144-grains> [--four-files] < <32-byte-key-file>");
     let four = args.last().is_some_and(|arg| arg == "--four-files");
     let args = if four { &args[..args.len() - 1] } else { &args };
     let [path, name, pool, member, dataset, grains] = args else { return Err(usage().into()); };

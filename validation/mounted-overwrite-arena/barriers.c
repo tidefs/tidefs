@@ -59,7 +59,7 @@ static void classify(int fd, const void *buf)
         word(buf, 40) != word(prior, 40) + 1 ||
         pread64(fd, old, FRAME, ARENA + word(prior, 48) * FRAME) != FRAME ||
         pread64(fd, next, FRAME, ARENA + word(buf, 48) * FRAME) != FRAME ||
-        memcmp(old + 64, "TIDAROT2", 8) || memcmp(next + 64, "TIDAROT2", 8)) _exit(83);
+        memcmp(old + 64, "TIDAROT3", 8) || memcmp(next + 64, "TIDAROT3", 8)) _exit(83);
     row = (struct sample){ .generation = word(buf, 40),
                            .overwrite = memcmp(old + LOGICAL, next + LOGICAL, LOGICAL_SIZE) != 0 };
 }

@@ -6,12 +6,14 @@ use super::{refusal, Allocation, Inode, Locator, Result};
 use super::writer::selection::{inode_row, logical_row, range_row, row};
 use std::{fs::File, io, os::unix::fs::FileExt, path::Path};
 use tidefs_canonical_frame::{
-    overwrite_arena::{page::{Tree, SLOT_LIMIT}, root::{Root, TreeRoot},
+    overwrite_arena::{page::Tree, root::{Root, TreeRoot},
         view::{encode_name_index, encode_name_leaf, InodeKey, Name, NameEdge, RetainedView},
         ArenaRef, Choice, Geometry, Identity, DATA_START, GRAIN_BYTES, SELECTOR_OFFSETS},
     DatasetId, FRAME_BYTES,
 };
 use tidefs_types_pool_label_core::{encode_label, features::{OVERWRITE_ARENA_INCOMPAT, POOL_LABEL_V1}, PoolLabelV1, PoolState, POOL_LABEL_SIZE};
+
+const MAX_FIXTURE_GRAINS: u64 = 262_144;
 
 struct Seed<'a> {
     file: &'a File,
@@ -53,7 +55,7 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
 pub fn create_fixture(path: &Path, pool_name: &str, identity: Identity, dataset: DatasetId,
     key: &[u8; 32], grains: u64, four: bool) -> Result<()> {
     let files: &[&[u8]] = if four { &[b"alpha", b"beta", b"delta", b"gamma"] } else { &[b"alpha", b"beta"] };
-    if !(2 * files.len() as u64..=SLOT_LIMIT as u64).contains(&grains) || identity.pool == [0; 16] || identity.member == [0; 16]
+    if !(2 * files.len() as u64..=MAX_FIXTURE_GRAINS).contains(&grains) || identity.pool == [0; 16] || identity.member == [0; 16]
         || dataset.0 == [0; 16] || *key == [0; 32] || !pool_name.starts_with("arena-qa-")
         || pool_name.len() > 63 || !pool_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     { return Err(refusal("invalid disposable arena identity, key, name, or grain count")); }
@@ -93,7 +95,7 @@ pub fn create_fixture(path: &Path, pool_name: &str, identity: Identity, dataset:
     let mut inode_rows = vec![[0; 104]; files.len() + 1];
     inode_rows[0] = inode_row(super::ROOT_INODE, &root);
     let mut logical_rows = vec![[0; 88]; files.len()];
-    let mut physical_rows = Vec::with_capacity(grains as usize);
+    let mut physical_rows = Vec::with_capacity(files.len());
     let mut body = vec![0; GRAIN_BYTES as usize];
     for (index, name) in names.into_iter().enumerate() {
         let grain = index as u64;
@@ -106,7 +108,6 @@ pub fn create_fixture(path: &Path, pool_name: &str, identity: Identity, dataset:
             size: GRAIN_BYTES, uid: 0, gid: 0, nlink: 1, data_version: 1, metadata_version: 1,
             times_ns: [0; 4], subtree_revision: 1 });
     }
-    physical_rows.extend((files.len() as u64..grains).map(|g| row(&[g])));
     let inode = seed.tree(Tree::Inode, &inode_rows.concat())?;
     let logical = seed.tree(Tree::LogicalGrain, &logical_rows.concat())?;
     let mut root = Root { dataset, namespace, inode, logical,

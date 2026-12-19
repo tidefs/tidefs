@@ -23,7 +23,7 @@ impl Writer {
         let custody = self.member.retain_member_io().map_err(|error| io::Error::other(error.to_string()))?;
         let ticket = Ticket { identity: self.member.identity(), serial: freed.generation,
             birth: freed.birth, grain: freed.grain, digest: [0; 32] };
-        if !self.free.remove(&freed.grain) { return Ok(()); }
+        if !self.free.remove(freed.grain) { return Ok(()); }
         // SOCK_SEQPACKET submits the complete packet (including custody)
         // or submits nothing. A sent packet can outlive the sender.
         match host::submit(directory, Lane::Trim, ticket, self.member.member(), &custody, None) {
@@ -32,7 +32,7 @@ impl Writer {
                 Ok(())
             }
             Err(error) => {
-                self.free.insert(freed.grain);
+                assert!(self.free.insert(freed.grain));
                 Err(error)
             }
         }

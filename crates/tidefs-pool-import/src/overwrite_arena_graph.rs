@@ -197,13 +197,14 @@ pub(super) fn verify(member: &File, geometry: Geometry, choice: Choice, root: Ro
         births: BTreeSet::from([(choice.root.epoch, choice.root.sequence)]), dataset: root.dataset, retained_slots: None };
     let mut ranges = BTreeMap::new();
     let mut data_births = BTreeSet::new();
-    let mut next_grain = 0;
+    let mut previous = None;
     walk.tree(root.physical, Tree::PhysicalGrain, choice.root, |_, row| {
         let grain = u64_at(row, 0);
-        if grain != next_grain || grain >= geometry.grains() { return Err(Error::Corrupt("physical range grid is incomplete")); }
-        next_grain += 1;
+        if grain >= geometry.grains() || previous.is_some_and(|last| grain <= last) {
+            return Err(Error::Corrupt("physical allocation is out of geometry or order"));
+        }
+        previous = Some(grain);
         let state = u64_at(row, 8);
-        if state == 0 && row[16..] == [0; 32] { return Ok(()); }
         let birth = (u64_at(row, 16), u64_at(row, 24));
         let introduced = u64_at(row, 32);
         let death = u64_at(row, 40);
@@ -218,7 +219,6 @@ pub(super) fn verify(member: &File, geometry: Geometry, choice: Choice, root: Ro
         ranges.insert(grain, Allocation { birth, introduced, death });
         Ok(())
     })?;
-    if next_grain != geometry.grains() { return Err(Error::Corrupt("physical range grid is incomplete")); }
     let mut retired = BTreeSet::new();
     walk.tree(root.retirement, Tree::Retirement, choice.root, |_, row| {
         let at = u64_at(row, 0);

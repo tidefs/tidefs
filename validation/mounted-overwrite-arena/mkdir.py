@@ -131,7 +131,7 @@ def case(bins, work, locks, sockets, shim, index, stage):
         # Observe the actual selected index and immutable leaf references;
         # Rust mount recovery, not this decoder, authorizes the graph.
         root = pread(member, ARENA + word(choice, 48) * FRAME, FRAME)
-        assert root[64:72] == b"TIDAROT2"
+        assert root[64:72] == b"TIDAROT3"
         index_page = pread(member, ARENA + word(root, 168) * FRAME, FRAME)
         assert index_page[72:80] == b"TIDARIX1"
         count = word(index_page, 80)
