@@ -1075,6 +1075,58 @@ The provider-loss case is a process cut, not a power-loss test.
 | Linux test and regression log | `6cde071f305dc0f5b49e137f1eb63e13c5628ec6af780b67ea8b2663807242a2` |
 | Rocq compilation and assumption check | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
+
+### Time one content seal without a pairing wait
+
+The unpaused trial grouped the same two 128 KiB overwrites used in the
+[copy census](#count-ordinary-append-copies-separately-from-member-readback).
+With the pair enabled, every sampled two-file epoch issued one content
+transfer of 265,380 bytes. The control issued two of 132,738 bytes each.
+Both arms issued one root prepare and one selector barrier per epoch.
+
+| Routing sample, 12 epochs per Pool | Pools | Content transfers per Pool | Content sync calls per Pool |
+| --- | ---: | ---: | ---: |
+| Two files, pair off | 3 | 24 | 24–34 |
+| Two files, pair on | 3 | 12 | 12–17 |
+| Serial one-file syncs, pair on | 1 | 24 | 29 |
+
+The sync counter covers the full window, including other owner work;
+it is not a device flush count. The pair took the singleton path for
+all 24 serial syncs. Each returned before the next write started.
+
+Separate timing runs disabled tracing and held no writes. Each Pool
+ran 16 epochs. Three rounds rotated the order of the TideFS control,
+TideFS pair, and OpenZFS. Both filesystems used the same incompressible
+bodies and sync schedule, with 128 KiB records, LZ4, BLAKE3, and no
+access-time updates, deduplication, or encryption. Each used a fresh
+512 MiB member on the same ext4 scratch volume. TideFS opened the file
+and OpenZFS used a loop device.
+
+| Pools | Control elapsed (s) | Pair elapsed (s) | OpenZFS elapsed (s) | Control / pair / OpenZFS `fsync()` p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1.711 | 1.229 | 0.440 | 182 / 147 / 100 |
+| 2 | 1.289 | 1.455 | 0.427 | 128 / 164 / 69 |
+
+Each cell is the median across three runs. The pair finished ahead of
+the control in all three one-Pool runs and one of three two-Pool runs.
+OpenZFS finished first in all six comparisons. Guest CPU steal ranged
+from 30.1% to 41.3%; the timings do not establish device scaling.
+All 34 disposable Pools across both sets passed scrub and returned exact
+file and guard bytes after read-only reopen. No fresh crash cuts were run.
+
+Keep the pair private. It removes one transfer and consolidates two
+content seals when both dirty buffers are ready. It still uses a single
+content append frontier and unchanged root publication. This trial does
+not show independent placement for a writer arriving during the seal.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Same-binary control and pair | `566a4f6f28369516815894357398217eeabfcac5` |
+| Linux CLI | `8f2f5c5d92c1743c9428c697877eb0833e3ba567f7a81922778458a81886d9eb` |
+| Guest driver | `df7337c4ba4990e1106a5d8788521bc2867cf3915acd958dc4526706e79dcc81` |
+| Routing log | `d32a48dfd880117a5656e0f01d7ab4d8bc35b2f02757eefdfb6132a2550f73d3` |
+| Timing log | `e75b0ff1b094f945130fefbcda001e4e04df37473fdccd3cbc7f73b62bfb6dab` |
+
 ## Verify dependencies before selecting a posted Pool checkpoint
 
 The Pool fixture uses the same planner and selector as synchronous
