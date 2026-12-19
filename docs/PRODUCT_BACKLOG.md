@@ -24371,6 +24371,13 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
+**Taken — snajpagent, check registered receive storage for ordinary FUSE WRITE.**
+Test whether a real Linux `/dev/fuse` request can put its payload directly
+in bounded host-registered storage with no owner-side payload copy. Check
+WRITE and control request framing, a second mount, and slot lifetime. This
+is a carrier test; it does not change write authority, publication, native
+replay, reclaim, or worker routing on `master`.
+
 **Verified — retain fresh receipt validation at writable FUSE activation.**
 The [six mounted cases](design/foreground-storage-redesign.md#prepare-the-serving-projection-before-granting-write-authority)
 separate an early probe refusal, late serving refusal, and healthy and
