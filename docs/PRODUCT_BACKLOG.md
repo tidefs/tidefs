@@ -26365,18 +26365,18 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, locate latency in the buffered mixed arena turn.**
-Use the block-backed fixture to separate host placement, publication
-stages, member barriers and final owner reply. Compare the diagnostic
-build with tracing off; leave durability order and production code
-unchanged.
+**Measured — member flushes dominate the traced buffered barrier.**
+The [phase trial](design/foreground-storage-redesign.md#attribute-the-mixed-arena-barrier)
+placed 78% of traced `syncfs` time in two `fdatasync` calls. Exact cold
+recovery held with tracing on and off. Tracing slowed all four pairs,
+so keep the timings diagnostic. Compare raw and file-backed members
+under the same two barriers before changing the selector protocol.
 
 **Measured — one mixed arena selection cuts flushes but trails OpenZFS.**
 The [block-backed comparison](design/foreground-storage-redesign.md#compare-the-mixed-turn-with-openzfs)
 measured 1.79 MiB/s settled for buffered arena, 1.38 for eager arena,
 and 3.80 for OpenZFS. All nine runs reopened with the expected names,
-bodies and retained bytes. The runtime remains experimental. Attribute
-the remaining barrier latency before changing the selector protocol.
+bodies and retained bytes. The runtime remains experimental.
 
 **Measured — `syncfs` selects two sequential arena overwrites together.**
 The [paired mounted trial](design/foreground-storage-redesign.md#seal-two-buffered-arena-overwrites-on-syncfs)

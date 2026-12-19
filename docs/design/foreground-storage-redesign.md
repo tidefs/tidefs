@@ -4770,6 +4770,48 @@ the same workload for the next comparison, including the eager control.
 | Three-round matrix log | `43e2f8c2ff7a830d1bc929eb8190af44d08a5a9436a036ef5f06571fbfbd42f1` |
 | Linux kernel | `a9d8578df1827a2ba6242de2215a51eda699452011272c0b412758b37779a56f` |
 
+##### Attribute the mixed arena barrier
+
+The witness and normal-copy `fdatasync` calls took 78% of the traced
+application `syncfs` time. The larger wait followed the witness write,
+which also seals the staged metadata and both bodies. Exact readback of
+those pages and bodies averaged 2.07 ms. The host WRITE service placed
+the bodies without a durability wait; the application paid 53.62 ms per
+turn across the two writes. That time includes handoffs and scheduling,
+not just the worker's CPU or its positioned write.
+
+Four alternating pairs ran the same buffered binary with tracing off
+and on. Each run did 64 turns; a fresh guest checked all names, both
+bodies and the retained seed after clean export. Each run advanced 64
+selections, wrote 39,112 sectors and issued 154–155 device flushes. Tracing
+increased settled time in all four pairs, by 12% to 111%. Timings below
+locate waits rather than estimate untraced costs or the speedup from
+removing work. Intervals include descheduling. They do not split ext4,
+the virtio block layer and the underlying device inside a syscall.
+
+| Interval | Mean per traced turn (ms) | Median (ms) |
+| --- | ---: | ---: |
+| Application `syncfs` | 79.03 | 45.60 |
+| Witness `fdatasync` | 47.14 | 17.25 |
+| Normal copies `fdatasync` | 14.53 | 7.67 |
+| Both member flushes, paired within each turn | 61.66 | 29.59 |
+| Both ordinary `pwrite` calls | 53.62 | 36.34 |
+
+Keep both persistence boundaries. First compare the same arena protocol
+on a disposable raw member against its file-backed control and OpenZFS.
+Fit the scratch partition to the arena's exact seeded geometry. Exercise
+old and new recovery cuts on the raw carrier before comparing speed.
+If the raw control still spends most of its time in the two waits,
+qualify a cheaper ordered-member contract before changing publication.
+Do not treat the traced writes or flush counts as a physical loss test.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Fixture, eight rows and phase summary, `experiment/arena-mixed-latency` | `079a2eb91ed16a17921462c12acd4868165122c0` |
+| `validation/mounted-overwrite-arena/matched/phase-results.jsonl` | `0c5cb4c542cb2479f6738c85254ac9261caacd1cfdb9331c92d5079265bc6cd5` |
+| `validation/mounted-overwrite-arena/matched/phase-durations.json` | `a27c7a6f22dbeb796b163a49025b0f4807d654b4435ac29c320f64a05a097863` |
+| Paired matrix log | `dc30bbb27ba54a2cdb617c64898db5b98eaae4ac1c0b086d751453ab4f5afd19` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
