@@ -17070,8 +17070,9 @@ proved unchanged final bytes, not absence of writes. A retained FUSE trace
 found two label writes before refusal and unwind, even though the final
 hash was identical. The [held-member access probe](../validation/ordinary-native-vfs/README.md#eof-refusal-before-fuse-label-activation)
 now refuses selected EOF before activation. It does not broaden writable
-admission. Port and verify the covered read on both product carriers before
-permitting writable clear or retirement.
+admission. The [covering-root reader](../validation/ordinary-native-vfs/README.md#read-only-covering-root-admission)
+now serves both carriers without reapplying covered rows. Writable clear
+and retirement remain disabled for EOF prefixes.
 Neither an append producer nor covering-root recovery or retirement is
 enabled in the product. A [private covering-fold trial](../validation/ordinary-native-vfs/README.md#private-covering-fold-and-selector-clear-trial)
 now shows that both read-only carriers recover the exact prefix across

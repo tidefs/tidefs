@@ -3644,9 +3644,7 @@ pub(crate) fn read_only_append_projection(
     let Some(first) = log.extending.first() else { return Ok(None); };
     let (base_tag, coverage) = pool.raw_primary_store().filesystem_intent_authority(*log.keyspace.dataset_id().as_bytes())
         .ok_or_else(invalid_append)?;
-    if root.intent_coverage.is_some_and(|tag| tag.as_bytes32() == coverage) {
-        return Err(invalid_append());
-    }
+    let covered = root.intent_coverage.is_some_and(|tag| tag.as_bytes32() == coverage);
     let inode = InodeId::new(first.inode);
     let record = state.inodes.get(&inode).ok_or_else(invalid_append)?;
     if record.kind() != NodeKind::File || record.mode & 0o6000 != 0 || record.nlink != 1
@@ -3655,15 +3653,22 @@ pub(crate) fn read_only_append_projection(
     {
         return Err(invalid_append());
     }
-    if root.root_authentication_code.is_none_or(|tag| tag.as_bytes32() != base_tag)
-        || record.size != first.base_eof
-    {
-        return Err(invalid_append());
-    }
-    let generation = state.inodes.values().map(|inode| inode.data_version)
-        .max().unwrap_or(0).max(root.generation).checked_add(1).ok_or_else(invalid_append)?;
-    let anchor = [root.transaction_id, root.generation, root.manifest_checksum.0];
-    let current_stamp = record.posix_time.mtime_ns.max(record.posix_time.ctime_ns).max(0) as u64;
+    let (base, generation, anchor, current_stamp) = if covered {
+        if !first.precedes(root.transaction_id, root.generation) {
+            return Err(invalid_append());
+        }
+        (first.base, first.generation, first.root, 0)
+    } else {
+        if root.root_authentication_code.is_none_or(|tag| tag.as_bytes32() != base_tag)
+            || record.size != first.base_eof
+        {
+            return Err(invalid_append());
+        }
+        let generation = state.inodes.values().map(|inode| inode.data_version)
+            .max().unwrap_or(0).max(root.generation).checked_add(1).ok_or_else(invalid_append)?;
+        (record.data_version, generation, [root.transaction_id, root.generation, root.manifest_checksum.0],
+         record.posix_time.mtime_ns.max(record.posix_time.ctime_ns).max(0) as u64)
+    };
     let reader = MountedContentReadAuthority::for_dataset(pool, log.keyspace.dataset_id());
     let layout = reader.read_layout(inode, record)?;
     let grain = wire::NATIVE_GROWTH_GRAIN;
@@ -3684,7 +3689,7 @@ pub(crate) fn read_only_append_projection(
         _ => return Err(invalid_append()),
     }
     let mut prior = wire::AppendPredecessor {
-        entry: 0, root: anchor, inode: first.inode, inode_birth: record.generation.get(), base: record.data_version, generation,
+        entry: 0, root: anchor, inode: first.inode, inode_birth: record.generation.get(), base, generation,
         base_eof: first.base_eof, eof: first.base_eof, timestamp: current_stamp,
     };
     let mut bytes = Vec::new();
@@ -3700,6 +3705,15 @@ pub(crate) fn read_only_append_projection(
         bytes.extend_from_slice(&chunk);
     }
     let stamp = prior.timestamp as i64;
+    if covered {
+        if record.size != prior.eof || record.data_version != generation
+            || record.posix_time.mtime_ns != stamp || record.posix_time.ctime_ns != stamp
+            || reader.read_range(&layout, prior.base_eof, bytes.len())? != bytes
+        {
+            return Err(invalid_append());
+        }
+        return Ok(None);
+    }
     Ok(Some(ReadOnlyAppend { inode, base_eof: prior.base_eof, eof: prior.eof, stamp, bytes }))
 }
 

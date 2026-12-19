@@ -156,6 +156,15 @@ impl AppendEntry {
         })
     }
 
+    /// The installed commit must be a successor of the authenticated base
+    /// described by this entry, not simply a root with the same final size.
+    pub(crate) fn precedes(self, transaction: u64, generation: u64) -> bool {
+        let [base_tx, base_generation, base_manifest] = self.root;
+        base_generation != 0 && base_tx >= base_generation && base_tx < transaction
+            && base_manifest != 0 && base_generation < self.generation
+            && self.generation <= generation
+    }
+
     #[cfg(test)]
     pub(crate) fn encode(self) -> [u8; ORDINARY_APPEND_BYTES] {
         let mut bytes = [0; ORDINARY_APPEND_BYTES];

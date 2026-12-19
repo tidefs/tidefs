@@ -551,6 +551,17 @@ impl Namespace {
         Ok((birth, version, timestamp))
     }
 
+    pub(super) fn check_append_cover(&self, first: wire::AppendEntry, eof: u64, stamp: u64) -> Result<()> {
+        let (birth, version, _) = self.append_base(first.inode, eof)?;
+        let inode = self.0.get(&first.inode).ok_or_else(dirty)?;
+        if birth != first.inode_birth || version != first.generation
+            || inode.attr.times[1] != stamp as i64 || inode.attr.times[2] != stamp as i64
+        {
+            return Err(dirty());
+        }
+        Ok(())
+    }
+
     pub(super) fn max_data_version(&self) -> u64 {
         self.0
             .iter()

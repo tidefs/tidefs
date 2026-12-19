@@ -313,16 +313,26 @@ impl Ranges {
         attr
     }
 
-    // A selected prefix extends one exact authenticated dense predecessor.
+    // An uncovered prefix extends the authenticated dense base. A covered
+    // prefix must match the installed successor; never project it twice.
     #[inline(never)]
     fn read_append(
         objects: &Objects<'_>, id: [u8; 16], root: &wire::Commit, ns: &Namespace,
-        head: u64, first: wire::AppendEntry, coverage: [u8; 32],
+        head: u64, first: wire::AppendEntry, coverage: [u8; 32], covered: bool,
     ) -> Result<Self> {
-        let (birth, base, timestamp) = ns.append_base(first.inode, first.base_eof)?;
-        let generation = target_generation(root, ns.max_data_version())?;
+        let (birth, base, timestamp, generation, root_identity) = if covered {
+            if !first.precedes(root.transaction, root.generation) {
+                return Err(dirty());
+            }
+            // These identities come from the verified selected interval;
+            // check them against the installed inode before using its view.
+            (first.inode_birth, first.base, 0, first.generation, first.root)
+        } else {
+            let (birth, base, timestamp) = ns.append_base(first.inode, first.base_eof)?;
+            (birth, base, timestamp, target_generation(root, ns.max_data_version())?, anchor(root))
+        };
         let mut prior = wire::AppendPredecessor {
-            entry: 0, root: anchor(root), inode: first.inode, inode_birth: birth,
+            entry: 0, root: root_identity, inode: first.inode, inode_birth: birth,
             base, generation, base_eof: first.base_eof, eof: first.base_eof, timestamp,
         };
         let mut rows = KVVec::new();
@@ -344,7 +354,13 @@ impl Ranges {
             }
             rows.push(Range { inode: row.inode, start: row.start, timestamp: row.timestamp, bytes }, GFP_KERNEL)?;
         }
-        Ok(Self(rows, coverage, Some(AppendView { inode: first.inode, eof: prior.eof, timestamp: prior.timestamp })))
+        let ranges = Self(rows, coverage, Some(AppendView { inode: first.inode, eof: prior.eof, timestamp: prior.timestamp }));
+        if covered {
+            ns.check_append_cover(first, prior.eof, prior.timestamp)?;
+            ranges.check_final_bytes(ns)?;
+            return Ok(Self::default());
+        }
+        Ok(ranges)
     }
 
     pub(super) fn read_selected(
@@ -382,10 +398,7 @@ impl Ranges {
                 .ok_or_else(dirty)?;
             if entry == 0 && raw.get(wire::INTENT_KIND_OFFSET) == Some(&wire::KIND_ORDINARY_APPEND) {
                 let first = wire::AppendEntry::decode(&raw).ok_or_else(dirty)?;
-                if covered_bound {
-                    return Err(unsupported());
-                }
-                return Self::read_append(objects, id, root, ns, head, first, coverage);
+                return Self::read_append(objects, id, root, ns, head, first, coverage, covered_bound);
             }
             if raw.get(wire::INTENT_KIND_OFFSET) != Some(&wire::KIND_SYNC_WRITE_RANGE) {
                 return Err(unsupported());

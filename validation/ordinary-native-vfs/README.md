@@ -423,6 +423,33 @@ or physical-cut check. Baseline trace check-list SHA-256
 corrected owner check-list SHA-256
 `c7d1182dbd697246d15b409b80d6e0731a7b39099619295a985fa6f1d50a849d`.
 
+## Read-only covering-root admission
+
+Native VFS and FUSE now distinguish the selected append's authenticated
+base from a successor that covers it. The base still needs projection.
+A covered root must follow the base and match the inode incarnation,
+data version, dense EOF, both timestamps, and installed append bytes.
+The reader returns the installed view without reapplying the append.
+A mismatch does not fall back to projection. No writable admission or
+on-disk format changed.
+
+The Linux 7.3.8 native module and Linux 7.0.0-44 FUSE owner each reopened
+the same eight retained images. Pending and prepared states kept the
+original selected view, including a different unselected prepared graph.
+The exact cover, the one-normal cover, the interrupted clear, and the
+settled fold returned the same 8 KiB, 16 blocks, and nanosecond mtime and
+ctime. The selected successor with the wrong timestamp refused the named
+mount on both carriers. Every member hash stayed unchanged. The one-normal
+case is derived from existing choices, not a cut; the other cut images
+are the VM fault outputs below. This used an offline userspace build and
+the pinned native module with the retained native import/mount CLI, not an
+installed release.
+
+Rocq checked `OrdinaryAppendCoverRead.v`: the installed view requires
+exact successor evidence; matching coverage with a mismatch never projects;
+projection requires the exact base. Mounted check-list SHA-256
+`69227f263b980632d6c5572f87f6bb8e9eeca52bca3cc7cfea10e58ad2bc8cf7`.
+
 ## Private covering-fold and selector-clear trial
 
 Starting from `5570a8873`, the trial folded two already selected 4 KiB
