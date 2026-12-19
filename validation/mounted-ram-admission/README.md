@@ -3843,6 +3843,24 @@ call counts and returned bytes, not each call's latency.
 | JSONL | `85cdab2700c66818a8d67c7a511229c00de02c28cf40db42fd7b7bb4bc4a467b` | `460734e210a2d4e92533e51319dd1eb2ee6e8283c55a3f00120938777e5be909` |
 | Per-thread trace archive | `555d86a42d6e1e5447a7491db8ca696888088625f3b558c806b02b3433ed2900` | `decdebfe116d2d6212438c10a565af3c3e89711645e24e8de2ace1b99e70a082` |
 
+#### Count discarded table allocations on scan bypass
+
+Keep the existing refill order for the formerly hot replay. On Linux
+`7.0.0-44-generic`, a diagnostic build of `tidefs/tidefs@c9b6aa3be8`
+logged the sizes of newly allocated entry and eviction-order tables
+at the `try_insert` scan-bypass return. It recorded zero allocations
+across 3,048 bypasses. The existing entry and order tables had enough
+capacity at the observed 127-file occupancy. Moving the bypass earlier
+would not remove a table allocation in this workload.
+
+The diagnostic and stock builds ran `known-set-replay.py` on tmpfs in
+both build orders and with both fixture orders. Across 16 matched pairs,
+the cache counters and residency matched on each pass. All 42,560
+mounted reads and 1,520 file checks after read-only reimport matched
+their expected bytes. The diagnostic did not change admission or
+storage checks and was not a latency test. This result does not cover
+refills at other occupancies or after unrelated table churn.
+
 #### Time cache hits after a durable unlink
 
 Run the timing control on an exclusive Linux QA guest from the repo root.

@@ -35956,10 +35956,10 @@ change scheduling from these timings. Revisit when a matched trace and
 untraced control both meet the budget and retirement can be timed more
 closely than a post-wave check.
 
-**Taken — measure transient table work on mounted scan bypass (`1550dd71`).**
-Count table allocations that the existing whole-file scan gate discards.
-Only test avoiding them if the target workload reaches that branch. Keep
-member reads, admission decisions, and durable checks unchanged.
+Keep the existing refill order for formerly hot replay. The
+[table allocation census](../validation/mounted-ram-admission/README.md#count-discarded-table-allocations-on-scan-bypass)
+found no discarded entry or eviction-order table allocations across
+3,048 whole-file scan bypasses at 127-file occupancy.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
