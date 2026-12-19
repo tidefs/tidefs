@@ -51299,10 +51299,19 @@ less than 96 KiB free outside their append windows. The initial
 240,910,336-byte fill, full cold image, converted file grant and snapshot
 still checked out. Refusal log SHA-256:
 `dc5ee0ddac4d1d74416dbfa76685e4219d4bbf3528cd4f74b34333554893a3fc`.
-Test whether a selecting turn can leave its previous directory reusable
-outside the next Data window after all three selectors settle. Keep the
-initial fill and existing reserve; verify actual reuse, not just free
-bytes or a passing first turn. Page reuse alone is not a release fix.
+A candidate that preferred keeping the previous directory outside the
+successor Data window passed four of six private VM104 trials. Packing small pages into whole sectors
+then passed three of six. In one Strict trial the final refill was 512 KiB
+short and a flat member carried 14,541 omission entries. In another the
+third discard refused at byte 1,048,576, after three synced 256 KiB ranges,
+even though no member had more than 29 omissions. Every trial started at
+240,910,336 bytes and recovered the full cold image, converted file grant
+and retained snapshot without read-only writes. Neither layout qualifies;
+the packed run stopped before selector-cut tests. Packed matrix SHA-256:
+`1b7f08dcfbf759120c7dead793a9853493b07d507028a937688cead239603ced`.
+Next require distinct, physically funded control and Data placement for
+consecutive selecting turns; neither fewer inventory bytes nor a passing
+first turn is the acceptance test.
 
 The full 2+1 refill gate remains open. Session three owns the shared raw
 inventory page layout and the matching Store and native checkpoint readers

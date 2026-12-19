@@ -3362,6 +3362,28 @@ Rust, Store replay or device flushes. The [mounted release test](../../validatio
 checks the real carrier. This does not nominate discarded volume history or
 allocate the freed ranges.
 
+**Rejected: more room for the same inventory.** Preferring to keep the
+previous directory outside the successor window passed four of six
+trials; no cut verified reuse of that directory. Packing small pages passed three of six; in a
+failed Strict run two members had packed pages and at most 29 omission
+entries per member, yet the third discard refused. These are terminal
+media observations, not the failed quote. They rule out treating smaller
+omission arrays or packed leaves as sufficient. Do not base a new
+release format on either result.
+
+For the next complete-roster trial, keep the same initial fill and charge
+both the next named Data publication and the bounded successor control
+write before the current decision. A usable continuation must name exact
+member extents outside the selected Data window, held reads, pins, and
+both admissible control views. A retired predecessor extent counts only
+after all three selectors are durable and its release has been verified.
+Revalidate the quote then; if it no longer fits, do not spend the Data
+floor to force it. Keep the cohort decision under the existing Pool
+publisher. Do not add a reservation or choose a physical address in
+ublk or FUSE. Apply the same two-turn ownership test as for a singleton,
+but require every member to fund the same turn and recovery to resolve the
+exact selected roster before allocation resumes.
+
 The production allocator must replenish its selecting workspace without
 copying the full inventory. It must also allocate Data from released ranges
 and make repeated turnover cheaper than the capacity it returns. Return
