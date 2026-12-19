@@ -807,10 +807,19 @@ read-only survival writable recovery. The existing native split-span
 admission and its interaction with the shared checkpoint work need a
 separate recovery result before integrating this change.
 
+On a separate exact clone of that split, the installed FUSE owner
+settled the mate to the surviving newer span, acknowledged the next write
+and full `fsync`, and exported. Both cold readers then returned exact
+bytes and metadata. A native writable handback accepted another write
+and full `fsync`; both readers agreed after that export too. The same
+sequence passed on a settled control. This is evidence for the existing
+userspace recovery path, not native repair or an acceptance fallback.
+
 | Private evidence check-list | SHA-256 |
 | --- | --- |
 | Native 96- and 320-write completion | `33b5339f1ef695981bb2e08ea42c62c9a28482334b19a5dd3d2a9bc0393a6bd4` |
 | Native and FUSE before and after the two selector faults | `00a25567be38ce8b5cdd7898484e62052f2ac1dec734c02e3b93636dab947e46` |
+| FUSE repair and subsequent native handback | `c3a0648e09ee04365e801edcc6f8b563b75f49b94b4c6dc1b37094cb07ab4131` |
 
 ## Same-member read-only prefix
 

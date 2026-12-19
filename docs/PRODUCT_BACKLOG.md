@@ -17155,9 +17155,12 @@ and repeated selected-root readmission; check safe replenishment before
 admitting the next overwrite, using the existing raw transition, not
 larger media or an increased scan bound. The private candidate completed
 320 full-sync writes, but a second-selector error left cold reads exact
-and native writable import refused. Keep it off master. Check the existing
-userspace repair as a separate carrier control, then reconcile any native
-repair with the shared checkpoint owner. Preserve file bytes, metadata,
+and native writable import refused. Keep it off master. The existing
+FUSE owner repaired that split, committed a new write, and handed back
+to native. This does not replace native repair. Coordinate the missing
+native repair with the shared checkpoint owner. In parallel, isolate the
+cost of the existing native fold and its successor admission without
+changing shared checkpoint behavior. Preserve file bytes, metadata,
 EOF, backing capacity and durability in the next comparison. Coordinate
 shared page turnover with its owner; this does not take it over, the EOF
 producer, FUSE mixed `syncfs`, or named block throughput. Stock install
