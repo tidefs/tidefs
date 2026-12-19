@@ -301,6 +301,15 @@ Proof.
 Qed.
 
 Print Assumptions trim_shifted_pair_keeps_middle.
+
+Definition local_room_refusal (room width : nat) (fallback_refused : bool) :=
+  (room <? width) && fallback_refused.
+
+Theorem local_room_refusal_requires_shortage_and_refusal room width refused :
+  local_room_refusal room width refused = true <-> room < width /\ refused = true.
+Proof. unfold local_room_refusal. rewrite Bool.andb_true_iff, Nat.ltb_lt. reflexivity. Qed.
+
+Print Assumptions local_room_refusal_requires_shortage_and_refusal.
 Print Assumptions shift_trim_does_not_spend_unfunded_credit.
 
 Theorem stale_or_crossing_window_misses window current base offset size :

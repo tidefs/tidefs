@@ -255,6 +255,13 @@ retries, or sibling grants. With 12,016 bytes free, the second window
 filled and both windows hit on revisit. Both orders matched, and all 260
 file checks after read-only reimport passed on Linux `7.0.0-44-generic`.
 
+With the counter enabled, the tight case reports three
+`window_local_room_refusals` and the spare case reports zero. The live
+views agree, and older clients preserve the field when the owner sends
+it. A newer client still sees it absent when the owner predates it.
+The mounted sibling-credit fixture reports one pressure deferral and
+one 4 KiB grant, with no local-room refusal.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE

@@ -120,6 +120,7 @@ def run(cli, scratch, control):
                 pool.activity(window_hits=1, window_fills=2, window_refused_fills=1, sibling_grants=1,
                               sibling_grant_bytes=PAGE, sibling_evictions=1, pressure_deferrals=1,
                               pressure_retry_failures=0)
+                assert after['activity'].get('window_local_room_refusals', 0) == 0, after
                 for page in (b, a, b):
                     probe(page)
                 pool.activity(window_hits=4, window_fills=2, sibling_grants=1)

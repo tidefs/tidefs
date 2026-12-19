@@ -1722,6 +1722,13 @@ For example, the mount can refuse growth of a second window because
 its own byte limit has too little room. That increments
 `window_refused_fills` and `refused_fills`, but does not increment a
 sibling-credit counter. The read still returns the verified bytes.
+`window_local_room_refusals` counts this specific extension path when
+the fallback returns a refusal. It excludes extensions that replace a
+partner in place, denials from the Pool governor, and other kinds of
+window refusal. Use `pool status POOL --cache-only --json` for the Pool
+total and active dataset rows. `--cache-activity-only --json` and its
+watch report the Pool total. An older owner omits the field rather
+than reporting zero.
 Use four saturating 64-bit counters under the existing mount lock, with
 no new read-hit work or cross-mount sampling on a miss. Sum active and
 retired mounts for Pool status. Compare the receiver's credit with its

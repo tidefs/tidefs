@@ -653,6 +653,8 @@ pub(crate) struct ReadCacheStats {
     window_fills: u64,
     window_fill_bytes: u64,
     window_refused_fills: u64,
+    // Failed extensions at the mount byte limit, before governor admission.
+    window_local_room_refusals: u64,
     // Wider fill decisions only; only bytes beyond the demanded page.
     forward_fill_attempts: u64,
     forward_fill_fallbacks: u64,
@@ -715,6 +717,7 @@ impl ReadCacheStats {
             window_fills: self.window_fills.saturating_add(other.window_fills),
             window_fill_bytes: self.window_fill_bytes.saturating_add(other.window_fill_bytes),
             window_refused_fills: self.window_refused_fills.saturating_add(other.window_refused_fills),
+            window_local_room_refusals: self.window_local_room_refusals.saturating_add(other.window_local_room_refusals),
             forward_fill_attempts: self.forward_fill_attempts.saturating_add(other.forward_fill_attempts),
             forward_fill_fallbacks: self.forward_fill_fallbacks.saturating_add(other.forward_fill_fallbacks),
             forward_extra_offered_bytes: self.forward_extra_offered_bytes.saturating_add(other.forward_extra_offered_bytes),
@@ -739,9 +742,9 @@ impl fmt::Display for ReadCacheStats {
         write!(f, "hits={} misses={} hit_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={}",
             self.hits, self.misses, self.hit_bytes, self.fills, self.fill_bytes,
             self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)?;
-        write!(f, " window_hits={} window_hit_bytes={} window_fills={} window_fill_bytes={} window_refused_fills={}",
+        write!(f, " window_hits={} window_hit_bytes={} window_fills={} window_fill_bytes={} window_refused_fills={} window_local_room_refusals={}",
             self.window_hits, self.window_hit_bytes, self.window_fills, self.window_fill_bytes,
-            self.window_refused_fills)?;
+            self.window_refused_fills, self.window_local_room_refusals)?;
         write!(f, " forward_fill_attempts={} forward_fill_fallbacks={} forward_extra_offered_bytes={} forward_extra_retained_bytes={}",
             self.forward_fill_attempts, self.forward_fill_fallbacks,
             self.forward_extra_offered_bytes, self.forward_extra_retained_bytes)?;
@@ -2585,7 +2588,11 @@ impl ReadCache {
             if paired { local_extension(entry.replace_partner(page, data)) } else { Err(()) }
         };
         if room < len {
-            return fallback(entry);
+            let result = fallback(entry);
+            if result.is_err() {
+                self.stats.window_local_room_refusals = self.stats.window_local_room_refusals.saturating_add(1);
+            }
+            return result;
         }
         let mut bytes = Vec::new();
         let mut funded = FillFunding::Local;
@@ -5327,6 +5334,10 @@ mod tests {
         cache.fill(1, Some(0), b"head", 3);
         cache.fill(1, Some(1), b"body", 3);
         assert_eq!(cache.stats.window_refused_fills, 1);
+        assert_eq!(cache.stats.window_local_room_refusals, 1);
+        assert_eq!(cache.stats.plus(cache.stats).window_local_room_refusals, 2);
+        let saturated = ReadCacheStats { window_local_room_refusals: u64::MAX, ..cache.stats };
+        assert_eq!(cache.stats.plus(saturated).window_local_room_refusals, u64::MAX);
         assert_eq!(cache.used_bytes(), 4);
         assert_eq!(cache.get_through_eof(1, 0, 4, 3), Some(b"head".to_vec()));
         cache.fill(1, Some(1), b"next", 4);

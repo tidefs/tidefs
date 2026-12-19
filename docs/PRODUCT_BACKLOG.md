@@ -35526,9 +35526,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — show local-room window refusals in live Pool status (`1550dd71`).**
-Count the failed local extension, keep the parent counters, and check
-the value through the mounted owner without changing admission.
+**Show local-room window refusals in live Pool status.**
+`window_local_room_refusals` counts a refused window extension at the
+dataset byte limit. The mounted owner reports three at 3,824 bytes of
+room and zero at 12,016 bytes, without changing admission or read bytes.
+The existing credit path reports its grant separately.
 
 **Attribute repeated window fill refusals.**
 When a second 8 KiB window exceeded local room, TideFS served the read
