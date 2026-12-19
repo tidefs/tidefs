@@ -53,6 +53,12 @@ custody recovers exact live and snapshot bytes. See the
 [matched Linux test](../validation/pack-power/README.md#refuse-cold-open-with-missing-selected-packs).
 This does not close the durable-write timing gate.
 
+**Taken — snajpagent a013, keep standalone Pool scans within the requested device list.**
+The `tidefs-pool-scan scan --devices` command must not enumerate host devices
+when its explicit list is missing or malformed. Keep missing paths visible
+in the report instead of silently dropping them. `tidefsctl` and Pool import
+are outside this scope.
+
 **Fixed — kernel Pool import and export report confirmed outcomes when stdout fails.**
 On Linux 7.3.8, the old CLI panicked after the kernel had already acquired or
 released the member. The fixed CLI exits 1 and reports the confirmed operation
