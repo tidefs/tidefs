@@ -274,6 +274,16 @@ kernel's `W_OK` decision follows the original mode or named-user ACL,
 including after the pathname is reused with different permissions. Use
 `--stock` to require `ENOENT` on the detached TideFS descriptors.
 
+## Access checks after the last ordinary close
+
+Run `last_close_acl.py` with the same private mount command and ext4
+scratch directory. It adds or removes the access ACL on an unlinked file
+or directory while two ordinary handles are open. After the last handle
+closes, the held `O_PATH` descriptor must report the final mode and use
+the final ACL, even after the name is reused. Use `--stock` to check the
+old behavior: only the regular file with a removed ACL keeps working;
+the other three cases return `ENOENT`.
+
 ## Filesystem statistics after unlink
 
 Use the same private mount command and ext4 scratch directory as for
