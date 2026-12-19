@@ -91,8 +91,10 @@ def counts(lines, phase):
     cache = json.loads('\n'.join(lines[begin:lines.index('STATUS-END', begin)]))
     assert cache['mounted_cache_host_admission'] == 'reserved', cache
     info = cache['mounted_read_cache']
-    assert info['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0,
-                                    retired_activity_complete=True), info
+    # Older owners count every failed sample as unavailable, without a separate busy count.
+    sampling = info['sampling']
+    assert sampling['sampled_mounts'] == 1 and sampling['unavailable_mounts'] == 0, info
+    assert sampling.get('busy_mounts', 0) == 0 and sampling['retired_activity_complete'] is True, info
     return {key: info['activity'][key] for key in ('hits', 'misses', 'fills', 'hit_bytes')}
 
 
