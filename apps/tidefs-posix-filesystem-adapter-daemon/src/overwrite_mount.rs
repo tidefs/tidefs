@@ -604,10 +604,29 @@ impl Filesystem for Arena {
     }
 }
 
+fn scratch_member(config: &Mount) -> bool {
+    let Ok(node) = std::fs::symlink_metadata(&config.member) else { return false; };
+    if node.is_file() { return true; }
+    #[cfg(feature = "arena-qa-raw")]
+    {
+        use std::{os::unix::fs::FileTypeExt, path::Path};
+        let reads = |path| std::fs::read_to_string(path).ok();
+        return config.member == Path::new("/dev/vda1") && node.file_type().is_block_device()
+            && config.pool_name == "arena-qa-matched" && config.buffered
+            && config.mountpoint == Path::new("/mnt") && config.locks == Path::new("/run/locks")
+            && config.sockets == Path::new("/run/sockets")
+            && reads("/proc/cmdline").is_some_and(|s| s.split_ascii_whitespace().any(|arg| arg == "bench_arm=raw"))
+            && reads("/sys/class/block/vda1/start").is_some_and(|s| s.trim() == "2048")
+            && reads("/sys/class/block/vda1/size").is_some_and(|s| s.trim() == "135680");
+    }
+    #[cfg(not(feature = "arena-qa-raw"))]
+    false
+}
+
 pub(super) fn run(config: Mount) -> Result<(), String> {
     if !config.pool_name.starts_with("arena-qa-") || !config.mountpoint.is_absolute() || !config.mountpoint.is_dir()
-        || !std::fs::symlink_metadata(&config.member).is_ok_and(|m| m.is_file())
-    { return Err("arena mount requires a disposable regular member and existing absolute mountpoint".into()); }
+        || !scratch_member(&config)
+    { return Err("arena mount requires an admitted disposable member and existing absolute mountpoint".into()); }
     let control = Control::start().map_err(|e| e.to_string())?;
     let mut admitted = Some(admit(&config.member, &config.locks, config.identity, false).map_err(|e| e.to_string())?);
     let claim = admitted.as_ref().expect("admitted claim");
