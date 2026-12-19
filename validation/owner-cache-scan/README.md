@@ -719,6 +719,43 @@ long, or qualify another reply path. No probes ship in the runtime.
 | Instrumented, first | `b1cda0161c7ba38c54ead73668b404018467a9c2724d090dc975aacf2fbd1409` |
 | Instrumented, repeat | `f97bca0bd9b7a7a2e5cce18d5cb609d68811107c7080e7b56910fb28fdf41a97` |
 
+#### Check copy routines outside the mount
+
+Neither explicit `rep movsb` nor 32 KiB `memcpy` chunks consistently
+beat the guest's glibc `memcpy` for 128 KiB copies. Keep the mounted
+copy unchanged.
+
+Run the standalone control from this directory on x86-64 Linux:
+
+```bash
+work=$(mktemp -d)
+cc -std=gnu11 -Wall -Wextra -Werror -O3 -fno-builtin-memcpy \
+  scratch-copy.c -o "$work/scratch-copy"
+"$work/scratch-copy" >"$work/scratch-copy.csv"
+```
+
+The control reuses one destination and reads from either one source
+or 112 sources. It varies the offsets within a page to model the FUSE
+scratch buffer after the request frame. It does not use actual mount
+buffers. Each round rotates the routine order. Each timed row averages
+1,792 copies; the fixture checks bytes and boundary sentinels outside
+the timed loop.
+
+On the Linux `7.0.0-44-generic` Xeon E5-2680 v2 guest with glibc 2.39,
+two six-round runs on different guest vCPUs saw at most 0.09% guest
+steal. For 128 KiB across 112 sources, glibc took a median **17.8 and
+12.0 µs** of thread CPU per copy. Relative to the matching glibc row,
+the median `rep movsb` CPU change was **−1.6% and +3.8%**; chunks
+changed CPU by **+1.7% and +0.2%**. Each comparison used 72 matched
+pairs per run. These standalone times were much lower than the
+mounted copy interval above. They do not explain that difference or
+predict mounted latency. Neither candidate went to a mounted trial.
+
+| CSV evidence | SHA-256 |
+| --- | --- |
+| Guest vCPU 4 | `0a9770449c5158802e3c670c34db8d42f77d0f7a9a3b882d83f67ff8d22c0f85` |
+| Guest vCPU 6 | `e121a5a7f20e6b704dee68b9c5ceaaca1a6933da763fcdc308db7843b01206e2` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`
