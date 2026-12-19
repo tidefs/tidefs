@@ -9823,10 +9823,29 @@ impl FuseVfsAdapter {
             .remove(ino, fh, lock_owner)
     }
 
-    fn counts_local_ipc_entry(&self, kind: NodeKind) -> bool {
+    fn counts_local_file_entry(&self, kind: NodeKind) -> bool {
         self.local_linux_request_flags
             && !self.guest_transport
-            && matches!(kind, NodeKind::Fifo | NodeKind::Socket)
+            && matches!(kind, NodeKind::File | NodeKind::Fifo | NodeKind::Socket)
+    }
+
+    fn reply_named_create(&self, reply: ReplyCreate, dispatch: VfsCreateDispatch) {
+        let attr = file_attr_from_inode_attr(&dispatch.attr);
+        if let Err(error) = reply.try_created_with_ttls(
+            &self.dentry_policy.positive_entry_ttl,
+            &self.dentry_policy.positive_attr_ttl,
+            &attr,
+            dispatch.attr.generation.get(),
+            dispatch.adapter_fh,
+            dispatch.fuse_open_flags,
+        ) {
+            tracing::error!(%error, "Failed to send FUSE reply");
+            return;
+        }
+        // The reply includes a lookup independent of the writable handle.
+        if self.counts_local_file_entry(dispatch.attr.kind) {
+            self.bump_forget_refcount(attr.ino);
+        }
     }
 
     fn reply_lookup_entry(
@@ -10704,7 +10723,7 @@ impl Filesystem for FuseVfsAdapter {
                 let entry_ttl = &self.dentry_policy.positive_entry_ttl;
                 let attr_ttl = &self.dentry_policy.positive_attr_ttl;
                 let generation = attr.generation.get();
-                if self.counts_local_ipc_entry(attr.kind) {
+                if self.counts_local_file_entry(attr.kind) {
                     self.reply_lookup_entry(reply, entry_ttl, attr_ttl, &fa, generation);
                 } else {
                     reply.entry_with_ttls(entry_ttl, attr_ttl, &fa, generation);
@@ -10875,7 +10894,7 @@ impl Filesystem for FuseVfsAdapter {
                 let entry_ttl = &self.dentry_policy.positive_entry_ttl;
                 let attr_ttl = &self.dentry_policy.positive_attr_ttl;
                 let generation = attr.generation.get();
-                if attr.kind == NodeKind::Symlink || self.counts_local_ipc_entry(attr.kind) {
+                if attr.kind == NodeKind::Symlink || self.counts_local_file_entry(attr.kind) {
                     self.reply_lookup_entry(reply, entry_ttl, attr_ttl, &fa, generation);
                 } else {
                     reply.entry_with_ttls(entry_ttl, attr_ttl, &fa, generation);
@@ -11326,15 +11345,7 @@ impl Filesystem for FuseVfsAdapter {
         match self.dispatch_create(&ctx, parent, name.as_bytes(), mode, requested_open_flags) {
             Ok(dispatch) => {
                 crate::observability::HIST_CREATE.record(_start.elapsed());
-                let fa = file_attr_from_inode_attr(&dispatch.attr);
-                reply.created_with_ttls(
-                    &self.dentry_policy.positive_entry_ttl,
-                    &self.dentry_policy.positive_attr_ttl,
-                    &fa,
-                    dispatch.attr.generation.get(),
-                    dispatch.adapter_fh,
-                    dispatch.fuse_open_flags,
-                );
+                self.reply_named_create(reply, dispatch);
             }
             Err(errno) => {
                 crate::observability::HIST_CREATE.record(_start.elapsed());

@@ -545,6 +545,21 @@ impl ReplyCreate {
 
     /// Reply to a create request with separate dentry and attribute TTLs.
     pub fn created_with_ttls(
+        self,
+        entry_ttl: &Duration,
+        attr_ttl: &Duration,
+        attr: &FileAttr,
+        generation: u64,
+        fh: u64,
+        flags: u32,
+    ) {
+        if let Err(err) = self.try_created_with_ttls(entry_ttl, attr_ttl, attr, generation, fh, flags) {
+            error!("Failed to send FUSE reply: {err}");
+        }
+    }
+
+    /// Send a create reply and report delivery for lookup reference accounting.
+    pub fn try_created_with_ttls(
         mut self,
         entry_ttl: &Duration,
         attr_ttl: &Duration,
@@ -552,20 +567,8 @@ impl ReplyCreate {
         generation: u64,
         fh: u64,
         flags: u32,
-    ) {
-        self.reply_created_with_ttls(entry_ttl, attr_ttl, attr, generation, fh, flags);
-    }
-
-    fn reply_created_with_ttls(
-        &mut self,
-        entry_ttl: &Duration,
-        attr_ttl: &Duration,
-        attr: &FileAttr,
-        generation: u64,
-        fh: u64,
-        flags: u32,
-    ) {
-        self.reply.reply_raw(&ll::Response::new_create_with_ttls(
+    ) -> std::io::Result<()> {
+        self.reply.try_send_ll(&ll::Response::new_create_with_ttls(
             entry_ttl,
             attr_ttl,
             &attr.into(),
