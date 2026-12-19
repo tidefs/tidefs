@@ -3567,6 +3567,9 @@ fn extract_live_snapshot_stdout(
     ]);
     super::live_owner::request_live_snapshot_spool(pool, args)?;
     let mut file = std::fs::File::open(&path).map_err(|error| format!("open completed stdout spool: {error}"))?;
+    // The owner has finished with the path. Keep only the open file while
+    // stdout can block, so a killed reader cannot leave a completed spool.
+    spool.close().map_err(|error| format!("remove completed stdout spool: {error}"))?;
     let mut stdout = io::stdout().lock();
     io::copy(&mut file, &mut stdout).and_then(|_| stdout.flush())
         .map_err(|error| format!("write stdout: {error}"))

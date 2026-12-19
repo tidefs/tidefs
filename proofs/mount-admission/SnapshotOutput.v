@@ -173,6 +173,26 @@ Proof. unfold stdout_report_succeeded. now rewrite !andb_true_iff; tauto. Qed.
 
 Print Assumptions stdout_report_success_requires_complete_delivery.
 
+(* The live stdout spool must be open before its name can be removed.
+   Removing the name does not close the file that the CLI reads. *)
+Definition live_stdout_spool (owner_staged opened removed : bool) :=
+  let held := owner_staged && opened in
+  let detached := held && removed in
+  (owner_staged && negb detached, held, detached).
+
+Theorem live_stdout_delivery_has_open_file_and_no_spool_path
+    owner_staged opened removed :
+  snd (live_stdout_spool owner_staged opened removed) = true ->
+  live_stdout_spool owner_staged opened removed = (false, true, true).
+Proof. destruct owner_staged, opened, removed; simpl; intuition discriminate. Qed.
+
+Theorem live_stdout_spool_cleanup_failure_holds_back_output owner_staged opened :
+  snd (live_stdout_spool owner_staged opened false) = false.
+Proof. destruct owner_staged, opened; reflexivity. Qed.
+
+Print Assumptions live_stdout_delivery_has_open_file_and_no_spool_path.
+Print Assumptions live_stdout_spool_cleanup_failure_holds_back_output.
+
 (* Live extraction and send return a file receipt after the owner publishes
    the destination. Losing the receipt does not undo that publication. *)
 Definition live_snapshot_file_confirmation {Receipt : Type}
