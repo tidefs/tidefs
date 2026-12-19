@@ -918,6 +918,9 @@ fn request_from_live_owner(
         LivePoolAdminCommand::DatasetList => {
             exchange_live_owner_readout(stream, &request, "inventory")
         }
+        LivePoolAdminCommand::SnapshotList => {
+            exchange_live_owner_readout(stream, &request, "snapshot list")
+        }
         LivePoolAdminCommand::SnapshotHolds => {
             exchange_live_owner_readout(stream, &request, "snapshot holds")
         }

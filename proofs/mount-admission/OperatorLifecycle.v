@@ -1531,24 +1531,31 @@ Qed.
 Print Assumptions scoped_live_inventory_requires_timely_complete_reply.
 Print Assumptions late_scoped_live_inventory_is_unavailable.
 
-(* Only the read-only member of the snapshot hold family gets the
-   connected readout budget. A mutation waits for its ordinary receipt. *)
-Inductive snapshot_hold_request := ReadHolds | AddHold | ReleaseHold.
+(* Live snapshot inventory and hold inspection use the connected readout
+   budget. A hold mutation waits for its ordinary receipt. *)
+Inductive snapshot_readout_request := ListSnapshots | ReadHolds | AddHold | ReleaseHold.
 
-Definition snapshot_hold_reply_available operation now deadline terminated valid :=
+Definition snapshot_reply_available operation now deadline terminated valid :=
   match operation with
-  | ReadHolds => scoped_live_inventory_available now deadline terminated valid
+  | ListSnapshots | ReadHolds => scoped_live_inventory_available now deadline terminated valid
   | AddHold | ReleaseHold => live_owner_reply_accepted terminated valid
   end.
 
 Theorem late_snapshot_holds_reply_is_unavailable now deadline terminated valid :
-  deadline <= now -> snapshot_hold_reply_available ReadHolds now deadline terminated valid = false.
+  deadline <= now -> snapshot_reply_available ReadHolds now deadline terminated valid = false.
 Proof. apply late_scoped_live_inventory_is_unavailable. Qed.
 
 Theorem snapshot_hold_mutation_receipts_do_not_use_the_readout_deadline operation now deadline :
-  operation <> ReadHolds -> snapshot_hold_reply_available operation now deadline true true = true.
+  operation <> ListSnapshots -> operation <> ReadHolds ->
+  snapshot_reply_available operation now deadline true true = true.
 Proof. destruct operation; intuition discriminate. Qed.
 
+Theorem snapshot_list_requires_timely_complete_reply now deadline terminated valid :
+  snapshot_reply_available ListSnapshots now deadline terminated valid = true <->
+  now < deadline /\ terminated = true /\ valid = true.
+Proof. apply scoped_live_inventory_requires_timely_complete_reply. Qed.
+
+Print Assumptions snapshot_list_requires_timely_complete_reply.
 Print Assumptions late_snapshot_holds_reply_is_unavailable.
 Print Assumptions snapshot_hold_mutation_receipts_do_not_use_the_readout_deadline.
 
