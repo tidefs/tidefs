@@ -12324,12 +12324,17 @@ the effect of inode packing, block-map changes, or any single source change.
 
 ### Local FUSE syncfs forwarding and copy timing
 
-**Taken — session b851, exact installed local FUSE final barrier.** Run the
-existing mounted final member-sync QA on the disconnected `837133f1f`
-CLI and packaged kernel. Require the no-earlier-file-sync opcode 50 clean
-and fault arms, repeat operations fenced, and exact cold mirror reopen.
-This does not take clustered FUSE, filesystem performance or the ordinary
-native publisher.
+**Exact installed `837133f1f` repeat.** The packaged Linux 7.3.8 kernel
+forwarded opcode 50 without an earlier file or directory sync in both
+ordinary local mirror arms. The clean call succeeded. After one injected
+post-commit member-sync `EIO`, `syncfs`, directory and file `fsync`, file
+creation and repeat `syncfs` all returned `EIO`. The test killed each VM
+with the writer still open. Fresh read-only mounts recovered the exact
+inode and 393,235 bytes with no extra name. This neither acknowledges the
+failed sync nor qualifies a non-forwarding kernel, clustered FUSE or
+physical power loss. Evidence: `exact-837133f1f-fuse-syncfs.5C1jVJ`,
+check-list SHA-256
+`9e303953092aedace7c263216131732145d25ca9903b49f80c310be5acf8e410`.
 
 **Packaged local FUSE forwarding.** `tidefs/tidefs@887aa49cd` backports the
 upstream privileged opt-in. The [signed-package test](../validation/mounted-syncfs-final-barrier/README.md#packaged-kernel-forwarding-and-final-barrier)
