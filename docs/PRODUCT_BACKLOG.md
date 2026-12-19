@@ -35411,6 +35411,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — measure the overlapping edge refill at the dataset limit (`1550dd71`).**
+Count the saved window refills and displaced whole-file reads at the
+same byte limit. Compare an entrant that fits both builds, only the old
+build, or neither build. Keep the existing policy pending that evidence.
+
 **Keep the preferred window on an overlapping edge refill.**
 Reuse the charged span when an 8 KiB refill overlaps the preferred
 half of an adjacent pair. Two mounted runs turned 16 revisit misses
