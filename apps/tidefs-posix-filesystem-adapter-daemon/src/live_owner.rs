@@ -2937,8 +2937,11 @@ fn snapshot_send(
         #[cfg(feature = "block-volume")]
         LiveOwnerAdmin::StandaloneBlock { .. } => return delegate_admin_request(request, admin),
     };
-    let send = || owner.handle_live_snapshot_send_request(request)
-        .unwrap_or_else(|_| unsupported_admin_command_response(request));
+    let send = |source: &SharedPoolDatasetOwner| {
+        source
+            .handle_live_snapshot_send_request(request)
+            .unwrap_or_else(|_| unsupported_admin_command_response(request))
+    };
 
     #[cfg(target_os = "linux")]
     if let Some(inventory) = &completion.state.secondary {
@@ -2953,21 +2956,29 @@ fn snapshot_send(
             if shutdown.load(Ordering::Acquire) {
                 return LivePoolAdminResponse::error(1, "pool owner is shutting down");
             }
-            let visible = if let Some(mount) = mounts.mounts.iter().find(|mount| mount.primary) {
-                !mount.session.guard.is_finished() && mount.unmount.is_visible_for_report()
-            } else {
-                mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible_for_report)
-            };
-            if !visible {
-                return filesystem_snapshot_unmounted(owner.borrow().mounted_dataset_path());
+            // A Pool-scoped send selects the root, not the first attachment.
+            // Hold the registry, not the FUSE engine: output can call back
+            // into this Pool while the selected mount stays attached.
+            let root = *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes();
+            if let Some(mount) = mounts.mounts.iter().find(|mount| mount.dataset_id == root) {
+                if mount.session.request_loop_stopped() || !mount.unmount.is_visible_for_report() {
+                    return filesystem_snapshot_unmounted("root");
+                }
+                return send(&mount.owner);
             }
-            // Hold the registry, not the FUSE engine. A same-mount output
-            // must still be able to issue callbacks into the selected Pool.
-            return send();
+            if !mounts
+                .primary_mount
+                .as_ref()
+                .is_some_and(FuseExportUnmount::is_visible_for_report)
+                || owner.borrow().mounted_dataset_id() != root
+            {
+                return filesystem_snapshot_unmounted("root");
+            }
+            return send(owner);
         }
     }
     let _ = (completion, shutdown);
-    send()
+    send(owner)
 }
 
 fn snapshot_extract(
