@@ -45892,6 +45892,12 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
+**Taken — snajpagent a013, preserve effective FUSE xfstests rerun settings.**
+The manifest command must keep the actual VM and per-row deadlines,
+selected kernel and module inputs, and diagnostic settings. Check the
+command through the launcher's argument parser, including literal paths
+and an automatically expanded deadline. Do not change row verdicts.
+
 FUSE xfstests JSON reports now preserve literal output and kernel override
 paths. The old host wrapper could return success while writing unreadable
 JSON for a path containing quotation marks. Host controls checked both
