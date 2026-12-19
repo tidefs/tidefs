@@ -1702,6 +1702,80 @@ fn scoped_live_inventory_refuses_a_late_complete_reply() {
 
 #[test]
 #[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn live_snapshot_list_refuses_a_late_complete_reply() {
+    for mode in [LivePoolAdminOutput::Human, LivePoolAdminOutput::MachineJson] {
+        let root = tempfile::tempdir().unwrap();
+        let json = mode == LivePoolAdminOutput::MachineJson;
+        let owner = serve_owner(
+            root.path(),
+            "exact",
+            EXACT,
+            LivePoolAdminCommand::SnapshotList,
+            mode,
+            move |mut stream| {
+                stream.write_all(b" ").unwrap();
+                thread::sleep(Duration::from_secs(3));
+                stream.write_all(b" ").unwrap();
+                // A fresh budget per read would accept the complete frame.
+                stream
+                    .set_read_timeout(Some(Duration::from_millis(3250)))
+                    .unwrap();
+                match stream.read(&mut [0]) {
+                    Ok(0) => (),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        let response = if json {
+                            LivePoolAdminResponse::ok_machine_json(
+                                json!({
+                                    "pool_name": "exact", "pool_uuid": EXACT,
+                                    "snapshots": [], "volume_snapshots": [],
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            LivePoolAdminResponse::ok_text("no snapshots")
+                        };
+                        writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+                    }
+                    other => {
+                        panic!("expected a closed or waiting snapshot list client, got {other:?}")
+                    }
+                }
+            },
+        );
+        let output = run_command(root.path(), &["snapshot", "list", "exact"], json);
+        owner.join().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reason = "did not finish its snapshot list reply within five seconds";
+        if json {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["pool_uuid"], EXACT, "{report}");
+            assert!(report.get("snapshots").is_none(), "{report}");
+            assert!(report.get("volume_snapshots").is_none(), "{report}");
+            assert!(
+                report["error"].as_str().unwrap().contains(reason),
+                "{report}"
+            );
+        } else {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(reason), "{stderr}");
+            assert!(
+                stderr.contains(&format!("request identified pool uuid {EXACT}")),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
 fn live_snapshot_holds_refuses_a_late_complete_reply() {
     for args in [
         &["snapshot", "holds", "exact"][..],
