@@ -26099,6 +26099,12 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, omit free-grain rows from the experimental arena.**
+[Make selected allocation metadata proportional to occupied grains](design/foreground-storage-redesign.md#record-occupied-arena-grains-only).
+Keep pinned births and the same selector barriers. Compare structure and
+cold recovery at equal small geometry, then exercise a wider sparse member.
+Do not change normal import or promise physical provisioning.
+
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An
 unrelated same-mount read, write and sync finished during the hold. In

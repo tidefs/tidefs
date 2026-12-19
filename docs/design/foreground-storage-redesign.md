@@ -819,6 +819,38 @@ on terminal I/O completion, not on caller timeout, process cancellation
 notification or failure to deliver the reply. A provider with an independent
 unfenced write path is outside this scope.
 
+#### Record occupied arena grains only
+
+In the experimental arena at `aa0c8a559572085256aeebfd6f6e665850dcdb5c`,
+`seed::create_fixture` emits a physical row for every grain. The graph
+verifier walks the occupied and free rows. `Writer::start_with_window`
+then iterates over member capacity again and inserts each free grain into
+an ordered set. The test seeder only admits 32 grains because the complete
+physical grid must fit one leaf. This is a capacity dependency, not an
+observed timing regression on deployed Pools.
+
+Try a new incompatible arena root version. Inside its authenticated member
+geometry, absence from the authenticated physical tree means free. Emit
+only live and retired rows. On import verify the full tree, its geometry,
+and all live, retirement, and retained references before taking the
+complement. Keep that complement in merged half-open intervals. Use exact
+point insertion for a placed birth and exact deletion for a selected
+retirement. Reuse the current read and trim exclusions. Only the owner
+can change intervals; posting or losing a result cannot free a range.
+The two publication barriers and the late result fences remain in force.
+No on-disk allocator or second publisher is needed. A different root
+version must refuse rather than interpret holes in the old dense grid.
+
+Require the same write, sync, cold byte checks and retained content at
+32 grains, and run a sparse-file case large enough to exceed one physical
+leaf. Count selected physical pages and rows at fixed occupied content;
+check that they do not grow with declared free space. Reject if a missing
+live or retired row, ranges outside geometry, or a stale returned hold
+becomes allocatable. Repeat owner cuts around selection and the trim
+custody controls. Keep the candidate off `master` if exact recovery or
+same-contract costs regress. Neither sparse size nor cold metadata counts
+qualify device provisioning, steady-state performance, or OpenZFS parity.
+
 #### Price publication after bounding retirement
 
 The packed reclaim-page trial changed how the append-based filesystem
