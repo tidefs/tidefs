@@ -40789,6 +40789,12 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
+**Taken — session b851, stage a portable exact M2 boot pair.**
+Make external staging and rehearsal emit a relative manifest for both
+kernel and initramfs. Rehearsal must boot those same output files. Verify a
+relocated copy, refuse changed boot bytes, and replay the installed NVMe
+fixture. Do not change the cut, admission or media behavior.
+
 **Pinned native block packaging fixed.** Commit `27d6fd980` supplies the
 shared AVX2 verifier with the pinned Clang builtin headers without changing
 hashing or dispatch. The Linux 7.3.8 kernel and both module derivations and
