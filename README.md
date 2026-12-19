@@ -429,7 +429,10 @@ object per line and accepts intervals from 20 to 60,000 milliseconds.
 It preserves coverage and `null` activity for incomplete samples.
 After selecting the Pool, the watch skips retryable busy polls and, on
 Linux, polls that cannot connect because the owner's queue is full.
-Skipped polls emit no JSON. Other refusals, connection failures, and
+Skipped polls emit no JSON. The next record reports cumulative counts
+since the watch began in `cache_watch.skipped_owner_busy` and
+`cache_watch.skipped_queue_full`. An incomplete sample is still a
+sample, not a skipped poll. Other refusals, connection failures, and
 import ID changes stop the watch with a diagnostic on stderr. Restart
 the watch after reimport; do not extend the old counter series.
 
@@ -439,7 +442,7 @@ and validating that record. To estimate a rate, divide a counter delta
 by the difference in `elapsed_ns` (converted to seconds) between
 complete samples from the same watch. Elapsed time includes skipped
 polls. These are CLI timings, not owner timestamps. A slow poll makes
-the rate less precise. One-shot status omits both fields.
+the rate less precise. One-shot status omits `cache_watch`.
 
 To diagnose a rise in `refused_fills`, compare these counters over the
 same interval. `scan_bypasses` counts whole-file fills the owner skipped

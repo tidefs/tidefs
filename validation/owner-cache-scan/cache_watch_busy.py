@@ -23,7 +23,7 @@ def refusal(detail, exit_code=1):
 
 def sample(import_id, hits):
     value = dict(pool_name=POOL, pool_uuid=UUID, cache_only=True, activity_only=True,
-                 mounted_read_cache=dict(import_id=import_id, activity=dict(hits=hits)))
+                 mounted_read_cache=dict(import_id=import_id, activity=None if hits is None else dict(hits=hits)))
     return {'version': 1, 'exit_code': 0, 'body': {'kind': 'machine_json', 'value': json.dumps(value)}}
 
 
@@ -87,15 +87,19 @@ def serve(cli, replies, *, close_output=False):
 def run(cli):
     scan.require_private_runtime()
     busy = refusal(STATUS)
-    rows, err = serve(cli, [busy, sample('first', 1), busy, busy, sample('first', 4), busy, sample('second', 2)])
+    rows, err = serve(cli, [busy, sample('first', 1), busy, busy, sample('first', 4),
+                            sample('first', None), busy, sample('second', 2)])
     assert 'live Pool cache import changed' in err, (rows, err)
     assert [r['mounted_read_cache'] for r in rows] == [
-        {'import_id': 'first', 'activity': {'hits': n}} for n in (1, 4)
+        {'import_id': 'first', 'activity': {'hits': 1}},
+        {'import_id': 'first', 'activity': {'hits': 4}},
+        {'import_id': 'first', 'activity': None},
     ], rows
     assert all(r['pool_uuid'] == UUID and r['pool_name'] == POOL for r in rows), rows
-    first, resumed = (r['cache_watch'] for r in rows)
-    for timing in (first, resumed):
-        assert set(timing) == {'elapsed_ns', 'poll_ns'}, timing
+    first, resumed, partial = (r['cache_watch'] for r in rows)
+    for timing, skipped in zip((first, resumed, partial), (1, 3, 3)):
+        assert (timing['skipped_owner_busy'], timing['skipped_queue_full']) == (skipped, 0), timing
+        assert set(timing) == {'elapsed_ns', 'poll_ns', 'skipped_owner_busy', 'skipped_queue_full'}, timing
         assert all(type(value) is int for value in timing.values()), timing
         assert 0 < timing['poll_ns'] <= timing['elapsed_ns'], timing
     elapsed = resumed['elapsed_ns'] - first['elapsed_ns']
@@ -108,7 +112,7 @@ def run(cli):
         rows, err = serve(cli, [rejected])
         assert not rows and 'fixture status refusal' in err, (rows, err)
     serve(cli, [busy], close_output=True)
-    print(json.dumps(dict(busy_polls_skipped=4, samples=2, successor_refused=True,
+    print(json.dumps(dict(busy_polls_skipped=4, visible_owner_busy=[1, 3, 3], samples=3, successor_refused=True,
                           other_errors_refused=5, closed_pipe_while_busy=True, observed_watch_gap_ns=elapsed)))
 
 

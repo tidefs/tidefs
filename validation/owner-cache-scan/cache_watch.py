@@ -63,6 +63,8 @@ def sample_row(w, pool, expected):
     assert row['mounted_getattr_cache']['sampling']['retired_activity_complete'], row
     timing = row['cache_watch']
     assert 0 < timing['poll_ns'] <= timing['elapsed_ns'], timing
+    for name in ('skipped_owner_busy', 'skipped_queue_full'):
+        assert type(timing[name]) is int and timing[name] >= 0, timing
     return row
 
 

@@ -945,6 +945,12 @@ pub(crate) fn watch_cache_activity(
     let request = live_owner_request(&route).map_err(request_error_message)?;
     let interval = Duration::from_millis(interval_ms);
     let mut import = None;
+    let mut skipped_owner_busy = 0u64;
+    // Only Linux currently classifies a full owner listener as a skipped poll.
+    #[cfg(target_os = "linux")]
+    let mut skipped_queue_full = 0u64;
+    #[cfg(not(target_os = "linux"))]
+    let skipped_queue_full = 0u64;
     let mut out = io::stdout().lock();
     let origin = Instant::now();
     loop {
@@ -955,12 +961,19 @@ pub(crate) fn watch_cache_activity(
             Ok(stream) => {
                 let reply = exchange_live_owner_readout(stream, &request, "status")
                     .map_err(request_error_message)?;
-                cache_watch_sample(reply, &route, &mut import)?
+                let sample = cache_watch_sample(reply, &route, &mut import)?;
+                if sample.is_none() {
+                    skipped_owner_busy = skipped_owner_busy.saturating_add(1);
+                }
+                sample
             }
             // A full Linux listener queue refused this poll before it reached
             // the owner. Keep its discovery and import pin, with no observation.
             #[cfg(target_os = "linux")]
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => None,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                skipped_queue_full = skipped_queue_full.saturating_add(1);
+                None
+            }
             Err(err) => return Err(format!("connect {}: {err}", socket.display())),
         };
         if let Some(mut sample) = sample {
@@ -969,8 +982,12 @@ pub(crate) fn watch_cache_activity(
                 u64::try_from(received.duration_since(origin).as_nanos()).unwrap_or(u64::MAX);
             let poll_ns =
                 u64::try_from(received.duration_since(started).as_nanos()).unwrap_or(u64::MAX);
-            sample["cache_watch"] =
-                serde_json::json!({"elapsed_ns": elapsed_ns, "poll_ns": poll_ns});
+            sample["cache_watch"] = serde_json::json!({
+                "elapsed_ns": elapsed_ns,
+                "poll_ns": poll_ns,
+                "skipped_owner_busy": skipped_owner_busy,
+                "skipped_queue_full": skipped_queue_full,
+            });
             annotate_live_owner_status_json(&route, &mut sample);
             match writeln!(out, "{sample}").and_then(|()| out.flush()) {
                 Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Ok(()),

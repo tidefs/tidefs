@@ -2104,6 +2104,14 @@ errors and refusals for other operations still stop the watch. This
 socket test checks the client; the mounted check above exercises the
 real owner and import lifecycle.
 
+The skip-counter check recorded owner-busy totals of 1, 3, and 3
+across three validated replies. The last reply had null activity and
+did not count as a skip. The two mounted Linux queue runs recorded
+two queue skips each, with no change to the owner-busy count. Both
+kept the import identity and verified the data after recovery. The
+new watch also read counters from the earlier `tidefs/tidefs@ffc5d4ab3e`
+mounted owner without changing the one-shot response.
+
 Both checks validate watch-only timing. The scripted replies insert two
 busy polls and check that elapsed time spans the gap. The mounted check
 also verifies that one-shot activity JSON has no `cache_watch` field.

@@ -35002,10 +35002,11 @@ monotonic clock. The [mounted check](../validation/owner-cache-scan/README.md#wa
 held the listener queue full in two runs. Resumed samples included the
 gap and kept the import ID. One-shot status omits these fields.
 
-**Taken — count skipped polls in the live cache watch (session `1550dd71`).**
-Distinguish retryable owner-busy replies and full listener queues in
-the next watch record. Keep the counts local to the CLI. Preserve the
-existing cadence, one-shot JSON, and import and pipe boundaries.
+**Count skipped polls in the live cache watch.**
+Watch records report separate cumulative counts for retryable owner-busy
+replies and full Linux listener queues. The [watch checks](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)
+verified both causes, incomplete samples, and recovery with the same
+import. One-shot JSON and the owner protocol did not change.
 
 **The cache watch skips retryable busy polls.**
 The [socket regression check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)

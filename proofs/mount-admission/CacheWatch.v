@@ -56,9 +56,35 @@ Theorem watch_elapsed_spans_busy_gap origin first_start first_reply busy_start b
     = next_reply - first_reply.
 Proof. unfold timing; simpl; lia. Qed.
 
+(* Count only polls that advance chose to skip. Match the CLI's finite
+   counters by saturating at a bound, without changing the import pin. *)
+Definition skip_counts (bound : nat) (counts : nat * nat)
+    (event : Observation) (result : Step) : nat * nat :=
+  match event, result with
+  | OwnerBusy, Skip _ => (Nat.min bound (S (fst counts)), snd counts)
+  | QueueFull, Skip _ => (fst counts, Nat.min bound (S (snd counts)))
+  | _, _ => counts
+  end.
+
+Theorem watch_counts_only_matching_skips bound pinned reader_open event counts :
+  skip_counts bound counts event (advance pinned reader_open event) =
+  match reader_open, event with
+  | true, OwnerBusy => (Nat.min bound (S (fst counts)), snd counts)
+  | true, QueueFull => (fst counts, Nat.min bound (S (snd counts)))
+  | _, _ => counts
+  end.
+Proof. destruct reader_open, event; reflexivity. Qed.
+
+Theorem watch_emission_keeps_counts bound pinned reader_open event counts id :
+  advance pinned reader_open event = Emit id ->
+  skip_counts bound counts event (advance pinned reader_open event) = counts.
+Proof. intro emitted. rewrite emitted. destruct event; reflexivity. Qed.
+
 Print Assumptions queue_full_preserves_pin.
 Print Assumptions closed_pipe_stops_during_gap.
 Print Assumptions connection_loss_is_terminal.
 Print Assumptions after_gap_only_pinned_import_can_emit.
 Print Assumptions watch_poll_within_elapsed.
 Print Assumptions watch_elapsed_spans_busy_gap.
+Print Assumptions watch_counts_only_matching_skips.
+Print Assumptions watch_emission_keeps_counts.

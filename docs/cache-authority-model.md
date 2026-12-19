@@ -2047,6 +2047,13 @@ Time each reply at the CLI before writing it. This bounds the poll but
 does not timestamp the owner's individual counter reads. One-shot JSON
 and the owner protocol do not carry the new fields.
 
+The CLI counts skipped polls by reason from the same origin. Only the
+retryable Pool status refusal increments `skipped_owner_busy`; only the
+Linux full listener queue increments `skipped_queue_full`. A validated
+row carries both cumulative counts, even when its cache activity is
+null. It does not reset them. A terminal refusal produces no concluding
+sample or counts. The counts need no change to the owner request.
+
 ### Show buffered manifest charges in cache-only status
 
 Keep one manifest reservation in the Pool governor. Set or clear the

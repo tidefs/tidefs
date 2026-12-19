@@ -77,6 +77,9 @@ def run(cli, scratch):
                     for _ in range(8):
                         checked_pread(f, PAYLOAD)
                 resumed = sample_row(observer, pool, key)
+                queue_skips = resumed['cache_watch']['skipped_queue_full'] - first['cache_watch']['skipped_queue_full']
+                assert queue_skips >= 2, (first, resumed)
+                assert resumed['cache_watch']['skipped_owner_busy'] == first['cache_watch']['skipped_owner_busy']
                 elapsed = resumed['cache_watch']['elapsed_ns'] - first['cache_watch']['elapsed_ns']
                 assert elapsed >= 2_500_000_000, (elapsed, first, resumed)
                 after = resumed['mounted_read_cache']['activity']
@@ -104,7 +107,7 @@ def run(cli, scratch):
             assert digest(pool.member) == sealed
             print(json.dumps(dict(queue_slots=queued, closed_pipe_queue_slots=closed_queued,
                                   hits=7, fills=1, export_stopped_watch=True, sealed=sealed,
-                                  observed_watch_gap_ns=elapsed)))
+                                  observed_watch_gap_ns=elapsed, skipped_queue_full=queue_skips)))
         finally:
             pool.close()
 
