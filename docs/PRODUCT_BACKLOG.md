@@ -28825,6 +28825,12 @@ A [read-only change at first inventory](design/foreground-storage-redesign.md#me
 cut scanner reads from 10,621 to 912 without changing the layout or
 adding writes. It requested 3.8 times the bytes. Keep this as a private
 comparison for new layouts until the overfetch is priced on other media.
+The [installation phase trace](design/foreground-storage-redesign.md#separate-first-inventory-replay-from-the-surrounding-sync)
+found the exact scan accounted for 7–13% of that `fsync()` and confirmed
+that a shorter scan can leave the end-to-end result worse. Attribute the
+Pool and filesystem work outside Store installation before funding
+another replay format. A serial span seal attests to geometry, not
+record contents; the live index cannot replace the persisted check.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.

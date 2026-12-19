@@ -10690,6 +10690,72 @@ The separate framing stream has not yet supplied the first inventory.
 | Six rotated Linux timings | `cc68dba4b42df0478f58a2e9cc01b75ba9833509ebe01e1c0512f9639a0e6f2a` |
 | Mounted window faults and cold recovery | `cae64a5d37f7d45ed40fdb9a71a5e5bedd9231cbfc0e51d1a0e85f9c5de8a1f5` |
 
+
+#### Separate first inventory replay from the surrounding sync
+
+A live owner has an index and birth history before the first inventory.
+That state is a proposal, not proof of what persisted. A serial seal
+writes the span descriptor and an empty successor header. Its selectors
+bind the sealed bounds, not the contents of the records inside. The
+first inventory can make earlier retirement records unreachable, so
+`install_raw_checkpoint` crosses a predecessor barrier and rebuilds the
+index from the member before installing the inventory. It checks the
+live stop, span choice, canonical receipt choice and exact receipt. It
+compares the rebuilt index, history, retirement state, sequence, and
+intent shadow with the live state. Reading PUT framing does not verify
+the entire PUT body. Retained bodies that move are verified separately,
+and the owner reads the installed copies back before moving the span
+selectors. A cache or an earlier seal cannot replace these observations
+on the current format.
+
+A follow-up traced Store installation and the surrounding `fsync()` on
+six disposable 64 MiB Linux 7.0.0-44 regular-file members. Three runs
+per arm rotated the exact and 16 KiB scanners. Each first inventory
+followed three serial seals and 212 synced 128 KiB overwrites. Each
+inventory encoded 35,699–36,155 bytes and moved 626–634 retained records.
+All six runs recovered the last acknowledged overwrite and an independent
+guard after the owner was killed. This is a settled process cut, not a
+staged inventory cut, scrub result, or power-loss test.
+
+| Median traced wall interval | Exact reads | 16 KiB window |
+| --- | ---: | ---: |
+| Fresh framing scan | 41.78 ms | 25.68 ms |
+| Entire predecessor check, including scan | 45.33 ms | 28.78 ms |
+| Stage retained copies | 15.86 ms | 12.22 ms |
+| Stage, verify and select inventory | 15.87 ms | 32.54 ms |
+| Instrumented Store installation phases | 76.78 ms | 75.59 ms |
+| First inventory `fsync()` | 586.00 ms | 762.77 ms |
+
+The window shortened the scan in each pair. The scanner submitted
+911–915 reads instead of 10,611–10,627, but read about 7.95 MB instead of
+2.09 MB. The exact scan accounted for 7.1–13.1% of the corresponding
+`fsync()` elapsed time. The larger remainder was outside the measured
+Store installation phases. It has not been attributed to planning,
+retirement verification, the filesystem commit, or scheduling. The
+instrumented runs measured 26.9–35.5% guest CPU steal. Their end-to-end
+median moved against the window, unlike the earlier uncounted timing.
+Neither small series qualifies a latency change.
+
+Before adding durable framing to accelerate this event, measure the
+Pool and filesystem phases on the same request timeline. Separate
+retirement nomination, inventory projection and placement verification
+from the file commit, Store install and final reply. Count repeated
+successful work and refusals as well as time. A new layout still needs
+an independent, member-bound predecessor check before it can replace the
+scan. It must also pay for producing that evidence on the preceding
+writes. Test the complete write-to-inventory cycle against both existing
+scanners and an application-matched OpenZFS run. OpenZFS need not have
+an equivalent internal event. Include a short read, an invalid sealed
+record, an inventory selection cut, and a retained read pin. Do not
+promote a faster scanner on its phase timing alone.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private phase counters | `3d4f5fbf63250599b33e1af5c3c126065842f110` |
+| Linux CLI | `b9acd7974693efabfe1a811f4805226b5f4563c741bae83ae96363a451605047` |
+| Guest driver | `5c00701b3ce2b52f32b6fbfc41c0c7b8b1f4b8e12d236f4524edf171e48abe9e` |
+| Six rotated runs | `0f325aef51679af7d867de81f077539a72b4a5b412526529b78ab3772c198314` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
