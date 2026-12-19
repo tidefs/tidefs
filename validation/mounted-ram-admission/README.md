@@ -4312,6 +4312,27 @@ TideFS restores the pre-change read cache. The overlap refill left the
 other resident files alone; the next complete-file admission started
 the eviction chain.
 
+## Distinguish invalidation from eviction
+
+Run `invalidated-bytes.py BASELINE CANDIDATE SCRATCH` in the same private
+Linux FUSE runtime. Use a baseline without the counter and a release
+build with it. Repeat with `--candidate-first` to reverse the build
+order. The runner seeds separate disposable Pools for each build.
+
+The matched runs checked 680 mounted reads, four EOF reads, and 12 files
+after read-only reimport. A child truncate invalidated 8,192 bytes once.
+Detaching that child moved the contribution to `retired_activity` without
+raising the Pool total. Root rollback dropped a 128 KiB complete entry and
+69,640 bytes from a packed header and body (including the eight-byte bitmap),
+for a cumulative Pool total of 208,904 bytes. A seven-byte refresh added
+nothing. In the independent Pool, a pressured refill evicted 131,072 bytes
+without raising `invalidated_bytes`. A fresh import reset both activity scopes.
+
+The runner checks live text, full JSON, cache-only JSON and activity-only
+JSON. The builds matched for sampled residency and existing activity
+counters other than elapsed-time counters. This is a byte-accounting and
+readback check, not a latency or device-I/O comparison.
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

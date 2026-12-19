@@ -173,6 +173,30 @@ Print Assumptions ordinary_refusal_preserves_bypass_bytes.
 Print Assumptions scan_bypass_counts_payload_width.
 Print Assumptions retired_bypass_bytes_preserve_pool_total.
 
+(* Account for entry storage on invalidation, not table capacity or pressure
+   victims. An inode without an entry contributes no bytes; a fence clears
+   the entries still present. *)
+Definition invalidated_entry_bytes cap total (removed : list entry) :=
+  Nat.min cap (total + weight removed).
+
+Theorem no_entry_preserves_invalidated_bytes cap total : total <= cap ->
+  invalidated_entry_bytes cap total [] = total.
+Proof. unfold invalidated_entry_bytes. simpl. lia. Qed.
+
+Theorem invalidation_then_fence_counts_disjoint_entries cap total n c rest :
+  invalidated_entry_bytes cap (invalidated_entry_bytes cap total [(n, c)]) rest =
+  invalidated_entry_bytes cap total ((n, c) :: rest).
+Proof. unfold invalidated_entry_bytes. simpl. lia. Qed.
+
+Theorem retired_invalidation_preserves_pool_total cap retired child active :
+  Nat.min cap (Nat.min cap (retired + child) + active) =
+  Nat.min cap (retired + Nat.min cap (child + active)).
+Proof. apply retired_bypass_bytes_preserve_pool_total. Qed.
+
+Print Assumptions no_entry_preserves_invalidated_bytes.
+Print Assumptions invalidation_then_fence_counts_disjoint_entries.
+Print Assumptions retired_invalidation_preserves_pool_total.
+
 (* The ordinary refill asks only for the growth after local replacement.
    A subsequent sibling grant does not erase the refused local request. *)
 Definition denied_refill_growth cap total (denied : bool) before after :=

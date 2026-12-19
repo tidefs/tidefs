@@ -650,6 +650,8 @@ pub(crate) struct ReadCacheStats {
     evicted_bytes: u64,
     sibling_evictions: u64,
     invalidations: u64,
+    // Entry storage (including packed bitmaps), excluding map and queue capacity.
+    invalidated_bytes: u64,
     // Subsets of the counters above. Classify by the resident copy, not
     // by the requested offset: a window can start at zero.
     window_hits: u64,
@@ -719,6 +721,7 @@ impl ReadCacheStats {
             evicted_bytes: self.evicted_bytes.saturating_add(other.evicted_bytes),
             sibling_evictions: self.sibling_evictions.saturating_add(other.sibling_evictions),
             invalidations: self.invalidations.saturating_add(other.invalidations),
+            invalidated_bytes: self.invalidated_bytes.saturating_add(other.invalidated_bytes),
             window_hits: self.window_hits.saturating_add(other.window_hits),
             window_hit_bytes: self.window_hit_bytes.saturating_add(other.window_hit_bytes),
             window_fills: self.window_fills.saturating_add(other.window_fills),
@@ -746,9 +749,9 @@ impl ReadCacheStats {
 
 impl fmt::Display for ReadCacheStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "hits={} misses={} hit_bytes={} miss_requested_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={}",
+        write!(f, "hits={} misses={} hit_bytes={} miss_requested_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={} invalidated_bytes={}",
             self.hits, self.misses, self.hit_bytes, self.miss_requested_bytes, self.fills, self.fill_bytes,
-            self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)?;
+            self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations, self.invalidated_bytes)?;
         write!(f, " window_hits={} window_hit_bytes={} window_fills={} window_fill_bytes={} window_refused_fills={} window_local_room_refusals={}",
             self.window_hits, self.window_hit_bytes, self.window_fills, self.window_fill_bytes,
             self.window_refused_fills, self.window_local_room_refusals)?;
@@ -3268,6 +3271,7 @@ impl ReadCache {
         self.forget_inode_demand(ino);
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
+            self.stats.invalidated_bytes = self.stats.invalidated_bytes.saturating_add(bytes as u64);
             let tables = if self.data.is_empty() {
                 self.release_tables()
             } else {
@@ -3317,6 +3321,7 @@ impl ReadCache {
         self.next_candidate = 0;
         let tables = self.release_tables();
         let bytes = std::mem::take(&mut self.current_bytes);
+        self.stats.invalidated_bytes = self.stats.invalidated_bytes.saturating_add(bytes as u64);
         self.release(bytes + tables);
     }
 
@@ -3778,12 +3783,20 @@ mod tests {
         }
         assert_eq!(cache.get(8), Some(&b"payload"[..]));
         cache.invalidate(8);
+        cache.invalidate(8);
         assert_eq!(cache.table_capacities(), (0, 0));
         assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 0);
+        assert_eq!((cache.stats.invalidations, cache.stats.invalidated_bytes), (8, 56));
         cache.insert(8, b"updated", 2);
+        cache.insert(9, b"extra", 2);
+        cache.clear();
         cache.clear();
         assert_eq!(cache.table_capacities(), (0, 0));
         assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 0);
+        assert_eq!((cache.stats.invalidations, cache.stats.invalidated_bytes), (10, 68));
+        assert_eq!(cache.stats.evicted_bytes, 0);
+        let saturated = cache.stats.plus(ReadCacheStats { invalidated_bytes: u64::MAX - 67, ..Default::default() });
+        assert_eq!(saturated.invalidated_bytes, u64::MAX);
     }
 
     impl RefusalHistory {

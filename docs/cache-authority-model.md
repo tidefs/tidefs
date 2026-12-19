@@ -2288,6 +2288,20 @@ Read the Pool total as cumulative demand since import, not as the amount
 of RAM needed to avoid future denials. Use dataset activity to locate live
 requesters and `retired_activity` for contributions from detached mounts.
 
+### Distinguish invalidation from cache pressure
+
+`mounted_read_cache.activity.invalidated_bytes` sums the storage held by
+entries counted in `invalidations`. This includes the occupancy bitmap
+inside a packed entry, but excludes the mount's map and queue. A truncate,
+live snapshot rollback, or close without cache retention can drop entries.
+An in-place refresh and an invalidation with nothing resident add no bytes.
+
+Compare it with `evicted_bytes` to distinguish invalidation from replacement
+pressure. Both are cumulative counters since import, not storage I/O.
+The Pool total already includes `retired_activity`: detaching a dataset
+preserves its recorded invalidations without counting the cache teardown
+as new activity. A fresh import starts at zero.
+
 ### Show refused files and windows before a first charge
 
 At `tidefs/tidefs@a00ba7722` a dataset could have eight refused files

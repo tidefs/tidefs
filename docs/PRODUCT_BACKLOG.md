@@ -35778,10 +35778,14 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, report the byte cost of mounted cache invalidation.**
-Expose bytes dropped by the existing invalidation paths separately from
-replacement and pressure eviction. Verify live status across mount
-retirement and new imports without changing coherence or admission.
+**Report invalidated bytes separately from eviction.**
+`invalidated_bytes` records entry storage dropped by existing mounted
+read-cache invalidations, including packed bitmaps but not the map or
+queue. A FUSE truncate dropped 8,192 B, and live rollback dropped another
+200,712 B. A short in-place update and an independent 128 KiB pressure
+eviction added no invalidated bytes. The Pool kept the child's count
+through detach; a new import started at zero. See the
+[matched mounted acceptance check](../validation/mounted-ram-admission/README.md#distinguish-invalidation-from-eviction).
 
 **Measure overwrite refresh against competing reads.**
 In the [cold and warm backing replay](../validation/mounted-ram-admission/README.md#measure-backing-reads-and-admission-after-an-overwrite),
