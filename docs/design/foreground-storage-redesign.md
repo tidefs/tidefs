@@ -13065,6 +13065,38 @@ metadata packing as a parity plan. Do not remove a witness or equate
 conditional atomic hardware writes with a virtual disk flush.
 Attribution manifest: `dc6087efdf9a688c8bc783fbaf679fa392d02f1a1b0bd9c7ab9d7b3c1b1cf24e`.
 
+##### Repeat the one-file baseline on `837133f1f`
+
+On December 19, 2026 three fresh pairs ran the previous breadth fixture
+at one file only. Each arm ran 545 durable same-parent renames with one
+request in flight, held the original descriptor through the moves, and
+verified the final name, exact data, link count and old-name absence after
+killing QEMU. The stock `837133f1f` CLI used the native module rebuilt
+from that source for the same Linux 7.3.8 kernel as OpenZFS 2.4.5, with
+only the two reference crypto configuration additions. Both arms used
+fresh disk-backed 2 GiB members with `cache=none`; OpenZFS used
+`sync=always`, `atime=off` and compression off. This is not a stock-module
+or physical-media run.
+
+| Pair | TideFS ops/s | OpenZFS ops/s | TideFS p95 (ms) | OpenZFS p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 407.369 | 590.287 | 2.661 | 1.208 |
+| 2 | 434.054 | 934.768 | 2.499 | 1.177 |
+| 3 | 421.247 | 960.894 | 2.562 | 1.161 |
+
+Every pair missed both target metrics. The median ratios (0.451× throughput
+and 2.177× p95) are diagnostic: TideFS spread was 6.3% on both metrics;
+OpenZFS spread was 39.6% throughput and 4.0% p95. All TideFS arms counted
+exactly 545 lower reads, 2,725 writes and 1,090 flushes during the timed
+calls. OpenZFS counted 0 reads, 1,090 writes and 545 flushes. The lower
+counters include the virtual block layer; they do not isolate preparation,
+readback or either barrier's syscall time. Do not use them to justify a
+selector shortcut. Next bracket those costs in the one-file publisher
+before choosing a change; keep the two-barrier recovery rule.
+
+QA evidence: `matched-837133f1f-rename-one.aTezw0`; check-list SHA-256
+`7b7c7177ae7d84820846c7e075161dee3f3d6ca4c2e0f92c9d2b66691abf017a`.
+
 ##### Keep the ordering boundary for the existing selector protocol
 
 A final flush does not order intermediate crash images. With append,
