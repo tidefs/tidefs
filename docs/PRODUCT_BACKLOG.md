@@ -26586,13 +26586,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, measure the opportunity to share arena flushes.**
-On the private one-successor mounted carrier, count which successor body
-writes finish before the older cut enters its final member flush. Check
-whether independent cuts can share a persistence boundary without writing
-future selectors early or delaying a lone sync. Keep both barriers until
-there is a recovery contract and an observed opportunity. No product
-runtime change in this slice.
+**Measured — successor body placement overlaps the older normal flush.**
+In the [mounted census](design/foreground-storage-redesign.md#count-overlap-at-the-final-member-flush),
+83 of 96 successor body writes finished before the older normal flush;
+the four-grant control had none. The trace did not qualify the rest of the
+successor's closure. Publishing its witness before the older normals are
+durable can make an intact predecessor unimportable. Keep both barriers
+with the current selector format.
 
 **Measured — one later body can overlap an arena publication.**
 The [mounted successor trial](design/foreground-storage-redesign.md#place-one-successor-outside-a-sealed-cut)

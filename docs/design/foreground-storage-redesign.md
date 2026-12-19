@@ -5231,6 +5231,61 @@ retries. Do not grow the window based on this result.
 | Matched rerun with idle burner paused | `b27f128491043a33a3d4ff3d2df7873ed1a3affeb1b276690492233d81f9686a` |
 | Burner pause and restore record | `278b61195b1b2281554456ebbaec905efd23bc7e01e5c64f3458642c7c803138` |
 
+##### Count overlap at the final member flush
+
+The successor's 128 KiB write returned from the shared WRITE worker's
+`pwrite` before the older cut entered its final `fdatasync` in 83 of 96
+turns. With the successor mode off, all 96 writes completed after that
+flush. The trace stops at the syscall boundary. It does not show when
+the Pool owner collected the placement receipt or had a complete set
+of successor metadata ready to write.
+
+| Pair order | Four grants: before / during / after | One successor: before / during / after |
+| --- | ---: | ---: |
+| Four then successor | 0 / 0 / 32 | 25 / 7 / 0 |
+| Successor then four | 0 / 0 / 32 | 29 / 3 / 0 |
+| Four then successor | 0 / 0 / 32 | 29 / 3 / 0 |
+
+The fixture reused the previous binaries and workload on disposable
+Linux 7.3.8, with the idle burner paused for both arms. It independently
+matched each pair of normal flushes to the application's two `syncfs`
+calls and excluded the earlier mount epoch. Each run advanced 64
+selections, issued 148 or 150 virtio flushes, and reopened the live and
+retained bytes exactly in a fresh guest. This instrumented run counts
+opportunities. It neither measures a speedup nor cuts power.
+
+Keep both persistence barriers with this selector format. Staging one
+candidate's unreferenced data or metadata alongside the current normal
+copies does not make that candidate selectable. The single witness slot
+is different. Suppose the member holds generation G in both normals
+and G+1 in the witness. If the G+2 witness persists before either G+1
+normal, recovery sees a gap of two and refuses despite the intact G
+normals. Keeping the old witness through the next reply is also unsafe:
+a later loss of both normals can expose the older generation. Writing
+both normals and the witness together allows all three copies to tear
+in one cut. Saving a flush needs a different recovery representation
+or a backing interface that enforces the missing dependency; earlier
+body placement alone does not provide either.
+
+The [selector model](../../proofs/local-root/ArenaSharedFlush.v) checks
+the old-or-new cut and the early or stale witness cases. It
+assumes the existing identity and predecessor checks and is not a
+proof of the backing device or of the Rust implementation. For a new
+publication protocol, require exact predecessor or successor recovery
+at every unacknowledged cut, recovery of the acknowledged successor
+from any surviving choice, and refusal if that choice's closure is
+missing. Fund the successor's receipts, metadata pages and pins before
+staging it. A lone `fsync` must not wait for a successor. Compare flushes,
+settled throughput and p95 on identical calls and occupancy before
+claiming a benefit.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Matched census fixture, `experiment/arena-shared-flush-census` | `d67fb829bc514c37c7d184d2f677ca6f8ab97ab5` |
+| Six mounted census runs | `b722bea4ddf4c7ae9fba87166ee753e93753d72af7d0d254aafd8db46370ec17` |
+| Live and cold guest consoles | `bac99a10e2a5783b00e92d28c715b2c837967df47c38a8269b960027088cd3b2` |
+| Rocq compile and kernel check | `b8d2e7bcb319e994e2e9384ae757f3202b70123e2c13e51c2d3342d470b51192` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
