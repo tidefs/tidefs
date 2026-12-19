@@ -26358,6 +26358,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, block-backed OpenZFS comparison for the mixed arena turn.**
+Use the same 128 KiB bodies, ordinary calls and `syncfs` cadence in both
+arms. Verify real barrier dispatch and cold bytes before reporting settled
+throughput and latency. This comparison does not enable the experiment in
+production.
+
 **Measured — one arena selection for a sequential mixed turn.**
 The [mounted mixed trial](design/foreground-storage-redesign.md#select-one-mixed-turn-at-syncfs)
 selected one directory and two overwrites at each `syncfs`: 64 selections
