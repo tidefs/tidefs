@@ -205,6 +205,20 @@ it kills the FUSE owner and checks the surviving inode, link count, and
 target on reimport. A final unlink survives clean read-only reopen. Use
 `--reference` to require the old `EOPNOTSUPP` on TideFS while ext4 succeeds.
 
+## Unlinked symlink targets on held descriptors
+
+Use the same private mount command and ext4 scratch directory as for
+[symlink hard links](#symlink-hard-links), but run `held_symlink.py`.
+The fixture opens both names with `O_PATH | O_NOFOLLOW` without reading
+the target. After the last unlink, `readlinkat(fd, "", …)` returns the
+exact target bytes, including a non-UTF-8 byte in the longer target. Both
+pathnames return `ENOENT`. The test recreates the first name with a new
+inode and different target, closes one old descriptor, and reads the old
+target through the other. Only the replacement survives clean read-only
+reopen. The fixture runs against ext4 and local TideFS in strict and
+kernel writeback modes. Use `--stock` to require `ENOENT` on the held
+TideFS descriptors while ext4 succeeds.
+
 ## FIFO and Unix socket hard links
 
 Use the same ext4 scratch directory and private `/run` as above, replacing
