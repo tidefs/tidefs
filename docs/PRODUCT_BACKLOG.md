@@ -34879,6 +34879,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — locate the slowest warm owner reads (`1550dd71`).**
+Use the mounted delivery trace to attribute the same slow application
+reads to their FUSE and daemon intervals. Do not rank stages by
+unrelated percentiles. Use the result to select the next latency trial.
+
 **Measure FUSE delivery separately from warm owner read processing.**
 The [mounted trace](../validation/owner-cache-scan/README.md#separate-warm-read-delivery-from-daemon-processing)
 matched 384 exact owner hits. Some 76–82% of summed traced read time fell
