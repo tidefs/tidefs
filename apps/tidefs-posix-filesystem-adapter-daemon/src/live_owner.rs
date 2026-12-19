@@ -704,10 +704,17 @@ pub fn inspect_mount_directory(path: &Path, require_empty: bool) -> Result<(), S
         return Err("filesystem mountpoint must be absolute".into());
     }
     let metadata = fs::symlink_metadata(path).map_err(|e| format!("inspect {}: {e}", path.display()))?;
-    if !metadata.is_dir() || path.canonicalize().map_err(|e| e.to_string())? != path {
-        return Err(format!("mount path is not a plain directory: {}", path.display()));
+    let not_plain = || format!("mount path is not a plain directory: {}", path.display());
+    if !metadata.is_dir() {
+        return Err(not_plain());
     }
-    if FuseExportUnmount::path_is_mountpoint(path)? {
+    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+    if canonical != path {
+        return Err(not_plain());
+    }
+    // The FUSE adapter mounts the canonical path. Check that same spelling
+    // so an equivalent path cannot hide an existing mount before capture.
+    if FuseExportUnmount::path_is_mountpoint(&canonical)? {
         return Err(format!("mount path is already mounted: {}", path.display()));
     }
     if require_empty && fs::read_dir(path).map_err(|e| e.to_string())?.next().is_some() {

@@ -1278,6 +1278,22 @@ Proof. destruct range_writes, path_expressible, json; reflexivity. Qed.
 Print Assumptions userspace_mount_json_refuses_invalid_request.
 Print Assumptions invalid_userspace_mount_target_never_routes.
 
+(* Mount-table admission is about the canonical host target, not its input
+   spelling. An occupied equivalent path must refuse before FUSE starts. *)
+Definition userspace_mount_directory_preflight target_valid canonical_occupied :=
+  target_valid && negb canonical_occupied.
+
+Theorem canonical_occupied_mountpoint_never_starts_fuse target_valid :
+  userspace_mount_directory_preflight target_valid true = false.
+Proof. destruct target_valid; reflexivity. Qed.
+
+Theorem vacant_valid_mountpoint_can_start_fuse :
+  userspace_mount_directory_preflight true false = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions canonical_occupied_mountpoint_never_starts_fuse.
+Print Assumptions vacant_valid_mountpoint_can_start_fuse.
+
 (* A live reply and admitted exported member labels can each report health,
    but label inspection is not live or Store evidence. Without either result
    the CLI cannot report health. *)
