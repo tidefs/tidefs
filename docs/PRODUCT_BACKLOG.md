@@ -35919,6 +35919,11 @@ close, and unmount, but used ten daemon threads instead of one on a
 nine-vCPU guest. This is not a TideFS speedup. A TideFS trial needs
 bounded per-mount resources and control-path qualification.
 
+**Taken — test shared FUSE ring completion (session `1550dd71`).**
+Keep the kernel's per-CPU registrations, but test one userspace submission
+and completion ring against stock libfuse and classic FUSE. Compare exact
+reads on every guest CPU and unmount, after separating thread and buffer costs.
+
 **Measured — raw frame verification takes longer than the member call.**
 The [pinned payload trace](../validation/local-read-progress/README.md#attribute-pinned-payload-time)
 measured 89 and 269 µs inside the raw frame verifier for 32 and 128 KiB
