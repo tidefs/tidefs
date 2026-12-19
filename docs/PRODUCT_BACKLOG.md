@@ -35289,6 +35289,10 @@ The [mounted retry trial](../validation/owner-cache-scan/README.md#retry-a-busy-
 reduced incomplete samples, but raised median paired foreground p95 in
 both runs with a watch on the reading Pool. Do not retry by default.
 
+**Taken — locate warm-read delay during a cross-Pool scan (`1550dd71`).**
+Trace warm FUSE request stages with both watches off. Compare the same
+read workload with and without trace collection.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
