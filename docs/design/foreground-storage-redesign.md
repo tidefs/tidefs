@@ -3885,6 +3885,70 @@ branch; ordinary append-based FUSE remains unchanged.
 | Mounted results | `01b882f853addea4db95228184a003c47f2c34716ab7c32e51d3a987120ebe20` |
 | Rocq compile and kernel check (five closed results) | `aab0836bb2e8bf6250b3a58fd91dda11c72113124edc4332fcce0db27355b7a1` |
 
+#### Fund two buffered overwrites before replying
+
+The one-range replacement experiment checked that a grain was free. A
+second accepted inode needs its own charge or it can consume that room.
+The two-inode prototype uses the existing prepaid host WRITE grant and
+one compact owner. Before replying, the owner charges both parked edits
+and all posted births against the selected free grains and the grant.
+The fixed metadata banks already fund the selecting records. A parked
+edit can replace only the same range. Direct and synchronous writes
+cannot spend a parked edit's space. The first covering `fsync` or close
+posts that inode's immutable bytes through the shared WRITE service.
+The exact publisher result releases its charge; the other file keeps
+its charge. No selector, barrier, recovery authority, or worker pool
+changes. Untouched clean ranges still use the host READ service.
+
+The Linux cut test accepted a 256 KiB `alpha` and a 128 KiB `beta`,
+then replaced `beta` before either was selected. The live reads returned
+the exact accepted bytes. A different shape and a competing synchronous
+write returned `EAGAIN` without changing the prior value. With `alpha`'s
+publisher held before the witness write, a read of dirty `beta` and a
+peer Pool's real WRITE, `fsync` and close completed. Killing the owner
+before posting or at the held publisher recovered both old files.
+Injected `EIO` failed covering operations and recovered both old files.
+After only `alpha` synced, an owner kill recovered new `alpha` and old
+`beta`. Covering both recovered both new values on read-only reopen.
+All 24 grouped and prepaid regression cases passed. These are process
+cuts, not a physical power-loss qualification.
+
+Three rotated untraced rounds per size used identical 256/128 KiB
+application writes and 16 pairs of `fsync` calls, one pair every eight
+overwrite rounds. Count through close and unmount, or explicit Pool sync
+and export on OpenZFS. Cold reopen verified both current files. The
+compact control used the same executable with buffering disabled and
+the same geometry and grant. Both compact arms ended with the same live,
+free and retired grain counts. The experiment removed placement and
+selection of intermediate values rather than just replying sooner.
+
+| Compact grains | Settled median, control | Settled median, funded | Settled median, OpenZFS | Publications, control → funded |
+| --- | ---: | ---: | ---: | ---: |
+| 32 | 5.453 s | 2.043 s | 9.253 s | 256 → 32 |
+| 256 | 5.216 s | 1.477 s | 15.214 s | 256 → 32 |
+
+Covering sync took longer: the funded per-run p95 ranged from 65 to
+381 ms, versus 2 to 61 ms for the already-durable compact control. The
+OpenZFS reference used a 64 MiB direct-file member with 128 KiB records,
+`sync=standard`, BLAKE3, and no compression or dedup. It had about 23 MiB
+of dataset space available, versus roughly 4 or 32 MiB of compact free
+grains. It had the same logical live content and a checked retained
+snapshot, but different physical headroom and cache paths. This is a
+workload comparison, not OpenZFS parity, a near-full refill result, or
+an improvement to ordinary TideFS. An application that syncs every edit
+cannot discard these intermediate writes. Test that as the next latency
+control, and carry the accounting into the ordinary funded-turn design
+only after it includes all mapped placement, reclaim and recovery work.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and `FundedCompactBuffer.v` | `a0aae8c97ddb180dbc17e356e389b8a817d1d409` |
+| Mounted cuts and comparison, `experiment/funded-compact-buffer` | `c944474396322510b169e61ea7b068aeb448088d` |
+| Candidate mount | `1d46db1d72f219d6032d0a9d1be17c965ab520a6e88ed61719613fd7b2286876` |
+| Mounted cuts and 24 regressions | `d3552922cfa6ef56d2785246805b63cf259012746141683fea9c25b3bd1baf69` |
+| Untraced comparison | `694bcd6167da75791b99dbf5f5a1ffaa7d44c081675627aa95c956716c7a3f62` |
+| Rocq source, four closed results and kernel check | `5c778de9fda3005f0ebbdde9601da03c8d0ce22962574ac190c015bf64bbe035` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

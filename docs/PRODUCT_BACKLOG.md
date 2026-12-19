@@ -26212,14 +26212,14 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, reserve two buffered compact overwrites before replying.**
-Use the private compact mount only. Before accepting an ordinary WRITE,
-charge both inodes' complete turns against the same selected allocator
-and freeze each independently on `fsync` or close. Hold the other charge
-through publication. Verify exact live reads, refusal before accepting
-unfunded bytes, and exact old/new cold content at process cuts. Compare
-normal WRITE plus covering sync, not WRITE latency alone. This is separate
-from the ordinary-format mounted and named-volume work.
+**Not shipped — two funded compact buffered overwrites.** The
+[private mounted test](design/foreground-storage-redesign.md#fund-two-buffered-overwrites-before-replying)
+held distinct charges for two files and selected each at its own sync or
+close. Replacing the same ranges between syncs reduced publications from
+256 to 32 and cut settled time on two fixture sizes. Covering sync took
+longer, and the OpenZFS arm had different usable headroom. Keep the
+prototype off `master`. The ordinary allocator still needs to fund a
+complete drain including metadata, reclaim and recovery.
 
 **Not shipped — bounded close waiters in the compact arena.** The
 [held publication test](design/foreground-storage-redesign.md#bound-close-waiters-on-one-compact-write)
