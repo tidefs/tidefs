@@ -7230,9 +7230,13 @@ older deferred work. A replacement must specify what it does with ordinary
 frames at capacity. Require the exact interrupt to settle once before
 provider release in the saturated fixture, retain the provider's raw pin
 and credit until terminal status or fence, and check that the older
-followers return exact bytes in order without losing a publication. For
-compressed reads, compare a worker that already holds verified input with
-the inline control before adding another interprocess handoff.
+followers return exact bytes in order without losing a publication.
+Preserve the [deadline result](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#fence-an-interrupted-payload-read-that-outlives-its-deadline)
+when changing intake: terminal status let the pending `fsync` publish;
+expiration fenced it. The provider retained the import claim after owner
+death until the held operation dropped its descriptors. For compressed
+reads, compare a worker that already holds verified input with the inline
+control before adding another interprocess handoff.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |

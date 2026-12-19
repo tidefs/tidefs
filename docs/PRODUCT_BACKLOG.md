@@ -25502,8 +25502,10 @@ same grain in a busy guest. Keep the socket private. The [mounted READ interrupt
 returned `EINTR` while the provider still held its slot. Same-mount and
 peer-Pool reads used the other worker. The [payload and queue cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#cut-at-the-payload-and-fill-the-deferred-queue)
 confirmed payload retirement and found that a full deferred queue blocks
-interrupt receipt. Keep the runtime private. Resolve bounded intake at
-saturation without reordering ordinary work. Mounted and cross-Pool
+interrupt receipt. The [deadline cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#fence-an-interrupted-payload-read-that-outlives-its-deadline)
+fenced `fsync` and retained the provider's import claim until release.
+Keep the runtime private. Resolve bounded intake at saturation without
+reordering ordinary work or weakening that fence. Mounted and cross-Pool
 codec routing remain open.
 A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered

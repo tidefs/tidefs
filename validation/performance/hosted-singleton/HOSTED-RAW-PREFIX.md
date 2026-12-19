@@ -1317,6 +1317,41 @@ compressed reads, transport loss at the payload stage, or performance.
 | Three followers, repeat | `9707472355b1d489fc337b94093d76d72eb6d2afc73b74e61a61a74ed8898ee1` |
 | Four followers, prior repeat | `98701a3b88fad203cff7da9dbf4c3440ba8c0520b3e2acbb4bcc24da299cbddd` |
 
+### Fence an interrupted payload read that outlives its deadline
+
+Both arms dirtied a different file first. The reader then entered the
+shared READ worker's payload `pread` and received `EINTR` for the exact
+parked request. The fixture observed the dirty file's `fsync` arrive on
+`/dev/fuse` while the payload read was held. It stayed pending and the
+other worker returned the exact peer-Pool read.
+
+| Worker release | Dirty file's `fsync` | Cold reopen |
+| --- | --- | --- |
+| Before the deadline | Succeeded after the owner drained the terminal status. The Pool selected a new root. | Exact replacement bytes. |
+| After the deadline | The pending and repeated `fsync` returned `EIO`. All three selector regions stayed unchanged on both Pools. | Exact original bytes. |
+
+In the deadline arm, the owner logged retirement without terminal status.
+The fixture killed only the disposable Pool owner and checked the exact
+import record. The provider still held its lock. The fixture released
+the blocked `pread`, observed its matching receipt read, then acquired
+the lock without restarting the provider. Both Pools passed scrub after
+reopen and returned the expected bytes. The interrupted caller received
+no second result in either arm.
+
+`PostedDetachedObject::drop` fences the raw mutation gate when the owner
+cannot confirm retirement. The provider's lent import descriptor keeps
+custody beyond owner death; expiration alone does not close it. This
+paired test covers delayed payload completion, not malformed status,
+provider death during I/O, or the full ingress queue. It does not
+qualify the private runtime for delivery or establish performance.
+
+| Item | SHA-256 |
+| --- | --- |
+| Timeout fixture | `68716a60efacdf52936a566a7c79e47b337b6959abc933a0ff9ed9dd1cf8a9cc` |
+| Terminal-status control | `4097d568bc977e304ef756cbaff638643332d752ad12dd86caa1254a4233cd7e` |
+| Deadline run | `fbe95af7197d1e18d6baaa2b19f862f772c4c29b343e2e028560664a88b463b8` |
+| Deadline repeat | `cf2be67bcdb0737c20c25b921956f3da7629c8d2c822ab45c450a6461dd62ee3` |
+
 ## Compare the LZ4 paths with OpenZFS
 
 A short disposable Linux comparison on December 18–19, 2026 tested the
