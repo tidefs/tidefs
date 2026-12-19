@@ -21,10 +21,17 @@ for arg in $($bb cat /proc/cmdline); do
 done
 set +f
 mode=${mode-}
+require_ublk() {
+    if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
+    if [ ! -c /dev/ublk-control ]; then
+        echo M2:missing-ublk-control
+        exit 4
+    fi
+}
 if [ -f /external-boot ]; then
     # This fixture never formats a device. Reject all other modes and pin
     # the ext4 identity before mounting, including before journal replay.
-    case "$mode" in write|torn|verify|corrupt) ;; *) exit 2;; esac
+    case "$mode" in preflight|write|torn|verify|corrupt) ;; *) exit 2;; esac
     refuse() { echo "M2:scratch-refused ${1:-device-or-filesystem}"; exit 3; }
     [ -n "${device-}" ] && [ -n "${uuid-}" ] || refuse
     [ -n "${nvme_wwid-}" ] || refuse missing-nvme-wwid
@@ -64,7 +71,24 @@ if [ -f /external-boot ]; then
     [ "$(hex 1080 2)" = 53ef ] || refuse
     [ "$(hex 1128 16)" = "$(echo "$uuid" | $bb tr -d '-')" ] || refuse
     echo "M2:scratch-selected $device $uuid $observed_wwid"
+    if [ "$mode" = preflight ]; then
+        # No mount: even a read-only ext4 mount can replay its journal.
+        for filesystem in ext4 fuse; do
+            if ! $bb grep -qw "$filesystem" /proc/filesystems; then
+                echo "M2:missing-filesystem $filesystem"
+                exit 4
+            fi
+        done
+        if [ ! -c /dev/fuse ]; then
+            echo M2:missing-fuse
+            exit 4
+        fi
+        require_ublk
+        echo M2:preflight-unmounted
+        exit 0
+    fi
 else
+    [ "$mode" != preflight ] || exit 2
     [ -z "${device+x}${uuid+x}${nvme_wwid+x}" ] || exit 2
     [ "$($bb cat /sys/block/vda/serial)" = tidefs-m2-test ]
     device=/dev/vda
@@ -77,11 +101,7 @@ else
     esac
 fi
 $bb mount -t ext4 "$device" /work
-if [ -f /ublk.ko ]; then $bb insmod /ublk.ko; fi
-if [ ! -c /dev/ublk-control ]; then
-    echo M2:missing-ublk-control
-    exit 4
-fi
+require_ublk
 pool=07070707070707070707070707070707
 member=08080808080808080808080808080808
 dataset=04040404040404040404040404040404

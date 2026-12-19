@@ -1643,7 +1643,7 @@ def main():
     p.add_argument('--mixed-sustained-pinned', choices=('resume', 'cut'),
                    help='with --mixed-sustained short, resume a held scrub after allocation or keep it held until the guest cut')
     modes.add_argument('--external-boot', choices=('stage', 'rehearse'),
-                       help='build the physical-bench initramfs, or run its UUID-guarded path in a VM')
+                       help='build the physical-bench initramfs, or rehearse its guarded boots in a VM')
     modes.add_argument('--owner-loss', action='store_true',
                        help='prove in-flight operations fail across host owner SIGKILL')
     p.add_argument('--mirror-grant-rebuild', action='store_true',
@@ -2757,6 +2757,14 @@ def main():
             with image.open('rb') as f:
                 return hashlib.file_digest(f, 'sha256').digest()
 
+        def preflight(name, expected_hash):
+            boot(opts, 'preflight', disk, console=name, nvme_serial=nvme_serial,
+                 extra_cmdline=external, expect=(*selected, 'M2:preflight-unmounted'),
+                 forbid=('M2:rename-acked', 'M2:flush-acked', 'M2:verified'))
+            if digest(disk) != expected_hash:
+                raise RuntimeError(f'{name}: scratch media changed during no-mount preflight')
+            refusal_inputs.append(dst / f'{name}.console')
+
         before = digest(disk)
         if digest(clone) != before:
             raise RuntimeError('wrong-namespace: clone does not match the scratch image')
@@ -2779,6 +2787,7 @@ def main():
         if digest(disk) != before or digest(clone) != before:
             raise RuntimeError('scratch or cloned media changed during refusal controls')
         refusal_inputs.append(clone)
+        preflight('preflight-fresh', before)
     if opts.owner_loss:
         boot(opts, 'owner-loss', disk, expect=(
             'M2:owner-loss-pending fuse', 'M2:owner-loss-client fuse result=-1 ', 'M2:owner-loss-recovered fuse',
@@ -2798,6 +2807,8 @@ def main():
     boot(opts, 'torn', disk, cut_when=('M2:torn-files ', 'M2:torn-volume '),
          expect=selected, extra_cmdline=external, nvme_serial=nvme_serial)
     shutil.copyfile(disk, dst / 'after-torn-cut.raw')
+    if opts.external_boot == 'rehearse':
+        preflight('preflight-after-torn', digest(dst / 'after-torn-cut.raw'))
     boot(opts, 'verify', disk, expect=(*selected, 'M2:rename-recovered', 'M2:volume-recovered', 'M2:verified'),
          extra_cmdline=external, nvme_serial=nvme_serial)
     boot(opts, 'corrupt', disk,

@@ -71,7 +71,18 @@ an older fixture with this initramfs: the volume payload includes a marker
 that identifies the frame to damage. Do not edit the media between phases. Image it without journal replay or any writable mount;
 retain the images separately from the medium used for continuation.
 
-## Run the four boots
+## Check the bench before the first write
+
+Boot the verified pair with `tidefs_m2=preflight`. Use the same device,
+UUID and WWID arguments as the four test phases. Require the exact
+`M2:scratch-selected` line, `M2:preflight-unmounted` and `M2:exit=0` on
+the independent console. This checks the device identity, ext4 and FUSE
+driver registration, `/dev/fuse`, and `/dev/ublk-control`. It reads the
+scratch superblock without mounting it or replaying its journal. It does
+not exercise either data carrier, verify the media's cache configuration,
+or approve a power cut. Stop on any refusal or missing marker.
+
+## Run the four test phases
 
 | Phase | Observe on the external console | Bench action |
 | --- | --- | --- |
@@ -97,7 +108,10 @@ name with a different controller serial in its namespace WWID. Wrong
 filesystem UUID, missing
 device, missing or zero WWID, and the clone must all refuse and leave
 both images byte-identical to their preflight bytes. The approved namespace
-then runs all four phases. Label its cuts as VM interruptions.
+then runs all four phases. The `preflight` boots on fresh and twice-cut
+media must leave the entire scratch image byte-identical. Boot `verify`
+on the original twice-cut media after this no-mount check. Label the
+cuts as VM interruptions.
 
 ### Namespace-guard rehearsal
 

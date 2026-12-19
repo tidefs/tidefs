@@ -5098,3 +5098,30 @@ These are local VM checks, not physical persistence or timing evidence.
 | Matched mount controls (33 entries) | `9a3f982a5027b57c31a69f47d5525802f72c895d7c9af5597990595cd9feba8b` |
 | Corrected handoffs (31 entries) | `dab1103839f4b773a065768c77a987df4a02c51927468ec6c373ff2ebebf1f9d` |
 | Rocq report-delivery checks | `c531e9484a15fc0de0ed6f3bc1c3355227763268de124523b288cbd588487a69` |
+
+### No-mount M2 preflight on a1938ec39
+
+A fresh disconnected receiver verified all 42 paths of the
+[`a1938ec39` QA package](#installed-native-mount-outcome-and-handoffs-on-a1938ec39).
+Only the [bench fixture](../power-cut/PHYSICAL.md#check-the-bench-before-the-first-write)
+changed for this run. The old initramfs rejected `preflight` with exit 2.
+The new staged kernel/initramfs pair booted the phase twice, on a fresh
+64 MiB image and on the original image after both QEMU cuts. Both boots
+reported the exact namespace, `M2:preflight-unmounted` and `M2:exit=0`.
+The entire image was byte-identical before and after each preflight.
+
+The five identity refusals left the scratch and clone unchanged. The
+four existing phases still crossed both QEMU cuts, recovered the exact
+rename and volume bytes on the original image, reported `EIO` on the
+corrupted copies, and refused fresh read-only and writable FUSE mounts
+and a fresh writable ublk attachment of the damaged members. The run
+retained all eleven rehearsal consoles and both cut images, plus the old
+control. This checks the bench entrypoint, not a physical power cut or
+proof of the device's persistence guarantees.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Fixture patch | `edd59ae371df29a5789c6a3c4e686822f459a62261f4a1e3fa4a4d4d5c790008` |
+| Boot pair manifest | `b0e29dd07a2468bcb5329dd9eb491518ee2230439dede5adc30a895b92e184f3` |
+| Tested initramfs | `65352503a60d0b520c65aa57f795f77e3d4cdf3b2bea79435bf2105dcec6f591` |
+| Rehearsal evidence (37 entries) | `b4fb62b940dd282ef2f328c89a6bf3249774c6d2f7cfe471464193cdde32925a` |

@@ -79,11 +79,12 @@ missing source still returned `ENOENT`. An unarmed rename survived owner
 kill and fresh read-only import in all six rows. This changes neither
 publication nor cache policy and does not qualify physical power loss.
 
-**Taken — session b851, M2 no-mount physical boot preflight.**
-Use the exact bench kernel/initramfs and the existing NVMe and ext4
-identity gate to check carrier prerequisites before mounting scratch.
-Prove that a matching preflight does not change fresh or interrupted
-images, and retain the four recovery/corruption phases and all guards.
+**M2 bench preparation — no-mount preflight.**
+The [physical boot procedure](../validation/power-cut/PHYSICAL.md#check-the-bench-before-the-first-write)
+can now check the pinned scratch namespace and required drivers without
+mounting ext4. The [VM rehearsal](../validation/offline-transfer/README.md#no-mount-m2-preflight-on-a1938ec39)
+left both fresh and twice-cut media byte-identical. Two cuts on an
+approved physical device, witnessed independently, are still required.
 
 **Fixed — native filesystem mount reports completion when stdout fails.**
 On Linux `7.3.8`, the [native owner regression](../validation/ordinary-native-vfs/README.md)
