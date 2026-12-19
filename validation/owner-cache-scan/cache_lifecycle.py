@@ -38,7 +38,7 @@ def status(pool, *, unavailable=False, activity_only=False):
             assert not {'statfs', 'mounted_inode_cache'}.intersection(value), value
             if activity_only:
                 assert value['activity_only'] is True, value
-                assert 'mounted_cache_host_admission' not in value, value
+                assert ('mounted_cache_host_admission' in value) == ('mounted_cache_host_bypass_reason' in value), value
                 assert set(value['mounted_read_cache']) == {'import_id', 'sampling', 'activity'}, value
             return value
         assert value.get('kind') == 'owner_busy' and value.get('retryable') is True, value

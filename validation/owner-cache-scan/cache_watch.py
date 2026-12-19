@@ -32,8 +32,8 @@ def cli_error(cli, args, expected):
 
 
 @contextmanager
-def watch(pool, interval=60):
-    cmd = [pool.cli, 'pool', 'status', pool.name, '--cache-activity-only', '--json', '--watch-ms', str(interval)]
+def watch(pool, interval=60, *, cli=None):
+    cmd = [cli or pool.cli, 'pool', 'status', pool.name, '--cache-activity-only', '--json', '--watch-ms', str(interval)]
     w = sp.Popen(cmd, env=pool.env, stdout=sp.PIPE, stderr=sp.PIPE)
     try:
         yield w
