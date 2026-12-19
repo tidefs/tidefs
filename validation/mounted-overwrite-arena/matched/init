@@ -1,0 +1,144 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+[ "$$" = 1 ] || exit 2
+set -eu
+export PATH=/bin LC_ALL=C
+bb=/bin/busybox
+trap 'rc=$?; echo "BENCH-FAIL $rc"; [ ! -f /tmp/owner.log ] || $bb tail -30 /tmp/owner.log; $bb cat /proc/mounts; $bb poweroff -f' EXIT
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+$bb mkdir -m 700 /run/locks /run/sockets
+$bb mkdir -p /dev/disk/by-id
+$bb ln -s /proc/self/mounts /etc/mtab
+umask 022
+phase= arm= turns=
+for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; esac; done
+[ "$(uname -r)" = 7.3.8 ]
+[ -b /dev/vda1 ] && [ ! -b /dev/vdb ]
+[ "$($bb cat /sys/class/block/vda1/start)" = 2048 ]
+[ "$($bb cat /sys/class/block/vda1/size)" = 4190208 ]
+zpool_name=benchsync
+pool=arena-qa-matched
+member=/backing/member
+arena_ids='01010101010101010101010101010101 02020202020202020202020202020202 03030303030303030303030303030303'
+$bb head -c 32 /dev/zero | $bb tr '\000' D > /run/arena-key
+case "$arm" in
+zfs)
+    for module in $($bb cat /init.modules); do $bb insmod "$module"; done
+    [ -c /dev/zfs ]; zfs version; export ZPOOL_IMPORT_PATH=/dev
+    ;;
+eager|buffered)
+    $bb mount -t fusectl fusectl /sys/fs/fuse/connections
+    for lane in read write; do
+        tidefs-arena-host "$lane" /run/sockets /run/locks 3 2 &
+        host=$!
+        for i in $($bb seq 1 200); do
+            [ ! -S "/run/sockets/arena-$lane.sock" ] || break
+            kill -0 "$host"; $bb sleep .025
+        done
+        [ -S "/run/sockets/arena-$lane.sock" ]
+    done
+    ;;
+*) exit 2;;
+esac
+
+mount_fs() {
+    how=$1
+    if [ "$arm" = zfs ]; then
+        if [ "$how" = cold ]; then zpool import -d /dev/vda1 -o readonly=on -N "$zpool_name"; zfs mount -o ro "$zpool_name"
+        else zpool import -d /dev/vda1 -N "$zpool_name"; zfs mount "$zpool_name"; fi
+    else
+        $bb mount -t ext4 -o noatime /dev/vda1 /backing
+        if [ "$how" = seed ]; then
+            tidefs-arena-seed "$member" "$pool" $arena_ids 8 </run/arena-key
+            workload allocate "$member" 0
+            $bb umount /backing
+            return
+        fi
+        mode=
+        [ "$arm" = eager ] || mode=--buffered-writes
+        tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        owner=$!
+        for i in $($bb seq 1 200); do
+            if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then break; fi
+            kill -0 "$owner"; $bb sleep .025
+        done
+        $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo
+        [ -f /mnt/alpha ] && [ -f /mnt/beta ]
+    fi
+}
+
+settle() {
+    if [ "$arm" = zfs ]; then
+        if [ "$1" = edit ]; then zpool sync "$zpool_name"; fi
+        zpool export "$zpool_name"
+    else
+        $bb umount /mnt
+        wait "$owner"
+        $bb umount /backing
+    fi
+}
+
+case "$phase" in
+run)
+    if [ "$arm" = zfs ]; then
+        zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt -O atime=off \
+            -O compression=off -O sync=standard -O recordsize=128K "$zpool_name" /dev/vda1
+        workload seed /mnt 0
+        zfs snapshot "$zpool_name@seed"
+        zpool export "$zpool_name"
+        mount_fs edit
+        zfs get -Hp recordsize,sync,compression,atime "$zpool_name"
+    else
+        mount_fs seed
+        mount_fs edit
+        initial=$(workload selector "$member" 0)
+    fi
+    $bb cat /sys/block/vda/stat > /tmp/io-before
+    workload bench /mnt "$turns" > /tmp/bench.log
+    # Outside the one-turn timing sample, verify the barrier rather than
+    # allowing teardown to select the pending cut on behalf of syncfs.
+    if [ "$arm" = buffered ] && [ "$turns" = 1 ]; then
+        [ "$(workload selector "$member" 0)" = "$((initial + 1))" ]
+        echo 'BENCH-BARRIER'
+    fi
+    stamp begin >> /tmp/bench.log
+    settle edit > /tmp/settle.log
+    stamp end >> /tmp/bench.log
+    $bb cat /sys/block/vda/stat > /tmp/io-after
+    if [ "$arm" != zfs ]; then
+        $bb mount -t ext4 -o ro,noload,noatime /dev/vda1 /backing
+        final=$(workload selector "$member" 0)
+        $bb umount /backing
+        printf 'BENCH-SELECT %s %s\n' "$initial" "$final"
+    fi
+    $bb cat /tmp/bench.log /tmp/settle.log
+    printf 'BENCH-IO-before '; $bb cat /tmp/io-before
+    printf 'BENCH-IO-after '; $bb cat /tmp/io-after
+    ;;
+cold)
+    mount_fs cold
+    workload verify /mnt "$turns"
+    if [ "$arm" = zfs ]; then
+        $bb mkdir /snapshot
+        $bb mount -i -t zfs -o ro "$zpool_name@seed" /snapshot
+        workload verify /snapshot 0
+        $bb umount /snapshot
+    else
+        workload retained "$member" 0
+    fi
+    settle cold
+    if [ "$arm" = zfs ]; then
+        zpool import -d /dev/vda1 -N "$zpool_name"
+        zpool scrub -w "$zpool_name"
+        zpool status "$zpool_name"
+        zpool export "$zpool_name"
+    fi
+    ;;
+*) exit 2;;
+esac
+echo 'BENCH-OK'
+trap - EXIT
+$bb poweroff -f
