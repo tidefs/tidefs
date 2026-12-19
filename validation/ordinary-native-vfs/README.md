@@ -1560,6 +1560,32 @@ qualify an install of the new source revision, exchange, electrical power
 cuts, or performance parity. The existing native xfstests and matched
 OpenZFS performance failures remain open.
 
+#### Native exchange baseline
+
+On December 19, 2026, the exact `802936265` bundle installed into an
+empty disconnected Nix store on VM102; the CLI, kernel and module hashes
+matched the [package record](../offline-transfer/README.md#installed-native-directory-replacement-on-802936265).
+The receiver mounted the store read-only and used Linux `7.3.8` on both
+carriers. The test exchanged two regular files, a directory and a regular
+file, or two directories; it ran each pair in one parent and across parents.
+Each directory had a child directory and a file with known bytes.
+
+Native VFS refused the six valid `RENAME_EXCHANGE` calls with `EOPNOTSUPP`.
+Every selected record and member byte stayed unchanged. Cold native VFS
+and read-only FUSE agreed on all original inode identities and file bytes.
+Ext4 exchanged both bindings, kept open descriptors on their original
+inodes, and updated the moved directories' `..` and parent link counts.
+After both parents reported `fsync` success, the VM was killed. Cold ext4
+recovered the same swapped names, inode numbers and nested bytes. Both
+carriers returned `ENOENT` for a missing destination and `EINVAL` when
+asked to exchange a directory with its own child.
+
+The 42-boot evidence is `native-exchange-baseline.TMab3I` on VM102;
+its check manifest SHA-256 is
+`a546bd0d7d9a3a1867abe73ee04d1b2b786bc092007bd799df2d96cd56f880e6`.
+This reproduces missing native behavior. It does not qualify TideFS
+exchange recovery, electrical power cuts, or performance.
+
 #### Move one source hard link in native VFS
 
 On the exact installed `c53ee0998` build, moving one of three names to a

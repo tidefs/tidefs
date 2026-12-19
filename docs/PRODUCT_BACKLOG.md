@@ -15718,16 +15718,24 @@ then installed in two disconnected stores and passed the same 220 boots
 plus 21 focused `rmdir` boots without a binary substitution. Exchange and
 native performance parity remain open.
 
-**Taken — session b851, ordinary native exchange baseline.** On an exact
-installed revision, compare `RENAME_EXCHANGE` on the native VFS and pinned
-ext4 with both names present. Include same-parent, cross-parent, and mixed
-types, held inode identities and directory parent counts, both-name/cycle
-checks, and cold reopen after an acknowledged swap. Inspect both selected
-roots and the whole member on refusal. This claim is only native validation
-of the current namespace contract; it does not change the format or take
-ownership of FUSE-origin writes, Pool publication, or manifest checkpoints.
-Use the result to distinguish the missing behavior from the open native
-namespace performance gate before choosing an implementation.
+**Ordinary native exchange fails the installed baseline.** The
+[matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)
+ran 42 boots on the exact `802936265` package and pinned kernel. Native
+VFS refused all six valid swaps with `EOPNOTSUPP` and wrote no member
+bytes. Ext4 completed all six and recovered the exact swapped bindings and
+subtrees after abrupt stop. Both carriers refused a missing name and an
+ancestor/descendant cycle in this fixture.
+
+**Taken — session b851, ordinary native exchange correction.** Close that
+observed behavior gap in the current native namespace transaction. Swap both
+verified bindings under the same owner and publish once; retain each open
+inode and subtree, preserve per-inode link counts and allocation, and check
+both directions of ancestry and each affected parent's link-count delta.
+Require exact predecessor-based replan on cold repair, with no second
+publication path or weaker barrier. Own the native planner, model and
+mounted checks only; leave FUSE-origin writes, Pool/manifest layout and
+native performance work separate. Run the existing refusal and recovery
+lanes as regressions; this correctness work does not qualify performance.
 
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
