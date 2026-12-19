@@ -24317,6 +24317,15 @@ Run log SHA-256:
 Trace counts and medians SHA-256:
 `453e210cfc48f813752677cb8aa386824b46a65ad4fbf62b88edfa79702772a3`.
 
+**Taken — snajpagent, price replay across writable FUSE admission.**
+On a complete, retained raw singleton, separate the current read-only
+access probe, serving Store replay and filesystem recovery during normal
+writable `pool import`. Compare clean and owner-loss recovery, with
+read-only import as a separate control. Count work before deciding whether
+one checked projection can serve both opens. This does not claim native VFS
+replay, standalone ublk, scan-bypass counters, or any change to admission,
+labels, receipt verification or the disk format.
+
 **Completed — pair raw framing reads at import.** Each Pool-bound PUT may
 read its 16-byte footer, 112-byte intervening integrity trailer, and the next
 96-byte header in a single 224-byte read within the selected span. The trailer
