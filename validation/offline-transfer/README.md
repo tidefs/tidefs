@@ -3998,6 +3998,26 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Installed same-host clustered native block on `11df69af9`
+
+A fresh offline receiver used the same signed QA bundle as the raw-erasure
+run below. The CLI, boot image and both native modules matched that receipt.
+Four rows used the unchanged native block fixture from `727428d27`:
+
+| Row | Observed result |
+| --- | --- |
+| Handoff | Native flushed two blocks; after voter cuts and reopen, ublk read both and the hole, wrote and synced the third block, then returned the grant. Native reopened the exact state. |
+| Minority read | The warm native device returned `EIO` without the majority. Its grant returned after quorum recovery. |
+| Minority write | Native returned `EIO`, and a competing attachment could not get a writer grant. |
+| Committed reply lost | After the leader committed, the relay dropped the reply. The bridge queried the receipt without a second data submission; grant return and exact native reopen passed. |
+
+All four rows exited zero. Logs and input hashes are in
+`11df69af9-installed-cluster-native.OhH6hb`; check list SHA-256:
+`f528d8770983cbc8467e9143896ab79d96a74419318ca6f5ce32f5fdfbf1e4a9`.
+The voter and native kernels ran in nested VMs on one physical host.
+This does not qualify independent power or media cuts, physical fencing,
+or throughput.
+
 ### Installed raw erasure recovery with one member absent on `11df69af9`
 
 The disconnected receiver verified all 42 paths for

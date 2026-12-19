@@ -46843,11 +46843,13 @@ readback, publication ordering and full-roster recovery, and refuse a
 failed prepare. This does not claim per-file content fan-in, near-full
 admission, mirrored/native/hosted writes, or changed selector semantics.
 
-**Taken — session b851, installed clustered native block handback on `11df69af9`.**
-Use the same offline bundle as the absent-member run. Check the native to
-ublk handback, minority read and write refusal, and a committed reply cut
-through the existing installed Linux path. This is same-host evidence;
-it does not claim independent power and storage fencing.
+**Installed same-host clustered native block passed on `11df69af9`.**
+The [installed block checks](../validation/offline-transfer/README.md#installed-same-host-clustered-native-block-on-11df69af9)
+used the same offline bundle as the absent-member run. Linux native block
+and ublk handed back exact bytes after voter process cuts. Minority read
+and write returned `EIO`; a committed write with a lost reply reopened
+without a second data submission. Independent power and storage fencing
+is still untested by this fixture.
 
 **Offline-installed raw 2+1 absent-member recovery passed on `11df69af9`.**
 The [installed control and candidate](../validation/offline-transfer/README.md#installed-raw-erasure-recovery-with-one-member-absent-on-11df69af9)
