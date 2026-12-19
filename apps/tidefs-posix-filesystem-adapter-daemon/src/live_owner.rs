@@ -804,6 +804,9 @@ impl SecondaryFilesystemMount {
                 .for_mount_mode(read_only);
             let suppress_dir_atime = root_policy.is_some_and(|policy| policy.suppress_dir_atime);
             let sync_writes = root_policy.is_some_and(|policy| policy.sync_writes);
+            let writeback = root_policy
+                .and_then(|policy| policy.writeback_cache_timeout)
+                .filter(|_| !read_only);
             let mut engine = VfsLocalFileSystem::from_shared_filesystem(selected.clone())
                 .with_live_mountpoint(path.display().to_string())
                 .with_sync_guarantee(sync);
@@ -822,9 +825,20 @@ impl SecondaryFilesystemMount {
                 .with_local_linux_request_flags()
                 .with_read_cache_budget(&selected)
                 .with_dataset_id(id)
-                .with_writeback_cache_disabled()
                 .with_timestamp_policy(timestamp_policy)
                 .with_suppress_dir_atime(suppress_dir_atime);
+            adapter = if let Some(timeout) = writeback {
+                let tracker = selected
+                    .borrow()
+                    .clone_writeback_range_tracker()
+                    .map_err(|error| format!("attach mounted writeback tracker: {error}"))?;
+                adapter
+                    .with_writeback_cache_enabled()
+                    .with_writeback_cache_timeout(timeout)
+                    .with_writeback_range_tracker(tracker)
+            } else {
+                adapter.with_writeback_cache_disabled()
+            };
             if sync_writes {
                 adapter = adapter.with_force_sync_writes();
             }
@@ -858,6 +872,9 @@ impl SecondaryFilesystemMount {
             }
             if sync_writes {
                 options.push(fuser::MountOption::Sync);
+            }
+            if writeback.is_some() {
+                options.push(fuser::MountOption::WritebackCache);
             }
             let engine = adapter.engine_handle();
             let dataset_replacement = adapter.dataset_replacement_handle();
@@ -1551,6 +1568,8 @@ pub fn start_fuse_owner(
 pub(crate) struct ManagedRootPolicy {
     pub(crate) profile: CoherencyProfile,
     pub(crate) fixed_read_cache: bool,
+    /// Timeout for an explicitly requested kernel writeback cache.
+    pub(crate) writeback_cache_timeout: Option<u64>,
     pub(crate) sync_writes: bool,
     pub(crate) timestamp_policy: crate::mount_options::TimestampPolicy,
     pub(crate) suppress_dir_atime: bool,

@@ -2445,6 +2445,9 @@ fn start_mount(
                                 policy: live_owner::ManagedRootPolicy {
                                     profile: config.coherency_profile,
                                     fixed_read_cache,
+                                    writeback_cache_timeout: config
+                                        .writeback_cache
+                                        .then_some(config.runtime.writeback_cache_timeout_secs),
                                     sync_writes: config.runtime.mount_options.sync,
                                     timestamp_policy: config.runtime.mount_options.timestamp_policy,
                                     suppress_dir_atime: config
