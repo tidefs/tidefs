@@ -30920,12 +30920,6 @@ an error even when the replacement reused its numeric connection ID.
 The maintenance design checks the current carrier only and treats this as
 a veto, not as service credit. No runtime change or rebake admission.
 
-**Taken — snajpagent a013, keep active-dispatch maintenance deferral on root replacement.**
-Check the existing Pool owner's idle scheduler with a foreground FUSE
-request on a replacement root. Preserve the active-dispatch signal without
-adding a queued-channel probe, changing eligibility, or delaying a tick
-already admitted.
-
 **Mounted maintenance observes active FUSE dispatch.** The session now
 sets the existing demand flag around a request callback. On Linux, a real
 directory creation held at the engine boundary deferred maintenance; the
@@ -30933,6 +30927,15 @@ request completed and the next idle tick ran. Demand arriving during
 scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
+
+**Replacement FUSE roots preserve active-dispatch maintenance deferral.**
+On Linux, the baseline ran a test maintenance tick while a lookup was held
+inside dispatch on the read-only replacement. The fix deferred the tick
+on the initial root and both read-only and writable replacements. Each
+tick ran when its lookup returned, and a detached root left no stale
+signal. The same owner returned the synced witness bytes on both new mounts.
+This covers active callbacks, not queued requests, reclaim capacity, or
+foreground latency. See the [mounted regression](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#active-dispatch-on-replacement-roots).
 
 **Keep the single-seal signed rebake candidate off the mounted path.**
 The [private Linux loop comparison](../validation/performance/hosted-singleton/REBAKE-COMBINED-STAGE.md)

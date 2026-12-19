@@ -122,3 +122,30 @@ This is not a matched OpenZFS or Ceph comparison or a power-loss test.
 | Fixture | `3e4802d4693d1a0a314e26c633fa85ec25da3f3fa841e34108871ad335319efb` |
 | Six-run log | `a6156f9b3e66361baa3898e20f85a24ca109057e51d5dfc28edff60502484573` |
 | Per-offer and owner records | `f13e4532eb3a7f2222b91f38364b3d92e28e62837031226128e9554a9b82ef07` |
+
+## Active dispatch on replacement roots
+
+Use a disposable Linux guest with `/dev/fuse`. The command below makes
+`/run` private before the test publishes its live-owner socket. It uses
+real FUSE mounts over a development file image, not physical block media.
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o size=8m tmpfs /run
+  mkdir /run/tidefs
+  cargo test --locked -p tidefs-posix-filesystem-adapter-daemon --lib \
+    mounted_scheduler_defers_on_managed_root_replacement -- --ignored --nocapture
+'
+```
+
+The fixture mounts the root, syncs a file, and then uses live-owner
+unmount and mount requests to replace the carrier twice. It holds a fresh
+kernel lookup inside the real callback while it offers one test tick to
+the owner's scheduler. On Linux `6.8.0-147-generic`, the baseline ran the
+tick during the read-only replacement's callback. The fixed build ran no
+tick during each held callback and exactly one after release, on the
+initial mount and both replacements. A tick also ran after each detach;
+both replacements returned the synced file bytes.
+
+The test does not enable the queued-channel veto or measure reclaim cost.
+A tick admitted before dispatch can still complete.
