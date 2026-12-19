@@ -14873,6 +14873,61 @@ healthy saturation an error or count another uncredited slot as a fix.
 | Full lookahead: independent sync and interrupt | `02634c8ebb919e7bf5175ca09c8cb33c13d48ff2ee8b81c9e8253c0a4ec0bc37`, `d060891286af99f9b1e1bd49f61582fe0018ff724e3fbb2373489fab291a5a8f` |
 | Exact waiting mount disconnect | `d12dcd9fdfe43a4e43a9caf8a6c6cdaaf47fe9ff9d1a803b822fd917afa78b65` |
 
+#### Return execution credit at provider terminal
+
+Changing the FUSE transport does not separate every control from WRITE
+traffic. In upstream Linux v7.0, `fuse_io_uring_ops` sends interrupts to
+`/dev/fuse`. Ordinary `fsync` goes through `fuse_simple_request` and uses
+the same ring entry queue as ordinary WRITE after ring setup. With no
+available entry, the kernel queues the request instead of sending it over
+the native channel. See `fs/fuse/{dev_uring,dev,file}.c` in Linux v7.0.
+This is a source finding. The QA kernel had io_uring enabled in its build
+configuration and disabled at runtime; the mounted trials used native
+FUSE and did not change that setting.
+
+An owner waiting to publish a completed write should not reserve a shared
+WRITE execution slot indefinitely. In a private trial the owner reserved
+separate execution and residency credits before staging. On a complete
+socket offer, the owner dropped its execution handle. The queued message
+or worker kept that handle until terminal I/O. The owner and provider both
+held the residency lease while they needed the staged bytes. The Pool
+owner still accepted the receipt and selected the root. The Rocq model
+checks those charge lifetimes in the abstract, not Linux descriptor custody.
+
+On Linux 7.0.0-44-generic, two mounted Pools shared one execution credit.
+The fixture stopped owner A after posting its 64 KiB first-chunk WRITE
+and held its provider before the member barrier. B's original WRITE
+waited without changing its member image. Then the provider completed
+A's write, barrier and readback. With two residency credits, B reused the
+execution credit, wrote and synced while A remained stopped. A's
+residency credit was still held and its normal selector had not changed.
+
+| Control or cut | Observed outcome |
+| --- | --- |
+| One combined credit | B waited after provider terminal until A resumed and collected. |
+| Split credits, one residency credit | The execution credit returned. B still waited for residency until A resumed. |
+| Kill posted A before the member barrier | The provider kept both charges until terminal I/O. B then synced the original write. |
+| Kill frozen A after provider terminal and B's sync | A's last residency charge returned. No A successor was selected. |
+
+Read-only reopen verified whole files and guards in all arms. The cuts
+recovered A's empty predecessor and B's synced successor. This trial uses
+fixed residency charges for one write shape, not byte-accounted general
+receive buffers. It cannot guarantee control progress once residency is
+full. Keep the candidate off `master`. Carry the two distinct lifetimes
+into the next carrier and measure whether residency retires independently
+of unrelated owners without weakening acknowledgement, controls, memory
+bounds or replay. No OpenZFS or power-cut qualification follows from this
+experiment.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Funded native WRITE base patch | `54c5ad3e393317a413b187f8dd634ca94f36601b37ad1f59682f5f3409bef5ed` |
+| Incremental split-credit patch | `b52c3f1729e0dc3e8b80307937642db20c67639ef6bede3745ea77d516dbf3db` |
+| Candidate CLI and provider | `97c10030b9582cb36bc78be7dc48e9864fc314878226755dfdf5221c3970cd7b`, `767bc5502565bd8fda190d4bde04c2fd9fbb4d5eb2b6daeef8d8ae1aaa6694d8` |
+| Frozen owner, split credits | `8f6b714d1b6c61e5f6cad2c153186e3c6fca3f075de0fe829806995b675f77e5` |
+| Combined credit and full residency controls | `5f3459e8939e7697c196a3cf9f9a7d2b0a0e1ba2c9e0352e5bcb60e40a2bacc0`, `3f6cd72067398e15e0c5e77998ab9f36abd80ea6300b0968fb20298d02dd7e6e` |
+| Owner cuts before barrier and after terminal | `30f2eb3caa46baddfc6369842e1abd4ce6e17754c802e470a9dd22afa60cba77`, `2adea78a935189d8d53c0511a2075a538e7c31cde7eb54a9cfc7fe16b8d2d4fd` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk

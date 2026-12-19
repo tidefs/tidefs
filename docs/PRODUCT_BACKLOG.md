@@ -24451,10 +24451,11 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, separate hosted WRITE execution from retained bytes.**
-Check the Linux transport split, then test returning a terminal provider
-execution credit while the posting Pool owner is frozen. Keep the staged
-bytes charged and publication under the same Pool owner.
+**Verified in a private prototype — terminal I/O returns execution credit.**
+B wrote and synced while A's owner was frozen after posting. A still held
+its residency charge. With residency full, B could not proceed. Both
+owner-loss cuts reopened exactly. Keep the candidate off `master`. See
+[execution credit at provider terminal](design/foreground-storage-redesign.md#return-execution-credit-at-provider-terminal).
 
 **Rejected as a control-progress guarantee — bounded native lookahead.**
 A spare buffer passed a clean disjoint `fsync` and a matching interrupt
