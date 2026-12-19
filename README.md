@@ -399,6 +399,9 @@ integrity; use scrub to check it.
 
 On a live FUSE owner, `tidefsctl pool status tank` also reports payload
 read-cache activity since import (`mounted_read_cache.activity` with `--json`).
+The `mounted_read_cache.retired_activity` field shows the part of that
+total contributed by closed mounts. It is also available with
+`--cache-only --json`.
 `hits` and `misses` count daemon probes, not application reads: Linux page
 hits and reads that bypass this cache count as neither. `hit_bytes` counts
 bytes served, even for short reads. `fills` and `fill_bytes` count accepted

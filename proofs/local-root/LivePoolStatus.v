@@ -180,6 +180,30 @@ Qed.
 Print Assumptions coverage_accounts_for_each_mount.
 Print Assumptions pool_total_requires_complete_cache_sampling.
 
+(* Detailed status reports the exact closed-mount contribution separately.
+   A failed live sample cannot erase it, and missing retirement isn't zero. *)
+Definition detailed_read_activity mounts retired :=
+  (pool_cache_activity mounts retired, retired).
+
+Theorem detailed_status_preserves_retired_when_live_is_unavailable mounts retired :
+  unavailable_mounts mounts <> 0 ->
+  detailed_read_activity mounts retired = (None, retired).
+Proof.
+  intro Miss.
+  unfold detailed_read_activity.
+  destruct (pool_cache_activity mounts retired) eqn:Total; [|reflexivity].
+  exfalso. apply Miss.
+  apply (proj1 (pool_total_requires_complete_cache_sampling mounts retired)).
+  rewrite Total. discriminate.
+Qed.
+
+Theorem detailed_status_reports_only_retired_after_last_join retired :
+  detailed_read_activity [] retired = (retired, retired).
+Proof. reflexivity. Qed.
+
+Print Assumptions detailed_status_preserves_retired_when_live_is_unavailable.
+Print Assumptions detailed_status_reports_only_retired_after_last_join.
+
 (* Refine failed live samples using the result of the same try-lock.
    Keep both failure reasons absent in the existing aggregate model. *)
 Inductive CacheLockSample :=

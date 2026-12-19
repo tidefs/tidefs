@@ -1915,6 +1915,13 @@ holds the FUSE carrier, status can still include its cache and charges.
 Once the owner closes the carrier, it releases those charges and keeps
 the final activity in the Pool totals since import.
 
+Full and `--cache-only --json` status show the closed-mount contribution
+as `mounted_read_cache.retired_activity`. Full text status calls it
+`activity from closed mounts`. It starts at zero on each import. A missed
+final sample makes the contribution `null`; a busy live cache does not
+erase it. The shorter activity-only response reports the combined total
+without the separate breakdown.
+
 Pool read activity since import requires both complete live coverage
 and every retired sample. A missed retirement leaves that total
 unavailable until reimport. Current payload residency, read history,

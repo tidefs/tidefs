@@ -2208,6 +2208,20 @@ Start a new baseline when the import ID changes. If either the ID or
 Do not treat a decrease within a series as a delta. The identifier does
 not measure activity or order imports.
 
+### Check activity from closed mounts
+
+`cache_lifecycle.py` also checks `mounted_read_cache.retired_activity`
+in full and cache-only JSON and `activity from closed mounts` in full
+text status. The activity-only response keeps its original fields.
+On Linux `7.0.0-44-generic`, the older owner failed at the missing
+field. The new owner passed one normal lifecycle and two with detached
+readers. The detached mount's reads remained live after a refused close.
+After the final descriptor closed, four child hits and one fill moved
+into `retired_activity` without changing the Pool total. Another mount
+of the same dataset started with fresh live counters. When the last
+mount closed, the retired contribution equaled total activity. Reimport
+reset the counters, and all nine file checks returned exact bytes.
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`

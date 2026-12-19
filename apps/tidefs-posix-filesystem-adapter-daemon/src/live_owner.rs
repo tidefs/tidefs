@@ -4680,6 +4680,7 @@ fn read_cache_status_json(
         "datasets": datasets,
         "sampling": report.map(|r| r.read_sampling),
         "activity": report.and_then(MountedCacheReport::pool_read_activity),
+        "retired_activity": report.and_then(|r| r.retired_reads),
         "residency": stats.map(|s| s.pool.residency),
         "history": stats.map(|s| s.pool.history),
         "uncharged_history": stats.map(|s| s.uncharged_history(rows).map(|(key, sample)| json!({
@@ -4918,6 +4919,11 @@ fn pool_status(
                     let _ = write!(text, "\n    activity since import: {activity}");
                 } else {
                     text.push_str("\n    activity since import: unavailable");
+                }
+                if let Some(activity) = cache_report.as_ref().and_then(|r| r.retired_reads) {
+                    let _ = write!(text, "\n    activity from closed mounts: {activity}");
+                } else {
+                    text.push_str("\n    activity from closed mounts: unavailable");
                 }
                 if let Some(report) = read_stats {
                     let stats = &report.pool;
@@ -5995,6 +6001,7 @@ mod tests {
         assert_eq!(value["pool_uuid"], manifest.pool_uuid);
         assert_eq!(value["mounted_read_cache"]["import_id"], json!(manifest.cache_import_id));
         assert_eq!(value["mounted_read_cache"]["activity"]["hits"], 0);
+        assert_eq!(value["mounted_read_cache"]["retired_activity"]["hits"], 0);
         assert!(value.get("mounted_inode_cache").is_none());
         assert!(value.get("mounted_getattr_cache").is_none());
         assert_eq!(value["mounted_read_cache"]["buffered_manifest_bytes"], 220);
@@ -6101,7 +6108,11 @@ mod tests {
     #[test]
     fn read_cache_sampling_counts_survivors_without_reporting_partial_totals() {
         let mut report = MountedCacheReport::empty();
-        report.include_retired_reads(Some(ReadCacheStats::default()));
+        let mut closed = crate::read_cache::ReadCache::new(4);
+        closed.insert(9, b"retired", 1);
+        let retired = closed.sample().activity;
+        assert_eq!(json!(retired)["fills"], 1);
+        report.include_retired_reads(Some(retired));
         report.include_read(Ok(ReadCacheSample::default()));
         assert!(report.reads.is_some());
         report.include_read(Err(CacheSampleError::Poisoned));
@@ -6117,6 +6128,7 @@ mod tests {
         let report_json = read_cache_status_json(None, Some(&report), 1024, 4096, 2048, &[], None);
         assert!(report_json["import_id"].is_null());
         assert_eq!(report_json["retained_bytes"], 1024);
+        assert_eq!(report_json["retired_activity"], json!(retired));
         for field in ["activity", "residency", "history", "uncharged_activity", "uncharged_history"] {
             assert_eq!(report_json[field], serde_json::Value::Null);
         }
@@ -6144,6 +6156,7 @@ mod tests {
         let empty = read_cache_status_json(Some("scope"), Some(&report), 0, charges.limit, charges.dataset_limit, &[], None);
         assert_eq!(empty["import_id"], "scope");
         assert!(empty["activity"].is_null());
+        assert!(empty.get("retired_activity").unwrap().is_null());
         assert_eq!(empty["residency"]["whole_files"], 0);
 
         report.include_read(Ok(mount.sample()));

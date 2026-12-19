@@ -75,8 +75,16 @@ def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_te
     current = (narrow['pool_uuid'], import_id)
     if identity is not None:
         assert current == identity, (label, current, identity)
+    total = activity(hits, fills)
+    retired = tuple(value - sum(sample[i] for sample in residents.values())
+                    for i, value in enumerate(total))
+    assert counts(data['retired_activity']) == retired, (label, retired, data)
     if check_text:
-        assert f'    import ID: {import_id}' in pool.status(text=True).splitlines()
+        text = pool.status(text=True).splitlines()
+        assert f'    import ID: {import_id}' in text
+        line, = [line for line in text if line.startswith('    activity from closed mounts: ')]
+        assert line.startswith(f'    activity from closed mounts: hits={retired[0]} '
+                               f'misses={retired[1]} hit_bytes={retired[3]} fills={retired[2]} '), line
         discovery = json.loads(Path(full['socket_path']).with_name('owner.json').read_text())
         assert discovery['pool_uuid'] == current[0]
         assert {'cache_import_id', 'import_id'}.isdisjoint(discovery)
@@ -84,7 +92,7 @@ def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_te
     assert data['sampling'] == dict(sampled_mounts=mounts, unavailable_mounts=0, busy_mounts=0,
                                     retired_activity_complete=True), data
     assert (data['limit_bytes'], data['dataset_limit_bytes']) == (32 << 20, 16 << 20), data
-    assert counts(data['activity']) == activity(hits, fills), data
+    assert counts(data['activity']) == total, data
     assert data['uncharged_activity'] == data['uncharged_history'] == [], data
     rows = {r['dataset_id']: r for r in data['datasets']}
     assert len(rows) == len(data['datasets']) and set(rows) == set(residents), data
@@ -102,7 +110,8 @@ def view(pool, label, mounts, hits, fills, residents, identity=None, *, check_te
         charge += row['retained_bytes']
     assert data['residency'] == gauges and data['retained_bytes'] == charge, data
     print(json.dumps(dict(phase=label, pool_uuid=current[0], import_id=import_id, coverage=mounts,
-                          hits=hits, fills=fills, datasets=sorted(rows), retained_bytes=charge)), flush=True)
+                          hits=hits, fills=fills, retired_hits=retired[0], retired_fills=retired[2],
+                          datasets=sorted(rows), retained_bytes=charge)), flush=True)
     return current
 
 
