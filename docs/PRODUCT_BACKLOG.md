@@ -5064,6 +5064,12 @@ On Linux, plain-text `pool import` directed to `/dev/full` exited with status
 stderr. The headless read-only owner and writable FUSE mount stayed available
 and exported normally. Live reuse and kernel import are unchanged.
 
+**Taken — snajpagent a013, require devices for an explicit userspace import mountpoint.**
+Ensure name-only `pool import --mountpoint` refuses instead of returning
+an unrelated live mount receipt. Verify against a real mounted owner in
+text and JSON; preserve name-only lookup without a mountpoint and explicit
+member reuse at the verified destination. No owner, mount or label changes.
+
 **Pool import checks the exact mountpoint before reusing a live owner.**
 On Linux, a path containing invalid UTF-8 bytes used to match a different
 directory whose name contained the Unicode replacement character. Import
