@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Exercise the FUSE wrapper's actual host reporting after a VM exits."""
 import json
+import os
 from pathlib import Path
-import shlex
+import re
 import subprocess
 import tempfile
 
@@ -13,7 +14,40 @@ REPORT = SOURCE.split('    # ── Parse validation rows from boot log', 1)[1].
 REPORT = '    # ── Parse validation rows from boot log' + REPORT
 REPORT = REPORT.replace('${pkgs.gawk}/bin/awk', 'awk').replace(
     '${../../scripts/xfstests-guest-rows.awk}', str(ROOT / 'scripts/xfstests-guest-rows.awk')).replace(
-    '${pkgs.python3}/bin/python3', 'python3')
+    '${pkgs.python3}/bin/python3', 'python3').replace("''${", '${')
+
+# Run the actual launcher up to environment preflight. Package paths are
+# inert stand-ins: neither the original nor the replay may start a VM.
+CONFIG = SOURCE.split('    DEFAULT_KERNEL_IMG=', 1)[1].split('    # ── Environment preflight', 1)[0]
+CONFIG = '    DEFAULT_KERNEL_IMG=' + CONFIG
+CONFIG = re.sub(r"(?<!'')\$\{[^\n]*?\}", '/fixture-package', CONFIG).replace("''${", '${')
+CAPTURE_SETTINGS = r'''
+printf '%s\0' "$TEST_LIST" "$JSON_OUT" "$TIMEOUT_SEC" "$PER_TEST_TIMEOUT_SEC" \
+  "$GENERIC_013_TIMEOUT_SEC" "$QEMU_MEMORY_MB" "$STORE_IMAGE_MB" \
+  "$PANIC_ON_WARN_MODE" "$CRASHDUMP_MODE" "$CRASH_BIN" "$TMPDIR" \
+  "$KERNEL_IMG" "$KERNEL_VMLINUX" "$MODULE_DIR" "$TRACE_XFSTESTS" "$KEEP_TMP" >"$SETTINGS_FILE"
+'''
+PREFIX = 'TIDEFS_FUSE_XFSTESTS_'
+
+
+def replay_command(command, workspace, settings):
+    # Different ambient defaults expose any setting missing from the command.
+    env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+    env.update({PREFIX + key: '999' for key in (
+        'TIMEOUT', 'PER_TEST_TIMEOUT', 'GENERIC_013_TIMEOUT', 'QEMU_MEMORY_MB', 'STORE_IMAGE_MB',
+        'PANIC_ON_WARN', 'CRASHDUMP', 'CRASH_BIN', 'TMPDIR', 'KERNEL_IMG', 'KERNEL_VMLINUX', 'MODULE_DIR')})
+    stub = workspace / 'nix'
+    stub.write_text('''#!/bin/sh
+set -eu
+[ "$1" = run ] && [ "$2" = .#fuse-xfstests-validation ] && [ "$3" = -- ] || exit 99
+shift 3
+exec bash ./capture-settings "$@"
+''')
+    stub.chmod(0o700)
+    env.update(PATH=f'{workspace}{os.pathsep}{env["PATH"]}', LC_ALL='C', SETTINGS_FILE=str(settings))
+    return subprocess.run(['sh', '-ec', command], cwd=workspace, env=env,
+                          capture_output=True, timeout=10)
+
 
 ROW = 'xfstests_generic/009'
 PASS = f'TIDEFS-ROW PASS: {ROW}\n'
@@ -24,7 +58,7 @@ DONE = 'TIDEFS_FUSE_XFSTESTS_DONE\n'
 
 
 def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_paths=False,
-          expected_detail=None):
+          expected_detail=None, auto_timeout=False):
     with tempfile.TemporaryDirectory() as work:
         workspace = Path(work).resolve()
         original = b'kernel_version=fixture\n' + (serial.encode() if isinstance(serial, str) else serial)
@@ -34,27 +68,35 @@ def check(label, serial, vm_status, timed_out, want_rc, want_rows, *, literal_pa
         kernel = '/fixture/vmlinux "debug"\t\\name' if literal_paths else '/fixture/vmlinux'
         image = '/fixture/bzImage "debug"\\name' if literal_paths else '/fixture/bzImage'
         out.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        original_settings = workspace / 'original-settings'
+        replayed_settings = workspace / 'replayed-settings'
+        env.update(LC_ALL='C', SETTINGS_FILE=str(original_settings),
+                   FIXTURE_QEMU_RC=str(vm_status), FIXTURE_QEMU_TIMED_OUT=str(int(timed_out)))
+        overrides = dict(KERNEL_IMG=image, KERNEL_VMLINUX=kernel, PER_TEST_TIMEOUT='113',
+                         GENERIC_013_TIMEOUT='701', TIMEOUT='5', QEMU_MEMORY_MB='512',
+                         STORE_IMAGE_MB='128', PANIC_ON_WARN='1', CRASHDUMP='0')
+        if literal_paths:
+            overrides.update(MODULE_DIR="/fixture/module 'tree' λ", TMPDIR=str(workspace / 'scratch space'),
+                             CRASH_BIN='/fixture/crash "debug"\\name')
+        env.update({PREFIX + key: value for key, value in overrides.items()})
+        requested = 'generic/009 generic/013' if auto_timeout else 'generic/009'
+        args = ['--tests', requested, '--output', str(output)]
+        if not auto_timeout:
+            args += ['--timeout', '30']
+        if literal_paths:
+            args += ['--trace-xfstests', '--keep-tmp']
+        launcher = 'set -euo pipefail\n' + CONFIG + CAPTURE_SETTINGS
+        (workspace / 'capture-settings').write_text(launcher)
         harness = '''
-set -euo pipefail
 RUN_DIR=$PWD
 VAL_LOG=$PWD/serial.log
-JSON_OUT=$3
-QEMU_RC=$1
-QEMU_TIMED_OUT=$2
-TIMEOUT_SEC=30
-TEST_LIST=generic/009
-TEST_SCOPE=fixture
+QEMU_RC=$FIXTURE_QEMU_RC
+QEMU_TIMED_OUT=$FIXTURE_QEMU_TIMED_OUT
 HAS_KVM=0
-KERNEL_IMG=$4
-KERNEL_VMLINUX=$5
-PANIC_ON_WARN_MODE=0
-CRASHDUMP_MODE=0
-QEMU_MEMORY_MB=512
-STORE_IMAGE_MB=128
 '''
-        result = subprocess.run(['bash', '-s', '--', str(vm_status), str(int(timed_out)),
-                                 str(output), image, kernel],
-                                cwd=workspace, input=(harness + REPORT).encode(),
+        result = subprocess.run(['bash', '-s', '--', *args], env=env,
+                                cwd=workspace, input=(launcher + harness + REPORT).encode(),
                                 capture_output=True, timeout=10)
         assert result.returncode == want_rc, (label, result.returncode, result.stdout, result.stderr)
         report = json.loads(output.read_bytes())
@@ -62,9 +104,13 @@ STORE_IMAGE_MB=128
         assert report['kernel_vmlinux'] == kernel and report['kernel_image'] == Path(image).name
         assert manifest['primary_artifact'] == str(output)
         assert manifest['log'] == manifest['validation'][0]['log'] == str(out / 'qemu-boot.log')
-        command = shlex.split(manifest['validation'][0]['command'])
-        assert command == ['nix', 'run', '.#fuse-xfstests-validation', '--', '--tests',
-                           'generic/009', '--output', str(output)], command
+        command = manifest['validation'][0]['command']
+        replay = replay_command(command, workspace, replayed_settings)
+        assert replay.returncode == 0, (label, command, replay.stderr)
+        before = original_settings.read_bytes().decode().split('\0')[:-1]
+        after = replayed_settings.read_bytes().decode().split('\0')[:-1]
+        assert before == after, (label, before, after)
+        assert before[2] == ('1474' if auto_timeout else '30'), (label, before)
         assert len(report['rows']) == len(want_rows), (label, report)
         actual = {row['test_name']: next(iter(row['outcome'])) for row in report['rows']}
         assert actual == want_rows, (label, actual, want_rows)
@@ -93,6 +139,8 @@ STORE_IMAGE_MB=128
 
 check('clean completion', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'})
 check('clean skip', ACTIVE + SKIP + DONE, 0, False, 0, {ROW: 'skip'})
+check('auto-expanded timeout', ACTIVE + PASS + 'TIDEFS-ROW PASS: xfstests_generic/013\n' + DONE,
+      0, False, 0, {ROW: 'pass', 'xfstests_generic/013': 'pass'}, auto_timeout=True)
 check('failed VM after verified row', ACTIVE + PASS + DONE, 23, False, 2, {ROW: 'pass', 'qemu_exit': 'blocked'})
 check('timeout after verified row despite zero exit', ACTIVE + PASS + DONE, 0, True, 2,
       {ROW: 'pass', 'qemu_timeout': 'blocked'})
@@ -115,4 +163,4 @@ check('UTF-8 diagnostic', (ACTIVE + FAIL.replace('mismatch', diagnostic) + PASS 
 check('byte-truncated diagnostic after a pass',
       (ACTIVE + PASS + f'TIDEFS-ROW FAIL: {ROW} -- ' + diagnostic).encode() + b'\xe2\x82\n' + DONE.encode(),
       0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic + '\ufffd')
-print('FUSE host report: row outcomes, guest completion, literal paths, and diagnostic bytes checked')
+print('FUSE host report: row outcomes, guest completion, rerun settings, and diagnostic bytes checked')
