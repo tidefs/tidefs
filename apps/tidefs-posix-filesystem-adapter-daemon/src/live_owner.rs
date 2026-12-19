@@ -803,6 +803,7 @@ impl SecondaryFilesystemMount {
                 .map_or(TimestampPolicy::NoAtime, |policy| policy.timestamp_policy)
                 .for_mount_mode(read_only);
             let suppress_dir_atime = root_policy.is_some_and(|policy| policy.suppress_dir_atime);
+            let sync_writes = root_policy.is_some_and(|policy| policy.sync_writes);
             let mut engine = VfsLocalFileSystem::from_shared_filesystem(selected.clone())
                 .with_live_mountpoint(path.display().to_string())
                 .with_sync_guarantee(sync);
@@ -824,6 +825,9 @@ impl SecondaryFilesystemMount {
                 .with_writeback_cache_disabled()
                 .with_timestamp_policy(timestamp_policy)
                 .with_suppress_dir_atime(suppress_dir_atime);
+            if sync_writes {
+                adapter = adapter.with_force_sync_writes();
+            }
             if let Some(policy) = root_policy {
                 adapter = adapter.with_coherency_profile(policy.profile);
             } else {
@@ -851,6 +855,9 @@ impl SecondaryFilesystemMount {
             options.extend(timestamp_policy.to_fuse_mount_option());
             if suppress_dir_atime {
                 options.push(fuser::MountOption::NoDirAtime);
+            }
+            if sync_writes {
+                options.push(fuser::MountOption::Sync);
             }
             let engine = adapter.engine_handle();
             let dataset_replacement = adapter.dataset_replacement_handle();
@@ -1544,6 +1551,7 @@ pub fn start_fuse_owner(
 pub(crate) struct ManagedRootPolicy {
     pub(crate) profile: CoherencyProfile,
     pub(crate) fixed_read_cache: bool,
+    pub(crate) sync_writes: bool,
     pub(crate) timestamp_policy: crate::mount_options::TimestampPolicy,
     pub(crate) suppress_dir_atime: bool,
 }
