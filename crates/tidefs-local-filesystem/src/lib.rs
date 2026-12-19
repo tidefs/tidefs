@@ -13268,11 +13268,10 @@ impl PoolDatasetOwner {
 
         self.flush_write_buffer(inode_id)?;
         let source_record = self.inode(inode_id)?.clone();
-        // Extra guard: only regular files supported in this MVP.
-        if source_record.kind() != NodeKind::File {
+        if !matches!(source_record.kind(), NodeKind::File | NodeKind::Symlink) {
             return Err(FileSystemError::Unsupported {
                 operation: "hard link",
-                reason: "this MVP only hard-links regular files",
+                reason: "hard links require a regular file or symlink",
             });
         }
         self.begin_mutation("create hard link")?;

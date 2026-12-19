@@ -2,7 +2,7 @@
 From Stdlib Require Import List PeanoNat Lia.
 Import ListNotations.
 
-(* Regular-file names in a private, initially empty directory. Hard links
+(* Names in a private, initially empty directory. Hard links
    share an inode, not a second copy of its attributes. A held descriptor
    identifies an inode independently of which (if any) names remain. *)
 Definition dir := list (nat * nat).
@@ -117,3 +117,25 @@ Proof.
   intros V. cbn [step]. destruct (lookup key d); [|discriminate].
   intros [= <-]. now apply lookup_erase.
 Qed.
+
+(* An alias of a symlink observes its inode's target bytes, not the
+   inode at the destination of the symlink. Both name edits leave the
+   inode-indexed target unchanged when at least one name survives. *)
+Definition symlink_target (targets : nat -> option (list nat)) d k :=
+  match lookup k d with Some i => targets i | None => None end.
+
+Theorem symlink_alias_survives_source_unlink targets d src dst linked after :
+  src <> dst ->
+  step d (Link src dst) = (OK, linked) -> valid linked ->
+  step linked (Unlink src) = (OK, after) ->
+  lookup dst after = lookup src d /\
+  symlink_target targets after dst = symlink_target targets d src.
+Proof.
+  intros Dist LinkStep Valid UnlinkStep.
+  assert (Alias : lookup dst after = lookup src d).
+  { rewrite (unlink_names linked src after dst Valid UnlinkStep).
+    apply Nat.eqb_neq in Dist. rewrite Dist.
+    rewrite (link_names d src dst linked dst LinkStep), Nat.eqb_refl. reflexivity. }
+  split; [exact Alias|unfold symlink_target; now rewrite Alias].
+Qed.
+Print Assumptions symlink_alias_survives_source_unlink.
