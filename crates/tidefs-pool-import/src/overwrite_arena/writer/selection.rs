@@ -648,6 +648,52 @@ mod tests {
     }
 
     #[test]
+    fn reserved_mkdir_credit_survives_two_body_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("member");
+        let locks = dir.path().join("locks");
+        let id = Identity { pool: [1; 16], member: [2; 16] };
+        let secret = [4; 32];
+        create_disposable(&path, "arena-qa-reserved-mkdir", id, DatasetId([3; 16]), &secret, 4).unwrap();
+        let mut admission = Some(admit(&path, &locks, id, false).unwrap());
+        let mut writer = Writer::start(&mut admission, &secret).unwrap();
+        let before = writer.choice;
+        let pages = writer.state.pages.clone();
+        let available = MKDIR_PAGES + CONTROL_FLOOR + 2 * WRITE_PAGES - 1;
+        // Only the allocator occupancy is synthetic. The selected root,
+        // member, directories, whole-grain placements and cut are real.
+        for slot in 0..ARENA_SLOTS {
+            if writer.state.pages.len() == ARENA_SLOTS as usize - available { break; }
+            writer.state.pages.entry(slot).or_insert(before.root);
+        }
+        let key = writer.reserve_mkdir(b"pending", 0o750, 42, 43, 456).unwrap();
+        assert_eq!(writer.visible_mkdir().unwrap().0, key);
+        assert!(!writer.state.live.inodes.contains_key(&key));
+        assert!(writer.verify_sync().is_err());
+        let [a, b] = [(InodeKey(2, 1), 0), (InodeKey(3, 1), 0)];
+        let body = || vec![0xec; GRAIN_BYTES as usize].into();
+        let write_a = writer.reserve(a, body()).unwrap().unwrap();
+        assert!(writer.reserve(b, body()).unwrap().is_none());
+        let slot = *writer.state.pages.keys().find(|slot| !pages.contains_key(slot)).unwrap();
+        writer.state.pages.remove(&slot);
+        let write_b = writer.reserve(b, body()).unwrap().unwrap();
+        let ready = [(a, write_a), (b, write_b)].map(|(mapping, write)| {
+            Some((mapping, writer.collect(write.run()).unwrap().unwrap(), 789))
+        });
+        assert_eq!(writer.choice, before);
+        assert!(writer.preserves_held_writes(0));
+        let work = writer.begin_overwrites(ready).unwrap();
+        assert!(work.slots.iter().all(|slot| !pages.contains_key(slot)));
+        assert_eq!(writer.visible_mkdir().unwrap().0, key);
+        writer.finish_publication(work.run()).unwrap();
+        assert!(writer.visible_mkdir().is_none());
+        assert_eq!(writer.choice.generation, before.generation + 1);
+        assert_eq!(writer.state.live.inodes[&key].times_ns, [456; 4]);
+        writer.verify_sync().unwrap();
+        writer.export().unwrap();
+    }
+
+    #[test]
     fn mkdir_uses_neither_the_control_floor_nor_retained_pages() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("member");

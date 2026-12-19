@@ -40,7 +40,7 @@ def run(bins, work, buffered, cut_shim):
             assert proc.poll() is None
         cases = [None, "mkdir", "alpha", "beta", "syncfs"]
         if buffered:
-            cases += ["export", "fsync", "fdatasync", "fsyncdir", "dsync", "pressure", "damage"]
+            cases += ["export", "fsync", "fdatasync", "fsyncdir", "dsync", "pressure", "mkdir-pressure", "mkdir-only", "damage"]
             if cut_shim:
                 cases += ["witness", "one-normal"]
         for count, cut in enumerate(cases, 1):
@@ -106,9 +106,14 @@ def case(bins, work, sockets, locks, number, cut, buffered, cut_shim):
             raise
 
     expected = {"alpha", "beta"}
+    latest_attrs = None
     tags = [0x41, 0x42]
     phases = ("mkdir", "alpha", "beta", "syncfs")
     counts = dict.fromkeys(phases, 0)
+
+    def attrs(path):
+        st = path.stat()
+        return st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_nlink, st.st_mtime_ns, st.st_ctime_ns
     ready = scratch / "ready"
     env = None
     if cut in ("witness", "one-normal"):
@@ -132,11 +137,17 @@ def case(bins, work, sockets, locks, number, cut, buffered, cut_shim):
             body = stack.enter_context(mmap.mmap(-1, GRAIN))
             for turn in range(turns):
                 child = "d" * 252 + f"{turn:03d}"
-                for phase in phases:
+                for phase in (("mkdir", "syncfs") if cut == "mkdir-only" else phases):
                     if phase == "mkdir":
                         (mount / child).mkdir(mode=0o750)
                         expected.add(child)
-                        assert (mount / child).stat().st_nlink == 2
+                        child_attrs = attrs(mount / child)
+                        root_attrs = attrs(mount)
+                        assert child_attrs[1] & 0o777 == 0o750 and child_attrs[4] == 2
+                        assert root_attrs[4] == len(expected) and root_attrs[5:] == child_attrs[5:]
+                        assert set(os.listdir(mount)) == expected
+                        assert os.listdir(mount / child) == []
+                        latest_attrs = (child, child_attrs, root_attrs)
                     elif phase == "syncfs":
                         if env:
                             before = pread(member, COPIES[0], FRAME)
@@ -151,6 +162,8 @@ def case(bins, work, sockets, locks, number, cut, buffered, cut_shim):
                                     if cut == "witness":
                                         assert a == b == before
                                         tags[:] = (0x41, 0x42)
+                                        expected.remove(child)
+                                        latest_attrs = None
                                     else:
                                         assert (a, b) in ((witness, before), (before, witness))
                                 finally:
@@ -166,13 +179,20 @@ def case(bins, work, sockets, locks, number, cut, buffered, cut_shim):
                             replace_byte(member, payload + GRAIN - 1)
                             expect_io({errno.EIO}, lambda: syncfs(fds[0]))
                             expect_io({errno.EIO}, lambda: os.pread(fds[1], 1, 0))
+                            expect_io({errno.EIO}, lambda: os.listdir(mount))
                             a, b, witness = [pread(member, off, FRAME) for off in COPIES]
-                            assert word(a, 40) == word(b, 40) == first + 1 and word(witness, 40) == first + 2
+                            assert word(a, 40) == word(b, 40) == first and word(witness, 40) == first + 1
                             tags[:] = (0x41, 0x42)
+                            expected.remove(child)
+                            latest_attrs = None
                             fenced = True
                             break
                         if cut == "pressure":
                             expect_io({errno.EAGAIN}, lambda: os.pwrite(fds[1], body, 0))
+                        if cut == "mkdir-pressure":
+                            expect_io({errno.EEXIST}, lambda: os.mkdir(mount / child))
+                            assert selected() == first
+                            expect_io({errno.EAGAIN}, lambda: os.mkdir(mount / "another"))
                         if cut == "fsync":
                             os.fsync(fds[1])
                         elif cut == "fdatasync":
@@ -191,7 +211,7 @@ def case(bins, work, sockets, locks, number, cut, buffered, cut_shim):
                     current = selected()
                     delta = current - previous
                     if buffered:
-                        want = int(phase in ("mkdir", "beta" if cut == "dsync" else "syncfs"))
+                        want = int(phase == ("beta" if cut == "dsync" else "syncfs"))
                     else:
                         want = int(phase != "syncfs")
                     assert delta == want, (turn, phase, delta, want)
@@ -202,11 +222,13 @@ def case(bins, work, sockets, locks, number, cut, buffered, cut_shim):
                         killed = True
                         if buffered and phase != "syncfs":
                             tags[:] = (0x41, 0x42)
+                            expected.remove(child)
+                            latest_attrs = None
                         break
         if cut == "damage":
             detach(kill=False, failed=True)
         elif not killed:
-            selected_count = (2 if buffered else 3) * turns
+            selected_count = (1 if buffered else 3) * turns
             before_export = selected()
             assert before_export == first + selected_count - int(cut == "export")
             detach(kill=False)
@@ -214,6 +236,10 @@ def case(bins, work, sockets, locks, number, cut, buffered, cut_shim):
         start()
         assert set(os.listdir(mount)) == expected
         assert mount.stat().st_nlink == len(expected)
+        if latest_attrs:
+            child, child_attrs, root_attrs = latest_attrs
+            assert attrs(mount / child) == child_attrs
+            assert attrs(mount) == root_attrs
         for leaf, tag in zip(("alpha", "beta"), tags):
             assert pread(mount / leaf, 0, GRAIN) == bytes([tag]) * GRAIN
         assert pread(member, DATA, 2 * GRAIN) == b"A" * GRAIN + b"B" * GRAIN
