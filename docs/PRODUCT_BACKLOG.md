@@ -11398,10 +11398,28 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
-**Taken — snajpagent a013, retain final regular-file attributes after local Linux FUSE orphan close.**
-Compare a held `O_PATH` descriptor with ext4 after a writer changes the
-unlinked file and closes. Limit this slice to the lookup-scoped attribute
-handoff on final release. Do not change data I/O, reclaim, or guest behavior.
+**Local Linux FUSE retains final attributes after an unlinked writer closes.**
+
+Stock `891e7dc8dd` reported the old mode on an `O_PATH` descriptor after
+a writer appended to the unlinked file, changed its mode, synced, and
+closed. Strict mode also reported the old size and modification time.
+
+The series starting at `7bb337d405` refreshes the existing unlink
+attributes after successful final release while a lookup reference
+remains. It takes the final attributes from the engine after writeback,
+before the engine discards the inode. File data, durable reclaim, and
+guest transport behavior are unchanged.
+
+On Linux 6.8, strict and kernel-writeback mounts both matched ext4:
+the held descriptor reported the final size, mode, and modification time
+with zero links after the attribute TTL expired and after pathname reuse.
+The detached regular-file and FIFO/socket fixtures also passed. Adapter
+release (94 passed, 2 ignored) and FORGET (41 passed) tests, all-targets
+Clippy, changed-line Rustfmt, and Rocq checks passed. The mounted
+revision `ebb354ecfb9d2bfa29ae3be696e4a8890d110628` and integrated revision
+`bab37836e4ea83e7a4a550cc1552f153506a0a40` have identical Rust workspace sources and fixture.
+The integrated model was checked separately. QA149 evidence bundle SHA-256:
+`3bea811a34085c4ec75f0e167189047401c8efbb241272d64297d7ea52a37594`.
 
 **Local Linux FUSE preserves held regular-file attributes after unlink.**
 
