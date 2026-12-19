@@ -35022,6 +35022,20 @@ mod tests {
         assert_eq!(subdir_statfs.name_max, root_statfs.name_max);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_statfs_uses_mount_capacity_but_guest_still_checks_inode() {
+        let fixture = adapter_fixture();
+        let local = fixture.adapter.with_local_linux_request_flags();
+        let ctx = root_ctx();
+        let stale = 99999;
+        let root = local.dispatch_statfs(&ctx, 1).unwrap();
+        assert_eq!(local.dispatch_statfs(&ctx, stale), Ok(root));
+
+        let guest = local.for_guest_transport();
+        assert_eq!(guest.dispatch_statfs(&ctx, stale), Err(Errno::ESTALE));
+    }
+
     #[test]
     fn vfs_adapter_dispatch_statfs_invalid_inode_returns_estale() {
         let fixture = adapter_fixture();
