@@ -3728,6 +3728,33 @@ policy or qualify any runtime change.
 | First trace run | `d941ab444a5750eac5d7edf87559f02b1b95bf9c1bd743c696c04960d59fb63a` |
 | Repeat trace run | `f455b496ce2b665cea359c629d1e88bcd9e5f9db3b8eafe5c142442c1140c9a4` |
 
+## Share one page between repeated interior windows
+
+Run `shared-window-page.py STOCK CANDIDATE SCRATCH` in the same private
+Linux runtime as the other mounted fixtures. Use release builds that
+differ only in shared-page admission and both expose `miss_requested_bytes`.
+Pass `--reverse` to reverse the case and within-case build order. The
+fixture uses a RAM-backed member and runs untimed.
+
+Fill the mounted dataset with 128 complete files. Read one 8 KiB window
+twice and then another 8 KiB window one page away twice. Discard client
+pages before every checked read. Alternate the two windows for 12 more
+reads and sample the live Pool cache counters.
+
+| Case | Dataset room after the first window | Owner misses in 12 rereads, stock → shared | Requested miss bytes, stock → shared |
+| --- | ---: | ---: | ---: |
+| Higher or lower adjacent window | 7,920 B | 9 → 0 | 73,728 → 0 |
+| Higher adjacent window, tight control | 3,824 B | 9 → 9 | 73,728 → 73,728 |
+
+The new path holds 12,288 B instead of 8,192 B for the inode and leaves
+the whole-file copies in place. All 128 existing copies hit on return.
+The 12 one-pass scan reads still installed no windows. The overwrite
+invalidated the resident window; reads after overwrite and truncate,
+including the short read at EOF, returned exact bytes. The two orders
+agreed across 12 mounts and 3,432 checked reads. Fresh read-only imports
+checked another 1,572 files. The counters measure owner cache activity,
+not disk traffic or a latency lead over another filesystem.
+
 ## Verify shared admission with a managed block reader
 
 Use the [clustered ublk runner](../clustered-ublk-cut/README.md) with an

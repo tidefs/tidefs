@@ -58,9 +58,10 @@ generation, and both starts past the header. Keep the existing fallback
 if the charge or allocation fails. Do not spend sibling credit, evict
 another file, or extend the union beyond three pages in this path.
 
-Compare both edges against stock on mounted FUSE with 4–8 KiB of
-headroom and a less-than-4-KiB control. Check a one-pass scan, return
-of the existing copies, and reads after overwrite and truncate.
+The [mounted FUSE comparison](../../validation/mounted-ram-admission/README.md#share-one-page-between-repeated-interior-windows)
+eliminated the reuse misses on both edges. A one-pass scan filled
+nothing, and the existing whole-file copies all hit on return. The
+extra page uses headroom that later admissions could otherwise use.
 
 ### Keep the raw 2+1 dependency readback on the owner
 
