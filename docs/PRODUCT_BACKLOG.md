@@ -15462,6 +15462,14 @@ local FUSE regular-file lookup and final-release attributes in Strict
 and Writeback. This is not a full POSIX or performance pass, an
 independent rebuild, or a release signature.
 
+**Taken — session b851, installed local replacement and read-only hold checks.**
+Stage the exact `c53ee0998` stock outputs and verify installation without
+network or a pre-existing store. Reopen an acknowledged native replacement
+with a surviving victim link through native VFS and FUSE, and check recovery
+from its selector-write failure. Check read-only hold and release refusal
+with the real installed CLI. This is local package QA, not release signing,
+an independent rebuild, physical recovery, or an xfstests timing claim.
+
 **M3 ordinary native replacement preserves a surviving victim link.**
 The selected namespace drops only the replaced name and decrements the
 victim's link count. The other name and held writer keep the same inode;
