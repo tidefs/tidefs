@@ -76,6 +76,12 @@ missing name or record a rename. Test both parent positions through ordinary
 Linux FUSE, alongside a real missing name and successful rename and recovery.
 This does not change rename publication, the native path, or cache policy.
 
+**Taken — session b851, offline-installed native mount outcome.**
+Pin QA source `a1938ec39`, then compare the old and fixed installed
+CLI using the same packaged kernel and native module. The mounted text
+and JSON controls must distinguish a completed mount from stdout failure;
+keep the adjacent FUSE/native VFS rename handoff and block replay in scope.
+
 **Fixed — native filesystem mount reports completion when stdout fails.**
 On Linux `7.3.8`, the [native owner regression](../validation/ordinary-native-vfs/README.md)
 reproduced a panic after `filesystem mount --owner kernel --read-only`
