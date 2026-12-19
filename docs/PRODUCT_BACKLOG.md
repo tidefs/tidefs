@@ -18503,6 +18503,15 @@ Do not use the probe kernel as release or equal-durability evidence.
 Use the [shared-mutation design](design/foreground-storage-redesign.md#price-the-shared-native-mutation-on-the-full-row)
 to decide what redesign can preserve the required refusal and recovery.
 
+**Widening native EOF writes alone cannot close `generic/001`.**
+Two retained full-row traces have 2,316 growth calls each. A larger
+single-write limit cannot combine the seed program's separate small
+buffered writes. Even an optimistic one-publication-per-copy screen
+removes only 16.14–16.15 seconds of observed copy-growth residence from
+the 91-second diagnostic row. See the [request-width screen](../validation/ordinary-native-vfs/README.md#screen-native-eof-write-width-against-the-full-row).
+Do not widen the write or prepared-recovery path as a substitute for
+reducing work in create, grow and removal together.
+
 **The two namespace loads dominate the native mutation checks;
 rotation dominates publication tails.** The [nested probe row](../validation/ordinary-native-vfs/README.md#separate-the-envelope-namespace-and-rotation-costs)
 passed with 4,428 identical operation counts and no missing events.

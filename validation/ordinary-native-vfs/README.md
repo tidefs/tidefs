@@ -1306,6 +1306,33 @@ actual body reads or reuse of checked resident content from each other.
 | Expanded row checks | `a7cb3bdf04edb8c1825845a385ec6271aca86d6f4a7fd7eb7c88567b6046f093` |
 | Uncompressed paired probe trace | `df65052bedce7ccafaa4eeba9f96babe7b5677062a3c85e81261e7338664afbb` |
 
+#### Screen native EOF write width against the full row
+
+For the two retained `aaf6e1b43` diagnostic traces above, pair each `grow`
+entry and return by task ID and monotonic timestamp. Calls did not overlap,
+and all 2,316 returned success in each trace. Each of the 1,000 `cp` tasks
+performed one copy in the pinned row. The 36 `fill` tasks seeded one file
+apiece via a buffered stream; their largest file took 250 growth calls,
+not one large write divided by TideFS. The trace has no requested byte
+counts, so it cannot identify exactly which copy writes hit the 128 KiB
+limit.
+
+| Diagnostic row (s) | `cp` growth calls / residence (s) | `fill` growth calls / residence (s) | Copy residence beyond fastest call per task (s) |
+| ---: | ---: | ---: | ---: |
+| 91.186 | 1,555 / 38.039 | 761 / 5.842 | 16.153 |
+| 91.020 | 1,555 / 37.990 | 761 / 5.854 | 16.143 |
+
+Charging one current fastest `grow` per copy and giving the other 555
+calls zero cost is deliberately favorable to a wider request. It prices
+only removal of measured copy-call residence; it is not a prediction of
+how a larger edit, allocation or rollover would behave. Even setting
+*all* measured growth residence to zero leaves more than 47 seconds in
+each diagnostic row, including create and removal. Do not compare the
+result as a new timing pair against the separate 3.46-second untraced
+ext4 run. No runtime change or new benchmark was made. This rules out a
+cap-only increase as the parity plan, not using wider writes as one part
+of a shared redesign.
+
 #### Warm body does not authorize stale file layout or placement
 
 The exact signed `aaf6e1b43` CLI, kernel and VFS module ran this check

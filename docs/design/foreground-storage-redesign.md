@@ -12918,6 +12918,14 @@ after reply. Keep the pinned full row and an equal-acknowledgment
 comparator, and report clean reopen and bytes/names alongside time and
 space. A phase count or a faster single rename is not acceptance.
 
+The [request-width screen](../../validation/ordinary-native-vfs/README.md#screen-native-eof-write-width-against-the-full-row)
+puts only about 16 seconds of observed copy-growth residence within reach
+of even a one-publication-per-copy shortcut. Small writes from the seed
+program do not combine when the accepted length limit rises. Do not use a
+wider byte limit as the standalone fix. Price the common work in create,
+grow and removal as well as a shared append prefix; keep the observed
+failure and recovery boundaries in every case.
+
 #### Price contiguous native growth against the existing selector
 
 **Trial design, not enabled.** Native
