@@ -49571,8 +49571,11 @@ the next discard needed 34,076 bytes. Both mirror controls complete three
 rounds. Every arm verifies the full volume, converted file and retained
 snapshot scrub on read-only reopen without changing the members. The 2+1
 acceptance test must preserve the initial 240,910,336-byte fill, complete
-three rounds and preserve recovery and the reserve; no runtime fix has
-landed. See the [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster).
+three rounds and preserve recovery and the reserve. A four-object committed
+deletion control on a copy of the exact refusal used 8,752 bytes per member,
+opened no append window, and still refused the next discard. No runtime fix
+has landed. The [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
+keeps this result separate from the proposed cohort release.
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)

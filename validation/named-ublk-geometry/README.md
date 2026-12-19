@@ -170,6 +170,8 @@ keeps this distinct from the logic deciding which data may be retired.
 | Stock 2+1 Strict / Writeback | `faa9370dea83b57e40d30b6e489659ce254a585c6d3865c65ce4379f6c809b5b` / `803e88bd2cf9673b38174a8d8b4ecdd139287c421489b0eaebd5f782a614c401` |
 | Stock mirror Strict / Writeback | `fd15c2b83e41a9a4ca5bb277f6cd044de683aabbb0d4206312f42243693cc249` / `83130de5a2538e41a32a9739e8004e829ea98a856b9b3a212290fa477ad88623` |
 | Strict stock/probe pair with the `--erasure` runner | `aa7736ba2a7f0b8c1aabe4a4b877a738dae8886d29ab7397da270827418ccd67` |
+| Read-only census at the Strict refusal before file conversion | `bdc8b7c9e2b447ce3f56628d5a4aa6b00dc2887e363712e7d32ba246aebb7b5d` |
+| Exact copied cutoff, four-object deletion / stock | `a8f90a316dc2a2f38c1b7dbe87bca01b915f53456f6ba5268f7b50e0b981b6ff` / `77d23373161ef9cb6a361c36b456610a48628dae108d83ca1070d6d1880547c0` |
 
 ### Cut the guest after acknowledged discard and refill
 

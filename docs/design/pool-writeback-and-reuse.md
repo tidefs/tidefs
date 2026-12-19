@@ -3267,10 +3267,33 @@ Price the first real post-discard turn against two release mechanisms:
   Reuse the current Pool receipt and Store checkpoint code where it can
   represent this cut; do not make a second namespace of logical roots.
 
-First capture the settled predecessor at the real refusal and bind its
-current root, selected ancestry, live pins, and actual shard placements
-before quoting omissions. Return no-fit before writes if an exact physical
-prefix cannot leave the original grant and recovery reserve intact. A
+The preserved Strict refusal distinguishes the two routes. All three raw
+members selected the same chain of 242 receipts. After excluding the current
+and immediate predecessor graphs, including the retained snapshot, the
+read-only walk verified exact receipt copies and shards for 726 candidates.
+Their frames occupied 2,252,456 bytes per member, but the per-object handoff
+would append 1,588,488 bytes per member before any inventory could turn that
+into writable space.
+
+On an exact writable copy with no mounted readers, the four oldest candidate
+64 KiB objects cost 8,752 physical append bytes per member through the existing
+committed deletion handoff. The ordinary Store checkpoint selected no new
+window on any of the three. Logical Data credit above the unchanged file floor
+fell from 29,054 on cold writable open to 11,550. A fresh stock-mounted owner
+still refused the same discard, as did a matched copy without deletion. Both
+recovered the whole volume, unwritten reservation and retained snapshot after
+owner loss; read-only reopen changed no member. This rejects the tested serial
+batch as a foreground rescue, not every possible placement of a release cohort.
+The [evidence table](../../validation/named-ublk-geometry/README.md#reproduce-the-complete-21-refusal)
+identifies these controls.
+
+Test a single Pool-selected release cohort next. Require each proposed exact
+member inventory to fit in predecessor-safe staging, then price the post-select
+append window on **every** member for the same discard and FUSE grant. Count
+space only after the recovery choice no longer needs those births. If the
+complete cohort still leaves only small gaps, the next candidate needs different
+placement, not cheaper tombstones. Return no-fit before writes if an exact
+physical prefix cannot leave the original grant and recovery reserve intact. A
 fenced, ambiguous outcome requires reopen rather than a second route.
 Check the smallest funded next discard and subsequent refill on the same
 member set, with the old snapshot, original guard, exact volume bytes,
