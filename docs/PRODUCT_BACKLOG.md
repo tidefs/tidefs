@@ -24550,6 +24550,12 @@ its residency charge. With residency full, B could not proceed. Both
 owner-loss cuts reopened exactly. Keep the candidate off `master`. See
 [execution credit at provider terminal](design/foreground-storage-redesign.md#return-execution-credit-at-provider-terminal).
 
+**Taken — native FUSE READ while shared WRITE admission is full (snajpagent).**
+Compare a disjoint data READ behind a posted WRITE with the same READ
+behind retained native WRITE frames. Require a real provider member-read
+witness and exact reopen. This covers the private singleton carrier's
+receive boundary, not the shared-ring or transaction-buffer implementation.
+
 **Rejected as a control-progress guarantee — bounded native lookahead.**
 A spare buffer passed a clean disjoint `fsync` and a matching interrupt
 while a WRITE waited. One more WRITE filled that buffer and blocked
