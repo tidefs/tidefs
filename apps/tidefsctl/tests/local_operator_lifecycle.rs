@@ -23746,7 +23746,19 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     assert!(!claim_paths[0].exists());
     assert_eq!(fs::read(&claim_paths[1]).unwrap(), held[1]);
     assert_eq!(json(ctl().args(["pool", "status", &second.name]))["pool_uuid"], second_uuid);
-    assert_eq!(json(ctl().args(["pool", "scrub", &second.name]))["pass"], true);
+    let output = ctl()
+        .args(["pool", "scrub", &second.name, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let scrub: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(scrub["pool_uuid"], second_uuid, "{scrub}");
+    assert_eq!(scrub["ok"], false, "{scrub}");
+    assert!(
+        scrub["error"].as_str().unwrap().contains("root filesystem is not mounted"),
+        "{scrub}"
+    );
+    assert!(scrub.get("pass").is_none(), "{scrub}");
     assert_eq!(json(ctl().args(get))["value"], 2 << 20);
     json(ctl().args(["volume", "create", &new_volume, "--size", "1MiB"]));
     success(rename("filesystem", &filesystem, &renamed_filesystem).output().unwrap());

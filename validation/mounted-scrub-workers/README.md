@@ -16,6 +16,23 @@ chunk payloads, and requires the live CLI to report both chunks in file
 order without modifying the member. It restores the bytes and verifies the
 file and a subsequent clean scan.
 
+### Root scope
+
+Run this separately from the worker trial. Use a disposable guest or a
+private mount namespace with a fresh `/run/tidefs` on tmpfs:
+
+```sh
+python3 validation/mounted-scrub-workers/check-root-scope.py /path/to/tidefsctl /path/to/scratch
+```
+
+This test compares the root's scrub count with the result when the child
+is the first carrier. It also checks refusal without a scan when the root
+is absent, covered by another mount, or detached. The read-only scan and
+refusals must leave the exported member unchanged. `--stock` expects the
+old incorrect results for a matched baseline.
+
+### Worker timing
+
 To compare timing with the serial build, omit `--damage` and pass `serial`
 with the reference binary or `workers` with the candidate. Alternate the
 builds on the same guest. Each invocation checks five full scans and
