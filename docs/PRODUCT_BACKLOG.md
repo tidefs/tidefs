@@ -8434,6 +8434,11 @@ flush. If stdout fails, the CLI exits 1 and reports the output failure and
 any owner errors on stderr. Direct status, Pool scan, offline routes, and
 text output are unchanged.
 
+**Taken — a013: deadline for Pool-scoped live dataset inventory.** Apply the
+existing five-second connected readout budget to live `dataset list`,
+`filesystem list`, and `volume list` for a selected Pool. Keep normal and
+exported inventory, snapshot scans, and mutating commands unchanged.
+
 **Aggregate inventory stops waiting for a stalled connected owner.**
 The old `pool list` stalled on a partial reply and never queried a later
 healthy owner. It now gives each connected exchange five seconds, reports
