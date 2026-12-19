@@ -36824,10 +36824,10 @@ removed its inode. Both `fsync` and `fdatasync` now return `ENOENT` in that
 case. A descriptor that survives rollback and a still-open unlinked file
 whose inode remains present can still synchronize.
 
-**Taken — verify warm mappings across live filesystem rollback (`1550dd71`).**
-Keep a shared read-only mapping and both dataset caches warm. Verify the
-restored pages without dropping them from the application and check that
-rollback does not evict the unrelated mount's owner cache.
+**Verify warm mappings across live filesystem rollback.**
+The [mounted regression test](../validation/owner-cache-scan/README.md#check-a-warm-mapping-across-live-rollback)
+checks that root and child rollbacks restore bytes in the original shared
+mapping without evicting the other mount's owner cache.
 
 **Linux FUSE sees the restored bytes and names after live rollback.**
 A descriptor held open across rollback saw the captured bytes and shorter

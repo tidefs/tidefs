@@ -2222,6 +2222,31 @@ of the same dataset started with fresh live counters. When the last
 mount closed, the retired contribution equaled total activity. Reimport
 reset the counters, and all nine file checks returned exact bytes.
 
+### Check a warm mapping across live rollback
+
+In the [private mount namespace](#run-the-workload), run both scopes:
+
+```sh
+python3 -B validation/owner-cache-scan/mapped_rollback.py TIDEFSCTL SCRATCH root
+python3 -B validation/owner-cache-scan/mapped_rollback.py TIDEFSCTL SCRATCH child
+```
+
+The fixture uses the default writable FUSE profile with `noatime`. It
+warms both owner caches and reads a page from an existing shared read-only
+mapping. After rollback, it loads the same page without dropping pages or
+reopening the file. The mapping must return the snapshot bytes, the
+other mount's cache must keep its charge, and its next buffered read
+must hit the owner cache.
+
+On Linux `7.0.0-44-generic`, three runs per scope passed using the
+owner built for `tidefs/tidefs@2b278c215c`. The traced page load sent no
+FUSE READ before rollback. After rollback, it sent one 64 KiB READ and
+the next load hit the Linux page cache. Each rollback released 65,724
+bytes of owner-cache charge from the target while leaving the other
+mount's charge and counters unchanged. All twelve file comparisons
+after reimport matched. This checks a completed rollback with an
+existing mapping, not racing faults or writable mappings.
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`
