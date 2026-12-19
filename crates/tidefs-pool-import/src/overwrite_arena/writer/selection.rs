@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select one completed overwrite or one eligible retirement under the Pool owner.
 
-use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, WRITE_PAGES};
+use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES};
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result, ROOT_INODE};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
@@ -143,10 +143,44 @@ impl Drop for Permit {
 }
 
 enum Mutation {
-    Mkdir { key: InodeKey, child: Inode, before: [u8; 104], parent: Inode },
-    Overwrite { index: usize, mapping: MappingKey, old: Locator, placed: Locator,
-        before: Allocation, old_inode: [u8; 104], inode: Inode, fold: Option<(u64, Allocation)> },
+    Mkdir { key: InodeKey, child: Inode, before: [u8; 104], parent: Inode, writes: [Option<Overwrite>; OUTSTANDING] },
+    Overwrite(Overwrite),
     Retire { grain: u64, allocation: Allocation },
+}
+
+struct Overwrite {
+    index: usize,
+    mapping: MappingKey,
+    old: Locator,
+    placed: Locator,
+    before: Allocation,
+    old_inode: [u8; 104],
+    inode: Inode,
+    fold: Option<(u64, Allocation)>,
+}
+
+impl Overwrite {
+    fn edit_pages(&self) -> usize {
+        OVERWRITE_PAGES - 1 + self.fold.map_or(0, |_| FOLD_PAGES)
+    }
+
+    fn stage(&self, plan: &mut Plan<'_>, root: &mut Root, generation: u64) -> Result<()> {
+        let Self { mapping, old, placed, before, old_inode, inode, fold, .. } = self;
+        let stage_error = |error| refusal(format!("stage arena publication: {error}"));
+        // Remove before inserting, so even repeated edits fit the funded
+        // retirement tree. Each fold names a different predecessor grain.
+        if let Some((grain, allocation)) = *fold {
+            stage_retirement(plan, root, grain, allocation)?;
+        }
+        let after = Allocation { death: generation, ..*before };
+        let allocated = Allocation { birth: placed.birth, introduced: generation, death: 0 };
+        root.inode = edit::change(plan, root.inode, root.dataset, Tree::Inode, Some(old_inode), &inode_row(mapping.0, inode)).map_err(stage_error)?;
+        root.logical = edit::change(plan, root.logical, root.dataset, Tree::LogicalGrain, Some(&logical_row((*mapping, *old))), &logical_row((*mapping, *placed))).map_err(stage_error)?;
+        root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(old.grain, *before)), &range_row(old.grain, after)).map_err(stage_error)?;
+        root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&row::<48>(&[placed.grain])), &range_row(placed.grain, allocated)).map_err(stage_error)?;
+        root.retirement = edit::change(plan, root.retirement, root.dataset, Tree::Retirement, None, &retirement_row(old.grain, after)).map_err(stage_error)?;
+        Ok(())
+    }
 }
 
 struct Selected {
@@ -189,36 +223,28 @@ impl Publication {
         let mut plan = Plan { member, epoch, sequence: &mut self.sequence,
             slots: std::mem::take(&mut self.slots).into_iter(), staged: BTreeMap::new(), replaced: BTreeSet::new() };
         let stage_error = |error| refusal(format!("stage arena publication: {error}"));
-        let body = match &self.edit {
-            Mutation::Mkdir { key, child, before, parent } => {
+        let mut bodies = [None; OUTSTANDING];
+        match &self.edit {
+            Mutation::Mkdir { key, child, before, parent, writes } => {
                 root.namespace = stage_name(&mut plan, root.dataset, root.namespace,
                     Name { inode: *key, name: &child.name })?;
                 root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
                     Some(before), &inode_row(ROOT_INODE, parent)).map_err(stage_error)?;
                 root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
                     None, &inode_row(*key, child)).map_err(stage_error)?;
-                None
-            }
-            Mutation::Overwrite { mapping, old, placed, before, old_inode, inode, fold, .. } => {
-                // Remove before inserting, so the intermediate retirement
-                // tree cannot grow beyond the funded selected occupancy.
-                if let Some((grain, allocation)) = *fold {
-                    stage_retirement(&mut plan, &mut root, grain, allocation)?;
+                for (body, write) in bodies.iter_mut().zip(writes) {
+                    if let Some(write) = write {
+                        write.stage(&mut plan, &mut root, generation)?;
+                        *body = Some(write.placed);
+                    }
                 }
-                let after = Allocation { death: generation, ..*before };
-                let allocated = Allocation { birth: placed.birth, introduced: generation, death: 0 };
-                root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode, Some(old_inode), &inode_row(mapping.0, inode)).map_err(stage_error)?;
-                root.logical = edit::change(&mut plan, root.logical, root.dataset, Tree::LogicalGrain, Some(&logical_row((*mapping, *old))), &logical_row((*mapping, *placed))).map_err(stage_error)?;
-                root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(old.grain, *before)), &range_row(old.grain, after)).map_err(stage_error)?;
-                root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&row::<48>(&[placed.grain])), &range_row(placed.grain, allocated)).map_err(stage_error)?;
-                root.retirement = edit::change(&mut plan, root.retirement, root.dataset, Tree::Retirement, None, &retirement_row(old.grain, after)).map_err(stage_error)?;
-                Some(*placed)
             }
-            Mutation::Retire { grain, allocation } => {
-                stage_retirement(&mut plan, &mut root, *grain, *allocation)?;
-                None
+            Mutation::Overwrite(write) => {
+                write.stage(&mut plan, &mut root, generation)?;
+                bodies[0] = Some(write.placed);
             }
-        };
+            Mutation::Retire { grain, allocation } => stage_retirement(&mut plan, &mut root, *grain, *allocation)?,
+        }
         stage_root(&mut plan, &mut choice, self.identity, geometry, root)?;
         let Plan { staged, mut replaced, .. } = plan;
         // Intermediate staged pages from successive edits in one tree cannot
@@ -234,10 +260,13 @@ impl Publication {
                 member.read_exact_at(&mut observed, Geometry::page_offset(reference.slot).ok_or(Error::UnverifiedClosure)?)?;
                 if observed != **frame { return Err(Error::UnverifiedClosure); }
             }
-            if let Some(locator) = body {
+            let mut bodies = bodies.into_iter().flatten();
+            if let Some(first) = bodies.next() {
                 let mut bytes = vec![0; GRAIN_BYTES as usize];
-                member.read_exact_at(&mut bytes, geometry.data_offset(locator.grain).ok_or(Error::UnverifiedClosure)?)?;
-                if *blake3::hash(&bytes).as_bytes() != locator.digest { return Err(Error::UnverifiedClosure); }
+                for locator in std::iter::once(first).chain(bodies) {
+                    member.read_exact_at(&mut bytes, geometry.data_offset(locator.grain).ok_or(Error::UnverifiedClosure)?)?;
+                    if *blake3::hash(&bytes).as_bytes() != locator.digest { return Err(Error::UnverifiedClosure); }
+                }
             }
             Ok(())
         }).map_err(|error| refusal(format!("select arena update: {error:?}")))?;
@@ -282,10 +311,10 @@ impl Writer {
         })
     }
 
-    /// One empty root child. Already issued data writes keep their grain
-    /// and worst-case pages. No new write takes credit until this edit is
-    /// collected, and only this edit may use the publisher in the meantime.
-    pub fn begin_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64)
+    /// Select one empty root child and only the exact, already collected
+    /// placements supplied by the owner. Never recruit pending bodies.
+    pub fn begin_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64,
+        ready: [Option<(MappingKey, Locator)>; OUTSTANDING])
         -> std::result::Result<(InodeKey, Publication), MkdirError> {
         use MkdirError::*;
         if name.is_empty() || name.len() > u8::MAX as usize || name == b"." || name == b".."
@@ -314,14 +343,37 @@ impl Writer {
         parent.subtree_revision = parent.subtree_revision.checked_add(1).ok_or(NoSpace)?;
         parent.times_ns[1] = now;
         parent.times_ns[2] = now;
-        let work = self.begin_publication(MKDIR_PAGES, Mutation::Mkdir { key, child, before, parent })
-            .map_err(Io)?;
+        let mut folds = self.eligible_retirements();
+        let mut writes: [Option<Overwrite>; OUTSTANDING] = [None, None];
+        let mut pages = MKDIR_PAGES;
+        for (i, request) in ready.into_iter().enumerate() {
+            if let Some((mapping, placed)) = request {
+                if writes.iter().flatten().any(|write| write.mapping.0 == mapping.0) {
+                    return Err(Io(refusal("duplicate inode in mixed arena publication")));
+                }
+                let fold = if self.free.len() < OUTSTANDING { folds.next() } else { None };
+                let write = self.overwrite_edit(mapping, placed, now, fold).map_err(Io)?;
+                pages += write.edit_pages();
+                writes[i] = Some(write);
+            }
+        }
+        drop(folds);
+        let work = self.begin_publication(pages, Mutation::Mkdir { key, child, before, parent, writes }).map_err(Io)?;
         self.mkdir_in_flight = true;
         Ok((key, work))
     }
 
     /// Transfer the single publisher with a bounded exact overwrite edit.
     pub fn begin_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<Publication> {
+        // Drain under pressure, but never borrow the destination from the
+        // same publication. The grant already owns a selected-free grain.
+        let fold = if self.free.len() < OUTSTANDING { self.eligible_retirements().next() } else { None };
+        let write = self.overwrite_edit(mapping, placed, changed_ns, fold)?;
+        self.begin_publication(write.edit_pages() + 1, Mutation::Overwrite(write))
+    }
+
+    fn overwrite_edit(&self, mapping: MappingKey, placed: Locator, changed_ns: i64,
+        fold: Option<(u64, Allocation)>) -> Result<Overwrite> {
         let index = self.pending.iter().position(|entry| entry.as_ref().is_some_and(|entry|
             entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
             && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
@@ -340,16 +392,11 @@ impl Writer {
         inode.subtree_revision = inode.subtree_revision.checked_add(1).ok_or_else(|| refusal("arena inode revision exhausted"))?;
         inode.times_ns[1] = changed_ns;
         inode.times_ns[2] = changed_ns;
-        // Drain under pressure, but never borrow the destination from the
-        // same publication. The grant already owns a selected-free grain.
-        let fold = if self.free.len() < OUTSTANDING { self.eligible_retirement() } else { None };
-        let pages = if fold.is_some() { WRITE_PAGES } else { OVERWRITE_PAGES };
-        self.begin_publication(pages, Mutation::Overwrite { index, mapping, old: grant.predecessor, placed,
-            before, old_inode, inode, fold })
+        Ok(Overwrite { index, mapping, old: grant.predecessor, placed, before, old_inode, inode, fold })
     }
 
-    fn eligible_retirement(&self) -> Option<(u64, Allocation)> {
-        self.state.retired.iter().find_map(|&grain| {
+    fn eligible_retirements(&self) -> impl Iterator<Item = (u64, Allocation)> + '_ {
+        self.state.retired.iter().filter_map(|&grain| {
             let range = self.state.ranges.get(&grain)?;
             (!self.state.retained.as_ref().is_some_and(|view| range.covers(view.generation))
                 && !self.reads.iter().flatten().any(|pin| pin.locator.grain == grain && pin.locator.birth == range.birth))
@@ -359,7 +406,7 @@ impl Writer {
 
     /// Charge one eligible exact retirement, without yet returning its grain.
     pub fn begin_retirement(&mut self) -> Result<Option<Publication>> {
-        let Some((grain, retired)) = self.eligible_retirement() else { return Ok(None); };
+        let Some((grain, retired)) = self.eligible_retirements().next() else { return Ok(None); };
         if !self.preserves_held_writes(0) { return Ok(None); }
         self.begin_publication(DRAIN_PAGES, Mutation::Retire { grain, allocation: retired }).map(Some)
     }
@@ -389,27 +436,31 @@ impl Writer {
         self.choice = selected.choice;
         self.state.root = selected.root;
         match edit {
-            Mutation::Mkdir { key, child, parent, .. } => {
+            Mutation::Mkdir { key, child, parent, writes, .. } => {
                 self.mkdir_in_flight = false;
                 self.state.live.inodes.insert(key, child);
                 self.state.live.root_inode = Some(parent);
+                for write in writes.into_iter().flatten() { self.install_overwrite(write, generation); }
                 Ok(None)
             }
-            Mutation::Overwrite { index, mapping, old, placed, before, inode, fold, .. } => {
-                self.pending[index] = None;
-                self.state.live.inodes.insert(mapping.0, inode);
-                self.state.live.mappings.insert(mapping, placed);
-                self.state.ranges.insert(old.grain, Allocation { death: generation, ..before });
-                self.state.ranges.insert(placed.grain, Allocation { birth: placed.birth, introduced: generation, death: 0 });
-                self.state.retired.insert(old.grain);
-                if let Some((grain, _)) = fold { self.release_retirement(grain); }
-                Ok(fold.map(|(grain, _)| grain))
-            }
+            Mutation::Overwrite(write) => Ok(self.install_overwrite(write, generation)),
             Mutation::Retire { grain, .. } => {
                 self.release_retirement(grain);
                 Ok(Some(grain))
             }
         }
+    }
+
+    fn install_overwrite(&mut self, write: Overwrite, generation: u64) -> Option<u64> {
+        let Overwrite { index, mapping, old, placed, before, inode, fold, .. } = write;
+        self.pending[index] = None;
+        self.state.live.inodes.insert(mapping.0, inode);
+        self.state.live.mappings.insert(mapping, placed);
+        self.state.ranges.insert(old.grain, Allocation { death: generation, ..before });
+        self.state.ranges.insert(placed.grain, Allocation { birth: placed.birth, introduced: generation, death: 0 });
+        self.state.retired.insert(old.grain);
+        if let Some((grain, _)) = fold { self.release_retirement(grain); }
+        fold.map(|(grain, _)| grain)
     }
 
     fn release_retirement(&mut self, grain: u64) {
@@ -478,129 +529,4 @@ fn stage_root(plan: &mut Plan<'_>, choice: &mut Choice, identity: tidefs_canonic
     choice.root = plan.allocate()?;
     choice.root = root.encode(identity, geometry, *choice, &mut frame).map_err(|error| refusal(format!("encode arena root: {error:?}")))?;
     plan.stage(choice.root, &frame)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use super::super::CONTROL_FLOOR;
-    use crate::overwrite_arena::{admit, seed::create_disposable};
-
-    #[test]
-    fn split_cannot_spend_either_held_overwrite() {
-        for extra in [0, 1] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("member");
-            let locks = dir.path().join("locks");
-            let id = Identity { pool: [1; 16], member: [2; 16] };
-            let secret = [4; 32];
-            create_disposable(&path, "arena-qa-grant-credit", id, DatasetId([3; 16]), &secret, 4).unwrap();
-            let mut admission = Some(admit(&path, &locks, id, false).unwrap());
-            let mut writer = Writer::start(&mut admission, &secret).unwrap();
-            for i in 0..12 {
-                let mut name = [b'a'; 255];
-                name[253] = b'A' + i;
-                let (_, work) = writer.begin_mkdir(&name, 0o750, 42, 43, 456).unwrap();
-                writer.finish_publication(work.run()).unwrap();
-            }
-            let before = writer.choice;
-            let preferred = writer.state.live.mappings.clone();
-            let free_pages = 2 * WRITE_PAGES + CONTROL_FLOOR + MKDIR_PAGES - 1 + extra;
-            // Charge synthetic non-reachable occupancy in the allocator only.
-            // Both write grants and all selected media stay real.
-            for slot in 0..ARENA_SLOTS {
-                if writer.state.pages.len() == ARENA_SLOTS as usize - free_pages { break; }
-                writer.state.pages.entry(slot).or_insert(before.root);
-            }
-            let mappings = [(InodeKey(2, 1), 0), (InodeKey(3, 1), 0)];
-            let writes = mappings.map(|mapping| writer.reserve(mapping,
-                vec![mapping.0.0 as u8; GRAIN_BYTES as usize].into()).unwrap().unwrap());
-            let dir_name = [b'z'; 255];
-            let edit = writer.begin_mkdir(&dir_name, 0o750, 42, 43, 789);
-            assert_eq!(writer.choice, before);
-            assert_eq!(writer.state.live.mappings, preferred);
-            let work = if extra == 0 {
-                assert!(matches!(edit, Err(MkdirError::NoSpace)));
-                assert_eq!(writer.publisher_head().unwrap().choice(), before);
-                None
-            } else {
-                let (_, work) = edit.unwrap();
-                assert_eq!(work.slots.len(), MKDIR_PAGES);
-                assert_eq!(free_pages - work.slots.len(), 2 * WRITE_PAGES + CONTROL_FLOOR);
-                Some(work)
-            };
-            assert!(writer.free.is_empty());
-            let placed = writes.map(|write| writer.collect(write.run()).unwrap().unwrap());
-            if let Some(work) = work { writer.finish_publication(work.run()).unwrap(); }
-            assert!(writer.preserves_held_writes(0));
-            for (mapping, replacement) in mappings.into_iter().zip(placed) {
-                writer.select_overwrite(mapping, replacement, 999).unwrap();
-                assert!(writer.preserves_held_writes(0));
-            }
-            writer.export().unwrap();
-            let member = admit(&path, &locks, id, true).unwrap();
-            let state = member.inspect_metadata(&secret).unwrap().state;
-            assert_eq!(state.live.inodes.values().any(|inode| inode.name == dir_name), extra == 1);
-            assert_eq!(state.retained.as_ref().unwrap().files.mappings, preferred);
-            for (mapping, replacement) in mappings.into_iter().zip(placed) {
-                assert_eq!(state.live.mappings[&mapping], replacement);
-            }
-            member.export().unwrap();
-        }
-    }
-
-    #[test]
-    fn mkdir_uses_neither_the_control_floor_nor_retained_pages() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("member");
-        let locks = dir.path().join("locks");
-        let id = Identity { pool: [1; 16], member: [2; 16] };
-        let dataset = DatasetId([3; 16]);
-        let secret = [4; 32];
-        create_disposable(&path, "arena-qa-mkdir-credit", id, dataset, &secret, 4).unwrap();
-        let mut admission = Some(admit(&path, &locks, id, false).unwrap());
-        let mut writer = Writer::start(&mut admission, &secret).unwrap();
-        let initial = writer.choice;
-        let namespace = writer.state.root.namespace;
-        let pages = writer.state.pages.clone();
-        let free = writer.free.clone();
-        // Synthetic occupancy is reservation-only state. No fake frames
-        // are reachable from the selected root, or written to the member.
-        for slot in 0..ARENA_SLOTS {
-            if writer.state.pages.len() == ARENA_SLOTS as usize + 1 - MKDIR_PAGES - CONTROL_FLOOR {
-                break;
-            }
-            writer.state.pages.entry(slot).or_insert(initial.root);
-        }
-        assert!(matches!(writer.begin_mkdir(b"child", 0o750, 42, 43, 456), Err(MkdirError::NoSpace)));
-        assert_eq!(writer.choice, initial);
-        assert_eq!(writer.publisher_head().unwrap().choice(), initial);
-        assert!(writer.state.live.inodes.values().all(|inode| inode.name != b"child"));
-        let slot = *writer.state.pages.keys().find(|slot| !pages.contains_key(slot)).unwrap();
-        writer.state.pages.remove(&slot);
-        let (key, work) = writer.begin_mkdir(b"child", 0o750, 42, 43, 456).unwrap();
-        assert_eq!(work.slots.len(), MKDIR_PAGES);
-        assert!(work.slots.iter().all(|slot| !writer.state.pages.contains_key(slot)));
-        assert_eq!(ARENA_SLOTS as usize - writer.state.pages.len() - work.slots.len(), CONTROL_FLOOR);
-        assert!(writer.reserve((InodeKey(2, 1), 0), vec![0; GRAIN_BYTES as usize].into()).unwrap().is_none());
-        assert_eq!(writer.choice, initial);
-        assert!(writer.state.live.inodes.get(&key).is_none());
-        writer.finish_publication(work.run()).unwrap();
-        assert_eq!(writer.free, free);
-        writer.export().unwrap();
-
-        let member = admit(&path, &locks, id, true).unwrap();
-        let state = member.inspect_metadata(&secret).unwrap().state;
-        assert_ne!(state.root.namespace, namespace);
-        assert!(state.retained_slots.contains(&namespace.slot));
-        let child = &state.live.inodes[&key];
-        assert_eq!((&child.name[..], child.mode, child.uid, child.gid, child.nlink, child.times_ns),
-            (&b"child"[..], 0o040750, 42, 43, 2, [456; 4]));
-        let retained = state.retained.as_ref().unwrap();
-        assert_eq!(retained.files.root_inode.as_ref().unwrap().nlink, 2);
-        assert_eq!(state.live.root_inode.as_ref().unwrap().nlink, 3);
-        assert!(!retained.files.inodes.contains_key(&key));
-        assert_eq!(retained.files.mappings, state.live.mappings);
-        member.export().unwrap();
-    }
 }

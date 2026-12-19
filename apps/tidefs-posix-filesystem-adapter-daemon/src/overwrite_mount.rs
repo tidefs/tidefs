@@ -33,7 +33,7 @@ struct Read { handle: u64, key: InodeKey, pending: Option<PendingRead>, reply: R
 struct Write { mapping: MappingKey, pending: Option<PendingPlacement>, placed: Option<Locator>, reply: ReplyWrite }
 struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, reply: ReplyWrite }
 struct Sync { ino: u64, reply: ReplyEmpty }
-enum Selecting { Write(usize), Retire, Mkdir(InodeKey, ReplyEntry) }
+enum Selecting { Write(usize), Retire, Mkdir(InodeKey, ReplyEntry, [bool; WRITE_LIMIT]) }
 
 struct Arena {
     writer: Option<Writer>,
@@ -128,18 +128,25 @@ impl Arena {
         if let Err(error) = &result { eprintln!("arena publication: {error}"); self.broken = true; }
         match selecting {
             Selecting::Write(index) => {
-                let write = self.writes[index].take().expect("selected write");
-                if result.is_ok() { write.reply.written(GRAIN_BYTES as u32); }
-                else { self.fail_write(write.mapping.0.0, write.reply, libc::EIO); }
+                self.reply_selected_write(index, result.is_ok());
             }
             Selecting::Retire => {}
-            Selecting::Mkdir(expected, reply) => {
+            Selecting::Mkdir(expected, reply, writes) => {
+                for (index, selected) in writes.into_iter().enumerate() {
+                    if selected { self.reply_selected_write(index, result.is_ok()); }
+                }
                 match self.attr(expected.0) {
                     Some((key, attr)) if result.is_ok() && key == expected => reply.entry(&TTL, &attr, key.1),
                     _ => { self.broken = true; reply.error(libc::EIO); }
                 }
             }
         }
+    }
+
+    fn reply_selected_write(&mut self, index: usize, published: bool) {
+        let write = self.writes[index].take().expect("selected write");
+        if published { write.reply.written(GRAIN_BYTES as u32); }
+        else { self.fail_write(write.mapping.0.0, write.reply, libc::EIO); }
     }
 
     fn drive_writes(&mut self) -> io::Result<()> {
@@ -311,9 +318,18 @@ impl Filesystem for Arena {
             reply.error(libc::EAGAIN);
             return;
         }
+        // A placement may have arrived after the poll turn and before
+        // this request. Collect it without delaying an isolated mkdir.
+        if let Err(error) = self.poll_writes() {
+            eprintln!("arena collect before mkdir: {error}");
+            self.broken = true;
+            reply.error(libc::EIO);
+            return;
+        }
+        let ready = std::array::from_fn(|i| self.writes[i].as_ref().and_then(|job| Some((job.mapping, job.placed?))));
         // The kernel enforces root write/search permission through
         // DefaultPermissions. There is no setgid parent or ACL inheritance.
-        let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode & !umask, req.uid(), req.gid(), now_ns()) {
+        let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode & !umask, req.uid(), req.gid(), now_ns(), ready) {
             Ok(issued) => issued,
             Err(error) => {
                 reply.error(match error {
@@ -333,7 +349,7 @@ impl Filesystem for Arena {
             reply.error(libc::EIO);
             return;
         }
-        self.selecting = Some(Selecting::Mkdir(key, reply));
+        self.selecting = Some(Selecting::Mkdir(key, reply, ready.map(|write| write.is_some())));
     }
 
     fn readdir(&mut self, _: &Request<'_>, ino: u64, _: u64, offset: i64, mut reply: ReplyDirectory) {
