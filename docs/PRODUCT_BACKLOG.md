@@ -9227,6 +9227,14 @@ combined fix. Sustained performance and an official distribution
 signature are still unqualified. The table includes
 earlier evidence; it does not combine partial passes into release acceptance.
 
+**Taken — session b851, M5 ublk commit-before-reply without RXE.**
+Exercise the existing write-reply fault and voter kernel cut without adding
+an RXE source to the final verifier. Require the same installed writer to
+settle from the surviving quorum's receipt without resubmitting its write,
+a lone-voter refusal on restart, and exact cold ublk readback. This is a
+same-host software prerequisite, not the independent-node bench. Limit
+changes to the clustered ublk fixture and its documentation.
+
 **Verified existing behavior — named ublk reports damaged indexed record headers as I/O errors.**
 On source `bc0db5086d` in VM 104 with Linux `7.0.0-44-generic`, the fixture
 synced independent target and guard ranges on a singleton, enabled
