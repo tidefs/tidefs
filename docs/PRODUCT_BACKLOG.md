@@ -5716,6 +5716,13 @@ hold` returned “unsupported live-owner command” after a read-only remount.
 The unmounted child had already refused correctly. The readout deadline
 did not change either refusal. Clippy and the Rocq kernel check passed.
 
+**Taken — a013: bound connected live property reads.**
+Apply the existing five-second owner reply budget to `get` and `list-props`
+requests from `tidefsctl`. A stopped Linux FUSE owner currently holds these
+calls past the inventory deadline. Verify a bounded refusal with no property
+values and an exact Pool identity, then normal output after resume. Keep
+property writes, owner discovery, and offline inspection unchanged.
+
 **Offline snapshot holds retain the exported roster.** With explicit devices,
 `snapshot holds` reads through the exact read-only members under the Pool
 import claim. The Linux mirror test checked the named and complete report,
