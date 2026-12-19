@@ -91,6 +91,8 @@ struct Mount {
     write_limit: usize,
     checkpoint_group: bool,
     buffered: bool,
+    cover: bool,
+    covering: Option<ReplyEmpty>,
     parked: [Option<Buffered>; 2],
     control: Option<Control<Publication, io::Result<Completed>>>,
     trace: Option<Trace>,
@@ -148,23 +150,10 @@ impl Mount {
             } else {
                 reply.error(libc::EAGAIN);
             }
-        } else if let Some(parked) = &self.parked[(ino - 2) as usize] {
-            let reader = self.reader.as_mut().expect("compact owner");
-            match reader.submit_write(&self.sockets, parked.mapping, &parked.bytes, false) {
-                Ok(Some(body)) => {
-                    let buffered = self.parked[(ino - 2) as usize].take().expect("funded edit");
-                    let mut sync = std::array::from_fn(|_| None);
-                    sync[0] = Some(reply);
-                    self.writes.push_back(WriteJob {
-                        ino,
-                        count: buffered.bytes.len() as u32,
-                        reply: WriteReply::Buffered(buffered),
-                        phase: WritePhase::Body(body),
-                        sync,
-                        timing: Timing::default(),
-                    });
-                }
-                Ok(None) => reply.error(libc::EAGAIN),
+        } else if self.parked[(ino - 2) as usize].is_some() {
+            match self.post_parked(ino) {
+                Ok(true) => self.writes.back_mut().expect("posted edit").sync[0] = Some(reply),
+                Ok(false) => reply.error(libc::EAGAIN),
                 Err(error) => {
                     eprintln!("compact funded WRITE drain: {error}");
                     self.fence();
@@ -175,6 +164,64 @@ impl Mount {
             reply.ok();
         }
     }
+
+    fn cover(&mut self, reply: ReplyEmpty) {
+        if !self.cover {
+            reply.error(libc::EOPNOTSUPP);
+        } else if self.fenced {
+            reply.error(libc::EIO);
+        } else if !self.writes.is_empty() || self.covering.is_some() {
+            // No room for a different cut while another edit owns the
+            // publisher. Do not silently include or replace its bytes.
+            reply.error(libc::EAGAIN);
+        } else {
+            for (ino, _, _) in FILES {
+                if self.parked[(ino - 2) as usize].is_none() {
+                    continue;
+                }
+                match self.post_parked(ino) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // Some work may already have posted. The caller can
+                        // retry; this request does not report it durable.
+                        reply.error(libc::EAGAIN);
+                        return;
+                    }
+                    Err(error) => {
+                        eprintln!("compact covering drain: {error}");
+                        self.fence();
+                        reply.error(libc::EIO);
+                        return;
+                    }
+                }
+            }
+            if self.writes.is_empty() {
+                reply.ok();
+            } else {
+                self.covering = Some(reply);
+            }
+        }
+    }
+
+    fn post_parked(&mut self, ino: u64) -> io::Result<bool> {
+        let slot = &mut self.parked[(ino - 2) as usize];
+        let parked = slot.as_ref().expect("funded edit");
+        let reader = self.reader.as_mut().expect("compact owner");
+        let Some(body) = reader.submit_write(&self.sockets, parked.mapping, &parked.bytes, false)? else {
+            return Ok(false);
+        };
+        let buffered = slot.take().expect("funded edit");
+        self.writes.push_back(WriteJob {
+            ino,
+            count: buffered.bytes.len() as u32,
+            reply: WriteReply::Buffered(buffered),
+            phase: WritePhase::Body(body),
+            sync: std::array::from_fn(|_| None),
+            timing: Timing::default(),
+        });
+        Ok(true)
+    }
+
 
     fn settle_write(job: WriteJob, error: Option<i32>) {
         if let WriteReply::Durable(reply) = job.reply {
@@ -199,6 +246,9 @@ impl Mount {
 
     fn fence(&mut self) {
         self.fenced = true;
+        if let Some(reply) = self.covering.take() {
+            reply.error(libc::EIO);
+        }
         for job in self.writes.drain(..) {
             Self::settle_write(job, Some(libc::EIO));
         }
@@ -275,6 +325,19 @@ impl Mount {
                     trace.record(row);
                 }
             }
+        }
+        if self.writes.is_empty() {
+            if let Some(reply) = self.covering.take() {
+                reply.ok();
+            }
+        }
+        // Unlike per-file sync, this request already covers both jobs. A
+        // completed head need not become durable before the covered tail.
+        let group = self.checkpoint_group;
+        if group && self.covering.is_some()
+            && self.writes.iter().any(|job| matches!(job.phase, WritePhase::Body(_)))
+        {
+            return Ok(());
         }
         if self
             .writes
@@ -394,6 +457,9 @@ impl Filesystem for Mount {
             .set_max_write((if self.control.is_some() { 2 } else { 1 } * GRAIN_BYTES) as u32)
             .map_err(|_| libc::EINVAL)?;
         let _ = config.add_capabilities(crate::fusewire::init_flags::FUSE_ASYNC_DIO);
+        if self.cover {
+            let _ = config.request_syncfs();
+        }
         Ok(())
     }
 
@@ -401,7 +467,8 @@ impl Filesystem for Mount {
         let Some(reader) = self.reader.take() else {
             return Ok(());
         };
-        let in_flight = self.parked.iter().any(Option::is_some)
+        let in_flight = self.covering.is_some()
+            || self.parked.iter().any(Option::is_some)
             || !self.writes.is_empty()
             || self.reads.iter().any(Option::is_some);
         if let Some(control) = self.control.as_mut() {
@@ -637,7 +704,8 @@ impl Filesystem for Mount {
             reply.error(libc::EOPNOTSUPP);
             return;
         }
-        if self.writes.len() >= self.write_limit
+        if self.covering.is_some()
+            || self.writes.len() >= self.write_limit
             || self.writes.iter().any(|job| job.ino == ino)
             || self.reads.iter().flatten().any(|job| job.ino == ino)
         {
@@ -712,6 +780,22 @@ impl Filesystem for Mount {
         }
     }
 
+    fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
+        self.cover(reply);
+    }
+
+    fn fsyncdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
+        // The compact root is the only directory; default opendir is stateless with fh 0.
+        if ino != ROOT || fh != 0 {
+            reply.error(libc::EBADF);
+        } else if !self.cover {
+            // Preserve the trait's behavior when the experiment is disabled.
+            reply.error(libc::ENOSYS);
+        } else {
+            self.cover(reply);
+        }
+    }
+
     fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
         self.sync(ino, fh, reply);
     }
@@ -757,6 +841,10 @@ pub fn run(
     if buffered && (!overlap || !prepaid || std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE").is_some()) {
         return Err("compact buffering requires the untraced prepaid mount".into());
     }
+    let cover = std::env::var_os("TIDEFS_COMPACT_QA_COVER").is_some();
+    if cover && !buffered {
+        return Err("compact mount-wide sync requires funded buffering".into());
+    }
     let trace = writable
         .then(|| std::env::var_os("TIDEFS_COMPACT_OWNER_TRACE"))
         .flatten()
@@ -784,6 +872,8 @@ pub fn run(
         write_limit: if overlap { MAX_WRITE_FLIGHTS } else { 1 },
         checkpoint_group,
         buffered,
+        cover,
+        covering: None,
         parked: [None, None],
         control,
         trace,
