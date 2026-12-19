@@ -35062,6 +35062,11 @@ replies and full Linux listener queues. The [watch checks](../validation/owner-c
 verified both causes, incomplete samples, and recovery with the same
 import. One-shot JSON and the owner protocol did not change.
 
+**Taken — publish the real owner import ID for watch discovery (`1550dd71`).**
+The socket check for `5a767adce0` supplied an ID the daemon omits from
+`owner.json`. Carry the existing counter-series tag in the runtime
+manifest and verify the startup gap against an actual mounted owner.
+
 **Pin the cache-watch import before the first poll.**
 The [socket regression check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import)
 reproduced a watch silently following a replacement import after an
