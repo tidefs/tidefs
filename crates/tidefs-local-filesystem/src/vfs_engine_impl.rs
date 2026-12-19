@@ -3883,6 +3883,9 @@ impl SharedPoolDatasetOwner {
         const SCOPE: &str = "mounted-filesystem-content";
         const SCOPE_TEXT: &str = "current mounted filesystem content (not the whole Pool)";
         let fs = self.borrow();
+        if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
+            return live_admin_error(1, "root filesystem is not mounted by this live owner");
+        }
         let retained_pool = fs.store.pool();
         let report = match fs.scrub_mounted_content() {
             Ok(report) => report,

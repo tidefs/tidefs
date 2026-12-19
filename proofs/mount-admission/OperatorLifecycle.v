@@ -2490,6 +2490,26 @@ Qed.
 
 Print Assumptions mount_inventory_path_requires_uncovered_ancestry.
 
+(* An imported engine is not itself proof of a carrier. The local scan
+   selects a running, visible carrier for the canonical root dataset. *)
+Definition mounted_pool_scrub_carrier root (carrier : option nat) running expected observed covers :=
+  match carrier with
+  | Some dataset =>
+      if Nat.eqb root dataset then mount_inventory_path running expected observed covers else None
+  | None => None
+  end.
+
+Theorem mounted_pool_scrub_requires_visible_root root carrier running expected observed covers path :
+  mounted_pool_scrub_carrier root carrier running expected observed covers = Some path ->
+  carrier = Some root /\ running = true /\ observed = Some expected /\ path = expected /\ ~ In true covers.
+Proof.
+  unfold mounted_pool_scrub_carrier. destruct carrier as [dataset|]; [|discriminate].
+  destruct (Nat.eqb_spec root dataset); [subst dataset|discriminate].
+  intro Scan. apply mount_inventory_path_requires_uncovered_ancestry in Scan. tauto.
+Qed.
+
+Print Assumptions mounted_pool_scrub_requires_visible_root.
+
 (* Managed topology changes use the same mount ancestry observation as status. *)
 Definition managed_topology_with_mount_ancestry filesystems serving closing failed_fs_close
     block_owned failed_block_close expected observed covers :=

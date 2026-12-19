@@ -1193,7 +1193,10 @@ The named-volume reports label the scope `committed-volume` or
 source kind, the failed report uses `scope: null` in JSON and omits the scope
 line in text. `pool scrub` reports `mounted-filesystem-content`: it checks
 current content of the Pool's mounted root filesystem, not other datasets.
-None of these commands scans the whole Pool.
+On a local Linux FUSE owner, a headless Pool, a child-only mount, or a root
+mount hidden by another mount does not satisfy this check. Mount or uncover
+the root filesystem before running `pool scrub`. None of these commands scans
+the whole Pool.
 
 ### Destroy or resume destroying an exported local Pool
 

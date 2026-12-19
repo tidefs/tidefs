@@ -2580,9 +2580,11 @@ fn dispatch_request(
             #[cfg(feature = "block-volume")]
             LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
         },
+        LivePoolAdminCommand::PoolScrub => {
+            pool_scrub(&request, manifest, admin, export_completion, shutdown)
+        }
         LivePoolAdminCommand::PoolSet
         | LivePoolAdminCommand::PoolIntegrityCheck
-        | LivePoolAdminCommand::PoolScrub
         | LivePoolAdminCommand::DeviceStatus
         | LivePoolAdminCommand::DeviceOffline
         | LivePoolAdminCommand::DeviceOnline
@@ -2959,6 +2961,57 @@ fn snapshot_extract(
     // Without a mount registry the selected owner's handler still checks the
     // target against its exact mounted dataset under the read guard.
     extract(primary)
+}
+
+fn pool_scrub(
+    request: &LivePoolAdminRequest,
+    manifest: &LiveOwnerManifest,
+    admin: &LiveOwnerAdmin,
+    completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    let primary = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner,
+        #[cfg(feature = "block-volume")]
+        LiveOwnerAdmin::StandaloneBlock { .. } => return unsupported_admin_command_response(request),
+    };
+    let not_mounted = || {
+        LivePoolAdminResponse::error(1, "root filesystem is not mounted by this live owner")
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(registry) = &completion.state.secondary {
+        // Hold the registry through the read-only scan so an owner-driven
+        // detach cannot retire the selected attachment underneath it.
+        let Ok(mounts) = registry.lock() else {
+            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+        };
+        if shutdown.load(Ordering::Acquire) {
+            return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+        }
+        let root = *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes();
+        if let Some(mount) = mounts.mounts.iter().find(|mount| mount.dataset_id == root) {
+            if mount.session.request_loop_stopped() || !mount.unmount.is_visible_for_report() {
+                return not_mounted();
+            }
+            return mount.owner.handle_live_pool_owner_admin_request(request);
+        }
+        if !mounts
+            .primary_mount
+            .as_ref()
+            .is_some_and(FuseExportUnmount::is_visible_for_report)
+            || primary.borrow().mounted_dataset_id() != root
+        {
+            return not_mounted();
+        }
+        return primary.handle_live_pool_owner_admin_request(request);
+    }
+    let _ = (completion, shutdown);
+    // Owners without the local mount registry retain their existing carrier
+    // admission; the filesystem handler still requires the canonical root.
+    if manifest.mountpoint.is_empty() {
+        return not_mounted();
+    }
+    primary.handle_live_pool_owner_admin_request(request)
 }
 
 fn snapshot_scrub(
