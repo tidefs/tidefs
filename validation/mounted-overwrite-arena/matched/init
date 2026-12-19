@@ -204,14 +204,6 @@ check_trim_instance() {
     workload retained "$trim_member" 0 4
 }
 
-wait_punched() {
-    for i in $($bb seq 1 200); do
-        if workload grain "$trim_member" 4 00 2>/dev/null; then return; fi
-        kill -0 "$trim_host"; $bb sleep .025
-    done
-    return 1
-}
-
 case "$phase" in
 trim-sharing|trim-sharing-cold)
     [ "$active" = 4 ]
@@ -235,13 +227,14 @@ trim-sharing|trim-sharing-cold)
         owner_c=$($bb cat /run/c.pid)
         # The third Pool either completes a physical trim or receives a
         # saturated refusal; it must not wait for either held worker.
-        if [ "$turns" = 3 ]; then
-            wait_punched
-            [ -e /run/trim.peer ]
-        fi
         wait_trim_custody "$owner_c" 1 "$trim_guid"
-        [ "$turns" != 2 ] || workload grain "$trim_member" 4 b1
-        [ "$turns" != 2 ] || [ ! -e /run/trim.peer ]
+        if [ "$turns" = 3 ]; then
+            [ -e /run/trim.peer ]
+            workload grain "$trim_member" 4 00
+        else
+            [ ! -e /run/trim.peer ]
+            workload grain "$trim_member" 4 b1
+        fi
         # Stop any new trim offers after the one measured from each Pool.
         # Existing connected jobs keep their own descriptors and custody.
         $bb rm /run/sockets/arena-trim.sock
@@ -258,8 +251,9 @@ trim-sharing|trim-sharing-cold)
         if [ "$turns" = 3 ]; then echo BENCH-TRIM-SPARE; else echo BENCH-TRIM-FULL; fi
         : > /run/trim.release
         for n in member b; do
-            trim_instance "$n"; wait_punched
+            trim_instance "$n"
             wait_trim_custody "$trim_host" 0 "$trim_guid"
+            workload grain "$trim_member" 4 00
             wait_trim_custody "$($bb cat "/run/$n.pid")" 1 "$trim_guid"
         done
     else
@@ -321,16 +315,13 @@ trim-release|trim-owner|trim-loss)
         ;;
     *)
         : > /run/trim.release
-        for i in $($bb seq 1 200); do
-            if after=$(workload grain "$member" 4 00 2>/dev/null); then break; fi
-            kill -0 "$trim_host"; $bb sleep .025
-        done
-        echo "$after"
+        # Do not sample st_blocks while the punch is still executing.
+        wait_trim_custody "$trim_host" 0
+        after=$(workload grain "$member" 4 00); echo "$after"
         [ "$((${before##* } - ${after##* }))" -eq 256 ]
         workload grain "$member" 3 44
         workload grain "$member" 5 b2
         echo BENCH-TRIM-PUNCHED
-        wait_trim_custody "$trim_host" 0
         if [ "$phase" = trim-owner ]; then
             # Reopen using the same real mount path, without optional trim.
             $bb umount /backing
