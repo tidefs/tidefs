@@ -45905,11 +45905,13 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
-**Taken — snajpagent a013, preserve effective FUSE xfstests rerun settings.**
-The manifest command must keep the actual VM and per-row deadlines,
-selected kernel and module inputs, and diagnostic settings. Check the
-command through the launcher's argument parser, including literal paths
-and an automatically expanded deadline. Do not change row verdicts.
+**FUSE xfstests manifests preserve the effective rerun settings.**
+The old command replayed a 30-second run with a 1,629-second deadline
+under different ambient settings. Linux and macOS host controls now
+replay the actual VM and per-row budgets, guest geometry, kernel and
+module paths, and diagnostic options, including an auto-expanded
+1,474-second deadline. Row and run verdict rules are unchanged. The
+command expects the same checkout and external inputs. No guest was booted.
 
 FUSE xfstests JSON reports now preserve literal output and kernel override
 paths. The old host wrapper could return success while writing unreadable

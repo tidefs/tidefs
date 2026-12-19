@@ -490,9 +490,13 @@ Without it, even a zero QEMU exit blocks the overall run. A completed row
 keeps its own verdict, and an observed row failure still makes the run
 fail. The host control supplies
 simulated VM outcomes to the wrapper's report code and checks the published
-JSON, manifest, and command status. It also checks that paths containing
-quotes, backslashes, tabs, or Unicode survive JSON decoding, and that the
-manifest's command keeps the output path as one shell argument.
+JSON, manifest, and command status. It also runs the manifest command
+through the same launcher parser with different ambient defaults. The
+rerun preserves the selected rows, effective VM and per-row deadlines,
+guest geometry, kernel paths, and diagnostic settings, including paths
+with quotes, backslashes, tabs, or Unicode. Run the command from the same
+checkout and working directory with the same external files and host
+capabilities. It writes the report at the recorded output path.
 
 In the FUSE guest, a daemon readiness message does not establish that the
 scratch mount has the requested write mode. The mount helper checks the
