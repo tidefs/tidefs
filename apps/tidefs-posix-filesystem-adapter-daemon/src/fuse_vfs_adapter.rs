@@ -5129,7 +5129,15 @@ impl FuseVfsAdapter {
         if has_open_handle {
             return None;
         }
-        match engine.getxattr(attr.inode_id, ACCESS_ACL_NAME, &Self::system_request_ctx()) {
+        Self::read_access_acl(engine, attr.inode_id, &Self::system_request_ctx())
+    }
+
+    fn read_access_acl(
+        engine: &dyn VfsEngineStatFs,
+        inode: InodeId,
+        ctx: &RequestCtx,
+    ) -> Option<RemovedAccessAcl> {
+        match engine.getxattr(inode, ACCESS_ACL_NAME, ctx) {
             Ok(value) if value.len() <= MAX_ACCESS_ACL_BYTES => {
                 Some(RemovedAccessAcl::Value(value))
             }
@@ -5143,6 +5151,21 @@ impl FuseVfsAdapter {
             let refs = self.forget_refcounts.lock().unwrap();
             if refs.contains_key(&ino) {
                 self.removed_access_acls.lock().unwrap().insert(ino, acl);
+            }
+        }
+    }
+
+    fn refresh_removed_lookup(&self, attr: InodeAttr, acl: Option<RemovedAccessAcl>) {
+        let ino = attr.inode_id.get();
+        let refs = self.forget_refcounts.lock().unwrap();
+        if refs.contains_key(&ino) {
+            // Refresh an unlink or rmdir projection, never create one for
+            // a different namespace operation.
+            if let Some(saved) = self.removed_lookup_attrs.lock().unwrap().get_mut(&ino) {
+                *saved = attr;
+                if let Some(acl) = acl {
+                    self.removed_access_acls.lock().unwrap().insert(ino, acl);
+                }
             }
         }
     }
@@ -9103,32 +9126,35 @@ impl FuseVfsAdapter {
             let e = self.engine.lock().unwrap();
             // Capture the engine's final metadata after writeback, before
             // release can remove the inode. A lookup does not pin its data.
-            let final_attr = if last_unlinked
+            let final_lookup = if last_unlinked
                 && release_error.is_none()
                 && self.local_linux_request_flags
                 && !self.guest_transport
                 && self.has_forget_refcount(ino)
                 && self.removed_lookup_attrs.lock().unwrap().contains_key(&ino)
             {
-                e.getattr(InodeId::new(ino), Some(efh), &Self::system_request_ctx())
+                let ctx = Self::system_request_ctx();
+                e.getattr(InodeId::new(ino), Some(efh), &ctx)
                     .ok()
                     .filter(|attr| attr.kind == NodeKind::File && attr.posix.nlink == 0)
+                    .map(|attr| {
+                        let acl = Self::read_access_acl(&**e, attr.inode_id, &ctx);
+                        (attr, acl)
+                    })
             } else {
                 None
             };
             match e.release(efh) {
                 Ok(()) => {
-                    if let Some(attr) = final_attr {
-                        let refs = self.forget_refcounts.lock().unwrap();
-                        if refs.contains_key(&ino) {
-                            // Refresh an unlink projection, never create one
-                            // for a different namespace operation.
-                            if let Some(saved) =
-                                self.removed_lookup_attrs.lock().unwrap().get_mut(&ino)
-                            {
-                                *saved = attr;
-                            }
-                        }
+                    if let Some((attr, final_acl)) = final_lookup {
+                        // A successful release need not reclaim the inode.
+                        let acl = final_acl.filter(|_| {
+                            matches!(
+                                e.getattr(attr.inode_id, None, &Self::system_request_ctx()),
+                                Err(Errno::ENOENT)
+                            )
+                        });
+                        self.refresh_removed_lookup(attr, acl);
                     }
                 }
                 Err(errno) => {
@@ -9442,7 +9468,39 @@ impl FuseVfsAdapter {
             .remove(fh)
             .ok_or(Errno::EBADF)?;
         let e = self.engine.lock().unwrap();
-        e.releasedir(&handle)
+        let ino = handle.inode_id.get();
+        let final_lookup = if self.local_linux_request_flags
+            && !self.guest_transport
+            && self.has_forget_refcount(ino)
+            && self.removed_lookup_attrs.lock().unwrap().contains_key(&ino)
+            && !self
+                .dir_handles
+                .lock()
+                .unwrap()
+                .handles
+                .values()
+                .any(|other| other.inode_id == handle.inode_id)
+        {
+            let ctx = Self::system_request_ctx();
+            e.getattr(handle.inode_id, None, &ctx)
+                .ok()
+                .filter(|attr| attr.kind == NodeKind::Dir && attr.posix.nlink == 0)
+                .and_then(|attr| {
+                    Self::read_access_acl(&**e, handle.inode_id, &ctx).map(|acl| (attr, acl))
+                })
+        } else {
+            None
+        };
+        e.releasedir(&handle)?;
+        if let Some((attr, acl)) = final_lookup {
+            if matches!(
+                e.getattr(handle.inode_id, None, &Self::system_request_ctx()),
+                Err(Errno::ENOENT)
+            ) {
+                self.refresh_removed_lookup(attr, Some(acl));
+            }
+        }
+        Ok(())
     }
 
     /// Dispatch `setxattr` through the VFS engine.
@@ -29541,6 +29599,78 @@ mod tests {
         adapter.dispatch_rmdir(&ctx, 1, b"drained").unwrap();
         adapter.drain_all_forget_refs();
         assert!(adapter.removed_access_acls.lock().unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn final_close_acl_waits_for_last_directory_handle() {
+        let fixture = adapter_fixture();
+        let mut adapter = fixture.adapter.with_local_linux_request_flags();
+        let ctx = root_ctx();
+        let dir = adapter
+            .dispatch_mkdir(&ctx, 1, b"closing-dir", 0o700)
+            .unwrap();
+        let ino = dir.inode_id.get();
+        adapter.bump_forget_refcount(ino);
+        let first = adapter.dispatch_opendir(&ctx, ino).unwrap();
+        let last = adapter.dispatch_opendir(&ctx, ino).unwrap();
+        adapter.dispatch_rmdir(&ctx, 1, b"closing-dir").unwrap();
+        adapter.dispatch_releasedir(first.dh_id.get()).unwrap();
+        assert!(adapter.removed_access_acls.lock().unwrap().is_empty());
+        adapter.dispatch_releasedir(last.dh_id.get()).unwrap();
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, ino, ACCESS_ACL_NAME),
+            Err(Errno::ENODATA)
+        );
+        assert!(adapter.dispatch_forget(ino, 1));
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, ino, ACCESS_ACL_NAME),
+            Err(Errno::ENOENT)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn final_close_acl_does_not_publish_while_engine_keeps_file() {
+        let fixture = adapter_fixture();
+        let mut adapter = fixture.adapter.with_local_linux_request_flags();
+        let ctx = root_ctx();
+        let created = adapter
+            .dispatch_create_entry(&ctx, 1, b"closing-file", 0o600, libc::O_RDWR as u32)
+            .unwrap();
+        let inode = created.attr.inode_id;
+        let ino = inode.get();
+        adapter.bump_forget_refcount(ino);
+        // The extra engine handle is invisible to the adapter's reference
+        // table. Releasing its last registered handle cannot reclaim this inode.
+        let kept = adapter
+            .engine
+            .lock()
+            .unwrap()
+            .open(inode, libc::O_RDWR as u32, &ctx)
+            .unwrap();
+        adapter.dispatch_unlink(&ctx, 1, b"closing-file").unwrap();
+        adapter
+            .dispatch_release(ino, created.adapter_fh, 0, None, false)
+            .unwrap();
+        assert_eq!(
+            adapter
+                .engine
+                .lock()
+                .unwrap()
+                .getattr(inode, None, &ctx)
+                .unwrap()
+                .posix
+                .nlink,
+            0
+        );
+        assert!(adapter.removed_access_acls.lock().unwrap().is_empty());
+        adapter.engine.lock().unwrap().release(&kept).unwrap();
+        assert_eq!(
+            adapter.dispatch_getxattr(&ctx, ino, ACCESS_ACL_NAME),
+            Err(Errno::ENOENT)
+        );
+        assert!(adapter.dispatch_forget(ino, 1));
     }
 
     #[test]

@@ -38,3 +38,38 @@ Print Assumptions successful_final_close_uses_latest_attributes.
 Print Assumptions nonfinal_failed_or_guest_close_keeps_projection.
 Print Assumptions final_forget_retires_attributes.
 Print Assumptions final_close_does_not_create_projection.
+
+(* The paired ACL observation comes from immediately before release.
+   No read result is distinct from a successful read proving no ACL. *)
+Inductive access_acl := NoAcl | ExactAcl (bytes : list nat).
+
+Definition finish_acl local_linux last_close released reclaimed (refs : nat)
+    (after_removal : bool) (final : file_attr) (observed : option access_acl) :=
+  if local_linux && last_close && released && reclaimed && negb (refs =? 0) &&
+     after_removal && (links final =? 0)
+  then option_map (fun acl => (final, acl)) observed else None.
+
+Theorem final_reclaim_pairs_exact_acl_with_current_attrs refs final acl :
+  links final = 0 ->
+  finish_acl true true true true (S refs) true final (Some acl) = Some (final, acl).
+Proof. unfold finish_acl. cbn. now intros ->. Qed.
+
+Theorem no_acl_pair_without_observation local last released reclaimed refs saved final :
+  finish_acl local last released reclaimed refs saved final None = None.
+Proof. unfold finish_acl. now destruct (local && last && released && reclaimed &&
+  negb (refs =? 0) && saved && (links final =? 0)). Qed.
+
+Theorem acl_pair_requires_final_removal local last released reclaimed refs removed final seen attrs acl :
+  finish_acl local last released reclaimed refs removed final seen = Some (attrs, acl) ->
+  local = true /\ last = true /\ released = true /\ reclaimed = true /\
+  refs <> 0 /\ removed = true /\ links final = 0 /\ final = attrs /\ seen = Some acl.
+Proof.
+  unfold finish_acl.
+  destruct local, last, released, reclaimed, refs, removed, (links final) eqn:Links;
+    cbn; try discriminate.
+  destruct seen; try discriminate. intros [= <- <-]; intuition congruence.
+Qed.
+
+Print Assumptions final_reclaim_pairs_exact_acl_with_current_attrs.
+Print Assumptions no_acl_pair_without_observation.
+Print Assumptions acl_pair_requires_final_removal.
