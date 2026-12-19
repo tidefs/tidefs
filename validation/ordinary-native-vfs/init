@@ -204,17 +204,18 @@ timewrite|timefault|timeold|timerepair|timenative|timenow|timefuse|timedamage)
 dirmoveseed|dirmovelive|dirmovefault|dirmoveold|dirmoverepair|dirmovenew|dirmovefuse|dirmoverefuse)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     across=$($bb sed -n 's/.* tidefs_dir_move_across=\([01]\).*/\1/p' /proc/cmdline)
+    replace=$($bb sed -n 's/.* tidefs_dir_move_replace=\([01]\).*/\1/p' /proc/cmdline)
     case "$phase" in
         dirmoveseed)
             tidefsctl pool create --zero "$p" --no-mount --devices "$f"
             tidefsctl filesystem create "$target" --no-mount --devices "$f"
             import
-            /bin/check-dir-move "$phase" /child "$across" "$shape"
+            /bin/check-dir-move "$phase" /child "$across" "$shape" "$replace"
             export_pool;;
         dirmovefuse)
             import --read-only
             $bb awk '$5 == "/child" && / - fuse[. ]/ && $6 ~ /^ro(,|$)/ { ro=1 } END { exit !ro }' /proc/self/mountinfo
-            /bin/check-dir-move "$phase" /child "$across" "$shape"
+            /bin/check-dir-move "$phase" /child "$across" "$shape" "$replace"
             export_pool;;
         *)
             $bb insmod /vfs.ko
@@ -228,7 +229,7 @@ dirmoveseed|dirmovelive|dirmovefault|dirmoveold|dirmoverepair|dirmovenew|dirmove
             else
                 tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
                 $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
-                /bin/check-dir-move "$phase" /native "$across" "$shape"
+                /bin/check-dir-move "$phase" /native "$across" "$shape" "$replace"
                 case "$phase" in
                     dirmovelive|dirmovefault)
                         signal "M3:ordinary-$phase-cut"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Durable namespace moves, regular-file replacement, and live alias edits.
+//! Durable namespace moves, replacement, and live alias edits.
 use super::{
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u64_at},
@@ -94,10 +94,13 @@ pub(super) fn plan(
         }
     }
     let kind = state.namespace.inode_kind(r.child)?;
-    if kind == DIR && link_delta == 0 && r.victim == 0 {
-        state.namespace.check_directory_move(r.child, r.parent, r.destination)?;
-    } else if kind != FILE || (r.victim != 0 && state.namespace.inode_kind(r.victim)? != FILE) {
-        return Err(unsupported());
+    let victim = victim_shape(&state.namespace, r.victim)?;
+    match (kind, victim) {
+        (DIR, Victim::Vacant | Victim::EmptyDirectory) if link_delta == 0 => {
+            state.namespace.check_directory_move(r.child, r.parent, r.destination)?;
+        }
+        (FILE, Victim::Vacant | Victim::File(_)) => (),
+        _ => return Err(unsupported()),
     }
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
@@ -109,8 +112,9 @@ pub(super) fn plan(
         return Err(unsupported());
     }
     let id = reference.id;
-    let victim_links = victim_links(&state.namespace, r.victim)?;
+    let victim_links = victim.file_links();
     let keep_victim = victim_links > 1;
+    let drop_victim_table = matches!(victim, Victim::EmptyDirectory);
     const SLOTS: u64 = wire::FILESYSTEM_ROOT_SLOT_COUNT;
     if selected.slot != selected.transaction % SLOTS {
         return Err(dirty());
@@ -165,13 +169,15 @@ pub(super) fn plan(
     let mut parent = None;
     let mut source = None;
     let mut destination = None;
-    let mut victim = None;
+    let mut linked_victim = None;
     let mut directory = None;
     let mut new_directory = None;
     let mut moved_table = None;
     let source_table_row = source_table.map(|_| state.namespace.directory_row(r.child)).transpose()?;
     let mut sb_index = None;
     let mut removed = false;
+    let victim_table_row = drop_victim_table.then(|| state.namespace.directory_row(r.victim)).transpose()?;
+    let mut removed_table = false;
     let inode_rows = [Some(state.namespace.inode_row(r.parent)?), Some(state.namespace.inode_row(r.child)?),
         cross.then(|| state.namespace.inode_row(r.destination)).transpose()?,
         (r.victim != 0).then(|| state.namespace.inode_row(r.victim)).transpose()?];
@@ -198,8 +204,11 @@ pub(super) fn plan(
                         n if n == r.child => source = Some((at, bytes)),
                         n if n == r.victim => {
                             if keep_victim {
-                                victim = Some((at, bytes));
+                                linked_victim = Some((at, bytes));
                             } else {
+                                if removed || u32_at(&bytes, 28)? != kind {
+                                    return Err(dirty());
+                                }
                                 removed = true;
                                 continue;
                             }
@@ -207,6 +216,12 @@ pub(super) fn plan(
                         _ => (),
                     }
                 }
+            }
+            3 if victim_table_row == Some(i) => {
+                let bytes = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
+                unlink::check_empty_directory_table(&bytes, r.victim)?;
+                removed_table = true;
+                continue;
             }
             3 if source_table_row == Some(i) => {
                 let mut bytes = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
@@ -266,11 +281,13 @@ pub(super) fn plan(
         }
         manifest.extend_from_slice(row, GFP_KERNEL)?;
     }
+    if removed != victim.retired() || removed_table != drop_victim_table {
+        return Err(unsupported()); // a packed victim is outside this lane
+    }
     if let Some(retirement) = retirement {
-        if !removed {
-            return Err(unsupported()); // a packed victim is outside this lane
-        }
         retirement.remove_inode(&mut sb, selected.inode_count)?;
+    } else if drop_victim_table {
+        unlink::clear_inode(&mut sb, r.victim, selected.inode_count, 0)?;
     }
     set64(&mut sb, 20, generation);
     let at = sb_index.ok_or_else(dirty)?;
@@ -309,7 +326,7 @@ pub(super) fn plan(
             .max((u64_at(target, CTIME_OFFSET)? as i64).saturating_add(1));
     }
     let linked_victim = if let Some(key) = victim_key {
-        let (at, mut bytes) = victim.ok_or_else(unsupported)?;
+        let (at, mut bytes) = linked_victim.ok_or_else(unsupported)?;
         if u32_at(&bytes, 28)? != 2 || u32_at(&bytes, 44)? != victim_links {
             return Err(dirty());
         }
@@ -334,12 +351,16 @@ pub(super) fn plan(
         replace_edge(&mut manifest[at..at + ROW], k, bytes);
         Ok(())
     };
-    if cross && kind == DIR {
-        let (_, target) = destination.as_mut().ok_or_else(dirty)?;
-        let left = u32_at(&parent, 44)?.checked_sub(1).filter(|&n| n >= 2).ok_or_else(dirty)?;
-        let right = u32_at(target, 44)?.checked_add(1).ok_or(code::EMLINK)?;
-        parent[44..48].copy_from_slice(&left.to_le_bytes());
-        target[44..48].copy_from_slice(&right.to_le_bytes());
+    if kind == DIR {
+        if cross || drop_victim_table {
+            let left = u32_at(&parent, 44)?.checked_sub(1).filter(|&n| n >= 2).ok_or_else(dirty)?;
+            parent[44..48].copy_from_slice(&left.to_le_bytes());
+        }
+        // A receiving parent gains a directory only when its name was vacant.
+        if let Some((_, target)) = destination.as_mut().filter(|_| !drop_victim_table) {
+            let right = u32_at(target, 44)?.checked_add(1).ok_or(code::EMLINK)?;
+            target[44..48].copy_from_slice(&right.to_le_bytes());
+        }
     }
     let entries = if cross || r.victim != 0 { -1 } else { link_delta };
     update(parent_idx, &mut parent, pkey, Some(entries))?;
@@ -410,20 +431,43 @@ fn signed_root_key(id: [u8; 16], generation: u64, signed: &[u8]) -> Key {
     volume_keys_wire::semantic(&id, 1, generation, &digest, name_key)
 }
 
-fn victim_links(namespace: &super::namespace::Namespace, victim: u64) -> Result<u32> {
-    if victim == 0 {
-        return Ok(0);
-    }
-    let links = namespace.attr(victim)?.links();
-    if links == 0 {
-        return Err(dirty());
-    }
-    Ok(links)
+#[derive(Clone, Copy)]
+enum Victim {
+    Vacant,
+    File(u32),
+    EmptyDirectory,
 }
 
-// Only a last-link victim can change the inode count or allocation. The
-// returned prefix length includes the live victim inode and its receipt;
-// exact re-planning checks the entire successor, not just this count.
+impl Victim {
+    fn file_links(self) -> u32 {
+        match self { Self::File(links) => links, _ => 0 }
+    }
+
+    fn retired(self) -> bool {
+        matches!(self, Self::File(1) | Self::EmptyDirectory)
+    }
+}
+
+fn victim_shape(namespace: &super::namespace::Namespace, victim: u64) -> Result<Victim> {
+    if victim == 0 {
+        return Ok(Victim::Vacant);
+    }
+    match namespace.inode_kind(victim)? {
+        DIR => {
+            namespace.remove_empty_dir(victim)?;
+            Ok(Victim::EmptyDirectory)
+        }
+        FILE => match namespace.attr(victim)?.links() {
+            0 => Err(dirty()),
+            links => Ok(Victim::File(links)),
+        },
+        _ => Err(unsupported()),
+    }
+}
+
+// The predecessor decides if the victim is retired. Only a surviving regular
+// file adds a victim inode to the prepared prefix. Replanning checks the
+// complete successor, including removal of an empty directory's table.
 fn recover_victim(
     held: &VerifiedPoolRoot<'_>,
     id: [u8; 16],
@@ -432,15 +476,15 @@ fn recover_victim(
     state: &envelope::Verified,
     victim: u64,
 ) -> Result<usize> {
-    let links = victim_links(&state.namespace, victim)?;
-    let count = old.inode_count.checked_sub(u64::from(links == 1)).ok_or_else(dirty)?;
+    let shape = victim_shape(&state.namespace, victim)?;
+    let count = old.inode_count.checked_sub(u64::from(shape.retired())).ok_or_else(dirty)?;
     if new.inode_count != count
-        || (links == 1
+        || (shape.retired()
             && unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim)
     {
         return Err(dirty());
     }
-    Ok(usize::from(links > 1))
+    Ok(usize::from(shape.file_links() > 1))
 }
 
 // Compare bindings, not inodes: a parent can contain several names for

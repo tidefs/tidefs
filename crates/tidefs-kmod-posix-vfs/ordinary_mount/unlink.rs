@@ -178,7 +178,7 @@ impl<'a> Retirement<'a> {
     }
 }
 
-fn clear_inode(sb: &mut [u8], inode: u64, count: u64, accounted: u64) -> Result<()> {
+pub(super) fn clear_inode(sb: &mut [u8], inode: u64, count: u64, accounted: u64) -> Result<()> {
     let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
     if sb[tail + 28..tail + 60] != [0; 32] || sb[tail + 68..] != [0; 8] {
         return Err(unsupported());
@@ -193,6 +193,15 @@ fn clear_inode(sb: &mut [u8], inode: u64, count: u64, accounted: u64) -> Result<
         set64(sb, at, used);
     }
     set64(sb, 28, count.checked_sub(1).ok_or_else(dirty)?);
+    Ok(())
+}
+
+pub(super) fn check_empty_directory_table(bytes: &[u8], inode: u64) -> Result<()> {
+    if bytes.len() != 36 || u64_at(bytes, 12)? != inode || u64_at(bytes, 28)? != 0
+        || envelope::u16_at(bytes, 10)? != wire::DIRECTORY_INLINE
+    {
+        return Err(dirty());
+    }
     Ok(())
 }
 
@@ -341,12 +350,7 @@ pub(super) fn plan(
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 let owner = u64_at(&old, 12)?;
                 if r.directory && owner == r.child {
-                    if old.len() != 36
-                        || u64_at(&old, 28)? != 0
-                        || super::envelope::u16_at(&old, 10)? != wire::DIRECTORY_INLINE
-                    {
-                        return Err(dirty());
-                    }
+                    check_empty_directory_table(&old, r.child)?;
                     child_table = true;
                     continue;
                 }

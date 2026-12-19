@@ -52,17 +52,25 @@ static uintmax_t contents(int fd, uintmax_t parent, nlink_t parent_links)
 }
 int main(int argc, char **argv)
 {
-    CK(argc==5 && chdir(argv[2])==0);
+    CK(argc==6 && chdir(argv[2])==0);
     const char *mode=argv[1];
     CK((!strcmp(argv[3],"0") || !strcmp(argv[3],"1")) &&
        (!strcmp(argv[4],"inline") || !strcmp(argv[4],"indexed")));
+    CK(!strcmp(argv[5],"0") || !strcmp(argv[5],"1"));
+    int replace=*argv[5]=='1';
     int across=*argv[3]=='1', indexed=!strcmp(argv[4],"indexed");
     const char *dst=across?"right/moved":"left/moved";
+    const char *blocked=across?"right/blocked":"left/blocked";
+    const char *canary=across?"right/blocked/keep":"left/blocked/keep";
     if (!strcmp(mode,"dirmoveseed")) {
         CK(mkdir("left",0755)==0 && mkdir("right",0755)==0 && mkdir("left/tree",0755)==0);
         CK(mkdir("left/tree/sub",0755)==0);
         prepare("left/tree/sub/data","inside"); prepare("left/tree/direct","kept");
         prepare("left/guard","l"); prepare("right/guard","r");
+        if (replace) {
+            CK(mkdir(dst,0755)==0 && mkdir(blocked,0755)==0);
+            prepare(canary,"nonempty"); syncdir(dst); syncdir(blocked);
+        }
         if (indexed) {
             int l=dir("left"), r=dir("right"), fd=dir("left/tree");
             fill(l,1); fill(r,1); fill(fd,1);
@@ -75,34 +83,55 @@ int main(int argc, char **argv)
     int new=!strcmp(mode,"dirmovenew") || !strcmp(mode,"dirmovefuse") || !strcmp(mode,"dirmoverepair");
     int fault=!strcmp(mode,"dirmovefault"), live=!strcmp(mode,"dirmovelive");
     CK(old || new || fault || live);
-    nlink_t ln=new&&across?2:3, rn=new&&across?3:2;
+    nlink_t old_left=3+(replace&&!across?2:0), old_right=2+(replace&&across?2:0);
+    nlink_t moved_left=old_left-(across||replace), moved_right=old_right+(across&&!replace);
+    nlink_t ln=new?moved_left:old_left, rn=new?moved_right:old_right;
     int l=dir("left"), r=dir("right"), fd=dir(new?dst:"left/tree"), guard=opened(r,"guard",O_RDONLY);
+    int held=replace&&!new?dir(dst):-1;
+    uintmax_t victim=held<0?0:ino(held,2);
     uintmax_t lid=ino(l,ln), rid=ino(r,rn), other=ino(guard,1);
     CK(lid!=rid); exact(l,"guard","l"); exact(r,"guard","r");
     if (indexed) { fill(l,0); fill(r,0); fill(fd,0); }
     uintmax_t ident=contents(fd,new&&across?rid:lid,new&&across?rn:ln); CK(ident!=other && ident!=lid && ident!=rid);
-    vacuum(new?"left/tree":dst);
+    CK(ident!=victim && other!=victim);
+    if (new || !replace) vacuum(new?"left/tree":dst);
+    if (replace) exact(AT_FDCWD,canary,"nonempty");
     if (live || fault) {
         CK(rename("left/tree","left/tree/sub/cycle")==-1 && errno==EINVAL);
         vacuum("left/tree/sub/cycle");
         CK(renameat2(l,"tree",r,"guard",RENAME_NOREPLACE)==-1 && errno==EEXIST);
+        if (replace) {
+            CK(renameat2(l,"tree",across?r:l,"moved",RENAME_NOREPLACE)==-1 && errno==EEXIST);
+            CK(rename("left/tree",blocked)==-1 && errno==ENOTEMPTY);
+            int prior=dir(dst);
+            CK(ino(prior,2)==victim && close(prior)==0 && ino(l,old_left)==lid && ino(r,old_right)==rid);
+            exact(AT_FDCWD,canary,"nonempty");
+        }
         if (fault) {
-            CK(renameat2(l,"tree",across?r:l,"moved",RENAME_NOREPLACE)==-1 && errno==EIO);
+            CK(renameat2(l,"tree",across?r:l,"moved",replace?0:RENAME_NOREPLACE)==-1 && errno==EIO);
             CK(openat(fd,"direct",O_RDONLY)==-1 && errno==EIO);
             struct stat st; CK(fstat(fd,&st)==-1 && errno==EIO && fstat(guard,&st)==-1 && errno==EIO);
             CK(fsync(l)==-1 && errno==EIO && fsync(r)==-1 && errno==EIO);
+            if (replace) CK(fstat(held,&st)==-1 && errno==EIO && fsync(held)==-1 && errno==EIO);
         } else {
             CK(rename("left/tree",dst)==0 && fsync(l)==0 && fsync(r)==0);
             vacuum("left/tree");
             int moved=dir(dst);
-            CK(contents(fd,across?rid:lid,3)==ident && ino(moved,3)==ident);
-            CK(ino(l,across?2:3)==lid && ino(r,across?3:2)==rid);
+            CK(contents(fd,across?rid:lid,across?moved_right:moved_left)==ident && ino(moved,3)==ident);
+            CK(ino(l,moved_left)==lid && ino(r,moved_right)==rid);
             exact(l,"guard","l"); exact(r,"guard","r");
+            if (replace) {
+                CK(ino(held,0)==victim && fsync(held)==0);
+                CK(mkdirat(held,"must-not-exist",0755)==-1 && errno==ENOENT);
+                vacuum(across?"right/moved/must-not-exist":"left/moved/must-not-exist");
+                exact(AT_FDCWD,canary,"nonempty");
+            }
             if (indexed) { fill(l,0); fill(r,0); fill(fd,0); }
             CK(close(moved)==0);
         }
     }
     int marker=opened(AT_FDCWD,"/dev/ttyS1",O_WRONLY|O_NOCTTY);
-    CK(dprintf(marker,"M3:dir-move source=%" PRIuMAX " guard=%" PRIuMAX "\n",ident,other)>0);
+    CK(dprintf(marker,"M3:dir-move source=%" PRIuMAX " guard=%" PRIuMAX
+               " victim=%" PRIuMAX "\n",ident,other,victim)>0);
     return 0;
 }

@@ -1521,6 +1521,45 @@ not qualify directory replacement, exchange, electrical power cuts, or
 performance parity. The native `generic/001` and matched OpenZFS misses
 remain open; the move still verifies and publishes the ordinary root.
 
+#### Replace an empty directory in native VFS
+
+On the exact `03c27721c` package, ordinary same-parent and cross-parent
+rename returned `EOPNOTSUPP` for directory replacement, with no change to
+any member byte. The pinned ext4 control replaced the empty directory,
+returned `ENOTEMPTY` for a nonempty one, and returned `EEXIST` for
+`RENAME_NOREPLACE` on an occupied name. The displaced directory stayed
+open with zero links but could no longer be used to create children.
+The source inode and subtree survived abrupt stop and cold reopen.
+
+The native writer now uses the existing root and witness to publish both
+parent edits, the source inode and directory header, and the removal of the
+empty victim together. A held victim keeps its own inode, with zero links;
+it never resolves to the new directory at that name. Parent link counts
+reflect the removed victim and the moved source. No storage format changes.
+
+`run.py --directory-replacement-only` covers both parent relationships with
+inline and indexed tables, live retained handles, and cold native VFS and
+read-only FUSE. It checks refusal without writes for nonempty victims and
+`RENAME_NOREPLACE`. It also fails the first normal selector write, checks
+that the mount fences instead of acknowledging the rename, and confirms that
+a read-only reopen sees the old state. A damaged prepared subtree header is
+refused without writes; writable recovery seals only the exactly reproduced
+plan. Native VFS and read-only FUSE then observe the same new namespace.
+
+| VM102 evidence | SHA-256 of check manifest |
+| --- | --- |
+| Exact-package and ext4 baseline controls, 14 boots | `02085f1834fb90a8d79d39526952c838ae7d61fd5b4747ac0386911d42a0e514` |
+| `NativeDirectoryReplacement.v` proof and namespace checks | `a1bae3eef06a0d7f7f019491913f3bd7fbf3a554cde32530b5a07cc8dc30c175` |
+| Native module build and staging | `373e0fd1a0fbca15e3c0cc270bba022a9aa45fb358c437e02f0cae49cd2ce619` |
+| Candidate replacement (44), vacant move (44), and regular-file rename (132) boots | `660f6a6127705a4f9b4e89790494718f15bee8dab737b7b4114a9c174fd6c7fa` |
+
+Six replacement theorems closed before the carrier change; the full
+namespace check verified 261. The boot matrix used the exact installed
+`03c27721c` CLI and kernel and changed only the VFS module. It does not
+qualify an install of the new source revision, exchange, electrical power
+cuts, or performance parity. The existing native xfstests and matched
+OpenZFS performance failures remain open.
+
 #### Move one source hard link in native VFS
 
 On the exact installed `c53ee0998` build, moving one of three names to a

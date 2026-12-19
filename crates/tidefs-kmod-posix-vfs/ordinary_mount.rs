@@ -1259,8 +1259,9 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             };
             let resident = live.current.as_ref().unwrap_or(&state.namespace);
             let victim_links = if victim == 0 { 0 } else { resident.attr(victim)?.links() };
-            let detached = (victim_links == 1)
-                .then(|| live.prepare_detach(resident, victim, stamp, false, victim_write_access))
+            let victim_directory = victim != 0 && resident.inode_kind(victim)? == namespace::DIR;
+            let detached = (victim_directory || victim_links == 1)
+                .then(|| live.prepare_detach(resident, victim, stamp, victim_directory, victim_write_access))
                 .transpose()?;
             let mut started = false;
             let operation = (|| {

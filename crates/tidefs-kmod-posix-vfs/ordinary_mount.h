@@ -690,7 +690,7 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 		return -EOPNOTSUPP;
 	if (victim && flags & RENAME_NOREPLACE)
 		return -EEXIST;
-	if (victim && (directory || !S_ISREG(victim->i_mode)))
+	if (victim && !(directory ? S_ISDIR(victim->i_mode) : S_ISREG(victim->i_mode)))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
 	rc = tidefs_ordinary_rename(view->state, old_dir->i_ino, new_dir->i_ino,
@@ -711,11 +711,11 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 			inode_set_ctime_to_ts(victim, ns_to_timespec64(displaced.times[2]));
 		}
 		i_size_write(old_dir, parent.size);
+		if (directory)
+			set_nlink(old_dir, parent.links);
 		if (old_dir != new_dir) {
-			if (directory) {
-				set_nlink(old_dir, parent.links);
+			if (directory)
 				set_nlink(new_dir, destination.links);
-			}
 			i_size_write(new_dir, destination.size);
 			inode_set_mtime_to_ts(new_dir, ns_to_timespec64(destination.times[1]));
 			inode_set_ctime_to_ts(new_dir, ns_to_timespec64(destination.times[2]));

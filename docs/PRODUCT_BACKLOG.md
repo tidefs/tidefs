@@ -15693,16 +15693,18 @@ installed in two disconnected stores and passed those 44 boots and the
 directory replacement, directory exchange and performance acceptance
 are still open.
 
-**Taken — session b851, ordinary native directory replacement.** Compare
-same-parent and cross-parent `rename` over an empty directory on the
-installed native VFS and pinned ext4. Require the exact moving subtree,
-parent link counts, and a held displaced directory that never follows the
-reused name. A nonempty victim and `RENAME_NOREPLACE` must refuse without
-changing the member. If native VFS refuses the valid operation, use one
-existing namespace publication and verify predecessor visibility, fencing,
-and intact and damaged prepared recovery on the same member in native VFS
-and read-only FUSE. Own native VFS rename and its tests only; leave exchange,
-FUSE-origin writes, shared checkpoint/Pool work and the format unchanged.
+**Ordinary native directory replacement.** The installed `03c27721c`
+baseline returned `EOPNOTSUPP` for valid same-parent and cross-parent
+replacement of an empty directory; pinned ext4 completed both. The native
+writer now publishes exactly one namespace transition in the existing
+format. It preserves the moving subtree and parent counts, keeps a held
+victim detached at zero links, and refuses nonempty and no-replace cases
+without changing the member. Selector failure fences the mount; cold
+admission and exact prepared replay distinguish the old and new trees.
+The [candidate VFS matrix](../validation/ordinary-native-vfs/README.md#replace-an-empty-directory-in-native-vfs)
+passed 44 replacement and 176 rename regression boots, including cold
+native VFS and read-only FUSE. Exact-package validation of the new revision
+remains open, as do exchange and native performance parity.
 
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
