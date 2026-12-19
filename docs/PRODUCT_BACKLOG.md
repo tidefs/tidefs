@@ -26326,12 +26326,11 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, establish the sequential arena `syncfs` baseline.**
-Use the selected arena's ordinary `mkdir`, two writes on held file
-handles, and `syncfs` with no readiness gate. Count actual selector
-advances at each syscall boundary, verify exact cold recovery, and pin
-the live-view and durability contract for a bounded buffered successor.
-Do not change the ordinary raw Pool checkpoint or the native name path.
+**Measured — eager publications in the sequential arena `syncfs` workload.**
+The [ungated 64-turn baseline](design/foreground-storage-redesign.md#count-where-the-sequential-arena-workload-publishes)
+advanced the selector 192 times, all before the barrier. Exact cold
+recovery passed after each acknowledged syscall and after export. An
+ordinary buffered view with bounded admission remains unimplemented.
 
 **Measured — one arena selection for a ready split and two file bodies.**
 The [mounted mixed trial](design/foreground-storage-redesign.md#publish-a-ready-directory-split-and-two-overwrites-together)

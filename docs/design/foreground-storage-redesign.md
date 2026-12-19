@@ -4536,6 +4536,65 @@ this trial kill a process, not the host or its page cache.
 | Mounted mixed acknowledgement and fault cases | `1ca3d5104d72582f3c9b0ade5180a1948d433c10eedff7741319a4209aac9693` |
 | Allocator and mounted regressions | `45a99594feaa8ce5e22171e97e94a3856645f12f3f42236bfe3a76031a25ae61` |
 
+##### Count where the sequential arena workload publishes
+
+With no readiness gate, the selected arena advanced its selector 192
+times in 64 turns: once at each successful `mkdir` and each of the two
+`pwrite` calls. `syncfs` and clean export added no selections. The client
+held both file handles and used full 128 KiB overwrites. Each turn also
+checked live visibility. Cold reopen after export recovered all 66 names
+and both final file bodies. Fresh trials killed the owner after each
+individual syscall; reopen recovered precisely the operations that had
+returned, including both overwrites before `syncfs` ran. Retained seed
+bytes were unchanged. This is a selector count, not a timing result or
+a power-loss test. The [earlier matched comparison](#compare-ordinary-syncfs-through-export-with-openzfs)
+uses 64 KiB writes on a different carrier, so those timings are not a
+baseline for this arena run.
+
+The current `syncfs` handler verifies a settled selection. It cannot
+recruit edits that the sequential client had to wait for before it could
+call the barrier. A buffered successor must separate visibility from
+persistence at ordinary mutation admission, while leaving explicit
+synchronous requests intact. Use the existing [Pool writeback contract](transaction-writeback.md#hold-whole-transactions-in-flight)
+and begin with one bounded open group and one sealed group at most.
+
+- Before ordinary `mkdir` or a write can return, charge its whole edit
+  and install it in the live view. A placed write can use its existing
+  grain lease and exact digest for subsequent live reads through the
+  host READ pool. Do not copy the full body into a mount-local cache or
+  treat an issued write as readable. The live directory projection must
+  drive lookup, attributes, and readdir without changing the selected
+  predecessor used by allocation and replay.
+- Seal a finite prefix at a barrier or when the group reaches its bound.
+  Capture `syncfs` on the owner and wait for every accepted dependency
+  in that cut, not new arrivals. Honor synchronous WRITE flags as well
+  as synchronous opens, file and directory `fsync`, and clean export.
+  The first experiment can seal the whole finite group at each such
+  barrier. That is not a long-term dependency policy. A close `FLUSH`
+  must retain its separate error and lifetime contract.
+- A failed admission cannot change the live view. If selection fails
+  after an ordinary acknowledgement, report the failure at its barrier
+  and fence on uncertain custody or publication rather than silently
+  reverting a live result. Clean export must settle admitted work; a
+  process cut before any durability boundary may recover the prior
+  selected view. Verify both selector cuts and an acknowledged barrier
+  separately.
+
+Qualify eager and buffered modes on the same sequential fixture with
+no ingress gate. Require live names and bytes before `syncfs`, one
+advance per filled turn, exact cold state after a successful barrier
+and export, and a negative control for synchronous calls. Measure final
+settlement too; deferring work to export is not a gain. Only compare
+throughput with OpenZFS after both carriers accept the same operation
+sizes and satisfy the same acknowledgement and durability contract.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime under test, unchanged | `35032db614e9351f707aba5d01f27274dc342bc3` |
+| Fixture, `experiment/selected-arena-sequential` | `08011b9369c17c1fdbc40b31a38b0ddb64a4d262` |
+| Linux mount binary | `6cd4f92d5d545b83fc1352c33c4da984d54919644a7bfb978ccd41f3149cd926` |
+| Sequential count and reopen cases | `37021dc6dbe341d05ddbfc0c5eb5abd276c7010112d69c2579c62c72db13be86` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
