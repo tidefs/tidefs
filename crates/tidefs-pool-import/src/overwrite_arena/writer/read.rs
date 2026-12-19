@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! READ work owns one exact physical pin until the Pool collects it.
 
-use super::{refusal, Locator, MappingKey, Result, Writer};
+use super::{refusal, Locator, MappingKey, PlacementState, Result, Writer};
 use std::{fs::File, io, ops::Range, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use tidefs_canonical_frame::overwrite_arena::GRAIN_BYTES;
 #[cfg(target_os = "linux")]
@@ -44,7 +44,7 @@ pub(super) struct Pin {
 pub enum ReadAdmission {
     Ready(ReadWork),
     /// A request or its completion still holds capacity, or the file grain
-    /// has an unselected overwrite. The carrier parks or retries outside the owner.
+    /// has an issued or hidden overwrite. The carrier parks or retries outside the owner.
     Wait,
 }
 
@@ -115,16 +115,30 @@ impl ReadWork {
 }
 
 impl Writer {
-    fn current_locator(&self, view: ReadView, mapping: MappingKey) -> Option<Locator> {
-        match view {
-            ReadView::Live => self.state.live.mappings.get(&mapping),
-            ReadView::Retained(id) => self.state.retained.as_ref().filter(|view| view.id == id)?
-                .files.mappings.get(&mapping),
-        }.copied()
-    }
-
-    fn pending_live_read(&self, view: ReadView, mapping: MappingKey) -> bool {
-        view == ReadView::Live && self.pending.iter().flatten().any(|entry| entry.grant.mapping == mapping)
+    fn read_locator(&self, view: ReadView, mapping: MappingKey) -> Result<Option<Locator>> {
+        let (files, generation) = match view {
+            ReadView::Live => {
+                if let Some(entry) = self.pending.iter().flatten().find(|entry| entry.grant.mapping == mapping) {
+                    return Ok(match entry.state {
+                        PlacementState::Placed { digest, visible: true } => Some(Locator {
+                            grain: entry.grant.grain, birth: entry.grant.birth, digest,
+                        }),
+                        _ => None,
+                    });
+                }
+                (&self.state.live, self.choice.generation)
+            }
+            ReadView::Retained(id) => {
+                let view = self.state.retained.as_ref().filter(|view| view.id == id)
+                    .ok_or_else(|| refusal("arena retained view is not selected"))?;
+                (&view.files, view.generation)
+            }
+        };
+        let locator = files.mappings.get(&mapping).copied().ok_or_else(|| refusal("arena read mapping is not selected"))?;
+        if !self.state.ranges.get(&locator.grain).is_some_and(|range| range.birth == locator.birth && range.covers(generation)) {
+            return Err(refusal("arena read mapping is not covered by its physical birth"));
+        }
+        Ok(Some(locator))
     }
 
     /// The carrier supplies an already resolved inode incarnation and byte
@@ -134,18 +148,10 @@ impl Writer {
         if clip.start >= clip.end || clip.end > GRAIN_BYTES as usize {
             return Err(refusal("arena read requires a nonempty clip within one grain"));
         }
-        if self.pending_live_read(view, mapping) { return Ok(ReadAdmission::Wait); }
+        let Some(locator) = self.read_locator(view, mapping)? else { return Ok(ReadAdmission::Wait); };
         let Some(slot) = self.reads.iter().zip(self.read_credits.iter())
             .position(|(pin, credit)| pin.is_none() && !credit.load(Ordering::Acquire))
         else { return Ok(ReadAdmission::Wait); };
-        let locator = self.current_locator(view, mapping).ok_or_else(|| refusal("arena read mapping is not selected"))?;
-        let generation = match view {
-            ReadView::Live => self.choice.generation,
-            ReadView::Retained(_) => self.state.retained.as_ref().expect("selected retained view").generation,
-        };
-        if !self.state.ranges.get(&locator.grain).is_some_and(|range| range.birth == locator.birth && range.covers(generation)) {
-            return Err(refusal("arena read mapping is not covered by its physical birth"));
-        }
         #[cfg(test)]
         let offset = self.member.geometry().data_offset(locator.grain).ok_or_else(|| refusal("arena read grain out of bounds"))?;
         let custody = self.member.retain_member_io()?;
@@ -165,7 +171,7 @@ impl Writer {
     }
 
     /// Linearize the reply against the current mapping. No bytes escape a
-    /// displaced view or an outstanding write to the same grain.
+    /// displaced view. A placed birth may become selected under the pin.
     pub fn collect_read(&mut self, completion: ReadCompletion) -> Result<ReadReply> {
         if !Arc::ptr_eq(&completion.owner, &self.owner) {
             return Err(refusal("arena read completion belongs to another import owner"));
@@ -175,7 +181,7 @@ impl Writer {
         let pin = slot.take().expect("matched read ticket");
         if matches!(completion.outcome, Ok(None)) { return Ok(ReadReply::Cancelled); }
         self.check_selected_view()?;
-        if self.pending_live_read(pin.view, pin.mapping) || self.current_locator(pin.view, pin.mapping) != Some(pin.locator) {
+        if self.read_locator(pin.view, pin.mapping)? != Some(pin.locator) {
             return Ok(ReadReply::Retry);
         }
         completion.outcome.map(|bytes| ReadReply::Bytes(ReadBuffer {

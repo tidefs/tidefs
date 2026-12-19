@@ -374,10 +374,7 @@ impl Writer {
 
     fn overwrite_edit(&self, mapping: MappingKey, placed: Locator, changed_ns: i64,
         fold: Option<(u64, Allocation)>) -> Result<Overwrite> {
-        let index = self.pending.iter().position(|entry| entry.as_ref().is_some_and(|entry|
-            entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
-            && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
-            .ok_or_else(|| refusal("arena sync does not match a completed placement"))?;
+        let index = self.placed_index(mapping, placed)?;
         let grant = self.pending[index].as_ref().expect("matched reservation").grant;
         if self.state.live.mappings.get(&mapping) != Some(&grant.predecessor) || self.state.ranges.contains_key(&placed.grain) {
             return Err(refusal("arena overwrite predecessor or range changed"));
@@ -421,7 +418,11 @@ impl Writer {
         self.member.publisher = Some(publisher);
         permit.collected = true;
         let selected = done.result.inspect_err(|_| {
-            if matches!(edit, Mutation::Mkdir { .. }) {
+            if matches!(edit, Mutation::Mkdir { .. }) || self.pending.iter().flatten()
+                .any(|pending| matches!(pending.state, PlacementState::Placed { visible: true, .. })) {
+                // A failed selection cannot roll back a view a reader may
+                // already have consumed.
+
                 self.owner.store(true, std::sync::atomic::Ordering::Release);
             }
         })?;

@@ -58,7 +58,7 @@ struct Reservation {
 
 enum PlacementState {
     Issued,
-    Placed([u8; 32]),
+    Placed { digest: [u8; 32], visible: bool },
 }
 
 /// Move this into the host WRITE service. Neither this request nor its
@@ -199,7 +199,7 @@ impl Writer {
             .ok_or_else(|| refusal("arena completion does not match an issued placement"))?;
         let grant = completion.grant;
         if let Ok(Some(digest)) = completion.outcome {
-            entry.as_mut().expect("issued placement").state = PlacementState::Placed(digest);
+            entry.as_mut().expect("issued placement").state = PlacementState::Placed { digest, visible: false };
             return Ok(Some(Locator { grain: grant.grain, birth: grant.birth, digest }));
         }
         // A cancelled or failed positioned operation is terminal. Its
@@ -209,15 +209,33 @@ impl Writer {
         completion.outcome.map(|_| None).map_err(|error| refusal(format!("place arena grain: {error}")))
     }
 
-    /// Abandon a completed but unpublished edit. Issued work retains its
-    /// claim until terminal collection, even if its caller already left.
+    fn placed_index(&self, mapping: MappingKey, placed: Locator) -> Result<usize> {
+        self.pending.iter().position(|entry| entry.as_ref().is_some_and(|entry|
+            entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
+            && matches!(entry.state, PlacementState::Placed { digest, .. } if digest == placed.digest)))
+            .ok_or_else(|| refusal("arena edit does not match a completed placement"))
+    }
+
+    /// Make the placed grain readable to live requests without selecting it.
+    /// A visible placement cannot be discarded or recycled on this import.
+    pub fn expose_placed(&mut self, mapping: MappingKey, placed: Locator) -> Result<()> {
+        self.check_selected_view()?;
+        let index = self.placed_index(mapping, placed)?;
+        self.pending[index].as_mut().expect("matched placement").state =
+            PlacementState::Placed { digest: placed.digest, visible: true };
+        Ok(())
+    }
+
+    /// Abandon a hidden completed edit. Issued and live-readable grants
+    /// cannot return to free space through this path.
     pub fn discard(&mut self, mapping: MappingKey, placed: Locator) -> Result<()> {
         if self.publication_in_flight() { return Err(refusal("cannot discard during arena publication")); }
-        let entry = self.pending.iter_mut().find(|entry| entry.as_ref().is_some_and(|entry|
-            entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
-            && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
-            .ok_or_else(|| refusal("arena discard does not match a completed placement"))?;
-        *entry = None;
+        let index = self.placed_index(mapping, placed)?;
+        if matches!(self.pending[index].as_ref().expect("matched placement").state,
+            PlacementState::Placed { visible: true, .. }) {
+            return Err(refusal("cannot discard a live-readable arena placement"));
+        }
+        self.pending[index] = None;
         self.free.insert(placed.grain);
         Ok(())
     }

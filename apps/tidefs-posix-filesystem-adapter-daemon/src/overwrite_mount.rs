@@ -30,8 +30,8 @@ const TTL: Duration = Duration::ZERO;
 #[derive(Clone, Copy)]
 struct Handle { key: InodeKey, flags: i32 }
 struct Read { handle: u64, key: InodeKey, pending: Option<PendingRead>, reply: ReplyData }
-struct Write { mapping: MappingKey, pending: Option<PendingPlacement>, placed: Option<Locator>, reply: ReplyWrite }
-struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, reply: ReplyWrite }
+struct Write { mapping: MappingKey, pending: Option<PendingPlacement>, placed: Option<Locator>, synchronous: bool, reply: ReplyWrite }
+struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, synchronous: bool, reply: ReplyWrite }
 struct Sync { ino: u64, reply: ReplyEmpty }
 enum Selecting { Write(usize), Retire, Mkdir(InodeKey, ReplyEntry, [bool; WRITE_LIMIT]) }
 
@@ -107,7 +107,17 @@ impl Arena {
                 HostOutcome::Busy(done) => (done, true), HostOutcome::Terminal(done) => (done, false),
             };
             match self.owner_mut().collect(completion) {
-                Ok(Some(placed)) => self.writes[index].as_mut().expect("collected write").placed = Some(placed),
+                Ok(Some(placed)) => {
+                    let write = self.writes[index].as_mut().expect("collected write");
+                    write.placed = Some(placed);
+                    if !self.broken && !write.synchronous {
+                        let mapping = write.mapping;
+                        if let Err(error) = self.owner_mut().expose_placed(mapping, placed) {
+                            eprintln!("arena expose placement: {error}");
+                            self.broken = true;
+                        }
+                    }
+                }
                 Ok(None) => {
                     let write = self.writes[index].take().expect("collected write");
                     self.fail_write(write.mapping.0.0, write.reply, if busy { libc::EAGAIN } else { libc::EIO });
@@ -197,7 +207,7 @@ impl Arena {
     }
 
     fn post_write(&mut self, write: BlockedWrite) {
-        let BlockedWrite { mapping, bytes, reply } = write;
+        let BlockedWrite { mapping, bytes, synchronous, reply } = write;
         let slot = self.writes.iter().position(Option::is_none).expect("charged WRITE slot");
         let work = match self.owner_mut().reserve(mapping, bytes) {
             Ok(Some(work)) => work,
@@ -205,7 +215,7 @@ impl Arena {
             Err(_) => { self.fail_write(mapping.0.0, reply, libc::EIO); return; }
         };
         match work.submit(&self.sockets) {
-            Dispatch::Posted(pending) => self.writes[slot] = Some(Write { mapping, pending: Some(pending), placed: None, reply }),
+            Dispatch::Posted(pending) => self.writes[slot] = Some(Write { mapping, pending: Some(pending), placed: None, synchronous, reply }),
             Dispatch::Unsent(work, error) => {
                 let _ = self.owner_mut().collect(work.cancel());
                 self.fail_write(mapping.0.0, reply, error.raw_os_error().unwrap_or(libc::EIO));
@@ -428,7 +438,7 @@ impl Filesystem for Arena {
         }
     }
 
-    fn write(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, bytes: &[u8], write_flags: u32, _: i32, _: Option<u64>, reply: ReplyWrite) {
+    fn write(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, bytes: &[u8], write_flags: u32, flags: i32, _: Option<u64>, reply: ReplyWrite) {
         if matches!(&self.selecting, Some(Selecting::Mkdir(..))) { reply.error(libc::EAGAIN); return; }
         let handle = match self.handle(ino, fh) { Ok(handle) => handle, Err(errno) => { reply.error(errno); return; } };
         if handle.flags & libc::O_ACCMODE == libc::O_RDONLY { reply.error(libc::EBADF); return; }
@@ -442,7 +452,8 @@ impl Filesystem for Arena {
         if charged >= WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.ino == ino) {
             reply.error(libc::EAGAIN); return;
         }
-        self.waiting.push_back(BlockedWrite { mapping, bytes: bytes.into(), reply });
+        let synchronous = (handle.flags | flags) & libc::O_SYNC != 0;
+        self.waiting.push_back(BlockedWrite { mapping, bytes: bytes.into(), synchronous, reply });
         if let Err(error) = self.drive_writes() {
             eprintln!("arena drive writes: {error}");
             self.broken = true;
