@@ -2790,6 +2790,22 @@ refuse export without a completion receipt. The fixture reopens each Pool
 read-only and checks its data. `--reference` reproduces the empty path
 on `ad35fe6524` with a mounted root.
 
+The ignored daemon test below uses a real Linux FUSE mount and owner
+socket. It then invokes a delayed export at the handler, after the first
+request admitted shutdown, to reproduce the registry ordering without a
+race between test processes. The first request returns the checked path;
+the delayed request refuses without a completion receipt. This test uses
+a development store and does not exercise member-label export.
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o size=8m tmpfs /run
+  mkdir /run/tidefs
+  cargo test --locked -p tidefs-posix-filesystem-adapter-daemon --lib \
+    pool_export_receipt_requires_winning_fuse_shutdown_admission -- --ignored --nocapture
+'
+```
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`
