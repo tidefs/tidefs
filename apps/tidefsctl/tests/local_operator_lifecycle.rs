@@ -1485,6 +1485,69 @@ fn foreground_import_checks_mount_directory_before_claiming_the_pool() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn fresh_background_mount_refuses_a_symlinked_parent() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "background-link-parent");
+    let host = work.path().join("host");
+    let alias = work.path().join("alias");
+    fs::create_dir(&host).unwrap();
+    std::os::unix::fs::symlink(&host, &alias).unwrap();
+    let existing = host.join("existing");
+    fs::create_dir(&existing).unwrap();
+    let fingerprint = || blake3::Hasher::new()
+        .update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let refuse = |output: Output, requested: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("mount path is not a plain directory") && error.contains(requested), "{output:?}");
+    };
+
+    let uninitialized = fingerprint();
+    refuse(pool.create().args(["--mountpoint", "alias/create"])
+        .current_dir(work.path()).output().unwrap(), "alias/create");
+    assert!(!host.join("create").exists());
+    assert_eq!(fingerprint(), uninitialized, "refused create changed its member");
+
+    let created = json(pool.create().arg("--no-mount"));
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let runtime = Path::new("/run/tidefs/pools").join(&uuid);
+    let before = fingerprint();
+    let import = |path: &str| {
+        let mut command = ctl();
+        command.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .args(["--mountpoint", path]).current_dir(work.path());
+        command
+    };
+    for (path, mode) in [("alias/vacant", None), ("alias/existing", Some("--read-only"))] {
+        let output = import(path).args(mode).output().unwrap();
+        refuse(output, path);
+        assert!(!host.join("vacant").exists());
+        assert_eq!(fs::read_link(&alias).unwrap(), host);
+        assert_eq!(fs::read_dir(&existing).unwrap().count(), 0);
+        assert!(!claim.exists() && !runtime.exists(), "refused import started an owner");
+        assert_eq!(fingerprint(), before, "refused import changed its member");
+    }
+
+    let direct = json(&mut import("host/./existing/"));
+    assert_eq!(direct["mountpoint"], existing.to_str().unwrap());
+    assert_eq!(direct["pool_uuid"], uuid);
+    let reused = json(&mut import("alias/existing"));
+    assert_eq!(reused["already_owned"], true);
+    assert_eq!(reused["pid"], direct["pid"]);
+    assert_eq!(reused["mountpoint"], direct["mountpoint"]);
+    let file = existing.join("saved");
+    fs::write(&file, b"plain mountpoint").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    pool.export();
+    let reopened = json(import("host/reopen").arg("--read-only"));
+    assert_eq!(reopened["read_only"], true);
+    assert_eq!(fs::read(host.join("reopen/saved")).unwrap(), b"plain mountpoint");
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn supervised_import_exits_only_after_external_unmount_or_export() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "supervised-import");
