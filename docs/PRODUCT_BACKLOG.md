@@ -6257,10 +6257,15 @@ from their checked filesystems. The CLI rejects a successful live JSON
 reply that lacks the matching name and UUID or a passing filesystem check.
 Legacy Pool names, filesystem scope, text, and offline checks are unchanged.
 
-**Taken — snajpagent a013, verify the mounted root scope of live `pool scrub`.**
-Check ordinary Linux FUSE, detached and covered root mounts, and a named
-first mount with and without an independent root carrier. Preserve text and
-JSON reporting, current scan mechanics, and repair admission.
+**Live `pool scrub` checks the visible mounted root on local Linux FUSE.**
+Before `3a1080f596`, a covered or detached root still returned a clean scan;
+a child mounted first returned its own clean result even after the root was
+mounted. A matched Linux test now scans the same five root blocks regardless
+of mount order and refuses covered, detached, headless, and child-only cases
+without findings. The fixture checks text and JSON and unchanged exported
+member bytes. The mounted corruption trial still returned two ordered findings
+without repair, and the same-name Pool lifecycle and focused Clippy passed.
+This does not extend scrub to other datasets or qualify clustered carriers.
 
 **Live `pool scrub --json` verifies the mounted scan scope and verdict.**
 The CLI requires a live mounted-content report that did not attempt repair
