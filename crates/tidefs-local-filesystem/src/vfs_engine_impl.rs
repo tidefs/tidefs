@@ -3886,8 +3886,9 @@ impl SharedPoolDatasetOwner {
         if fs.mounted_dataset_id() != *tidefs_pool_runtime::ROOT_DATASET_ID.as_bytes() {
             return live_admin_error(1, "root filesystem is not mounted by this live owner");
         }
-        let retained_pool = fs.store.pool();
-        let report = match fs.scrub_mounted_content() {
+        let pool_name = fs.store.pool().config().name.clone();
+        let pool_guid = fs.store.pool().pool_guid();
+        let report = match crate::scrub::scrub_live_root(self, fs) {
             Ok(report) => report,
             Err(err) => {
                 let message = format!("pool scrub: mounted content scan failed: {err}");
@@ -3895,9 +3896,9 @@ impl SharedPoolDatasetOwner {
                     return live_admin_report_json(
                         1,
                         json!({
-                            "pool": retained_pool.config().name,
-                            "pool_name": retained_pool.config().name,
-                            "pool_uuid": live_admin_hex_encode(&retained_pool.pool_guid()),
+                            "pool": pool_name,
+                            "pool_name": pool_name,
+                            "pool_uuid": live_admin_hex_encode(&pool_guid),
                             "scope": SCOPE,
                             "pass": false,
                             "state_source": "live-owner",
@@ -3931,9 +3932,9 @@ impl SharedPoolDatasetOwner {
                 .map(|violation| mounted_scrub_finding_json(&report, violation))
                 .collect::<Vec<_>>();
             let output = json!({
-                "pool": retained_pool.config().name,
-                "pool_name": retained_pool.config().name,
-                "pool_uuid": live_admin_hex_encode(&retained_pool.pool_guid()),
+                "pool": pool_name,
+                "pool_name": pool_name,
+                "pool_uuid": live_admin_hex_encode(&pool_guid),
                 "scope": SCOPE,
                 "pass": pass,
                 "state_source": "live-owner",

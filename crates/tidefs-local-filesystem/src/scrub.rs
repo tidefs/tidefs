@@ -9,10 +9,10 @@
 //!
 //! Scrub uses the same content checksum as the object store.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use tidefs_local_object_store::pool::{
-    ReplicatedReceiptEvidence, ReplicatedTargetEvidence, ReplicatedTargetReadOutcome,
+    PreparedMemberReads, ReplicatedReceiptEvidence, ReplicatedTargetEvidence, ReplicatedTargetReadOutcome,
 };
 use tidefs_local_object_store::{
     checksum64, DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey, Pool,
@@ -33,7 +33,7 @@ use crate::types::{
 };
 pub(crate) use crate::types::{ScrubBlockId, ScrubBlockKind};
 use crate::ContentManifestObject;
-use crate::Result;
+use crate::{FileSystemError, Result, SharedPoolDatasetOwner, SharedPoolOwnerGuard};
 
 // ── Scrub data types ──────────────────────────────────────────────────
 
@@ -958,11 +958,10 @@ pub(crate) fn scrub_inodes_content_with_pool_in_keyspace(
     pool: Option<&Pool>,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<ScrubReport> {
-    scrub_inodes_inner(store, inodes, pool, keyspace, None)
+    scrub_inodes_inner(inodes, keyspace, ScrubSource::Locked { store, pool, workers: None })
 }
 
-/// The ordinary mounted CLI supplies a Pool-owned lane. Other scan callers
-/// keep their prior settings and ordering.
+/// Repair and non-detached callers keep their original owner scope.
 pub(crate) fn scrub_inodes_on_worker_lane(
     pool: &Pool,
     inodes: &BTreeMap<InodeId, InodeRecord>,
@@ -970,20 +969,138 @@ pub(crate) fn scrub_inodes_on_worker_lane(
     workers: Option<&ContentVerificationWorkers>,
 ) -> Result<ScrubReport> {
     if pool.is_degraded_ec_export() {
-        return Err(crate::error::FileSystemError::Unsupported {
+        return Err(FileSystemError::Unsupported {
             operation: "scrub mounted content",
             reason: "full protection requires the missing erasure Pool member",
         });
     }
-    scrub_inodes_inner(pool.raw_primary_store(), inodes, Some(pool), keyspace, workers)
+    scrub_inodes_inner(inodes, keyspace, ScrubSource::Locked {
+        store: pool.raw_primary_store(), pool: Some(pool), workers,
+    })
+}
+
+pub(crate) fn scrub_live_root<'a>(
+    owner: &'a SharedPoolDatasetOwner,
+    guard: SharedPoolOwnerGuard<'a>,
+) -> Result<ScrubReport> {
+    if !can_detach_wave(&guard) {
+        return guard.scrub_mounted_content();
+    }
+    let inodes = Arc::clone(&guard.filesystem.state.inodes);
+    let keyspace = guard.object_keyspace();
+    scrub_inodes_inner(&inodes, keyspace, ScrubSource::ReadOnly { owner, guard: Some(guard) })
+}
+
+fn can_detach_wave(owner: &crate::PoolDatasetOwner) -> bool {
+    let pool = owner.store.pool();
+    pool.supports_shared_scrub_pin()
+        && pool.has_single_raw_checkpoint_inventory()
+        && !owner.mutation_requires_reopen()
+}
+
+enum ScrubSource<'a> {
+    Locked {
+        store: &'a LocalObjectStore,
+        pool: Option<&'a Pool>,
+        workers: Option<&'a ContentVerificationWorkers>,
+    },
+    ReadOnly {
+        owner: &'a SharedPoolDatasetOwner,
+        // Empty only over the synchronous worker join, never while folding.
+        guard: Option<SharedPoolOwnerGuard<'a>>,
+    },
+}
+
+impl ScrubSource<'_> {
+    fn store_and_pool(&self) -> (&LocalObjectStore, Option<&Pool>) {
+        match self {
+            Self::Locked { store, pool, .. } => (store, *pool),
+            Self::ReadOnly { guard, .. } => {
+                let pool = guard.as_ref().expect("scrub owner outside worker join").store.pool();
+                (pool.raw_primary_store(), Some(pool))
+            }
+        }
+    }
+
+    fn plain_wave(
+        &mut self, inode: InodeId, record: &InodeRecord, wave: &[ContentChunkRef],
+        keyspace: FilesystemObjectKeyspace,
+    ) -> Result<Option<Vec<Option<ScrubbedBlock>>>> {
+        if matches!(self, Self::Locked { workers: None, .. }) {
+            return Ok(None);
+        }
+        let keys: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).map(|chunk| {
+            let key = keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index);
+            let plain_len = crate::types::CONTENT_CHUNK_MAGIC.len() as u64 + 36 + u64::from(chunk.len);
+            (key, chunk.placement_receipt_generation, plain_len)
+        }).collect();
+        if !(4..=8).contains(&keys.len()) || keys.iter().map(|key| key.2).sum::<u64>() < 512 * 1024 {
+            return Ok(None);
+        }
+        let pool = self.store_and_pool().1.expect("scrub lane needs a Pool");
+        let Some(plan) = pool.prepare_member_scrub_reads(&keys).ok().flatten() else { return Ok(None); };
+        let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
+        let read = |plan: PreparedMemberReads, workers| plan.read_map(Some(workers), |i, bytes, receipt| {
+            let algorithm = crate::types::CONTENT_CHUNK_MAGIC.len() + 2;
+            if !bytes.starts_with(&crate::types::CONTENT_CHUNK_MAGIC)
+                || bytes.get(algorithm..algorithm + 2) != Some(&[0_u8, 0][..])
+            {
+                return None;
+            }
+            Some(verify_scrub_chunk(inode, chunks[i], keys[i].0, &bytes, Some(receipt), |_| Ok(None)))
+        });
+        let rows = match self {
+            Self::Locked { workers, .. } => {
+                let Some((workers, _permit)) = workers.and_then(ContentVerificationWorkers::admit)
+                    else { return Ok(None); };
+                read(plan, workers)
+            }
+            Self::ReadOnly { owner, guard } => {
+                let selected = guard.as_ref().expect("scrub wave selected under owner");
+                let inodes = Arc::clone(&selected.filesystem.state.inodes);
+                let root = selected.committed_root_pointer();
+                let epoch = selected.store.pool().placement_epoch();
+                let lane = Arc::clone(&selected.scrub_workers);
+                let Some((workers, permit)) = lane.admit() else { return Ok(None); };
+                drop(guard.take());
+                let rows = read(plan, workers);
+                drop(permit);
+                let now = owner.borrow();
+                if !can_detach_wave(&now)
+                    || now.object_keyspace() != keyspace
+                    || now.committed_root_pointer() != root || now.store.pool().placement_epoch() != epoch
+                    || !Arc::ptr_eq(&inodes, &now.filesystem.state.inodes)
+                {
+                    return Err(FileSystemError::CorruptState { reason: "read-only scrub view changed during verification" });
+                }
+                *guard = Some(now);
+                rows
+            }
+        };
+        let Some(rows) = rows else { return Ok(None); };
+        let pool = self.store_and_pool().1.expect("scrub lane needs a Pool");
+        let mut rows = rows.into_iter();
+        Ok(Some(wave.iter().map(|chunk| {
+            if chunk.is_hole() {
+                return None;
+            }
+            match rows.next()? {
+                Ok(Some(Ok(read))) => Some(ScrubbedBlock {
+                    outcome: ScrubBlockOutcome::Clean,
+                    evidence: evidence_from_authority_read(read, u64::from(chunk.len)),
+                }),
+                Ok(None) => None,
+                Ok(Some(Err(error))) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error)),
+                Err(error) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error.into())),
+            }
+        }).collect()))
+    }
 }
 
 fn scrub_inodes_inner(
-    store: &LocalObjectStore,
     inodes: &BTreeMap<InodeId, InodeRecord>,
-    pool: Option<&Pool>,
     keyspace: FilesystemObjectKeyspace,
-    workers: Option<&ContentVerificationWorkers>,
+    mut source: ScrubSource<'_>,
 ) -> Result<ScrubReport> {
     let mut report = ScrubReport::empty();
 
@@ -992,6 +1109,7 @@ fn scrub_inodes_inner(
             continue;
         }
 
+        let (store, pool) = source.store_and_pool();
         let inline_scrubbed =
             scrub_inline_content_with_pool(store, *inode_id, record, pool, keyspace);
         if matches!(inline_scrubbed.outcome, ScrubBlockOutcome::Clean) {
@@ -1006,9 +1124,8 @@ fn scrub_inodes_inner(
                 report.blocks_clean += 1; // manifest is clean if parsed successfully
 
                 for wave in manifest.chunks.chunks(8) {
-                    let mut batch = pool.zip(workers).and_then(|(pool, workers)| {
-                        scrub_plain_wave(pool, *inode_id, record, wave, keyspace, workers)
-                    });
+                    let mut batch = source.plain_wave(*inode_id, record, wave, keyspace)?;
+                    let (store, pool) = source.store_and_pool();
                     for (index, chunk_ref) in wave.iter().enumerate() {
                         report.blocks_scanned += 1;
                         let scrubbed = batch.as_mut().and_then(|rows| rows[index].take());
@@ -1027,11 +1144,7 @@ fn scrub_inodes_inner(
                 record_scrubbed_block(
                     &mut report,
                     manifest_error_scrubbed_block(
-                        *inode_id,
-                        record,
-                        pool,
-                        err.to_string(),
-                        keyspace,
+                        *inode_id, record, pool, err.to_string(), keyspace,
                     ),
                 );
             }
@@ -1039,51 +1152,6 @@ fn scrub_inodes_inner(
     }
 
     Ok(report)
-}
-
-fn scrub_plain_wave(
-    pool: &Pool,
-    inode: InodeId,
-    record: &InodeRecord,
-    wave: &[ContentChunkRef],
-    keyspace: FilesystemObjectKeyspace,
-    workers: &ContentVerificationWorkers,
-) -> Option<Vec<Option<ScrubbedBlock>>> {
-    let keys: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).map(|chunk| {
-        let key = keyspace.content_chunk(inode, chunk.data_version, chunk.chunk_index);
-        let plain_len = crate::types::CONTENT_CHUNK_MAGIC.len() as u64 + 36 + u64::from(chunk.len);
-        (key, chunk.placement_receipt_generation, plain_len)
-    }).collect();
-    if !(4..=8).contains(&keys.len()) || keys.iter().map(|key| key.2).sum::<u64>() < 512 * 1024 {
-        return None;
-    }
-    let plan = pool.prepare_member_scrub_reads(&keys).ok()??;
-    let (workers, _permit) = workers.admit()?;
-    let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
-    let mut rows = plan.read_map(Some(workers), |i, bytes, receipt| {
-        let chunk = chunks[i];
-        let algorithm = crate::types::CONTENT_CHUNK_MAGIC.len() + 2;
-        if !bytes.starts_with(&crate::types::CONTENT_CHUNK_MAGIC)
-            || bytes.get(algorithm..algorithm + 2) != Some(&[0_u8, 0][..])
-        {
-            return None;
-        }
-        Some(verify_scrub_chunk(inode, chunk, keys[i].0, &bytes, Some(receipt), |_| Ok(None)))
-    })?.into_iter();
-    Some(wave.iter().map(|chunk| {
-        if chunk.is_hole() {
-            return None;
-        }
-        match rows.next()? {
-            Ok(Some(Ok(read))) => Some(ScrubbedBlock {
-                outcome: ScrubBlockOutcome::Clean,
-                evidence: evidence_from_authority_read(read, u64::from(chunk.len)),
-            }),
-            Ok(None) => None,
-            Ok(Some(Err(error))) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error)),
-            Err(error) => Some(scrub_chunk_failure(pool, inode, record, chunk, keyspace, error.into())),
-        }
-    }).collect())
 }
 
 fn scrub_chunk_failure(

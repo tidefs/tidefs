@@ -13898,8 +13898,7 @@ impl Pool {
         &self,
         keys: &[(ObjectKey, u64, u64)],
     ) -> Result<Option<PreparedMemberReads>> {
-        let [member] = self.devices.as_slice() else { return Ok(None); };
-        if !self.read_only || self.missing_member_rebuild_only || !member.store().is_read_only() {
+        if !self.supports_shared_scrub_pin() {
             return self.prepare_member_reads(keys);
         }
         self.prepare_bound_member_reads(
@@ -13907,6 +13906,12 @@ impl Pool {
             MemberReadPin::Shared,
             None,
         )
+    }
+
+    /// Whether a scrub wave can share its existing member pin in this import.
+    pub fn supports_shared_scrub_pin(&self) -> bool {
+        matches!(self.devices.as_slice(), [member] if member.store().is_read_only())
+            && self.read_only && !self.missing_member_rebuild_only
     }
 
     /// Pin the exact chunk positions named by a verified manifest, then append

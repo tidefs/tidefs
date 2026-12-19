@@ -2504,7 +2504,7 @@ pub struct PoolDatasetOwner {
     dataset_space_scratch: Vec<(DatasetId, (u64, u64))>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
-    scrub_workers: content::ContentVerificationWorkers,
+    scrub_workers: Arc<content::ContentVerificationWorkers>,
     worker_budget: WorkerBudget,
 }
 
@@ -8311,7 +8311,7 @@ impl PoolDatasetOwner {
             buffered_read_manifest: RefCell::default(),
             dataset_space_scratch: Vec::new(),
             write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
-            scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
+            scrub_workers: Arc::new(content::ContentVerificationWorkers::new(options.worker_budget.clone())),
             worker_budget: options.worker_budget.clone(),
             idle_reclaim: false,
         };
