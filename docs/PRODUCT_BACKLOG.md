@@ -643,6 +643,14 @@ and cache-only still accept valid replies without that marker. Full status,
 both cache reports, and the watch passed against a real FUSE owner. No
 owner sampling, watch behavior, or signed release changed.
 
+**Taken — a013: remove killed offline snapshot extraction stage files.**
+Check the Linux `snapshot extract --devices --output` carrier. Where the
+destination supports unnamed staging, an owner-process cut before publication
+must leave neither a final file nor staging entries. Retry must still publish
+only complete bytes and refuse an occupied destination. Retain the named
+fallback on unsupported filesystems; live extraction and snapshot send are
+outside this slice.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
