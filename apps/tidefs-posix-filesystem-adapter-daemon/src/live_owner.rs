@@ -858,6 +858,9 @@ impl SecondaryFilesystemMount {
             }
             if let Some(policy) = root_policy {
                 adapter = adapter.with_coherency_profile(policy.profile);
+                if let Some(demand) = &policy.request_demand {
+                    adapter = adapter.with_shared_root_request_demand(Arc::clone(demand));
+                }
             } else {
                 // A child uses the daemon's inode generation for EOF. Even
                 // a read-only attachment does not imply a fixed Pool import.
@@ -1593,6 +1596,10 @@ pub fn start_fuse_owner(
 pub(crate) struct ManagedRootPolicy {
     pub(crate) profile: CoherencyProfile,
     pub(crate) fixed_read_cache: bool,
+    /// Root receivers are serial across replacements: join the old
+    /// carrier before another receiver can set or clear this signal.
+    #[cfg(target_os = "linux")]
+    pub(crate) request_demand: Option<Arc<AtomicBool>>,
     /// Timeout for an explicitly requested kernel writeback cache.
     pub(crate) writeback_cache_timeout: Option<u64>,
     pub(crate) fs_name: String,

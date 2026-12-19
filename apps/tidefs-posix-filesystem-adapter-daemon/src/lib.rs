@@ -2302,6 +2302,12 @@ fn start_mount(
     let queue_depth_engine = Arc::clone(&live_owner_engine);
     let notifier_cell = adapter.notifier_cell();
     let mmap_coherency = adapter.mmap_coherency_cell();
+    #[cfg(target_os = "linux")]
+    let root_request_demand = if managed_root {
+        fuser::Filesystem::request_demand(&adapter)
+    } else {
+        None
+    };
     let background_scheduler = if effective_mode.read_only {
         None
     } else {
@@ -2453,6 +2459,8 @@ fn start_mount(
                                 policy: live_owner::ManagedRootPolicy {
                                     profile: config.coherency_profile,
                                     fixed_read_cache,
+                                    #[cfg(target_os = "linux")]
+                                    request_demand: root_request_demand,
                                     writeback_cache_timeout: config
                                         .writeback_cache
                                         .then_some(config.runtime.writeback_cache_timeout_secs),

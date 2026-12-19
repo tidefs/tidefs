@@ -4114,6 +4114,12 @@ impl FuseVfsAdapter {
         self
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_shared_root_request_demand(mut self, demand: Arc<AtomicBool>) -> Self {
+        self.request_demand = Some(demand);
+        self
+    }
+
     /// Return a cloneable handle to the background scheduler.
     ///
     /// The handle can be used by the main thread to run scheduler cycles

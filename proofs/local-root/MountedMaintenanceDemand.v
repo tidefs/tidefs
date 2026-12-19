@@ -21,6 +21,37 @@ Proof. reflexivity. Qed.
 Print Assumptions callback_demand_defers_next_tick.
 Print Assumptions callback_return_restores_idle_admission.
 
+(* Only the managed root writes the owner's existing signal. Unmount
+   can detach the path earlier, but the next root cannot start until this
+   receiver and its last callback have joined. *)
+Inductive managed_root := NoCarrier | RootCarrier (incarnation : nat) (d : dispatch).
+
+Definition root_dispatch root :=
+  match root with NoCarrier => Receiving | RootCarrier _ d => d end.
+
+Definition join_root root : option managed_root :=
+  match root with
+  | RootCarrier _ InCallback => None
+  | _ => Some NoCarrier
+  end.
+
+Theorem running_root_callback_prevents_reuse incarnation :
+  join_root (RootCarrier incarnation InCallback) = None.
+Proof. reflexivity. Qed.
+
+Theorem replacement_callback_defers_tick previous next ready :
+  join_root (RootCarrier previous Receiving) = Some NoCarrier /\
+  admits_tick (root_dispatch (RootCarrier next InCallback)) ready = false.
+Proof. split; reflexivity. Qed.
+
+Theorem joined_root_does_not_veto_idle_work ready :
+  admits_tick (root_dispatch NoCarrier) ready = ready.
+Proof. reflexivity. Qed.
+
+Print Assumptions running_root_callback_prevents_reuse.
+Print Assumptions replacement_callback_defers_tick.
+Print Assumptions joined_root_does_not_veto_idle_work.
+
 (* One sample at an optional tick's admission cut. The carrier incarnation
    comes from the owner, not a Linux connection number. Coverage includes
    every carrier sharing the owner in the trial. A quiet sample bounds
