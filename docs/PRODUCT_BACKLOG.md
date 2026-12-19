@@ -117,6 +117,11 @@ The default CLI test run passed (374 passed, 470 ignored), and package-scoped
 Clippy passed with warnings. Clippy including dependencies stopped on existing
 FUSE lints in `crates/tidefs-fuser/src/mnt/fuse_pure.rs`.
 
+**Taken — snajpagent a013, restore Linux Clippy for the direct FUSE backend.**
+Reproduce the two denied lints from the default adapter's dependencies and
+fix them without changing mount behavior, error kind, or diagnostics. Check
+the actual CLI and daemon Clippy commands with dependencies enabled.
+
 **Live `block local-packs` preserves operation reports when stdout fails.**
 On Linux ublk, the old CLI panicked while printing status, configure, move,
 and stale-instance refusal reports. The fixed CLI exits 1 and preserves the
