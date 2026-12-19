@@ -61,11 +61,13 @@ cut, and native block/ublk recovery of an acknowledged pending growth.
 The standalone scanner is not in the stock profile; its matched standalone
 check remains separate. No physical cut or timing claim.
 
-**Taken — snajpagent a013, validate the standalone Pool assembly selector.**
-`tidefs-pool-scan assemble` must refuse a missing, invalid, or repeated
-`--pool-uuid` before discovery. Check the real executable with a single
-visible Pool and retain unselected and exact-selector assembly. Do not
-change Pool roster validation, label reading, or `tidefsctl`.
+**Fixed — standalone Pool assembly rejects an invalid UUID selector before scanning.**
+With one synthetic Pool visible on Linux, a missing UUID, invalid digits,
+or a repeated `--pool-uuid` previously opened the member and could assemble
+the Pool. The fixed command exits 1 with a diagnostic and opens no device.
+Omission and an exact UUID still assemble the same Pool; a well-formed
+nonmatching UUID does not. This does not change `tidefsctl`, label reading,
+or Pool roster validation.
 
 **Fixed — standalone Pool scans stay on the requested device list.**
 `tidefs-pool-scan scan` enumerates devices only when `--devices` is omitted.
