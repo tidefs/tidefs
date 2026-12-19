@@ -16,7 +16,7 @@ ANCHORS = 224
 TAIL = 32
 BURST = 48
 TURNS = 4
-CASES = ('fit', 'repeat', 'walk', 'switch-fit')
+CASES = ('fit', 'repeat', 'walk', 'switch-fit', 'replay-once')
 COUNTERS = ('hits', 'hit_bytes', 'misses', 'miss_requested_bytes', 'fills', 'fill_bytes',
             'refused_fills', 'scan_bypasses', 'evictions', 'evicted_bytes', 'slot_expansions',
             'slot_fallbacks', 'file_history_losses', 'sibling_grants')
@@ -70,6 +70,8 @@ def exercise(pool, bodies, case, shuffle_seed):
                 order = files(incoming, BURST)
             elif case == 'walk':
                 order = files(incoming + turn * BURST, BURST)
+            elif case == 'replay-once':
+                order = files(incoming + max(0, turn - 1) * BURST, BURST)
             else:
                 assert case == 'switch-fit'
                 order = files(incoming, TAIL) if turn % 2 == 0 else resident_tail
@@ -80,7 +82,7 @@ def exercise(pool, bodies, case, shuffle_seed):
         return measured
 
 
-def run(cli, scratch, cases, reversed_order):
+def run(cli, scratch, cases, reversed_order, compare_cli=None):
     require_private_runtime()
     configure('one')
     source = Random(647)
@@ -95,11 +97,17 @@ def run(cli, scratch, cases, reversed_order):
         pool.export()
         for trial, seed in enumerate(orders):
             order = cases[::-1] if (trial + reversed_order) % 2 else cases
+            builds = [('base', cli), ('trial', compare_cli)] if compare_cli else [('base', cli)]
+            if (trial + reversed_order) % 2:
+                builds.reverse()
             for case in order:
-                pool.mount(f'{trial}-{case}', '--options', 'noatime')
-                result = exercise(pool, bodies, case, seed)
-                pool.export()
-                print(json.dumps(dict(case=case, order='linear' if seed is None else 'shuffled', phases=result)), flush=True)
+                for build, binary in builds:
+                    pool.cli = binary
+                    pool.mount(f'{trial}-{case}-{build}', '--options', 'noatime')
+                    result = exercise(pool, bodies, case, seed)
+                    pool.export()
+                    print(json.dumps(dict(build=build, case=case, order='linear' if seed is None else 'shuffled', phases=result)), flush=True)
+        pool.cli = cli
         pool.mount('verify', '--read-only')
         for i, body in enumerate(bodies):
             assert (pool.mnt / f'f-{i}').read_bytes() == body, i
@@ -112,7 +120,9 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--cases', choices=CASES, nargs='+', default=CASES)
-    parser.add_argument('--reverse', action='store_true', help='reverse trial and case order')
+    parser.add_argument('--reverse', action='store_true', help='reverse trial, case and build order')
+    parser.add_argument('--compare-cli', type=Path, help='pair each case with a second build on the same seeded member')
     args = parser.parse_args()
     assert __debug__ and len(args.cases) == len(set(args.cases))
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.cases, args.reverse)
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.cases, args.reverse,
+        args.compare_cli.resolve(strict=True) if args.compare_cli else None)

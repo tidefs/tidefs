@@ -35972,10 +35972,12 @@ dataset budget unused. Test any reuse signal against the matching
 one-pass scan and the switch between two sets that each fit. Keep the
 current policy until a candidate passes those controls.
 
-**Taken — snajpagent, test bounded mixed-slot repeat admission.**
-Compare a private third-touch trial with stock FUSE on the short-slot
-fixture, including one replay before a disjoint walk. Own small complete
-copy admission under slot pressure only, not member reads or dispatch.
+**Third-touch trial retains short repeated files without evicting anchors.**
+The private trial turned all 48 fourth-burst reads into hits while
+charging 197,120 extra bytes for payloads and tables. One-pass and
+replay-once scans matched stock. The [mounted comparison](../validation/mounted-ram-admission/README.md#try-retaining-a-file-after-two-bypasses)
+used a dataset with ample free bytes. Keep the existing policy until a
+later, wider fill has competed for the extra charge at the byte limit.
 
 **Live Pool status shows the payload bytes of scan bypasses.**
 `scan_bypassed_fill_bytes` sums the whole-file payloads skipped for scan

@@ -286,12 +286,19 @@ order and start with shuffled rather than linear reads.
 python3 -B validation/mounted-ram-admission/short-slot-turn.py TIDEFSCTL SCRATCH
 ```
 
+To compare two builds, pass `--compare-cli TRIAL_TIDEFSCTL`. Each pair
+uses the same seeded member and fresh imports. The build order alternates
+between the linear and shuffled trials. Use `--reverse` to swap which
+build goes first for each read order.
+
 Fill the 256 base slots with 4 KiB files, then reread the same 224 files
 twice; leave the last 32 cold. After each of four bursts, reread the 224
 hot files. The repeat and walk cases have the same first burst and hot
 return. The next bursts either repeat the first 48 files or read 48
-different files each time. The fit control always reads the original
-32; the switch-fit control alternates the original 32 and 32 other files.
+different files each time. The replay-once control matches the repeat
+case through the first two bursts and hot returns, then reads two new
+sets. The fit control always reads the original 32; the switch-fit
+control alternates the original 32 and 32 other files.
 Check exact bytes and take cache counter and residency samples between
 bursts and hot returns. Check all 448 files after read-only reimport.
 
@@ -310,6 +317,29 @@ mixed scan guard recognizes immediate repeats, but these bursts revisit
 files only after other requests. Preserve the first-burst and one-pass
 results in any trial; compare the later repeat bursts, hot-file hits,
 charged bytes, and the switch-fit control before changing the default.
+
+#### Try retaining a file after two bypasses
+
+A private build used the mixed slot guard's bounded history to record
+two earlier bypasses for the same inode, generation, and fill width. On
+the third attempt, it could add one slot for a complete copy no larger
+than 4 KiB, up to 320 resident slots. It charged the payload and table
+growth to the local dataset before insertion, without evicting a file or
+borrowing from a sibling. The normal scan allowance still applied.
+
+In both build orders and both read orders, the repeat case still missed
+48 times on each of the first three bursts. The trial filled all 48 on
+the third burst and had no misses on the fourth, versus 48 for stock.
+It retained 304 files at 1,268,752 charged bytes: 196,608 extra payload
+bytes and 512 extra table bytes. All 224 anchor files hit on each return.
+The one-pass, replay-once, fit, and switch-fit controls matched stock
+at every cache sample. The 40 measured mounts gave 70,656 byte-exact
+reads and 896 byte-exact checks after read-only reimport.
+
+The runtime policy stays unchanged. These mounts had about 15 MiB of
+unused dataset budget before the trial. They do not show what happens
+when a later, larger fill needs those bytes, or whether the extra history
+pays for itself in latency or backing reads.
 
 ### Count misses after a cold copy returns
 
