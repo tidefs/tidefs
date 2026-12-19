@@ -46851,6 +46851,17 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
+**Taken — session three, verify fresh raw 2+1 file dependencies from their staged shard bytes.**
+On the optimized VM104 build, one drain took about 53 ms; 72 strict EC
+reconstruction calls across the timed batch took about 20 ms in total.
+In a healthy complete direct roster, use the Store's exact post-barrier
+frames only for newly staged non-root Data objects. Keep all shard
+identities, digests and receipts, and compare the logical bytes to the
+original; leave root selection, retries, transformed storage, degraded
+recovery and other carriers alone. Verify file `fsync` and owner loss on
+FUSE, refuse a changed data or parity shard, and compare optimized matched
+TideFS/RAIDZ1. No landing if the measured change is lost in noise.
+
 **Optimized raw 2+1 FUSE still spends most durable-write time in file sync.**
 The [VM104 baseline](../validation/performance/hosted-ec/OPTIMIZED-WRITE.md)
 measured 65.40 MiB/s and 122.16 ms p95 vs RAIDZ1 at 775.26 MiB/s and
