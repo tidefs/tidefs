@@ -24816,6 +24816,13 @@ After uncovering the mount, both produce the same bytes as before the cover.
 Same-mount output and offline send still work. This is an admission check,
 not a pin against later external changes to the Linux mount namespace.
 
+**Taken — a013: refuse directory-only snapshot file output paths.**
+Validate the final component of the original path before resolving or
+routing output. Linux stock `snapshot extract -o new-file/.` creates
+`new-file` even though the path supplied by the caller requires a directory.
+Cover mounted extraction and both replication file formats without changing
+valid relative paths, stdout, or existing-destination protection.
+
 **Local snapshot file output requires an existing parent directory.**
 On Linux, send and extract report a missing, dangling, or non-directory parent
 before looking up the source, with or without explicit members. A symlink to
