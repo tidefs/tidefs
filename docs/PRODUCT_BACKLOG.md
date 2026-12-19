@@ -32149,6 +32149,12 @@ deadlines, and the shared pin delivered less foreground data in both mixed
 loads. Do not spend more work on pin policy without a stable baseline that
 meets the foreground deadline.
 
+**Taken — snajpagent, detach read-only mounted scrub waves.**
+On an ordinary read-only singleton root mount, test dropping the Pool
+owner while the existing scrub lane reads an exact pinned wave. Preserve
+ordered findings, full selected coverage, and the writable path. Verify
+fresh ordinary file opens and reads, not only preopened reads.
+
 **Read-only singleton scrub shares its member pin.**
 In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-the-pin-in-a-read-only-import),
 an already-open exact read completed during the held worker with the
