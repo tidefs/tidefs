@@ -13,7 +13,7 @@ import stat
 import subprocess
 import tempfile
 
-from run import COPIES, DATA, FRAME, GRAIN, KEY, expect_io, pread, until, word
+from run import ARENA, COPIES, DATA, FRAME, GRAIN, KEY, expect_io, pread, until, word
 
 
 def run(bins, work):
@@ -85,13 +85,16 @@ def case(bins, work, locks, sockets, shim, index, stage):
             assert pread(mount / path, 0, GRAIN) == byte * GRAIN
         assert pread(member, DATA, 4 * GRAIN) == b"A" * GRAIN + b"B" * GRAIN + bytes(2 * GRAIN)
 
+    earlier = [f"a{i:02d}-" + "x" * 251 for i in range(12)] if stage != "ack" else []
+    child_name = "z" * 255
+
     def check_directory():
-        child = (mount / "child").stat()
+        child = (mount / child_name).stat()
         parent = mount.stat()
         assert stat.S_ISDIR(child.st_mode) and stat.S_IMODE(child.st_mode) == 0o750
-        assert (child.st_ino, child.st_nlink, child.st_uid, child.st_gid) == (4, 2, os.getuid(), os.getgid())
-        assert (parent.st_nlink, parent.st_mtime_ns, parent.st_ctime_ns) == (3, child.st_mtime_ns, child.st_ctime_ns)
-        assert (mount / "child" / "..").stat().st_ino == parent.st_ino and not os.listdir(mount / "child")
+        assert (child.st_ino, child.st_nlink, child.st_uid, child.st_gid) == (4 + len(earlier), 2, os.getuid(), os.getgid())
+        assert (parent.st_nlink, parent.st_mtime_ns, parent.st_ctime_ns) == (3 + len(earlier), child.st_mtime_ns, child.st_ctime_ns)
+        assert (mount / child_name / "..").stat().st_ino == parent.st_ino and not os.listdir(mount / child_name)
         return parent.st_mtime_ns, parent.st_ctime_ns, child.st_mtime_ns, child.st_ctime_ns
 
     def sync(path, whole=False):
@@ -107,33 +110,47 @@ def case(bins, work, locks, sockets, shim, index, stage):
         finally:
             os.close(fd)
 
+    def name_index(choice):
+        # Observe the actual selected index and immutable leaf references;
+        # Rust mount recovery, not this decoder, authorizes the graph.
+        root = pread(member, ARENA + word(choice, 48) * FRAME, FRAME)
+        assert root[64:72] == b"TIDAROT2"
+        index_page = pread(member, ARENA + word(root, 168) * FRAME, FRAME)
+        assert index_page[72:80] == b"TIDARIX1"
+        count = word(index_page, 80)
+        return [index_page[i:i+312] for i in range(88, 88 + count * 312, 312)]
+
+    expected = {"alpha", "beta", *earlier}
     try:
         env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage,
                    TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
                    TIDEFS_ARENA_QA_MEMBER=str(member))
         start(env)
+        for name_before in earlier:
+            (mount / name_before).mkdir()
         before = pread(member, COPIES[0], FRAME)
+        assert len(name_index(before)) == 1
         assert all(pread(member, offset, FRAME) == before for offset in COPIES)
-        assert set(os.listdir(mount)) == {"alpha", "beta"} and mount.stat().st_nlink == 2
+        assert set(os.listdir(mount)) == expected and mount.stat().st_nlink == 2 + len(earlier)
         check_files()
         arm.touch()
         stamp = None
         if stage == "ack":
-            (mount / "child").mkdir(mode=0o777)
+            (mount / child_name).mkdir(mode=0o777)
             stamp = check_directory()
             sync(mount)
             sync(mount, whole=True)
             after = pread(member, COPIES[0], FRAME)
             assert all(pread(member, offset, FRAME) == after for offset in COPIES)
             assert word(after, 40) == word(before, 40) + 1
-            expect_io({errno.EEXIST}, lambda: (mount / "child").mkdir())
-            expect_io({errno.EOPNOTSUPP}, lambda: (mount / "child" / "nested").mkdir())
+            expect_io({errno.EEXIST}, lambda: (mount / child_name).mkdir())
+            expect_io({errno.EOPNOTSUPP}, lambda: (mount / child_name / "nested").mkdir())
             assert all(pread(member, offset, FRAME) == after for offset in COPIES)
             detach(kill=True)
         else:
             file_fd = os.open(mount / "beta", os.O_RDONLY)
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as threads:
-                pending = threads.submit((mount / "child").mkdir, mode=0o777)
+                pending = threads.submit((mount / child_name).mkdir, mode=0o777)
                 try:
                     until(lambda: ready.exists() or pending.done(), f"{stage} cut")
                     assert not pending.done(), repr(pending.exception())
@@ -143,6 +160,7 @@ def case(bins, work, locks, sockets, shim, index, stage):
                         assert a == b == before
                     else:
                         assert (a, b) in ((witness, before), (before, witness))
+                    assert len(name_index(witness)) == 2
                     # No new path walk while Linux holds the parent directory
                     # lock for mkdir. Exercise a file opened before that lock.
                     assert os.pread(file_fd, GRAIN, 0) == b"B" * GRAIN
@@ -156,22 +174,43 @@ def case(bins, work, locks, sockets, shim, index, stage):
             current = check_directory()
             if stamp is not None:
                 assert current == stamp
-            assert set(os.listdir(mount)) == {"alpha", "beta", "child"}
+            assert set(os.listdir(mount)) == expected | {child_name}
         else:
-            assert set(os.listdir(mount)) == {"alpha", "beta"} and mount.stat().st_nlink == 2
+            assert set(os.listdir(mount)) == expected and mount.stat().st_nlink == 2 + len(earlier)
         if stage == "ack":
-            for i in range(11):
-                (mount / f"extra-{i}").mkdir()
-            assert mount.stat().st_nlink == 14 and len(os.listdir(mount)) == 14
+            # Opposing ranges and a shared 252-byte prefix exercise full
+            # byte fences, including insertion before the first edge.
+            names = [f"a{i:02d}" + "x" * 252 for i in range(40)]
+            names += ["y" * 252 + f"{i:03d}" for i in range(41)]
+            ordered = names[::2] + list(reversed(names[1::2]))
+            expected.add(child_name)
+            inodes = {child_name: 4}
+            for i, name_next in enumerate(ordered, start=5):
+                choice_before = pread(member, COPIES[0], FRAME)
+                edges_before = name_index(choice_before)
+                (mount / name_next).mkdir()
+                edges_after = name_index(pread(member, COPIES[0], FRAME))
+                assert len(set(edges_before) - set(edges_after)) == 1
+                assert len(edges_after) in (len(edges_before), len(edges_before) + 1)
+                inodes[name_next] = i
+                expected.add(name_next)
+                if len(expected) in (66, 84):
+                    sync(mount, whole=True)
+                    assert set(os.listdir(mount)) == expected
+                    assert mount.stat().st_nlink == len(expected)
+                    check_files()
+            assert len(expected) == 84 and max(map(len, expected)) == 255
             full = [pread(member, offset, FRAME) for offset in COPIES]
             expect_io({errno.ENOSPC}, lambda: (mount / "overflow").mkdir())
             assert full == [pread(member, offset, FRAME) for offset in COPIES]
-            detach()
+            detach(kill=True)
             start()
-            assert mount.stat().st_nlink == 14 and len(os.listdir(mount)) == 14
+            assert mount.stat().st_nlink == 84 and set(os.listdir(mount)) == expected
+            assert all((mount / n).stat().st_ino == ino for n, ino in inodes.items())
             assert not (mount / "overflow").exists()
             check_files()
             sync(mount)
+            print("PASS: 64 turns plus saturation, 255-byte names, one changed leaf per insert, cold identities", flush=True)
         detach()
         print(f"PASS: {stage}; exact mounted recovery, original file bytes, metadata and selector", flush=True)
     finally:

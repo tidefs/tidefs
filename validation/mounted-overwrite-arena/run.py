@@ -33,7 +33,7 @@ def selected_offsets(member):
     copies = [pread(member, offset, FRAME) for offset in COPIES]
     assert copies[0] == copies[1] == copies[2] and copies[0][:8] == b"TIDERNG1"
     root = pread(member, ARENA + word(copies[0], 48) * FRAME, FRAME)
-    assert root[64:72] == b"TIDAROT1"
+    assert root[64:72] == b"TIDAROT2"
     namespace = ARENA + word(root, 64 + 104) * FRAME
     logical = ARENA + word(root, 64 + 160 + 64) * FRAME
     retirement = ARENA + word(root, 64 + 160 + 3 * 64) * FRAME
@@ -49,7 +49,7 @@ def selected_offsets(member):
 def allocation_state(member, selector, grain):
     # Only for the small disposable fixture's single physical-map leaf.
     root = pread(member, ARENA + word(selector, 48) * FRAME, FRAME)
-    assert root[64:72] == b"TIDAROT1"
+    assert root[64:72] == b"TIDAROT2"
     offset = ARENA + word(root, 64 + 160 + 2 * 64) * FRAME
     leaf = pread(member, offset, FRAME)
     assert leaf[64:70] == bytes((1, 0, 2, 0, 0, 0))

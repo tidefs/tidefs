@@ -198,3 +198,32 @@ impl RetainedView {
         Ok(ArenaRef { digest: encoded.digest, ..reference })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DATASET: DatasetId = DatasetId([1; 16]);
+
+    fn reference(slot: u64) -> ArenaRef {
+        ArenaRef { slot, epoch: 1, sequence: slot + 1, digest: [0; 32] }
+    }
+
+    #[test]
+    fn full_byte_ranges_reject_wrong_edges_and_underfull_leaves() {
+        let prefix = [0xff; 255];
+        let names = [
+            Name { inode: InodeKey(2, 1), name: &prefix[..254] },
+            Name { inode: InodeKey(3, 1), name: &prefix },
+        ];
+        let mut frame = [0; FRAME_BYTES];
+        let leaf = encode_name_leaf(DATASET, reference(0), &names, &mut frame).unwrap();
+        let edge = NameEdge { first: names[0].name, leaf };
+        assert!(verify_name_range(DATASET, edge, None, false, &frame).unwrap().eq(names));
+        assert!(verify_name_range(DATASET, edge, Some(&prefix), false, &frame).is_err());
+        assert!(verify_name_range(DATASET, NameEdge { first: &prefix, leaf }, None, false, &frame).is_err());
+        assert!(verify_name_range(DATASET, edge, None, true, &frame).is_err());
+        assert!(encode_name_index(DATASET, reference(1), &[edge, NameEdge { first: &prefix, leaf }], &mut frame).is_err());
+        assert!(encode_name_index(DATASET, reference(0), &[edge], &mut frame).is_err());
+    }
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use tidefs_canonical_frame::{
-    overwrite_arena::{page::Tree, root::TreeRoot, view::{encode_namespace, InodeKey, Name, RetainedView},
+    overwrite_arena::{page::Tree, root::TreeRoot, view::{encode_name_index, encode_name_leaf, InodeKey, Name, NameEdge, RetainedView},
         ArenaRef, Choice, SELECTOR_OFFSETS}, DatasetId,
 };
 
@@ -17,6 +17,15 @@ fn reference(slot: u64) -> ArenaRef {
 
 fn store(file: &File, reference: ArenaRef, frame: &[u8; FRAME_BYTES]) {
     file.write_all_at(frame, Geometry::page_offset(reference.slot).unwrap()).unwrap();
+}
+
+fn names(file: &File, entries: &[Name<'_>]) -> ArenaRef {
+    let mut frame = [0; FRAME_BYTES];
+    let leaf = encode_name_leaf(DATASET, ArenaRef { sequence: 38, ..reference(10) }, entries, &mut frame).unwrap();
+    store(file, leaf, &frame);
+    let index = encode_name_index(DATASET, reference(1), &[NameEdge { first: entries[0].name, leaf }], &mut frame).unwrap();
+    store(file, index, &frame);
+    index
 }
 
 fn leaf(file: &File, slot: u64, tree: Tree, rows: &[u8]) -> TreeRoot {
@@ -37,10 +46,9 @@ fn row<const N: usize>(fields: &[u64]) -> [u8; N] {
 
 fn install(file: &File, graph: Graph) -> (Choice, Root, [u8; FRAME_BYTES]) {
     let mut frame = [0; FRAME_BYTES];
-    let namespace = encode_namespace(DATASET, reference(1), &[
+    let namespace = names(file, &[
         Name { inode: InodeKey(2, 1), name: b"data" },
-    ], &mut frame).unwrap();
-    store(file, namespace, &frame);
+    ]);
     let mut inode_row = row::<104>(&[2, 1, 0, 0, GRAIN_BYTES, 1, 1]);
     inode_row[16..20].copy_from_slice(&0o100644u32.to_le_bytes());
     inode_row[28..32].copy_from_slice(&1u32.to_le_bytes());
@@ -86,11 +94,10 @@ fn install_pair(file: &File) {
 
 fn install_pair_as(file: &File, identity: Identity) {
     let mut frame = [0; FRAME_BYTES];
-    let namespace = encode_namespace(DATASET, reference(1), &[
+    let namespace = names(file, &[
         Name { inode: InodeKey(2, 1), name: b"alpha" },
         Name { inode: InodeKey(3, 1), name: b"beta" },
-    ], &mut frame).unwrap();
-    store(file, namespace, &frame);
+    ]);
     let inode = |key| {
         let mut bytes = row::<104>(&[key, 1, 0, 0, GRAIN_BYTES, 1, 1]);
         bytes[16..20].copy_from_slice(&0o100644u32.to_le_bytes());
@@ -133,7 +140,7 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
     let locks = dir.path().join("locks");
     let mut ro = admit(&path, &locks, ID, true).unwrap();
     let verified = ro.inspect_metadata(&KEY).unwrap();
-    assert_eq!(verified.state.pages.len(), 9);
+    assert_eq!(verified.state.pages.len(), 10);
     assert_eq!(verified.state.retired.len(), 1);
     assert_eq!(verified.selection.repair_mask, 2);
     assert!(ro.begin_writable_epoch(&KEY).is_err());
@@ -178,7 +185,7 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
     assert_eq!(after_reuse.selection.winner.choice(), reused);
     assert_eq!(after_reuse.state.root, root);
     assert_eq!(after_reuse.state.retired.len(), 1);
-    assert_eq!(after_reuse.state.pages.len(), 9);
+    assert_eq!(after_reuse.state.pages.len(), 10);
     reopened.export().unwrap();
 }
 
@@ -289,7 +296,7 @@ fn selected_overwrites_reuse_grains_without_consuming_the_retained_birth() {
         assert_eq!(writer.select_retirement().unwrap(), Some(selected.grain));
         assert!(!writer.state().ranges.contains_key(&selected.grain));
         assert_eq!(writer.state().retired.len(), 1);
-        assert_eq!(writer.state().pages.len(), 10);
+        assert_eq!(writer.state().pages.len(), 11);
         assert_eq!(writer.state().pages[&root.inode.reference.slot], root.inode.reference);
         selected = placed;
     }
