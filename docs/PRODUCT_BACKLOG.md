@@ -15408,13 +15408,15 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, ordinary native last unlink with a held writer.**
-Compare a held `O_RDWR` file, the last unlink, same-name recreation and
-cold handback against ext4 using the installed ordinary native carrier.
-Distinguish the old descriptor from the replacement. This does not cover
-FUSE `RELEASE` attributes, directory unlink, raw retirement or layout
-changes. If the mount refuses the operation, establish the exact scope
-before choosing a fix.
+**Taken — session b851, ordinary native last unlink with a clean held writer.**
+The [installed comparison](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)
+reproduces `EOPNOTSUPP` while ext4 permits last unlink and keeps the old
+inode writable. Reuse the ordinary mount's retained pin under its existing
+I/O mutex. For the first change require no unapplied range head at removal;
+permit bounded descriptor writes and size changes without publishing the
+unreachable inode. Test same-name recreation and read-only handback after
+cut. Keep pending append/overwrite, writable replacement, FUSE `RELEASE`,
+raw retirement, and layout outside this change.
 
 **M3 native VFS removes the last link to a regular file.** The bounded
 writer removes the directory edge, inode, allocation bit and selected

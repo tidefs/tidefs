@@ -1371,6 +1371,34 @@ Boots, trace, inputs and member images SHA-256:
 Extracted CLI/module and kernel checklist SHA-256:
 `2d01c39d03259128407aa61ae3621fa84c2e23bd1802b06ac32f58f30e4f2c2a`.
 
+#### Hold a writer across the last native unlink
+
+On the exact `c96ff5bd4` install, use a small file written and fully synced
+before opening two descriptors. On the ordinary named native mount one
+`O_RDWR` descriptor makes `unlinkat` return `EOPNOTSUPP` (95). Both held
+descriptors and a fresh lookup retain inode 2 and its original contents.
+A QEMU process cut leaves the entire member and all selectors identical
+to the seed. Cold read-only native and FUSE both recover the original.
+
+On the same stock Linux 7.3.8 kernel and virtio disk path, ext4 unlinks
+with the writer still held. Writes, truncate and sync on the old
+descriptor leave the same-name replacement untouched. After the cut ext4
+replays its journal and finds only the acknowledged replacement. An
+ordinary native control with two read-only descriptors also permits last
+unlink and retains the old contents with zero links. After recreation
+and a cut, stock native and FUSE both find only the replacement inode 3
+and exact new bytes, without modifying that member. These ten guest
+boots distinguish a missing writable lifetime from a durability failure.
+The earlier `NativeDetached.v` implementation evidence used a different,
+bounded native mount, not the ordinary range-writes mount used here.
+
+The fixture used the installed kernel and the CLI and VFS module from the
+checked handback initramfs. VM102 evidence `c96ff5bd4-native-held-writer.eOxlkg`,
+check-list SHA-256:
+`01a7e21df2468c268b277f49bd8b26f40ca5e8802754cf22af83ae0b8140c266`.
+The failed initial runner parsed no test and booted no guest; the final
+runner produced the checked results above. This is not a physical cut.
+
 #### Inject a member-read error after selection
 
 A private VFS module used the exact `837133f1f` source and stock Linux
