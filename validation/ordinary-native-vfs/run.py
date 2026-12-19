@@ -66,7 +66,8 @@ with archive.open('xb') as f:
     sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
-def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100, intervene=None):
+def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100, intervene=None,
+         *, victim_fence=False):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     signal = console.with_suffix('.signal')
@@ -169,6 +170,10 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
     if marker is not None:
         faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'fuseoverwritefault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
+        if victim_fence:
+            assert phase == 'crossfault' and signals[:1] == ['M3:cross-victim-writer-fenced'], (
+                signals, output[-6000:])
+            signals.pop(0)
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
             output += '\n' + signals.pop(0) + '\n'
@@ -1544,6 +1549,7 @@ def native_cross_rename(fill, replace, link=None):
 
     def run(image, phase, label, fault=None):
         log = boot(image, 'inline', phase, f'{tag}-{label}', fault,
+                   victim_fence=replace and phase == 'crossfault',
                    extra=f'tidefs_create_fill={fill} tidefs_cross_replace={int(replace)}'
                          + (f' tidefs_link={link}' if link else ''))
         return (re.findall(r'^M3:cross-inode=(\d+)$', log, flags=re.MULTILINE),
@@ -1578,9 +1584,6 @@ def native_cross_rename(fill, replace, link=None):
             fault = f'blkdebug:{cfg}:{arm}'
         observed, live_victim, pinned = run(arm, 'crossfault' if armed else 'crosslive', label, fault)
         assert live_victim == victim and pinned == int(replace and not armed and not retained)
-        if replace and armed:
-            console = evidence / f'{tag}-{label}.console'
-            assert console.read_text(errors='replace').splitlines().count('M3:cross-victim-writer-fenced') == 1
         stage = selectors(arm)
         witness = stage[2]
         assert u64(witness, 0) == gen + 1 and u64(witness, 8) > birth

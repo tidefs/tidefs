@@ -5400,3 +5400,51 @@ This run did not exercise the later snapshot-holds change.
 Both receivers ran on the same QA host with a disposable signer. This is
 not an independent rebuild, release signing, a physical power cut, or
 performance acceptance.
+
+### Installed native alias replacement and snapshot holds on `c53ee0998`
+
+On December 19, 2026, two empty disconnected receivers installed all four
+stock outputs from `tidefs/tidefs@c53ee0998e877a87531a33291ee11a92a99a1755`
+(tree `9eecea6d42373a2d328db214916f1d1957329b76`). Each verified 42 closure
+paths. The first refused unsigned and wrong-revision bundles before import.
+The archived and detached source resolved to the same derivations. The
+workspace and both modules passed same-host `--rebuild` checks; the pinned
+Linux 7.3.8 kernel was reused. The kernel and block module were unchanged
+from `a67641d92`. The VFS module matched the earlier diagnostic build byte
+for byte; the CLI came from the new stock workspace.
+
+The second receiver booted its installed kernel, CLI and VFS module. Both
+same- and cross-directory replacement matched ext4: the destination named
+the moved source, and the remaining hard link and old writable descriptor
+still named the displaced inode. A synced write through that descriptor
+changed the backing member. After an abrupt VM stop, cold native VFS and
+FUSE recovered both inode identities and the acknowledged bytes. Neither
+cold reader changed the member. This comparison took 14 boots. The 88-boot
+rename matrix covered vacant and occupied destinations, including a victim
+with a surviving link, with inline and indexed manifests. The first
+selector-write error fenced mutation, cold readers saw the predecessor,
+and repair exposed only an intact prepared successor. The earlier receiver
+had kernel diagnostics split the fence marker; the final run used the
+separate serial channel for that marker and still required the exact
+writable-descriptor and directory fence checks and the backing I/O error.
+Only the QA fixture changed between those runs.
+
+The installed CLI also tried `snapshot hold`, `release` and `holds` against
+an unmounted child of a live FUSE Pool. All three refused without falling
+back to direct member access. On a read-only mount of the child, listing
+still returned one hold, but hold and release refused and the member hash
+did not change. On a writable remount, release reduced only the child's
+count to zero; after export, offline listing confirmed the child's zero
+and the root's unchanged one.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Package checks (`exact-c53ee0998-stock.1ZZhH5`) | `72d404220de22851048640b683703dedcebb66ebfdca0e184e5a59b9fd3ec370` |
+| QA bundle manifest | `f04097d5347d10ceba6b017bdfe6a467d63a5c310f7e360ff4ffd199e738409f` |
+| Installed CLI | `b9053fb8426390d524464dad93a3a7b0d0d2791ebe827393fe8f4528aaa0a9e8` |
+| Installed VFS module | `151c09e81c74392fb3734d018261f2f1b48ca6a8dd310edbf180abeff6d42cbb` |
+| Receiver checks (`c53ee0998-installed-alias-serial.LiwY9h`) | `ee9bd5fc6d7350e4b08465f6a54f9473e5f6b30dec1db914466597827fdf2a01` |
+
+Both receivers ran on the same QA host with a disposable signer. This is
+not an independent rebuild, release signing, a physical power cut, or
+performance acceptance.

@@ -11,6 +11,18 @@
 
 #define expect(x) do { if (!(x)) { perror(#x); return 1; } } while (0)
 
+/* Only the test writes to ttyS1; printk can split a marker on ttyS0. */
+static int victim_fenced(void)
+{
+    static const char marker[] = "M3:cross-victim-writer-fenced\n";
+    int fd = open("/dev/ttyS1", O_WRONLY | O_NOCTTY | O_CLOEXEC);
+    expect(fd >= 0);
+    ssize_t n = write(fd, marker, sizeof(marker) - 1);
+    int rc = close(fd);
+    expect(n == sizeof(marker) - 1 && rc == 0);
+    return 0;
+}
+
 static int payload(int fd)
 {
     const char expected[] = "cross parent durable bytes\n";
@@ -323,7 +335,7 @@ int main(int argc, char **argv)
                 expect(fsync(db) == -1 && errno == EIO);
                 expect(pwrite(victim, "!", 1, 0) == -1 && errno == EIO);
                 expect(fsync(victim) == -1 && errno == EIO);
-                fputs("M3:cross-victim-writer-fenced\n", stderr);
+                expect(victim_fenced() == 0);
                 return 0;
             }
             expect(rc == 0 && fsync(da) == 0 && fsync(db) == 0);
@@ -368,7 +380,7 @@ int main(int argc, char **argv)
             if (replace) {
                 expect(pwrite(victim, "!", 1, 0) == -1 && errno == EIO);
                 expect(fsync(victim) == -1 && errno == EIO);
-                fputs("M3:cross-victim-writer-fenced\n", stderr);
+                expect(victim_fenced() == 0);
             }
             return 0;
         }

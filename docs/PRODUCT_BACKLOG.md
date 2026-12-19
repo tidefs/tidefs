@@ -15472,13 +15472,16 @@ local FUSE regular-file lookup and final-release attributes in Strict
 and Writeback. This is not a full POSIX or performance pass, an
 independent rebuild, or a release signature.
 
-**Taken — session b851, installed local replacement and read-only hold checks.**
-Stage the exact `c53ee0998` stock outputs and verify installation without
-network or a pre-existing store. Reopen an acknowledged native replacement
-with a surviving victim link through native VFS and FUSE, and check recovery
-from its selector-write failure. Check read-only hold and release refusal
-with the real installed CLI. This is local package QA, not release signing,
-an independent rebuild, physical recovery, or an xfstests timing claim.
+**Installed native replacement and read-only holds on `c53ee0998`.**
+Two disconnected QA receivers each verified 42 closure paths. The stock
+installation recovered an acknowledged write through the displaced open
+file descriptor via native VFS and FUSE, for same- and cross-directory
+replacement. The selector-failure matrix passed once its fence marker
+moved off the kernel console. The installed snapshot CLI distinguished
+unmounted from read-only, left the member unchanged on refusal, and
+released only the selected child on a writable remount. See the
+[installed results](../validation/offline-transfer/README.md#installed-native-alias-replacement-and-snapshot-holds-on-c53ee0998).
+This does not qualify performance, physical loss, or independent provenance.
 
 **M3 ordinary native replacement preserves a surviving victim link.**
 The selected namespace drops only the replaced name and decrements the
