@@ -14834,6 +14834,111 @@ census does not establish a performance result against OpenZFS.
 | Wave planning and worker join | `12ca77213736f83728ffc80e14b05499340517d282bf7d158d327a39ac8844d0` |
 | Private split-phase diagnostics | `bfc22fa0fe8d7c9a694db2a88f5bd444450c9548` |
 
+### Count the two opens before writable FUSE recovery
+
+On the retained plain singleton, the access probe and writable serving
+open both replay the member and validate its receipt inventory. The
+serving open does **not** make a third, writable-preflight scan on this
+route. Import-time receipt validation is the larger of the two measured
+repeated stages on the small-file workload.
+
+The mounted adapter asks `PoolImportOwner` to open a non-mutating Pool on
+the retained member. The filesystem checks the selected dataset, access
+policy, features and intent admission before it permits writer activation.
+The import owner then activates labels and opens its serving Pool. The
+plain singleton validates the receipt ceiling and inventory on that
+serving Store rather than running a separate preflight. The filesystem
+then recovers the selected filesystem root. Explicit read-only import
+opens one Store and still recovers the selected filesystem. Neither an
+import claim nor an open descriptor substitutes for any of these checks.
+
+| Writable startup, median of four independent images per shape | 16 × 512 KiB | 256 × 4 KiB |
+| --- | ---: | ---: |
+| Raw index keys before selection is applied | 774 | 10,334 |
+| Process launch to FUSE mount visible | 154.38 ms | 754.63 ms |
+| Access probe | 9.76 ms | 335.26 ms |
+| └ Raw framing replay | 2.13 ms | 68.70 ms |
+| └ Receipt ceiling and inventory validation | 4.56 ms | 205.54 ms |
+| Serving Pool open, including label activation | 10.78 ms | 231.47 ms |
+| └ Raw framing replay | 1.74 ms | 36.76 ms |
+| └ Receipt ceiling and inventory validation | 4.38 ms | 126.55 ms |
+| Filesystem recovery after serving open | 70.23 ms | 106.12 ms |
+| Serving framing plus receipt validation, median share of readiness | 4.03% | 31.28% |
+
+Each shape included two clean exports and two owner losses after a
+successful overwrite and `fsync()`. The fixture used 512 MiB sparse
+regular-file members on Linux 7.0.0-44-generic. It mounted each image
+read-only first, then writable. The raw scans reported equal index counts,
+active-span starts, stops and next sequences for each image, and both
+receipt passes agreed on the ceiling. Those observations do not establish
+that all physical references or frame bytes matched. No recorded open
+used intent suffix discard or an additional receipt preflight. All eight
+images recovered the exact live files, guard and retained snapshot files.
+Each new writable owner synced a new file, exported, and a final read-only
+mount verified the expanded namespace and exact bytes. Both read-only
+mounts left the full image unchanged.
+
+The small-file serving framing and receipt stages took 148–311 ms, or
+21–34% of writable readiness. These are elapsed times on the existing
+path, not predicted savings. Read-only ran first, guest CPU and backing
+cache state were uncontrolled, and one read-only run took 2.49 s. Do not
+rank the access modes by their times. The initial matrix hit its five-minute
+fixture deadline during setup of the sixth image. The table uses the five
+fully checked images from that run and three independent replacements
+started in a separate run. This was not a power cut or an OpenZFS comparison.
+
+#### Prepare the serving projection before granting write authority
+
+Test one strictly verified startup projection on the retained ordinary
+Linux singleton, rather than cache a result from a permissive read-only
+open. Prepare the eventual writer's Store state without writing. Use that
+same exact selection to resolve access, features, and intent admission
+before granting a writer. Identify and retain separately the checks and
+operations that need writable activation. Neither a read-only verdict nor a
+successful framing scan can grant selector repair, label activation, or a
+writable allocator. Keep one owner and consume the prepared projection at
+most once. Keep current opens for unsupported shapes without any attempted
+mutations. Do not add a wire format or a second retained index.
+
+The modes currently differ on intent suffix handling and stop validation.
+Selected intents, witnessed suffix recovery, unresolved rebake, pending
+deletions or topology work are outside the first trial. Bind any prepared
+state to the same admitted member and import record, label and roster
+identity, format, exact selected receipt and span authority, append stop
+and receipt ceiling. Retain the current receipt binding and unique
+generation checks; a matching ceiling does not validate its inventory.
+Measure how much of the second observation can be removed under the real
+custody rules. If a changed or damaged selected receipt between preparation
+and activation can reach writable service where the old path would refuse,
+reject the candidate. A short selector or epoch comparison cannot establish
+that the rest of the member stayed intact. Keep writable-only repair,
+physical lifetime checks, and exact filesystem recovery in the charged path.
+
+Before widening, cut before access admits, before and during label
+activation, and before the first successor sync. Exercise read-only policy,
+wrong key, changed selection or member, and damaged selected and inherited
+receipts with the same cuts on the unchanged carrier. Require the established
+no-write refusal before activation and exact live and snapshot recovery on
+accepted runs, including a new acknowledged write and another import. Check
+that writable readiness on the small-file workload improves outside control
+spread without increasing peak retained state or delaying the first exact
+read and synced write. Run at least three rotated comparisons against the
+parent and matched OpenZFS on equivalent disposable media. Measure through
+mount, exact read and new synced write plus export, including all validation
+and recovery. Apply the repository's throughput and p95 gate at that
+boundary. If the projection still needs essentially a second full checked
+inventory, keep the old path. This trial does not qualify foreground worker
+routing or change steady-state publication.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Source before instrumentation | `48a43c1b55acc93c3a8574de554df497c94d26a9` |
+| Private phase diagnostics | `f2aff1ce011a55fb800e2c79e9969a4f279dabcc` |
+| Linux release CLI | `9744d1c365e89a5112e75c9b744b8b9c3179df264009e18e0c462734e424604c` |
+| Initial mounted matrix (timeout) | `0ea508553f34630775de5317565c2ea9f521038369f6e1ec9a774a7cec45e980` |
+| Mounted repeat | `f1829f54230c83cee1670d5e511709bf51fdcd10268e4da4e0b972b0f7ca679e` |
+| Summary of exact completed cases | `6ec9d7626964ee9e11c8a1efbf5086b73de9bdc8e2d34ef94b12325742641fe8` |
+
 ### Bound recovery verification across short files
 
 Short files can fill the selected content check without using its
