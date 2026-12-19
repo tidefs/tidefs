@@ -26290,6 +26290,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, locate ordinary mixed `syncfs` publication costs.**
+On the existing two-overwrite and mkdir workload, count actual member
+barriers and raw choice writes during namespace, file writeback, and
+opcode 50. Use the same binary and forwarding kernel with and without
+kernel writeback. This is diagnostic work for the Pool transaction
+buffer; it does not change namespace, replay or admission policy.
+
 **Not shipped — reuse a fresh selector for ordinary singleton `syncfs`.**
 The [forwarded mounted trial](design/foreground-storage-redesign.md#reuse-only-a-selector-installed-by-this-syncfs)
 removed one trailing member `fsync()` when opcode 50 selected a fresh root
