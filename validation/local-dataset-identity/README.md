@@ -47,6 +47,28 @@ catalog and members unchanged even without the CLI check.
 CLI SHA-256 `191e883f17b2087786e1e5d0e55e4dcebbad111b67c674b057e9abce1760fdad`.
 Run log SHA-256 `fa3f6bfd7e4666c138d0e4c50b7a13a410490b3bf1324caa17b883353e48947f`.
 
+## Refuse invalid automatic creates before editing the parent
+
+On Linux, use a disposable mount namespace with a private tmpfs at `/run`:
+
+```sh
+python3 validation/local-dataset-identity/check-automatic-create.py "$tidefsctl" "$scratch"
+```
+
+The fixture sends create requests directly to its local FUSE owner so the
+CLI parser cannot mask the owner check. Invalid placement and a mismatched
+name must leave the catalog, mount table, and parent paths unchanged. It
+checks bare and `root/child` paths and verifies that a nonempty directory
+still refuses a valid request without hiding its contents. Valid retries
+return their exact IDs and mountpoints; read-only reimport must report the
+same catalog and mountpoints. A detached create remains detached.
+
+The owner uses the engine's create validation before preparing the path.
+It releases the Pool writer before entering FUSE, syncs the required
+parent directories, and still checks the catalog when publishing the
+new entry. A later storage or mount failure can still leave prepared
+paths; the preflight is not a transaction spanning FUSE and the catalog.
+
 ## Check placement at the owner
 
 On Linux, set `CARGO_TARGET_DIR` outside the checkout and use a `TMPDIR`
