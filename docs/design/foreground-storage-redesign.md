@@ -14905,6 +14905,78 @@ this trial did not reach it.
 | Timer and restore controller | `ee4e9884b4da2b780ae89cf98403c17e95194a61b962f6e55da886343c11e02c` |
 | Repeat log | `14816ccc9c31e814f68cb76106c7b7c3684fffc3089f9d5075e672ed0cf5c9a6` |
 
+### Count repeated bodies between strict reopen and the first read
+
+Strict recovery and the first ordinary buffered FUSE scan each read
+every selected chunk body on the three tested singleton images. In the
+four-chunk layout, those repeated body reads account for about 99% of
+the first scan's positioned member bytes. Parallel recovery alone cannot
+remove that work.
+
+At the pinned revision, `checked_pool_content_manifest_entries` reads
+and validates each current file layout, then calls `verify_recovered_chunks`
+before the selected root can serve. Recovery returns verified manifest
+entries, not a retained payload view. Ordinary read-only singleton mounts
+can retain a manifest for buffered reads. The foreground path still reads
+and validates the requested chunk frames against their placement receipts.
+The two consumers do not share verified bodies. The foreground carrier
+can use an eligible detached member plan or fall back to the owner;
+the syscall counts below do not distinguish those branches.
+
+The fixture seeded 16 dense files, a guard, a retained snapshot, and two
+acknowledged overwrites on each of three 512 MiB file-backed members. A
+new read-only owner reopened after clean export or a killed writer.
+The harness checked exact live names, block counts and bytes in each
+of two ordinary buffered scans. No traced mount changed its member hash.
+No `O_DIRECT` was used, and the host cache was warm.
+
+`strace` followed the new owner and its tasks. The census counted
+completed positioned reads of the member and matched their offset and
+length to the full selected bodies and to the receipt prefix with the
+corresponding object key. It includes vectored reads, which accounted
+for all the body-covering calls. `Reopen` ends at mount readiness and
+includes assembly; it does not assign individual receipt observations
+to recovery subphases. The first and second scan windows follow readiness.
+These are returned syscall bytes, not block-layer reads or timings.
+
+| Image | Selected chunks | Positioned calls, reopen / first | Positioned bytes, reopen / first | Body-covering call bytes, reopen / first | Receipt-prefix observations per chunk, reopen / first |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128 KiB per file, export | 16 | 924 / 102 | 3,073,274 / 2,140,624 | 2,101,440 / 2,101,440 | 3 / 2 |
+| 512 KiB per file, owner loss | 64 | 1,214 / 246 | 10,302,427 / 8,494,192 | 8,405,760 / 8,405,760 | 3 / 2 |
+| 512 KiB per file, export | 64 | 1,210 / 246 | 10,300,690 / 8,494,192 | 8,405,760 / 8,405,760 | 3 / 2 |
+
+Each selected body had one covering read in each of the first two
+windows. Reopen also recorded 15 ordinary member reads and 14 seeks
+per image, outside the positioned totals. The second buffered scan
+issued no traced member read. That does not predict retention on a
+large ordered scan or in the presence of cache pressure.
+
+**Keep verification boundaries explicit.** A verified recovery buffer
+would remove a full body read only if serving it preserves the read
+contract. Matching the root, Dataset, inode version and placement
+receipt does not prove that the body is still readable after mount.
+Do not seed a new body cache or defer the strict body check to the first
+read as an incidental optimization. Before proposing reuse, test a
+selected body fault introduced after mount but before the first read,
+and distinguish that case from a valid alternate receipt and descriptor
+or Dataset turnover. Compare the same open/read contract under normal
+and pressured cache budgets. If the current path detects damage that
+reuse would mask, keep the fresh body read. Prefer work that preserves
+both observations, such as removing repeated layout decoding after a
+fresh placement check or combining the reads within one verification.
+Require measured savings through the first full exact read before a
+matched OpenZFS run. Keep any foreground change on the existing path;
+this census does not add a queue, worker, format or publication authority.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unmodified TideFS source | `582149185a73f25893dee21de369b240114500b9` |
+| Linux kernel | `7.0.0-44-generic` |
+| TideFS binary | `4ffa3b314f4d466292e4b0f5a749632795c17988839679e378e8bb2f9b5dc84c` |
+| Extracted strace 6.8 binary | `28f957c227012de0b18d1bd7fff2d396cb693ea60ed8013be68de071e84b5001` |
+| Mounted census and parser | `8d85fb3da4ac324706a59bb246564b8613e49415b28642cb9c8abfa04284ceeb` |
+| Selected offset map and event log | `cf5192e7c804bcce036613c11a6720a8a6e003d3caf6b86897159da1f8be2133` |
+
 ### Reuse the verified compact checksum on recovery waves
 
 The candidate compares the compact checksum from the raw frame reader
