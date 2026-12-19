@@ -12927,6 +12927,12 @@ package recovered the acknowledged bytes, returned `EIO` for failed
 barriers and preserved the original atime policies. This was not a
 kernel or physical power cut.
 
+**Taken — session b851, offline-installed FUSE writeback remount and rename.**
+Pin QA source `15d55f849` and run the installed explicit/default writeback
+controls before and after the remount, plus clean rename and owner-loss
+recovery. Retain the separate injected parent-error evidence; an
+unmodified package cannot arm that hook.
+
 **Fixed — managed local FUSE root remounts retain `--writeback-cache`.**
 The [mounted regression](../validation/owner-cache-scan/root_remount_writeback.py)
 on Linux `6.8.0-147-generic` saw ordinary writes lose kernel writeback after
