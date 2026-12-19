@@ -26325,6 +26325,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, one arena selection for a ready directory edit and file bodies.**
+Use the selected arena's existing publisher. A Linux `mkdir` may include
+already-completed, disjoint writes; it must not wait for them. Verify one
+selector advance, exact old-or-new recovery and eager lone progress.
+This does not claim sequential `syncfs` batching or the ordinary raw Pool
+checkpoint.
+
 **Measured — namespace split admission alongside two arena write grants.**
 The [allocator and mounted cases](design/foreground-storage-redesign.md#keep-both-overwrite-grants-funded-during-a-split)
 kept both writes funded during the directory edit. The allocator refused
