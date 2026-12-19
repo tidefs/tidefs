@@ -50787,13 +50787,14 @@ both writer/readers before enabling it. See the
 [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 for the placement result and the boundary of the runtime fix.
 
-**Taken — session three, named 2+1 direct overwrite baseline.** Extend the
-existing mounted named-volume `pwrite` plus `fsync` comparison to three
-128 MiB loop members and OpenZFS RAIDZ1 with matching 4 KiB blocks. Alternate
-at least three trials per arm with fresh members, verify the entire volume
-on reopen, and report throughput, p95, and variance separately in Strict
-and Writeback. This is a fixed-write durability comparison, not the mixed
-near-full refill workload, a native kernel path, or a power-cut claim.
+**Measured — named 2+1 direct overwrite baseline.** The [VM104 matched
+ublk/zvol runs](../validation/standalone-zvol-read/README.md#compare-mounted-21-named-writes-with-a-raidz1-zvol)
+reopened all 16 volumes byte-exact. At 192 direct 4 KiB writes with one
+`fsync` each, TideFS reached 0.161/0.160 MiB/s (Strict/Writeback) and
+26.003/26.133 ms p95. OpenZFS RAIDZ1 reached 5.747/5.717 MiB/s and
+0.929/0.960 ms. RAIDZ1 crossed the 5% noise threshold, but even its slowest
+trial beat the fastest TideFS trial on both metrics. The performance gate
+remains unmet. This is not a mixed refill or power-cut result.
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)

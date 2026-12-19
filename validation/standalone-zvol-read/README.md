@@ -939,3 +939,41 @@ must then sync the full 16 MiB volume. A fresh standalone attachment
 compares the entire volume. `--retain` keeps the victim selected and
 requires `ENOSPC` on the same fill; only the acknowledged prefix and holes
 may be recovered. Neither arm simulates power loss.
+
+## Compare mounted 2+1 named writes with a RAIDZ1 zvol
+
+Use the same direct 4 KiB overwrite and `fsync` workload with `--raidz1`.
+Both arms use three fresh, preallocated 128 MiB ext4 loop members and an
+8 MiB volume. The TideFS volume uses ublk under its mounted FUSE owner; the
+OpenZFS volume uses a Linux zvol with `ashift=12`, 4 KiB volume blocks,
+checksums on, compression and deduplication off, and `sync=standard`.
+Run in a private mount namespace as in the singleton comparison, with at
+least 640 MiB of free scratch. Pass `--raidz1` after the profile argument.
+
+On VM104 (Linux `7.0.0-44-generic`, OpenZFS tools `2.4.1-1`, module
+`2.4.1-1ubuntu5.1`), four alternating trials per arm and profile each issued
+192 writes at queue depth one. [The optimized TideFS build](../performance/hosted-ec/OPTIMIZED-WRITE.md#matched-comparison)
+was the unmodified `4fba7798b4dac00b37754d73b5659e869460851d` build.
+Every trial cleanly exported, attached a new disk, and checked all 8 MiB,
+including the untouched guard and holes. The reopened SHA-256 was
+`fa44424f23d09672ab32da398367aa3ed147639f067987b4ceff57158928bfa6` in all 16 trials.
+
+| Profile / arm | IOPS by trial | p95 ms by trial | Median MiB/s | Median p95 ms | Max deviation IOPS / p95 |
+| --- | --- | --- | ---: | ---: | ---: |
+| Strict / TideFS | 41.55 / 41.17 / 40.99 / 41.19 | 25.957 / 26.073 / 26.050 / 25.934 | 0.161 | 26.003 | 0.90% / 0.27% |
+| Strict / RAIDZ1 | 1635.86 / 1466.60 / 1451.07 / 1475.95 | 0.880 / 0.907 / 0.961 / 0.951 | 5.747 | 0.929 | 11.19% / 5.29% |
+| Writeback / TideFS | 40.95 / 40.62 / 40.88 / 40.86 | 26.137 / 26.147 / 26.056 / 26.129 | 0.160 | 26.133 | 0.62% / 0.30% |
+| Writeback / RAIDZ1 | 1470.91 / 1388.53 / 1456.44 / 1583.05 | 0.970 / 0.995 / 0.949 / 0.761 | 5.717 | 0.960 | 8.16% / 20.67% |
+
+TideFS reached about 2.8% of RAIDZ1 throughput; its p95 was 27–28 times
+as high. The RAIDZ1 arms exceeded the 5% noise threshold, and the fastest
+TideFS trial still fell short of the slowest RAIDZ1 trial on both metrics.
+Including drain and export, median IOPS were 40.48 versus 1164.82 (Strict)
+and 40.17 versus 1173.22 (Writeback). This does not qualify performance,
+near-full reuse, or recovery after a process or power cut.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Strict run | `6923390ac6706f51c5b52b52356a1f55c5fc6f0f1a5bbd1bde2dd43d00102f07` |
+| Writeback run | `bb711a500adefc48cca24835a677adea2b1ac595ee5a3376383bdda2b2768374` |
+| Fixture manifest | `d0345ab999bb06d405ff791205259542e272d8f5d0869f1c3e32e900a8c2fc0b` |

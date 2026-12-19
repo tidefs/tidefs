@@ -57,32 +57,37 @@ def member_io(member):
                 writes=stat[4], flushes=stat[15])
 
 
-def measure(dev, payloads, *, member=None):
+def roster_io(members):
+    rows = [member_io(member) for member in members]
+    return {key: sum(row[key] for row in rows) for key in rows[0]}
+
+
+def measure(dev, payloads, *, members=()):
     before = block.cpu()
     latencies = []
     writes = []
     with block.direct(dev, os.O_RDWR) as fd, mmap.mmap(-1, PAGE) as page:
-        if member is not None:
-            initial = member_io(member)
+        if members:
+            initial = roster_io(members)
         start = time.perf_counter_ns()
         for data in payloads:
             page[:] = data
             begin = time.perf_counter_ns()
             assert os.pwrite(fd, page, 0) == PAGE
-            if member is not None:
+            if members:
                 written = time.perf_counter_ns()
             os.fsync(fd)
             latencies.append(time.perf_counter_ns() - begin)
-            if member is not None:
+            if members:
                 writes.append(written - begin)
         elapsed = time.perf_counter_ns() - start
-        if member is not None:
-            final = member_io(member)
+        if members:
+            final = roster_io(members)
     delta = [a - b for a, b in zip(block.cpu(), before)]
     row = dict(ops=len(latencies), iops=len(latencies) * 1e9 / elapsed,
                p95_ms=sorted(latencies)[math.ceil(.95 * len(latencies)) - 1] / 1e6,
                steal_pct=100 * delta[7] / max(1, sum(delta)), latency_ns=latencies)
-    if member is not None:
+    if members:
         counters = {k: final[k] - initial[k] for k in initial}
         assert min(counters.values()) >= 0, counters
         row.update(pwrite_ns=writes, member_io=counters)
@@ -90,9 +95,10 @@ def measure(dev, payloads, *, member=None):
 
 
 @contextlib.contextmanager
-def named(cli, pool, member, work, profile):
-    flags = ('--devices', member)
-    command(cli, 'pool', 'create', pool, '--no-mount', *flags)
+def named(cli, pool, members, work, profile, *, raidz1):
+    flags = ('--devices', *members)
+    layout = ('--redundancy', 'erasure=2+1') if raidz1 else ()
+    command(cli, 'pool', 'create', pool, '--no-mount', *layout, *flags)
     command(cli, 'volume', 'create', f'{pool}/vol', '--size', str(VOLUME), *flags)
     baseline = tuple(Path('/sys/class/block').glob('ublkb*'))
     mount = work / 'mnt'
@@ -147,12 +153,14 @@ def named(cli, pool, member, work, profile):
 
 
 @contextlib.contextmanager
-def zfs(pool, member, work, zvol_id):
+def zfs(pool, members, work, zvol_id, *, raidz1):
     scan = work / 'zfs-scan'
     scan.mkdir()
-    (scan / 'vdev').symlink_to(member)
+    for i, member in enumerate(members):
+        (scan / f'vdev-{i}').symlink_to(member)
+    layout = ('raidz1',) if raidz1 else ()
     command('zpool', 'create', '-o', 'ashift=12', '-o', 'cachefile=none',
-            '-O', 'mountpoint=none', pool, member)
+            '-O', 'mountpoint=none', pool, *layout, *members)
     try:
         command('zfs', 'create', '-s', '-V', str(VOLUME), '-b', str(PAGE),
                 '-o', 'compression=off', '-o', 'dedup=off', '-o', 'checksum=on',
@@ -163,12 +171,22 @@ def zfs(pool, member, work, zvol_id):
                      'property,value', ','.join(settings), f'{pool}/vol').splitlines())
         assert found == settings, found
         (work / 'zfs-properties.json').write_text(json.dumps(found) + '\n')
+        if raidz1:
+            status = command('zpool', 'status', '-P', pool)
+            assert re.search(r'^\s+raidz1-0\s+ONLINE\b', status, re.M), status
+            assert all(re.search(r'^\s+' + re.escape(member) + r'\s+ONLINE\b', status, re.M)
+                       for member in members), status
+            (work / 'zfs-roster.txt').write_text(status + '\n')
     finally:
         command('zpool', 'export', pool)
 
+    def reopen():
+        discovery = scan if raidz1 else members[0]
+        command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', discovery, pool)
+
     @contextlib.contextmanager
     def attached(_label):
-        command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', member, pool)
+        reopen()
         try:
             yield fixture.zvol_device(pool, 'vol', zvol_id)
         finally:
@@ -177,7 +195,7 @@ def zfs(pool, member, work, zvol_id):
     try:
         yield attached
     finally:
-        command('zpool', 'import', '-N', '-o', 'cachefile=none', '-d', member, pool)
+        reopen()
         command('zpool', 'destroy', pool)
 
 
@@ -193,25 +211,39 @@ def run(args):
     first, guard = rand.randbytes(PAGE), rand.randbytes(PAGE)
     payload = [rand.randbytes(PAGE) for _ in range(args.samples)]
     print(args.sha256, command('uname', '-r'), command('zfs', 'version'), sep='\n', flush=True)
+    count = 3 if args.raidz1 else 1
+    member_bytes = (128 << 20) if args.raidz1 else fixture.fixture.MEMBER
+    assert work.parent.stat().st_dev == work.stat().st_dev
+    free = os.statvfs(work)
+    assert free.f_bavail * free.f_frsize >= count * member_bytes + (256 << 20)
     print(json.dumps(dict(profile=args.profile, request=PAGE, samples=args.samples,
-                          volume=VOLUME, member=fixture.fixture.MEMBER, orders=ORDERS)))
+                          volume=VOLUME, member=member_bytes, member_count=count,
+                          layout='2+1/raidz1' if args.raidz1 else 'single', orders=ORDERS)))
     for i, order in enumerate(ORDERS, 1):
         for arm in order:
             test = work / f'{arm}-{i}'
             test.mkdir(mode=0o700)
-            image = test / 'member.img'
-            # A udev probe can still hold the new loop member at Pool creation.
-            with fixture.fixture.loop_device(image, settle=Path('/run/udev/control').is_socket()) as member:
-                cmd = (named(cli, f'tfwrite{names}{i}', member, test, args.profile) if arm == 'named'
-                       else zfs(f'zfwrite{names}{i}', member, test, args.zvol_id))
+            images = [test / f'member-{n}.img' for n in range(count)]
+            with contextlib.ExitStack() as cleanup:
+                # A udev probe can still hold a new loop member at Pool creation.
+                settle = Path('/run/udev/control').is_socket()
+                members = tuple(cleanup.enter_context(fixture.fixture.loop_device(
+                    image, settle=settle, size=member_bytes, allocate=args.raidz1)) for image in images)
+                assert all(int(command('blockdev', '--getsize64', member)) == member_bytes
+                           for member in members)
+                if args.raidz1:
+                    assert all(image.stat().st_blocks * 512 >= member_bytes for image in images)
+                cmd = (named(cli, f'tfwrite{names}{i}', members, test, args.profile, raidz1=args.raidz1)
+                       if arm == 'named' else
+                       zfs(f'zfwrite{names}{i}', members, test, args.zvol_id, raidz1=args.raidz1))
                 with cmd as attached:
                     with attached('live') as dev:
                         seed(dev, first, guard)
                         check_volume(dev, expected(first, guard))
                         old = (Path('/sys/class/block', dev.name, 'diskseq')).read_text()
                         if args.split:
-                            before_export = member_io(member)
-                        row = measure(dev, payload, member=member if args.split else None)
+                            before_export = roster_io(members)
+                        row = measure(dev, payload, members=members if args.split else ())
                         stop = time.perf_counter_ns()
                     # Start immediately after the timed writes and end when the
                     # volume and Pool are withdrawn. A live oracle here would
@@ -220,7 +252,7 @@ def run(args):
                     row['iops_through_export'] = row['ops'] / (
                         row['ops'] / row['iops'] + row['drain_and_export_ns'] / 1e9)
                     if args.split:
-                        after_export = member_io(member)
+                        after_export = roster_io(members)
                         row['member_io_through_export'] = {
                             k: after_export[k] - before_export[k] for k in before_export
                         }
@@ -228,12 +260,13 @@ def run(args):
                         new = (Path('/sys/class/block', dev.name, 'diskseq')).read_text()
                         assert old != new, dev
                         row['cold_volume_sha256'] = check_volume(dev, expected(payload[-1], guard))
-            image.unlink()
-            row.update(arm=arm, trial=i)
+            for image in images:
+                image.unlink()
+            row.update(arm=arm, trial=i, mib_per_s=row['iops'] * PAGE / (1 << 20))
             print(json.dumps(row), flush=True)
             result.setdefault(arm, []).append(row)
     for arm, runs in result.items():
-        medians = {k: statistics.median(r[k] for r in runs) for k in ('iops', 'p95_ms', 'steal_pct', 'iops_through_export', 'drain_and_export_ns')}
+        medians = {k: statistics.median(r[k] for r in runs) for k in ('iops', 'mib_per_s', 'p95_ms', 'steal_pct', 'iops_through_export', 'drain_and_export_ns')}
         span = {k: round(max(abs(r[k] / medians[k] - 1) for r in runs) * 100, 2)
                 for k in ('iops', 'p95_ms', 'iops_through_export')}
         print(json.dumps(dict(summary=arm, medians=medians, max_deviation_pct=span)), flush=True)
@@ -247,6 +280,8 @@ if __name__ == '__main__':
     p.add_argument('zvol_id', type=Path)
     p.add_argument('profile', choices=('strict', 'writeback'))
     p.add_argument('--samples', type=int, default=192)
+    p.add_argument('--raidz1', action='store_true',
+                   help='compare a complete raw 2+1 Pool with a three-device RAIDZ1 zvol')
     p.add_argument('--split', action='store_true',
                    help='time pwrite within each sample and count loop member I/O over the batch')
     args = p.parse_args()

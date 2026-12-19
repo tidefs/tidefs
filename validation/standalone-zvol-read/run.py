@@ -42,9 +42,13 @@ def command(*args):
 
 
 @contextlib.contextmanager
-def loop_device(path, *, settle=True):
+def loop_device(path, *, settle=True, size=MEMBER, allocate=False):
     with path.open('xb') as f:
-        f.truncate(MEMBER)
+        if allocate:
+            os.posix_fallocate(f.fileno(), 0, size)
+            os.fsync(f.fileno())
+        else:
+            f.truncate(size)
     device = command('losetup', '--find', '--show', path)
     try:
         if settle:
