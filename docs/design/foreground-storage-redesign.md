@@ -11073,18 +11073,45 @@ improving elapsed time. Changing only dirty ranges or scheduling the
 same page checks elsewhere does not remove the need to observe selected
 pages under the current contract.
 
-For the ordinary singleton, measure framed bytes, positioned requests,
-and the distribution of gaps between the exact page and receipt frames
-before implementing a bounded coalesced reader. Require evidence that a
-read window can cover several required frames without disproportionate
-copying or extra bytes. Each frame still needs its own validation at the
-existing publication boundary. Reject the design if physical scattering
-prevents meaningful savings. Test damaged and missing frames, an
-uncertain handoff, and exact cold replay; compare application time and the
-next write tail in the same workload with tracing off. Use the separate
-[overwrite and reuse design](#specify-the-complete-overwrite-and-reuse-cycle)
-for a bounded allocation and retirement authority rather than tuning
-queue geometry to stand in for physical reuse.
+**Coalescing does not justify a new reader for this path.** Two more
+mounted runs recorded the offsets and lengths requested by the existing
+positioned-read API. Each strict page check made three requests: read
+the receipt, read the page, then reread the receipt. Before the first
+inventory, ordinary checkpoint preparation issued 131,160 and 130,068
+page-related requests, transferring 58.75 and 58.31 MB of framed bytes.
+Reading the index added 829 requests and 1.74 MB in each run. These are
+API requests and requested bytes, not a census of storage-device I/O.
+
+For each selected-page pass, the offline simulation grouped first
+receipts, page bodies, and confirming receipts into separate bands. It
+sorted by member offset within each band. It joined adjacent ranges
+within the stated gap and window bounds. It did not reuse bytes across
+bands, passes, or `fsync()` calls. The simulation assumes all positions
+are known before each band; it does not qualify reordered observations
+for production or account for validation, buffer staging, or retries.
+
+| Merge rule | Requests saved before inventory | Bytes before inventory | Requests saved after inventory | Bytes after inventory |
+| --- | ---: | ---: | ---: | ---: |
+| Adjacent only, at most 4 KiB | 0% | 1.00× | 19–20% | 1.00× |
+| Up to 512 B gap, at most 16 KiB | 26–27% | 1.23–1.24× | 52–53% | 1.26× |
+| Up to 4 KiB gap, at most 32 KiB | 52–53% | 2.32–2.35× | 76–78% | 2.36–2.39× |
+
+The table covers checkpoint preparation only. Each run contributed 208
+ordinary requests before inventory and 14 after. The 512 B rule left a
+median of 511–527 windows per pre-inventory pass. Tail drains had a
+similar pre-inventory trade-off: 25% fewer requests for 22–23% more
+bytes. The standalone seal and inventory-transition samples also saved
+nothing by joining only adjacent ranges. The small after-inventory
+sample does not establish how locality changes on an aged Pool. Both
+runs passed exact cold reopen after owner termination and scrub. The
+observer did not change read order or execute the simulated windows.
+
+Keep the strict reader. Do not trade wider reads and a more complicated
+publisher for savings that depend on the layout after compaction. Use
+the separate [overwrite and reuse design](#specify-the-complete-overwrite-and-reuse-cycle)
+to bound how much selected metadata an overwrite must verify and how
+much space it can retire. A successor must still prove damage refusal,
+exact replay, and full-workload gains against matched OpenZFS.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -11099,6 +11126,12 @@ queue geometry to stand in for physical reuse.
 | Census guest driver | `385c890f33371032ee4fca092373b53d580b84410ee686d8c1fc72e9d1724736` |
 | Census 1 | `c4412faffa17e0eada53d1a7a7ec49271cb36af741ec45dbde8966eed3c823f7` |
 | Census 2 | `a90d7e3caea5a38c6751e183d2adb82dbb89f5b381d6b1aada898fa0f14f8922` |
+| Private positioned-read trace | `74b782c0a910f8d62791b990aca60678b1850ac9` |
+| Positioned-read Linux CLI | `348be890b683a0be0b320d2fb20e27080d2315c958615b03ede75045e41e8ee8` |
+| Positioned-read guest driver | `5b42a3eab3774a5add90c2365282297fa32b331f572ae4095e7c65874ae67d57` |
+| Window simulator | `3da1ee341b68b54d1d1d85b1c74b766391133cc18e40013086bdcd1c747427f7` |
+| Positioned-read trace 1 | `b4c7d3c17d09190010fdfc6ce7d1da0c996faa8179fd3f92f3946db40726197a` |
+| Positioned-read trace 2 | `43ccd953cbef5fd229ff511727d0b4e75570fc60dee56f28445bce10ec8ba2a6` |
 
 #### Reuse exact verification within a native namespace transaction
 

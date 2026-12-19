@@ -28943,9 +28943,12 @@ found about 44,000 strict selected-page checks per 222 ordinary syncs,
 plus 11,000–12,000 checks in commit-tail drains. None repeat during
 checkpoint preparation. About 11% of all observations repeat under the
 same selected root and reclaim index; matching identities alone cannot
-substitute for a fresh read. Measure exact frame locality and I/O counts
-before testing coalesced reads with the same damage refusal. This
-attribution changed no runtime behavior.
+substitute for a fresh read. Coalescing adjacent frames saved no reads
+before the first inventory. Accepting 512 B gaps saved about 26% of
+requests in the simulation, with 23–24% more bytes and roughly 500
+reads still required per pass. Do not add a coalesced reader for this
+path. Keep strict validation and pursue the bounded overwrite and reuse
+path. No runtime changed.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
