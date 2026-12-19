@@ -2097,7 +2097,8 @@ CRASHCMDS
     # same exact-key verdict even if later cleanup also reports a failure.
     ROWS="$RUN_DIR/guest-rows.tsv"
     validation_rows() {
-      ${pkgs.gawk}/bin/awk -f ${../../scripts/xfstests-guest-rows.awk} "$VAL_LOG" | LC_ALL=C sort > "$ROWS"
+      # Treat serial output as bytes. A diagnostic may end mid-character.
+      LC_ALL=C ${pkgs.gawk}/bin/awk -f ${../../scripts/xfstests-guest-rows.awk} "$VAL_LOG" | LC_ALL=C sort > "$ROWS"
     }
     validation_rows
     if [ ! -s "$ROWS" ]; then
@@ -2132,7 +2133,7 @@ CRASHCMDS
       fi
     done
     validation_rows
-    while IFS=$'\t' read -r op status detail; do
+    while LC_ALL=C IFS=$'\t' read -r op status detail; do
       echo "  $status: $op $detail"
       case "$status" in
         pass) PASSC=$((PASSC + 1)) ;;
@@ -2190,32 +2191,29 @@ CRASHCMDS
     "unsupported": $UNSUPC,
     "skipped": $SKIPC
   },
-  "rows": [
+  "rows":
 JSONEOF
 
-    FIRST=1
-    while IFS=$'\t' read -r op STATUS DETAIL; do
-      JSON_OP=$(printf '%s' "$op" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')
-      JSON_DETAIL=$(printf '%s' "$DETAIL" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')
+    # Replace undecodable diagnostic bytes in JSON, not in the boot log.
+    ${pkgs.python3}/bin/python3 - "$ROWS" >> "$JSON_FILE" <<'PYROWS'
+import json
+import sys
 
-      [ "$FIRST" -eq 1 ] || echo ',' >> "$JSON_FILE"
-      FIRST=0
-
-      cat >> "$JSON_FILE" << ROWEOF
-    {
-      "test_name": "$JSON_OP",
-      "group": "fuse-xfstests",
-      "op": "TestRun",
-      "tier": "MountedUserspace",
-      "outcome": {"$STATUS": "$JSON_DETAIL"},
-      "exit_code": null
-    }
-ROWEOF
-    done < "$ROWS"
-
-    printf '\n' >> "$JSON_FILE"
-    echo '  ]' >> "$JSON_FILE"
-    echo '}' >> "$JSON_FILE"
+rows = []
+with open(sys.argv[1], encoding="utf-8", errors="replace") as source:
+    for line in source:
+        name, status, detail = line.rstrip("\n").split("\t", 2)
+        rows.append({
+            "test_name": name,
+            "group": "fuse-xfstests",
+            "op": "TestRun",
+            "tier": "MountedUserspace",
+            "outcome": {status: detail},
+            "exit_code": None,
+        })
+json.dump(rows, sys.stdout, indent=2)
+PYROWS
+    printf '\n}\n' >> "$JSON_FILE"
 
     echo "Validation JSON: $JSON_FILE"
 

@@ -93,6 +93,19 @@ Proof.
   - rewrite IH. split; intros [Seen Only]; split; firstorder congruence.
 Qed.
 
+(* Diagnostics are display data. Re-encoding them must not change the
+   exact row identity, verdict, or order used by the host report. *)
+Definition encode_diagnostics {A B} (encode : A -> B)
+    (rows : list ((nat * verdict) * A)) : list ((nat * verdict) * B) :=
+  map (fun '(result, detail) => (result, encode detail)) rows.
+
+Theorem report_results_ignore_diagnostic_encoding A B (encode : A -> B) rows :
+  map fst (encode_diagnostics encode rows) = map fst rows.
+Proof.
+  induction rows as [|[result detail] rest IH]; simpl; now try rewrite IH.
+Qed.
+Print Assumptions report_results_ignore_diagnostic_encoding.
+
 (* The wrapper preserves row evidence and records incomplete VM completion
    under a separate host key, before reducing the report. *)
 Definition completed_vm (timed_out : bool) (rc : nat) :=
