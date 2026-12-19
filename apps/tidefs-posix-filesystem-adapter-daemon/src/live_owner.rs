@@ -5974,6 +5974,203 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "requires /dev/fuse and a private Linux mount namespace with private /run"]
+    fn mounted_scheduler_defers_on_managed_root_replacement() {
+        use std::sync::mpsc;
+        use tidefs_background_scheduler::{
+            BackgroundScheduler, BackgroundService, ServiceBudget, ServiceError, ServicePriority,
+            TickReport,
+        };
+        use tracing_subscriber::{layer::Context, prelude::*, registry::LookupSpan, Layer};
+
+        struct LookupGate {
+            entered: mpsc::Sender<()>,
+            resume: mpsc::Receiver<()>,
+        }
+        #[derive(Clone, Default)]
+        struct PauseLookup(Arc<Mutex<Option<LookupGate>>>);
+        impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for PauseLookup {
+            fn on_enter(&self, id: &tracing::span::Id, context: Context<'_, S>) {
+                if context
+                    .span(id)
+                    .is_some_and(|span| span.name() == "dispatch_lookup")
+                {
+                    let gate = self.0.lock().unwrap().take();
+                    if let Some(gate) = gate {
+                        let _ = gate.entered.send(());
+                        let _ = gate.resume.recv_timeout(Duration::from_secs(8));
+                    }
+                }
+            }
+        }
+
+        struct OneTick(bool);
+        impl BackgroundService for OneTick {
+            fn name(&self) -> &'static str {
+                "test-maintenance"
+            }
+            fn priority(&self) -> ServicePriority {
+                ServicePriority::BestEffort
+            }
+            fn has_work(&self) -> bool {
+                self.0
+            }
+            fn tick(&mut self, _: &ServiceBudget) -> Result<TickReport, ServiceError> {
+                self.0 = false;
+                Ok(TickReport {
+                    processed: 1,
+                    items_consumed: 1,
+                    ..TickReport::default()
+                })
+            }
+        }
+
+        fn offer_tick(scheduler: &Mutex<Option<BackgroundScheduler>>) -> u64 {
+            scheduler
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .tick_if_idle()
+                .map_or(0, |report| report.total_processed)
+        }
+
+        fn request(
+            owner: &LiveOwnerHandle,
+            command: LivePoolAdminCommand,
+            path: Option<&Path>,
+            read_only: bool,
+        ) {
+            let mut request = LivePoolAdminRequest::new(command, "tidefs");
+            request
+                .args
+                .0
+                .insert("dataset".into(), LivePoolAdminArg::String("root".into()));
+            if let Some(path) = path {
+                request.args.0.insert(
+                    "mountpoint".into(),
+                    LivePoolAdminArg::String(path.to_str().unwrap().into()),
+                );
+                request
+                    .args
+                    .0
+                    .insert("read_only".into(), LivePoolAdminArg::Bool(read_only));
+            }
+            let mut stream =
+                UnixStream::connect(&owner.endpoint.as_ref().unwrap().socket_path).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            writeln!(stream, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+            let mut response = String::new();
+            BufReader::new(stream).read_line(&mut response).unwrap();
+            let response: LivePoolAdminResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(response.exit_code, 0, "{response:?}");
+        }
+
+        let pause = PauseLookup::default();
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(pause.clone()))
+            .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let initial_path = scratch.path().join("initial");
+        fs::create_dir(&initial_path).unwrap();
+        let config = crate::MountConfig {
+            encryption: None,
+            backing_dir: scratch.path().join("store"),
+            mountpoint: initial_path.clone(),
+            pool_name: Some("tidefs".into()),
+            pool_uuid: Some([0x54; 16]),
+            pool_redundancy_policy: Default::default(),
+            foreground: true,
+            debug: false,
+            read_only: false,
+            rebuild_only: false,
+            writeback_cache: false,
+            coherency_profile: CoherencyProfile::Strict,
+            block_devices: None,
+            import_owner: None,
+            dataset_path: Some("root".into()),
+            snapshot_name: None,
+            mount_authority: crate::MountAuthority::standalone(),
+            runtime: crate::MountRuntimeOptions {
+                content_capacity_bytes: Some(32 * 1024 * 1024),
+                root_authentication_key: Some(
+                    tidefs_local_filesystem::RootAuthenticationKey::demo_key(),
+                ),
+                ..Default::default()
+            },
+        };
+        let started = crate::start_mount(&config, None, None, true, true, false)
+            .unwrap_or_else(|error| panic!("start mounted test owner: {}", error.reason));
+        let owner = started.live_owner.as_ref().unwrap();
+        let scheduler = started.background_scheduler.as_ref().unwrap();
+        let witness = b"active dispatch across root replacement";
+        {
+            let mut file = fs::File::create(initial_path.join("witness")).unwrap();
+            file.write_all(witness).unwrap();
+            file.sync_all().unwrap();
+        }
+
+        let mut path = initial_path;
+        for (replacement, read_only) in
+            [("initial", false), ("read-only", true), ("writable", false)]
+        {
+            if replacement != "initial" {
+                request(owner, LivePoolAdminCommand::FilesystemUnmount, None, false);
+                scheduler
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .register(Box::new(OneTick(true)));
+                assert_eq!(
+                    offer_tick(scheduler),
+                    1,
+                    "detached root must not leave stale demand"
+                );
+                path = scratch.path().join(replacement);
+                fs::create_dir(&path).unwrap();
+                request(
+                    owner,
+                    LivePoolAdminCommand::FilesystemMount,
+                    Some(&path),
+                    read_only,
+                );
+                assert_eq!(fs::read(path.join("witness")).unwrap(), witness);
+            }
+            scheduler
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .register(Box::new(OneTick(true)));
+
+            // Hold one real lookup inside dispatch, without touching the demand signal.
+            let (entered, observed) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            *pause.0.lock().unwrap() = Some(LookupGate { entered, resume });
+            let missing = path.join("fresh-miss");
+            let client = thread::spawn(move || fs::metadata(missing));
+            let entered = observed.recv_timeout(Duration::from_secs(5));
+            let during = offer_tick(scheduler);
+            let _ = release.send(());
+            let error = client.join().unwrap().unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::ENOENT));
+            entered.expect("kernel request did not reach lookup dispatch");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut after = offer_tick(scheduler);
+            while after == 0 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(1));
+                after = offer_tick(scheduler);
+            }
+            eprintln!("{replacement}: ticks during callback={during}, after callback={after}");
+            assert_eq!((during, after), (0, 1), "{replacement} root");
+        }
+        owner.drain_carriers().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn busy_mount_registry_refusal_matches_the_requested_pool_operation() {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
         use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
