@@ -1458,6 +1458,15 @@ the other two pages. Discard only the page at the opposite edge. The two
 windows stay contiguous and retain the same charge. This does not prove
 EOF. Gaps, other widths, and a different generation use normal refill.
 
+When a new whole-file copy needs at most 8 KiB more than the mount can
+retain, consider only the last shifted pair. A hit, another fill of the
+range's inode, or removal clears the candidate. Keep the two middle pages
+and return the minimum number of outer pages needed to admit the file.
+A one-page trim keeps both overlapping reads; a two-page trim keeps only
+the previously preferred one. Account for table growth and fund the net
+charge before changing either copy. If the trim cannot pay the deficit or
+funding fails, leave the pair intact for normal replacement.
+
 ### Report pinned manifest metadata by Pool
 
 Share the existing capped manifest slot with writable child workers.

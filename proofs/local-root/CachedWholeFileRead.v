@@ -276,6 +276,33 @@ Proof. destruct fresh, adjacent, preferred; cbn; intuition discriminate. Qed.
 Print Assumptions slide_pair_keeps_verified_pages_and_charge.
 Print Assumptions slide_pair_needs_fresh_adjacent_preference.
 
+Definition trim_shifted_pair (right two : bool) (pages : list (list nat)) :=
+  firstn (if two then 2 else 3) (skipn (if right || two then 1 else 0) pages).
+
+Theorem trim_shifted_pair_keeps_middle right two a b c d :
+  let retained := trim_shifted_pair right two [a; b; c; d] in
+  firstn 2 (skipn (if right || two then 0 else 1) retained) = [b; c] /\
+  length retained + (if two then 2 else 1) = 4.
+Proof. destruct right, two; split; reflexivity. Qed.
+
+Definition shift_trim_charge ready funded old next : option nat :=
+  if ready && funded && (next <=? old) then Some next else None.
+
+Theorem shift_trim_does_not_spend_unfunded_credit ready funded budget charge :
+  shift_trim_charge ready funded budget charge = Some charge ->
+  ready = true /\ funded = true /\ charge <= budget.
+Proof.
+  unfold shift_trim_charge.
+  destruct (ready && funded && (charge <=? budget)) eqn:E; try discriminate.
+  intros _. apply andb_true_iff in E as [gates fits].
+  apply andb_true_iff in gates as [R F].
+  apply Nat.leb_le in fits.
+  exact (conj R (conj F fits)).
+Qed.
+
+Print Assumptions trim_shifted_pair_keeps_middle.
+Print Assumptions shift_trim_does_not_spend_unfunded_credit.
+
 Theorem stale_or_crossing_window_misses window current base offset size :
   generation window < current \/ offset < base \/
   length (bytes window) < offset - base + size ->

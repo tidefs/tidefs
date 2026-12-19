@@ -35421,17 +35421,16 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — reclaim shifted window bytes before a whole-file eviction (`1550dd71`).**
-Try reclaiming one or two outer pages from the last unreferenced shift
-when this alone lets a new file fit. Compare the old refill, current
-shift, and reclaim at the same dataset limit.
+**Reclaim shifted window bytes before a whole-file eviction.**
+Release up to two outer pages from the last unreferenced shift if this
+lets the new file fit. The 100 and 104 KiB trials each saved a 128 KiB
+refill and two whole-file evictions compared with retaining both windows.
 
 **Measure overlapping edge refills at the dataset limit.**
 Retaining the window saved 8 KiB of refills when both builds made the
 same eviction decision. When only the old build could admit the new file
 without eviction, the new build refilled 120 KiB more for the same miss
-count. Keep the policy unchanged while testing how to reclaim the extra
-window bytes without evicting whole files.
+count. The shifted-window trim avoids that displacement.
 
 **Keep the preferred window on an overlapping edge refill.**
 Reuse the charged span when an 8 KiB refill overlaps the preferred

@@ -595,6 +595,8 @@ pub struct ReadCache {
     bound: usize,
     max_bytes: usize,
     current_bytes: usize,
+    // At most one adjacent pair shifted since its last hit.
+    shifted_pair: Option<u64>,
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
     denied: RefusalHistory,
     hot_scan: HotScan,
@@ -1802,6 +1804,7 @@ impl ReadCache {
             bound,
             max_bytes,
             current_bytes: 0,
+            shifted_pair: None,
             pressure: None,
             denied: RefusalHistory::default(),
             hot_scan: HotScan::default(),
@@ -2157,6 +2160,9 @@ impl ReadCache {
             let reply = copy_hit(bytes);
             if served != 0 {
                 if entry.layout.paired() {
+                    if self.shifted_pair == Some(ino) {
+                        self.shifted_pair = None;
+                    }
                     entry.layout = CopyLayout::pair(lower_half);
                 } else if entry.layout.clustered() {
                     let [hot, _] = entry.back_pages.to_be_bytes();
@@ -2428,6 +2434,9 @@ impl ReadCache {
     // Adding the other half costs one window, no queue or table growth.
     // None means use ordinary replacement. On refusal keep the first half.
     fn try_extend_windows(&mut self, ino: u64, page: u32, data: &[u8], generation: u64) -> Result<Option<FillFunding>, ()> {
+        if self.shifted_pair == Some(ino) {
+            self.shifted_pair = None;
+        }
         let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
         let Some(entry) = self.data.get_mut(&ino) else { return Ok(None); };
         let len = data.len();
@@ -2502,6 +2511,7 @@ impl ReadCache {
             (page.max(entry.page), 0, at, CopyLayout::PageAndBody)
         } else if paired {
             if entry.slide_adjacent_pair(page, data) {
+                self.shifted_pair = Some(ino);
                 return Ok(Some(FillFunding::Local));
             }
             let cycle = self.window_misses.iter().flatten().any(|hint| {
@@ -2742,6 +2752,53 @@ impl ReadCache {
         Some(bytes.into_boxed_slice())
     }
 
+    // Try only the last unreferenced shift, and only when its outer
+    // pages alone pay the deficit, including any table growth.
+    fn admit_by_trimming_shift(
+        &mut self, ino: u64, data: &[u8], generation: u64, remaining: usize,
+        old_tables: usize, tables: &mut Option<TableRefill>,
+    ) -> Option<FillFunding> {
+        let pages = self.current_bytes.checked_sub(remaining)?.div_ceil(PAGE_BYTES);
+        if !(1..=2).contains(&pages) {
+            return None;
+        }
+        let id = self.shifted_pair?;
+        let entry = self.data.get(&id)?;
+        let left = match entry.layout {
+            CopyLayout::PairPreferHigher => 1,
+            CopyLayout::PairPreferLower => pages - 1,
+            _ => return None,
+        };
+        let saved = pages * PAGE_BYTES;
+        let keep = (4 - pages) * PAGE_BYTES;
+        let page = entry.lower_page()?.checked_add(left as u32)?;
+        let offset = left * PAGE_BYTES;
+        let before = self.current_bytes + old_tables;
+        let after = self.current_bytes - saved + data.len() + tables.as_ref()?.bytes;
+        let ReadCacheBudget(governor, dataset) = self.budget.as_ref()?;
+        let trimmed = Self::prepare_payload(entry.bytes.get(offset..offset + keep)?)?;
+        let payload = Self::prepare_payload(data)?;
+        if after > before {
+            governor.admit_for_partition(*dataset, BudgetCategory::DataCache, (after - before) as u64).ok()?;
+        }
+
+        let entry = self.data.get_mut(&id).expect("shifted pair is still resident");
+        entry.bytes = trimmed;
+        entry.layout = CopyLayout::Window;
+        entry.page = page;
+        entry.back_pages = 0;
+        self.shifted_pair = None;
+        self.current_bytes -= saved;
+        self.forget_window_hint(id);
+        self.hot_scan.reset();
+        self.recent_fills = 0;
+        self.stats.window_trims = self.stats.window_trims.saturating_add(1);
+        self.stats.window_trim_bytes = self.stats.window_trim_bytes.saturating_add(saved as u64);
+        self.install_copy(ino, FillShape::Complete, payload, generation, tables.take());
+        self.release(before.saturating_sub(after));
+        Some(FillFunding::Local)
+    }
+
     fn try_insert(
         &mut self,
         ino: u64,
@@ -2776,7 +2833,7 @@ impl ReadCache {
             // Normal replacement can still succeed without growing.
             self.stats.slot_fallbacks = self.stats.slot_fallbacks.saturating_add(1);
         }
-        let tables = if self.budget.is_some() {
+        let mut tables = if self.budget.is_some() {
             Some(self.prepare_tables(ino)?)
         } else {
             None
@@ -2803,6 +2860,13 @@ impl ReadCache {
         // Fund the final payload and both tables before evicting any victim.
         // A refused refill leaves the current queue and second chances intact.
         let before = self.current_bytes + old_tables;
+        if matches!(shape, FillShape::Complete) && self.data.len() < limit
+            && self.shifted_pair.is_some() && self.current_bytes > remaining && !self.data.contains_key(&ino)
+        {
+            if let Some(funding) = self.admit_by_trimming_shift(ino, data, generation, remaining, old_tables, &mut tables) {
+                return Some(funding);
+            }
+        }
         // A successful trim funds the entire new entry from held credit.
         // Keep that credit until insertion, then release the surplus below.
         if self.current_bytes > remaining && self.data.len() < limit && !self.data.contains_key(&ino) {
@@ -3190,6 +3254,9 @@ impl ReadCache {
 
     fn discard(&mut self, ino: u64) -> Option<usize> {
         let removed = self.data.remove(&ino)?;
+        if self.shifted_pair == Some(ino) {
+            self.shifted_pair = None;
+        }
         self.recent_fills = 0;
         self.hot_scan.reset();
         if removed.layout.clustered() || removed.layout.triple_order().is_some() {
@@ -3218,6 +3285,7 @@ impl ReadCache {
         }
         self.recent_fills = 0;
         self.hot_scan.reset();
+        self.shifted_pair = None;
         self.window_misses.fill(None);
         self.summaries.fill(None);
         self.next_candidate = 0;
@@ -4269,6 +4337,70 @@ mod tests {
             assert!(cache.get_through_eof(1, base as u64, 16385, 7).is_none());
             assert!(cache.get_through_eof(1, base as u64, 4096, 8).is_none());
         }
+    }
+
+    #[test]
+    fn shifted_pair_trim_keeps_the_preferred_range_and_charges_actual_bytes() {
+        let body: Vec<u8> = (0..6).flat_map(|byte| [byte; PAGE_BYTES]).collect();
+        let window = |page: usize| &body[page * PAGE_BYTES..(page + 2) * PAGE_BYTES];
+        let entrant = [0xff; 3 * PAGE_BYTES];
+        for (incoming, preferred) in [(0, 1_u32), (4, 3)] {
+            for pages in [1, 2] {
+                let governor = Governor::mounted_read_cache();
+                let key = [1; 16].into();
+                let mut cache = ReadCache::new(4);
+                assert!(cache.set_budget(governor.clone(), key));
+                cache.fill(1, Some(1), window(1), 7);
+                cache.fill(1, Some(3), window(3), 7);
+                let offset = u64::from(preferred) * WINDOW_UNIT;
+                assert!(cache.get_through_eof(1, offset, 8192, 7).is_some());
+                cache.fill(1, Some(incoming), window(incoming as usize), 7);
+                assert_eq!(cache.shifted_pair, Some(1));
+                let saved = pages * PAGE_BYTES;
+                let future = cache.prepare_tables(2).unwrap().bytes;
+                cache.max_bytes = future + cache.used_bytes() + entrant.len() - saved;
+                cache.fill(2, None, &entrant, 8);
+                assert_eq!(cache.order, [1, 2]);
+                assert_eq!(cache.shifted_pair, None);
+                assert_eq!(cache.stats.evictions, 0);
+                assert_eq!(cache.stats.window_trim_bytes, saved as u64);
+                assert_eq!(governor.total_used(), cache.max_bytes as u64);
+                assert!(cache.get_through_eof(1, offset, 8192, 8).is_none());
+                assert_eq!(cache.get_through_eof(1, offset, 8192, 7).as_deref(), Some(window(preferred as usize)));
+                assert_eq!(cache.get_through_eof(1, u64::from(incoming) * WINDOW_UNIT, 8192, 7).as_deref(),
+                           (pages == 1).then_some(window(incoming as usize)));
+                cache.invalidate(1);
+                assert!(cache.get_through_eof(1, offset, 8192, 7).is_none());
+                cache.clear();
+                assert_eq!(governor.total_used(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn shifted_pair_unchanged_when_trim_growth_is_refused() {
+        let governor = Governor::mounted_read_cache();
+        let key = [1; 16].into();
+        let mut cache = ReadCache::new(4);
+        assert!(cache.set_budget(governor.clone(), key));
+        for page in [1, 3, 4] {
+            cache.fill(1, Some(page), &[page as u8; 2 * PAGE_BYTES], 7);
+        }
+        let old = cache.data[&1].bytes.clone();
+        let mut tables = cache.prepare_tables(2);
+        let current = cache.current_bytes;
+        let before = cache.table_bytes();
+        let remainder = governor.partition_limit(key, BudgetCategory::DataCache) - governor.total_used();
+        governor.admit_for_partition(key, BudgetCategory::DataCache, remainder).unwrap();
+        assert!(cache.admit_by_trimming_shift(2, &[8; 3 * PAGE_BYTES], 7, current - PAGE_BYTES, before, &mut tables).is_none());
+        assert_eq!(cache.shifted_pair, Some(1));
+        assert_eq!(cache.order, [1]);
+        assert_eq!(cache.current_bytes, current);
+        assert_eq!(cache.data[&1].bytes, old);
+        assert_eq!(cache.stats.window_trims, 0);
+        governor.release_for_partition(key, BudgetCategory::DataCache, remainder);
+        assert!(cache.get_through_eof(1, 3 * WINDOW_UNIT, 8192, 7).is_some());
+        assert_eq!(cache.shifted_pair, None);
     }
 
     #[test]
