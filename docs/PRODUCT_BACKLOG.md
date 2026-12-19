@@ -17262,6 +17262,11 @@ in both schedules. A cold owner reopened all 8 MiB and the synced FUSE
 file in each case. This is local M3, not clustered election or a physical
 power cut.
 
+**Taken — session b851, disconnected installed native append.**
+Package exact `2280cfd4a`; verify the installed append behavior and
+sync-growth runner in a fresh disconnected receiver. This is native
+VFS and cold local FUSE, not a cluster, performance or signing gate.
+
 **Ordinary native Linux append offsets and retained hard links.**
 The [native VFS checks](../validation/ordinary-native-vfs/README.md#native-append-chooses-eof-across-hard-links)
 cover concurrent writes, positional flags, short counts and selector
