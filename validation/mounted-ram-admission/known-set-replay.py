@@ -3,12 +3,14 @@
 """Give a formerly hot set and a one-pass replay the same mounted prefix."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import json
 from pathlib import Path
 import random
+import signal
 import subprocess
 import tempfile
+from time import monotonic, sleep, time_ns
 
 from overlap_fixture import BackingReads, CAP, FIELDS, WHOLE, open_reader, read, sample, seed_files
 from run import Pool, configure, require_private_runtime
@@ -30,7 +32,42 @@ def workload(count, seed):
     return prefix + [('replay-b', replay)], rng.sample(a, count), rng.sample(b, count)
 
 
-def trial(pool, bodies, count, seed, suffix, backing):
+@contextmanager
+def member_trace(pool, output):
+    pid = pool.owner.pid
+    tasks = Path(f'/proc/{pid}/task')
+    # Keep traces off the measured guest partition. Inspect only this
+    # owner and its private file; omit buffer contents.
+    with output.with_suffix('.log').open('xb') as log:
+        proc = subprocess.Popen(['strace', '-ff', '-ttt', '-s', '0', '-y', '-k',
+                                 '-e', 'signal=none', '-e', 'trace=read,readv,pread64,preadv,preadv2,mmap',
+                                 '-P', pool.member, '-o', output, '-p', str(pid)],
+                                stdout=subprocess.DEVNULL, stderr=log)
+        try:
+            deadline = monotonic() + 10
+            while True:
+                assert proc.poll() is None and monotonic() < deadline, log.name
+                try:
+                    tracer = f'TracerPid:\t{proc.pid}'
+                    if all(tracer in (p / 'status').read_text().splitlines() for p in tasks.iterdir()):
+                        break
+                except FileNotFoundError:  # Thread exited during enumeration.
+                    pass
+                sleep(.01)
+            yield
+        finally:
+            assert proc.poll() is None, log.name
+            proc.send_signal(signal.SIGINT)
+            try:
+                assert proc.wait(timeout=10) == -signal.SIGINT, log.name
+                assert pool.owner.poll() is None, log.name
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+                raise
+
+
+def trial(pool, bodies, count, seed, suffix, backing, trace_dir):
     prefix, a, b = workload(count, seed)
     continuation = a if suffix == 'resume-a' else b
     steps = {}
@@ -40,10 +77,17 @@ def trial(pool, bodies, count, seed, suffix, backing):
         assert charge == 0
         io = BackingReads(pool, backing, *OBSERVE_IO)
         for label, names in prefix + [(f'continuation-{i}', continuation) for i in (1, 2)]:
-            start = io.start(label) if label in OBSERVE_IO else None
-            for name in names:
-                read(readers[name], bodies[name])
-            backing_reads = io.finish(start) if start is not None else {}
+            observed = label in OBSERVE_IO
+            output = trace_dir / f'{count}-{seed}-{suffix}-{label}' if trace_dir and observed else None
+            with member_trace(pool, output) if output else nullcontext():
+                start = io.start(label) if observed else None
+                begin = time_ns()
+                for name in names:
+                    read(readers[name], bodies[name])
+                end = time_ns()
+                backing_reads = io.finish(start) if start is not None else {}
+            if output:
+                backing_reads['trace'] = {'prefix': output.name, 'begin_ns': begin, 'end_ns': end}
             after, resident, charge = sample(pool, cache_only=True)
             delta = {key: after[key] - before[key] for key in COUNTERS}
             assert all(value >= 0 for value in delta.values()), delta
@@ -57,10 +101,15 @@ def trial(pool, bodies, count, seed, suffix, backing):
     return steps
 
 
-def run(cli, scratch, backing, reverse):
+def run(cli, scratch, backing, reverse, trace_dir):
     require_private_runtime()
-    fs = subprocess.check_output(['findmnt', '-T', scratch, '-n', '-o', 'FSTYPE'], text=True, timeout=5).strip()
-    assert fs == ('tmpfs' if backing == 'tmpfs' else 'ext4'), (fs, backing)
+
+    def filesystem(path):
+        return subprocess.check_output(['findmnt', '-T', path, '-n', '-o', 'FSTYPE'], text=True, timeout=5).strip()
+
+    assert filesystem(scratch) == ('tmpfs' if backing == 'tmpfs' else 'ext4'), (scratch, backing)
+    if trace_dir:
+        assert filesystem(trace_dir) == 'tmpfs' and not any(trace_dir.iterdir()), trace_dir
     configure('one')
     counts = (63, 127)
     with tempfile.TemporaryDirectory(prefix='known-set-replay-', dir=scratch) as root:
@@ -80,7 +129,7 @@ def run(cli, scratch, backing, reverse):
                     suffixes = SUFFIXES[::-1] if (seed != 0) != reverse else SUFFIXES
                     for suffix in suffixes:
                         pool.mount(f'{seed}-{suffix}', '--options', 'noatime')
-                        steps = trial(pool, bodies, count, seed, suffix, backing)
+                        steps = trial(pool, bodies, count, seed, suffix, backing, trace_dir)
                         pool.export()
                         print(json.dumps(dict(files_per_set=count, seed=seed, suffix=suffix,
                                               backing=backing, steps=steps)), flush=True)
@@ -99,6 +148,8 @@ if __name__ == '__main__':
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--backing', choices=('tmpfs', 'ext4-cold', 'ext4-warm'), default='tmpfs')
     parser.add_argument('--reverse', action='store_true', help='reverse the size and continuation order')
+    parser.add_argument('--trace-dir', type=Path, help='keep diagnostic member traces in an empty tmpfs directory')
     args = parser.parse_args()
     assert __debug__
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.backing, args.reverse)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.backing, args.reverse,
+        args.trace_dir.resolve(strict=True) if args.trace_dir else None)

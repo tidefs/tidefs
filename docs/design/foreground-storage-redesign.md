@@ -61,6 +61,14 @@ scheduled completion on repeat B with exact mounted and reimported
 bytes, and track any work done before the repeat. Keep owner telemetry,
 normal miss recovery and the on-disk contract unchanged.
 
+The [member trace](../../validation/mounted-ram-admission/README.md#identify-the-member-reads)
+separates foreground misses from idle reclaim. In this singleton
+fixture, the foreground reads on each miss include the full file body;
+the hit passes issued no foreground member reads. Keep foreground
+miss delivery and reclaim scheduling as separate experiments. Compare
+scheduled completion without tracing and do not trade away reclaim
+progress or any current placement, integrity, or durability checks.
+
 ### Keep the second-window refusal at the byte limit
 
 An [equal-byte exchange](../../validation/mounted-ram-admission/README.md#count-misses-after-a-cold-copy-returns)

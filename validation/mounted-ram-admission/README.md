@@ -3812,6 +3812,37 @@ are guest transfers, not physical-device reads or latency results.
 | Warm ext4 | `e58c2d4ce17393d3143b2c3065eafef054c384e9e6fb13edd8b614645df964fc` | `7bf4f64bc90267843d6fbe8d3e8f4d26b7285f35fb0588d0fb140b5795a45050` |
 | Cold ext4 | `824404f65aece2f7147ab3250016e921cd8678917aec79f44c6bd327bdeb051c` | `b3a3b2d3c0a1ad5f6b7e8602f17ffd5c38a0d96c03fd3d09c853a681da2bb51f` |
 
+#### Identify the member reads
+
+For a separate diagnostic run, add `--trace-dir TRACE_DIR` to the
+command above. Use an empty, private tmpfs directory for `TRACE_DIR`
+and a release binary with symbols. The fixture attaches `strace` to
+the mounted owner only for the replay and its two continuations. It
+filters for the private member file, omits buffer contents, and writes
+calls and stacks to a file per thread. The JSON reports the trace file
+prefix and the realtime bounds of each read pass. Classify successful
+reads by the calling stack, keeping background reclaim separate from
+foreground file reads. The returned bytes in a syscall are not device
+transfers. Tracing changes when reclaim can run, so use the untraced
+arms for transfer totals and do not compare traced timings.
+
+On the same release build, both cold ext4 orders matched the untraced
+cache counters and residency in all 16 mounted arms. We checked 21,280
+mounted reads and 760 files after read-only reimport. Of the 48 traced
+passes, 36 had no payload misses and no foreground member reads. Only
+seven of those passes read the member at all: their stacks led to the
+background reclaim queue, and each also recorded guest partition reads.
+On each of the 12 miss passes, the foreground path issued 762 member
+reads for 127 files: five small reads and one `preadv` for the file-body
+frame per file. Those calls returned 16,970,756 bytes in each miss pass,
+of which 16,680,180 bytes came from the file-body reads. This measures
+call counts and returned bytes, not each call's latency.
+
+| Trace evidence | Forward SHA-256 | Reverse SHA-256 |
+| --- | --- | --- |
+| JSONL | `85cdab2700c66818a8d67c7a511229c00de02c28cf40db42fd7b7bb4bc4a467b` | `460734e210a2d4e92533e51319dd1eb2ee6e8283c55a3f00120938777e5be909` |
+| Per-thread trace archive | `555d86a42d6e1e5447a7491db8ca696888088625f3b558c806b02b3433ed2900` | `decdebfe116d2d6212438c10a565af3c3e89711645e24e8de2ace1b99e70a082` |
+
 ### Measure the shared page's competition for headroom
 
 Add `--cases higher compete --backing ext4-cold` to the same command.
