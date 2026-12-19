@@ -911,10 +911,14 @@ fn request_from_live_owner(
             LiveOwnerRequestError::Unavailable(format!("connect {}: {err}", socket_path.display()))
         }
     })?;
-    if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::DeviceStatus) {
-        exchange_live_owner_readout(stream, &request, "status")
-    } else {
-        exchange_live_owner_request(stream, &request)
+    match request.command {
+        LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::DeviceStatus => {
+            exchange_live_owner_readout(stream, &request, "status")
+        }
+        LivePoolAdminCommand::DatasetList => {
+            exchange_live_owner_readout(stream, &request, "inventory")
+        }
+        _ => exchange_live_owner_request(stream, &request),
     }
 }
 

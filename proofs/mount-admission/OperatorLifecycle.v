@@ -1507,6 +1507,30 @@ Proof. unfold live_owner_reply_accepted. rewrite andb_true_iff. tauto. Qed.
 
 Print Assumptions live_owner_reply_requires_terminator.
 
+(* A scoped live dataset list publishes rows only after a complete,
+   validated reply in the connected readout window. A late reply is
+   unavailable even when its frame and contents would otherwise be valid. *)
+Definition scoped_live_inventory_available now deadline terminated valid :=
+  live_direct_status_available now deadline (live_owner_reply_accepted terminated valid).
+
+Theorem scoped_live_inventory_requires_timely_complete_reply now deadline terminated valid :
+  scoped_live_inventory_available now deadline terminated valid = true <->
+  now < deadline /\ terminated = true /\ valid = true.
+Proof.
+  unfold scoped_live_inventory_available, live_direct_status_available, live_owner_reply_accepted.
+  now rewrite !andb_true_iff, Nat.ltb_lt.
+Qed.
+
+Theorem late_scoped_live_inventory_is_unavailable now deadline terminated valid :
+  deadline <= now -> scoped_live_inventory_available now deadline terminated valid = false.
+Proof.
+  intro Late. unfold scoped_live_inventory_available, live_direct_status_available.
+  apply Nat.ltb_ge in Late. now rewrite Late.
+Qed.
+
+Print Assumptions scoped_live_inventory_requires_timely_complete_reply.
+Print Assumptions late_scoped_live_inventory_is_unavailable.
+
 (* Decoding and dispatch require a complete request frame, even when the
    bytes preceding EOF form a valid request. *)
 Definition live_owner_request_dispatch terminated valid := terminated && valid.
