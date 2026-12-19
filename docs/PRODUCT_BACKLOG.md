@@ -35947,6 +35947,11 @@ change scheduling from these timings. Revisit when a matched trace and
 untraced control both meet the budget and retirement can be timed more
 closely than a post-wave check.
 
+**Taken — measure transient table work on mounted scan bypass (`1550dd71`).**
+Count table allocations that the existing whole-file scan gate discards.
+Only test avoiding them if the target workload reaches that branch. Keep
+member reads, admission decisions, and durable checks unchanged.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
