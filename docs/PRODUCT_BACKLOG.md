@@ -35694,6 +35694,11 @@ one Pool released 122,888 bytes from the refreshed entry and kept two
 windows, including the changed bytes. The other Pool's reservation,
 cache charge, and activity stayed unchanged during pressure.
 
+**Taken — snajpagent, weigh overwrite refresh against competing reads.**
+Compare the shipped header and body refresh with eviction on the same
+local FUSE replay. Measure read traffic with cold and warm backing and
+check the cost of retaining the already-paid entry near the dataset cap.
+
 **Refresh a cached header and packed body after overwrite.**
 The [paired local FUSE check](../validation/mounted-ram-admission/README.md#check-a-cached-header-and-body-after-an-overwrite)
 replaced nine first-pass owner misses with nine hits after each qualifying
