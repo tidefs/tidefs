@@ -35650,6 +35650,11 @@ member work and range assembly were the longest stage in 136 of the
 Separate the member path's running time from scheduler and I/O waits
 before choosing a change.
 
+**Taken — split read-only member work into running and waiting (`1550dd71`).**
+Filter the scheduler trace to the mounted owner and match it to the
+same cold requests. Compare trace-on and trace-off reads to check the
+cost of measurement. No change to member routing or verification.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
