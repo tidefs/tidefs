@@ -25495,9 +25495,11 @@ media. The [copied codec handoff](design/foreground-storage-redesign.md#price-th
 was about six times slower at the median than checked inline decode on the
 same grain in a busy guest. Keep the socket private. The [mounted READ interrupt trial](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#interrupt-a-mounted-read-before-its-provider-retires)
 returned `EINTR` while the provider still held its slot. Same-mount and
-peer-Pool reads used the other worker. Test cancellation at the data stage
-and under a full ingress queue. Mounted and cross-Pool codec routing
-remain open.
+peer-Pool reads used the other worker. The [payload and queue cut](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#cut-at-the-payload-and-fill-the-deferred-queue)
+confirmed payload retirement and found that a full deferred queue blocks
+interrupt receipt. Keep the runtime private. Resolve bounded intake at
+saturation without reordering ordinary work. Mounted and cross-Pool
+codec routing remain open.
 A [withheld background WRITE reply](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#withhold-the-write-reply-after-a-background-reclaim-append)
 left all three selector regions unchanged and both Pools recovered
 exact bytes. The unforced status loss did not recur, so its cause

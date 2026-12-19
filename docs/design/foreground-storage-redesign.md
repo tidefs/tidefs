@@ -7221,8 +7221,16 @@ callback handles the parked sync and successor write, not that READ. A
 [follow-up mounted trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#interrupt-a-mounted-read-before-its-provider-retires)
 matched the kernel interrupt to the exact parked READ. The test separated
 reply withdrawal from provider retirement and observed same-mount and
-peer-Pool progress on the other worker. Test cancellation at the data
-stage and behind older deferred ingress before wider admission. For
+peer-Pool progress on the other worker. The [payload and queue cut](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#cut-at-the-payload-and-fill-the-deferred-queue)
+confirmed terminal drain at the data stage and found the intake cutoff:
+three deferred followers still allowed the interrupt through; four stopped
+kernel reads while the owner turn was held. Do not trade the receive cap
+for an unbounded queue or let younger ordinary requests overtake the
+older deferred work. A replacement must specify what it does with ordinary
+frames at capacity. Require the exact interrupt to settle once before
+provider release in the saturated fixture, retain the provider's raw pin
+and credit until terminal status or fence, and check that the older
+followers return exact bytes in order without losing a publication. For
 compressed reads, compare a worker that already holds verified input with
 the inline control before adding another interprocess handoff.
 

@@ -1273,6 +1273,50 @@ runtime private until those gates are resolved.
 | Repeat | `dfc291a46551e8e467541962de38e5ca8e202ff35a8a258fa9e6def9fd6b852f` |
 | Dispatch mutation | `0d20d109c27b908d666681570108fb35f50d3e6576906bb6764a7b492b643c61` |
 
+### Cut at the payload and fill the deferred queue
+
+The same private binary also returned `EINTR` while its READ worker held
+an already-posted plain payload. The fixture identified the payload by
+its exact offset and size from a prior worker read. An unrelated inode on
+the same mount and a file on the second Pool completed on the other READ
+worker before release. After release, only the held payload's receipt
+remained; the owner drained the status and sent no second reply.
+
+A paired run changed the number of older, deferred reads on the first
+mount. Each follower read the same inode as the held request so it could
+not use the overlap slot. The fixture recorded request headers at
+`/dev/fuse` receipt and checked the interrupt's target unique:
+
+| Deferred reads before signaling | Result before release | Result after release |
+| --- | --- | --- |
+| Three | Owner received the matching interrupt; caller got `EINTR`. | Owner drained the late status; all followers returned exact bytes. |
+| Four | Owner received no further frame; caller got no reply. | Original caller and all followers returned exact bytes. |
+
+The peer Pool completed through the other shared READ worker in both
+cases. Both Pools kept all three selector regions unchanged, passed
+online scrub, and reopened with exact seed bytes. The saturated case
+checks follower and retry contents, not their execution route.
+
+`Session::run_loop` stops requesting kernel input when the native owner
+turn is held and the four-frame deferred queue is full. An interrupt
+bypasses that turn only after receipt. The trace establishes the
+userspace cutoff, not why a particular frame was or was not queued in the
+kernel. Increasing the queue depth would move the cutoff. Keep ordinary
+requests bounded and ordered, and test the saturation policy before
+claiming prompt cancellation at that boundary. This does not qualify
+compressed reads, transport loss at the payload stage, or performance.
+
+| Item | SHA-256 |
+| --- | --- |
+| Payload fixture | `a8f476cdaa7182cbd353cbb75354ee13b0592a090d80a1b39dcb9ccd7b239c50` |
+| Payload run | `4ffb6e58eb7fd788697e9fea5282f20bda47c363e4e52c191e2e779409a8a7d2` |
+| Three/four fixture | `ffaad29a54ec2c6c7cca5d7234e4c3c56ef31e8d81d7913ec3dcfaad6d8aa6b4` |
+| Preload trace and hold | `fb8522a39623825024e16aa7a0a6c8f002a98473debc9fef136920cd96476a13` |
+| Three followers | `2801e3bfd1be5930ac03abcc85ab68be9e91ea1b486c3066c43ada90564c43f6` |
+| Four followers | `1eaedcc9ff40445810b6d5c8272c6539f9271a84320d15da259fe50cc8756af1` |
+| Three followers, repeat | `9707472355b1d489fc337b94093d76d72eb6d2afc73b74e61a61a74ed8898ee1` |
+| Four followers, prior repeat | `98701a3b88fad203cff7da9dbf4c3440ba8c0520b3e2acbb4bcc24da299cbddd` |
+
 ## Compare the LZ4 paths with OpenZFS
 
 A short disposable Linux comparison on December 18–19, 2026 tested the
