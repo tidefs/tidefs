@@ -46990,6 +46990,14 @@ results. Every run reopened with exact data. Do not ship the candidate:
 there is no repeatable gain, the carrier fault cut was not run, and the
 write baseline still misses RAIDZ1.
 
+**Taken — session three, remove the duplicate raw 2+1 Store transaction.**
+Use the [receipt-owned prepare](design/foreground-storage-redesign.md#keep-the-raw-21-root-out-of-a-second-transaction)
+for the complete direct roster. Keep the existing root and predecessor checks,
+serial member flushes, selectors and all pending reclaim. Check whether the
+next dependency drain has any independent Store work left. Do not change
+singleton or mirrored publication, span transitions, or interrupted roster
+recovery.
+
 **M2 VM rehearsal now checks fresh writable FUSE refusal on `11df69af9`.**
 The [corrected run and exact boot pair](../validation/offline-transfer/README.md#external-nvme-rehearsal-with-a-fresh-fuse-writer-check)
 use the same offline runtime as the
