@@ -10788,6 +10788,87 @@ promote a faster scanner on its phase timing alone.
 | Guest driver | `5c00701b3ce2b52f32b6fbfc41c0c7b8b1f4b8e12d236f4524edf171e48abe9e` |
 | Six rotated runs | `0f325aef51679af7d867de81f077539a72b4a5b412526529b78ab3772c198314` |
 
+
+#### Move optional retirement off the completed file sync
+
+The request trace places first inventory retirement **after the file's
+final barrier and before its FUSE reply**. `sync_open_handle` calls
+`scoped_file_change_locked`, which runs `sync_inode` under the mounted
+owner. On success it can call `serve_raw_file_checkpoint` before
+returning. That hook lets a continuous writer give maintenance a turn
+without waiting for an idle interval. It does not determine the result
+of the completed file sync. An uncertain retirement can still fence
+later mutations. The hook runs on the same thread, even though it calls
+into the idle reclaim code.
+
+Two traced Linux requests reproduced the first inventory after three
+seals and 212 synced overwrites on fresh 64 MiB disposable members.
+The fixture matched callback request ID, thread and time ranges to the
+application syscall. Each inventory ran inside that `fsync()`, with no
+second thread or later write responsible for the install. Both cold
+read-only reopens after owner termination returned the exact last
+acknowledged overwrite and independent guard.
+
+| Traced elapsed interval | Exact scanner | 16 KiB window |
+| --- | ---: | ---: |
+| Application `fsync()` | 1,480.7 ms | 729.8 ms |
+| Adapter preflush | 4.4 ms | 4.1 ms |
+| Filesystem `sync_inode`, including its final barrier | 578.6 ms | 61.9 ms |
+| Pool Runtime retirement checkpoint | 895.8 ms | 661.9 ms |
+| └ Nominate from authenticated history | 280.2 ms | 150.9 ms |
+| └ Plan and check retirement | 284.2 ms | 431.5 ms |
+|   └ Verify proposed omissions | 256.8 ms | 403.0 ms |
+| └ Install inventory in the Store | 325.1 ms | 72.7 ms |
+|   └ Fresh framing scan | 96.2 ms | 33.5 ms |
+
+These intervals nest; do not sum the entire table. The two plans checked
+2,643 and 2,647 omissions. Within each traced request, nomination and
+omission checks together exceeded the framing scan. The amounts are wall
+time, including scheduling; the measured CPU steal was 33.9–35.3% over
+the workloads. One run per arm cannot establish a speedup or predict an
+untraced tail. Neither arm changes behavior, and neither is a new
+performance or crash-cut qualification.
+
+For the mounted singleton, test handing the optional post-sync turn to
+the existing retirement scheduler after the reply. Do not add a per-mount
+I/O executor. The Pool keeps one bounded pending request for a maintenance
+turn, not a preapproved list of omissions. The scheduler reacquires the
+owner, checks the current receipt, allocation frontier, read pins and
+retained roots, then invokes the existing nomination and publication path.
+Keep the current retirement pipeline separate from foreground WRITE and
+keep the Pool as the only authority for geometry and recovery. Do not
+move work whose result decides the sync, including the synced-truncate
+handoff, on the strength of this trace.
+
+Bound foreground debt as well as maintenance work. Admit another write
+only from settled credit that excludes the maintenance reserve. When it
+cannot fit, stop that admission before it changes the inode, append tail,
+or selector. Use an existing pressure turn or park the request outside
+the owner. Give the retirement turn a route to run under a continuous
+writer; a policy that needs quiet time can strand both the writer and the
+reserve. Once a turn stages media, preserve the current fence on an
+uncertain outcome. Do not reuse stale nomination evidence on retry.
+
+Hold the retirement path before its first member operation. Verify that
+an already durable `fsync()` returns, an ordinary disjoint read progresses,
+and a funded write makes progress until its reservation runs out. A write
+that needs the next window must not return success on the old reserve.
+Exercise continuous foreground traffic, cancellation and repeated
+low-space cycles. Cut after reply but before inventory, then on both
+sides of first inventory selection. Recover the exact acknowledged bytes
+and retained view, and resume allocation without a phantom credit. Count
+latency through subsequent writes and drain, including stalls moved to
+admission. Compare with the existing synchronous hook and the same
+application workload on OpenZFS. If only the `fsync()` sample gets faster,
+keep this prototype private.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private request trace | `4609d8784977b760129669f96e076f63a13d859e` |
+| Linux CLI | `9ff3c1853b2b643c135b0bd6fa99d08d2631b7bd60e1b9a00551b3b977419b93` |
+| Guest driver | `dc31d8ee259ea9581c721583fe02b56a353ffb4aa89c0e8f7f2f7c2c9e7251ec` |
+| Two mounted request traces | `410630830e5a53cb52c9d3b0a32d1692c74631d3ef53e8f00d1c57b567b84ad5` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

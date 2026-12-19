@@ -28836,6 +28836,12 @@ that a shorter scan can leave the end-to-end result worse. Attribute the
 Pool and filesystem work outside Store installation before funding
 another replay format. A serial span seal attests to geometry, not
 record contents; the live index cannot replace the persisted check.
+The [request trace](design/foreground-storage-redesign.md#move-optional-retirement-off-the-completed-file-sync)
+placed retirement after the file's final barrier and before its reply.
+In both runs the nomination and omission checks together took longer
+than the scan. Test deferring just the optional post-sync turn. Preserve
+space admission and publication authority, and count any work shifted
+to the next writer before qualifying the change.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
