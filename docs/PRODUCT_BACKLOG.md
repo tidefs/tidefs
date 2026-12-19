@@ -35250,6 +35250,11 @@ Activity-only status reports the serving import's host admission decision
 without taking the governor accounting lock on each poll. The [mounted check](../validation/owner-cache-scan/README.md#watch-host-cache-admission)
 verified that releasing a host slot does not relabel a bypassed import.
 
+**Taken — measure a persistent watch during cross-Pool scanning (`1550dd71`).**
+Compare no watch with watching either active Pool during the same cold
+scan and warm read workload. Check owner charges and sample coverage
+separately from read latency.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
