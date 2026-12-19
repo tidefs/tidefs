@@ -2405,10 +2405,18 @@ impl ReadCache {
         let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
         let Some(entry) = self.data.get_mut(&ino) else { return Ok(None); };
         let len = data.len();
-        if entry.generation != generation
-            || matches!(entry.layout, CopyLayout::Complete | CopyLayout::PageAndEofTail)
-        {
+        if entry.generation != generation || entry.layout == CopyLayout::Complete {
             return Ok(None);
+        }
+        if entry.layout == CopyLayout::PageAndEofTail {
+            if len != PAGE_BYTES || page.checked_add(1) != Some(entry.page) {
+                return Ok(None);
+            }
+            // Replace the paid full page with the one that joins the tail.
+            // Keep the tail bytes, their same-generation EOF, and the charge.
+            entry.bytes[..PAGE_BYTES].copy_from_slice(data);
+            entry.back_pages = if page == 0 { 0 } else { 1 };
+            return Ok(Some(FillFunding::Local));
         }
         if entry.layout == CopyLayout::EofTail {
             return local_extension(self.try_pair_eof_tail(ino, FillShape::Window(page), data, generation));
@@ -3543,6 +3551,28 @@ mod tests {
             assert!(state.get_range(1, tail_base, 4096, 0).is_none());
             state.invalidate(1);
             assert_eq!(state.used_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn adjacent_eof_refill_reuses_the_paid_page_only_in_the_same_generation() {
+        for (page, len, generation, joined) in [
+            (2, PAGE_BYTES, 7, true), (1, PAGE_BYTES, 7, false),
+            (2, PAGE_BYTES / 2, 7, false), (2, PAGE_BYTES, 8, false),
+        ] {
+            let mut cache = ReadCache::new(1);
+            cache.fill(1, Some(0), [5; PAGE_BYTES].as_slice(), 7);
+            cache.fill_shape(1, FillShape::EofTail(3), b"tail", 7);
+            assert_eq!(cache.used_bytes(), PAGE_BYTES + 4);
+            cache.fill(1, Some(page), &vec![8; len], generation);
+            assert_eq!(cache.used_bytes(), if joined { PAGE_BYTES + 4 } else { len });
+            assert_eq!(cache.stats.fills, 3);
+            assert!(cache.get_through_eof(1, 0, 1, 7).is_none());
+            let crossing = cache.get_through_eof(1, 3 * WINDOW_UNIT - 1, 16, generation);
+            assert_eq!(crossing, joined.then(|| vec![8, b't', b'a', b'i', b'l']));
+            assert!(cache.get_through_eof(1, 3 * WINDOW_UNIT, 16, 8).is_none());
+            cache.invalidate(1);
+            assert_eq!(cache.used_bytes(), 0);
         }
     }
 

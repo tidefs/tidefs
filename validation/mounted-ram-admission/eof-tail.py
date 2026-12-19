@@ -93,6 +93,89 @@ def compare_pair(pool, fd, trial, enabled, page, tail):
                           tail_p95_ns=sorted(durations[1])[(95 * COUNT - 1) // 100])), flush=True)
 
 
+def refill_state(pool):
+    cache = pool.status()['mounted_read_cache']
+    return cache['activity'], cache['residency']['window_bytes'], cache['retained_bytes']
+
+
+def check_refill(pool, name, body, *, adjacent, candidate, page_first):
+    far = OFFSET - 5 * PAGE
+    target = OFFSET - (1 if adjacent else 3) * PAGE
+    keep = adjacent and candidate
+    with (pool.mnt / name).open('rb', buffering=0) as reader:
+        fd = reader.fileno()
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+
+        def exact(offset):
+            read_page(fd, body[offset:offset + PAGE], offset)
+
+        for offset in ((far, OFFSET) if page_first else (OFFSET, far)):
+            for _ in range(3):
+                exact(offset)
+        start, window_bytes, charge = refill_state(pool)
+        exact(target)
+        first, first_bytes, first_charge = refill_state(pool)
+        assert (first['misses'] - start['misses'], first['fills'] - start['fills']) == (1, 0)
+        assert (first_bytes, first_charge) == (window_bytes, charge)
+        exact(target)
+        ready, new_bytes, new_charge = refill_state(pool)
+        assert (ready['misses'] - first['misses'], ready['window_fills'] - first['window_fills']) == (1, 1)
+        assert new_bytes - window_bytes == new_charge - charge == (0 if keep else -TAIL)
+        exact(OFFSET)
+        end, _, _ = refill_state(pool)
+        tail_probe = {key: end[key] - ready[key] for key in ('hits', 'misses', 'window_fills')}
+        assert (tail_probe['hits'], tail_probe['misses']) == (int(keep), int(not keep)), tail_probe
+        return tail_probe
+
+
+def run_adjacent_refill(before, after, scratch, *, reverse):
+    require_private_runtime()
+    assert os.sysconf('SC_PAGE_SIZE') == PAGE
+    configure('one')
+    with tempfile.TemporaryDirectory(prefix='adjacent-eof-', dir=scratch) as work, ExitStack() as stack:
+        pool = Pool(before, Path(work) / 'pool', b'x')
+        stack.callback(pool.close)
+        pool.seed()
+        files = [(f'tail-{i}', random.Random(i + 799).randbytes(OFFSET + TAIL)) for i in range(8)]
+        pool.mount('seed-tails', '--options', 'noatime')
+        for name, body in files:
+            with (pool.mnt / name).open('xb') as writer:
+                assert writer.write(body) == len(body)
+                writer.flush()
+                os.fsync(writer.fileno())
+        pool.export()
+        for cycle, candidate in enumerate((reverse, not reverse, not reverse, reverse)):
+            pool.cli = after if candidate else before
+            pool.mount(f'refill-{cycle}', '--options', 'noatime')
+            for i, (name, body) in enumerate(files):
+                adjacent = i % 2 == 0
+                delta = check_refill(pool, name, body, adjacent=adjacent, candidate=candidate,
+                                     page_first=i % 4 < 2)
+                print(json.dumps(dict(cycle=cycle, candidate=candidate, adjacent=adjacent,
+                                      file=name, tail_probe=delta)), flush=True)
+            pool.export()
+        pool.cli = after
+        pool.mount('verify', '--read-only')
+        for name, body in files:
+            assert (pool.mnt / name).read_bytes() == body, name
+        pool.export()
+        pool.mount('grow-after-refill', '--options', 'noatime')
+        name, body = files[0]
+        check_refill(pool, name, body, adjacent=True, candidate=True, page_first=True)
+        path = pool.mnt / name
+        end = OFFSET + PAGE + 9
+        with path.open('r+b', buffering=0) as writer:
+            assert os.pwrite(writer.fileno(), b'x', end) == 1
+            os.fsync(writer.fileno())
+            check_accounting(pool, False)
+            read_page(writer.fileno(), body[OFFSET:] + bytes(PAGE - TAIL))
+        pool.export()
+        pool.mount('verify-growth', '--read-only')
+        assert path.read_bytes() == body + bytes(end - len(body)) + b'x'
+        pool.export()
+        print(json.dumps(dict(verified_files=len(files), sparse_growth_verified=True)), flush=True)
+
+
 def run(before, after, scratch, control_only, paired):
     require_private_runtime()
     assert os.sysconf('SC_PAGE_SIZE') == PAGE
@@ -145,8 +228,18 @@ if __name__ == '__main__':
     parser.add_argument('after', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--control-only', action='store_true')
-    parser.add_argument('--paired', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--paired', action='store_true')
+    modes.add_argument('--adjacent-refill', action='store_true')
+    parser.add_argument('--reverse', action='store_true', help='reverse the adjacent-refill build order')
     args = parser.parse_args()
     assert __debug__
-    run(args.before.resolve(strict=True), args.after.resolve(strict=True),
-        args.scratch.resolve(strict=True), args.control_only, args.paired)
+    before, after, scratch = (p.resolve(strict=True) for p in (args.before, args.after, args.scratch))
+    if args.adjacent_refill:
+        if args.control_only:
+            parser.error('--adjacent-refill requires both builds')
+        run_adjacent_refill(before, after, scratch, reverse=args.reverse)
+    else:
+        if args.reverse:
+            parser.error('--reverse requires --adjacent-refill')
+        run(before, after, scratch, args.control_only, args.paired)

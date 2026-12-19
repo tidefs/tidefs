@@ -207,6 +207,49 @@ Theorem unjoined_lower_window_cannot_shorten low suffix base tail_base current o
 Proof. intro H. unfold page_with_tail_reply. now rewrite (proj2 (Nat.eqb_neq _ _) H). Qed.
 Print Assumptions unjoined_lower_window_cannot_shorten.
 
+(* Replace only the full-page part of an existing pair. The tail and its
+   EOF witness come from the same generation as the newly verified page. *)
+Definition replace_before_tail old_gen new_gen base width tail_base (page tail : list nat) :=
+  if (old_gen =? new_gen) && (length page =? width) && (base + width =? tail_base)
+  then Some (File old_gen (page ++ tail)) else None.
+
+Theorem replace_before_tail_keeps_charge_and_exact_suffix live base width offset size result :
+  width <= length (skipn base (bytes live)) ->
+  let suffix := skipn (base + width) (bytes live) in
+  let page := range (bytes live) base width in
+  exists joined,
+    replace_before_tail (generation live) (generation live) base width (base + width) page suffix = Some joined /\
+    length (bytes joined) = width + length suffix /\
+    (tail_reply joined (generation live) base offset size = Some result ->
+     result = range (bytes live) offset size).
+Proof.
+  intros Fits; cbn zeta. unfold range at 1.
+  exists (File (generation live)
+    (firstn width (skipn base (bytes live)) ++ skipn (base + width) (bytes live))).
+  split.
+  - unfold replace_before_tail. rewrite firstn_length, Nat.min_l by exact Fits.
+    now rewrite !Nat.eqb_refl.
+  - split.
+    + cbn [bytes]. rewrite app_length, firstn_length. now rewrite Nat.min_l.
+    + replace (skipn (base + width) (bytes live)) with (skipn width (skipn base (bytes live)))
+        by (rewrite skipn_skipn; f_equal; lia).
+      rewrite firstn_skipn. intros Reply.
+      now apply current_tail_is_exact in Reply as [_ [_ Exact]].
+Qed.
+
+Theorem replace_before_tail_refuses_wrong_generation_or_gap old fresh base width tail_base page tail :
+  old <> fresh \/ base + width <> tail_base ->
+  replace_before_tail old fresh base width tail_base page tail = None.
+Proof.
+  unfold replace_before_tail.
+  intros [Stale|Gap].
+  - now rewrite (proj2 (Nat.eqb_neq _ _) Stale).
+  - now rewrite (proj2 (Nat.eqb_neq _ _) Gap), andb_false_r.
+Qed.
+
+Print Assumptions replace_before_tail_keeps_charge_and_exact_suffix.
+Print Assumptions replace_before_tail_refuses_wrong_generation_or_gap.
+
 Theorem stale_or_crossing_window_misses window current base offset size :
   generation window < current \/ offset < base \/
   length (bytes window) < offset - base + size ->

@@ -1441,8 +1441,11 @@ adjacent. A request that crosses an uncached gap still goes to the engine.
 
 Charge the missing range to the same Pool and dataset. If credit or
 allocation fails, keep the old range. The pair does not join the normal
-packed layouts. A later repeated full window can replace it. Inode
-invalidation still removes both ranges and revokes pending tickets.
+packed layouts. If a repeat fills the last full page before the tail in
+the same file generation, overwrite the pair's full-page slot in place.
+Keep the tail and its charge; no allocation or new budget credit is
+needed. Other fills follow ordinary replacement. Inode invalidation
+still removes both ranges and revokes pending tickets.
 
 ### Report pinned manifest metadata by Pool
 

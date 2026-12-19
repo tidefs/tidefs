@@ -118,6 +118,20 @@ for all 4,096 reads. Across batches, the median tail read fell from
 235 to 111 µs and the median tail p95 from 374 to 179 µs. Full-page
 latency varied by run. These figures apply to this paired workload.
 
+Run `eof-tail.py BEFORE AFTER SCRATCH --adjacent-refill` to test a
+previously cached pair with a gap. The fixture fills the last full page
+before the tail, then checks the next tail read. Use `--reverse` to
+reverse build order. The same fixture tests a nonadjacent replacement
+and verifies the file after sparse growth advances EOF.
+
+In two runs on Linux `7.0.0-44-generic`, the candidate replaced the
+full page without increasing the charge and hit on all 16 next-tail
+reads. The baseline missed and refilled all 16 tails. The 16
+nonadjacent probes per build missed and refilled in both builds.
+Both sparse extensions invalidated the old tail, and all 18 file checks
+after read-only reimport returned exact bytes. This measures cache hits
+and charge, not latency or device I/O.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE

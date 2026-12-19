@@ -35393,10 +35393,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — keep a short EOF tail when the last full page fills (`1550dd71`).**
-Compare a same-generation, same-charge page replacement with the stock
-refill. Keep the existing policy for distant pages and check short reads
-and sparse growth through the mounted cache.
+**Keep a short EOF tail when the last full page fills.**
+Replace the paid page in place when the new page joins the tail in the
+same file generation. Two mounted runs turned 16 next-tail misses into
+16 hits with no refill charge growth. Nonadjacent replacement and sparse
+growth kept their existing behavior.
 
 **Show closed-mount read activity in the cache watch.**
 Activity-only status reports the existing `retired_activity` tally even
