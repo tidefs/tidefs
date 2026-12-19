@@ -46835,13 +46835,14 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
-**Taken — session three, share each raw 2+1 canonical root shard/prepare barrier.**
-Use the existing complete-roster selector protocol and checked append-prefix
-mechanism for an already admitted, bounded replacement of the mounted Pool
-root. Measure file and directory `fsync` on real FUSE; keep all-member
-readback, publication ordering and full-roster recovery, and refuse a
-failed prepare. This does not claim per-file content fan-in, near-full
-admission, mirrored/native/hosted writes, or changed selector semantics.
+**Keep the serial raw 2+1 canonical root prepare.**
+An [isolated FUSE trial](../validation/performance/hosted-ec/ROOT-PREPARE.md)
+combined each root shard and receipt prepare while retaining the existing
+all-member check and selection. One traced pair saved 30 member flush
+calls; two untraced comparisons gave opposite write-throughput and p95
+results. Every run reopened with exact data. Do not ship the candidate:
+there is no repeatable gain, the carrier fault cut was not run, and the
+write baseline still misses RAIDZ1.
 
 **Installed same-host clustered native block passed on `11df69af9`.**
 The [installed block checks](../validation/offline-transfer/README.md#installed-same-host-clustered-native-block-on-11df69af9)
