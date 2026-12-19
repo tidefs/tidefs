@@ -50188,6 +50188,20 @@ synced guard write, unwritten file grant and retained snapshot. The
 [carrier regression](../validation/named-ublk-geometry/README.md#retire-a-selected-21-volume-release)
 distinguishes this from a logical delete with no raw retirement. It does
 not yet recover append space for consecutive discards.
+A private complete-roster checkpoint cleared all 240,648,192 discard
+bytes after the guard. On VM104, Writeback refilled 111,411,200 bytes
+after killing and reopening the mounted owner, below the original
+240,910,336-byte fill. The converted 4 MiB FUSE grant, retained snapshot
+and full 256 MiB cold image were exact; read-only reopen did not write.
+The same build passed eight process cuts in Strict and Writeback: before
+selection and after the first synced selector on each member. Writable
+reopen finished the recorded selection. This is not power-loss evidence.
+The refill still ran out of a fitting window. Keeping all historical
+map metadata, or requiring every child to be absent before retiring its
+map, left just 2,097,152 bytes discarded in separate Writeback runs.
+Neither policy is a release fix. A single batch must be able to reclaim
+metadata with its last otherwise-undiscoverable children without
+exposing a partial batch as new free space.
 The full 2+1 refill gate remains open. Session three owns the shared raw
 inventory page layout and the matching Store and native checkpoint readers
 and writers (`store/raw_inventory*`, `store/raw_span*`, and
