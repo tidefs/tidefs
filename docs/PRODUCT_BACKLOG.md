@@ -26201,12 +26201,13 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, measure short-file verification during ordinary reopen.**
-On disposable singleton FUSE media, compare the selected content check
-for one dense file and the same bytes across short allocated files.
-Measure import readiness and the strict verification work separately.
-Keep format, recovery checks, and worker routing unchanged. This does
-not cover scrub, installed native mounts, or a new READ executor.
+**Measured — ordinary reopen checks short files one at a time.**
+The [mounted recovery census](design/foreground-storage-redesign.md#bound-recovery-verification-across-short-files)
+verified the same 16 MiB through either 16 parallel windows in one file
+or serial checks of 32 short files. The short-file content checks took a
+median 56% of readiness; these different layouts do not measure a speedup.
+The next trial must check exact receipts and bodies in bounded windows
+across files without changing refusal behavior or foreground routing.
 
 **Measured — ordinary overwrite sync has no fourth flush to remove.**
 The [mounted attribution](design/foreground-storage-redesign.md#attribute-the-three-ordinary-overwrite-flushes)

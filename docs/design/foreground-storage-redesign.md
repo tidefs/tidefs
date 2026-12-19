@@ -14570,6 +14570,78 @@ census does not establish a performance result against OpenZFS.
 | Wave planning and worker join | `12ca77213736f83728ffc80e14b05499340517d282bf7d158d327a39ac8844d0` |
 | Private split-phase diagnostics | `bfc22fa0fe8d7c9a694db2a88f5bd444450c9548` |
 
+### Bound recovery verification across short files
+
+Short files can fill the selected content check without using its
+existing parallel windows. At the pinned revision below,
+[`validate_transaction_manifest_matches_loaded_state_pool`](../../crates/tidefs-local-filesystem/src/recovery.rs)
+walks inodes in order. For each file it loads and validates the current
+content layout before checking its chunks.
+[`verify_recovered_chunks`](../../crates/tidefs-local-filesystem/src/content.rs)
+opens a parallel window only within one manifest of at least 8 MiB on
+the strict path. It skips holes and requires two eligible records before
+issuing a window. The separate read-only erasure path is not a candidate.
+
+On disposable Linux FUSE, four fresh 512 MiB file-backed singleton
+images held the same 16 MiB of dense payload, in one file or in 32 files
+of 512 KiB. Each also held a small guard and a snapshot. In order
+`1, 32, 32, 1`, the writer acknowledged three aligned 128 KiB overwrites
+and was killed. A fresh owner reopened each image read-only three times.
+All 12 mounts checked exact names, live bytes and block counts. The
+first mount on each image also extracted every retained file and the
+guard. A whole-member hash before and after the read-only mounts matched
+on all four images.
+
+| Files holding 16 MiB | Body check route per reopen, excluding guard | Mount ready, median (range), ms | File-content checks, median (range), ms | Median share of ready time |
+| --- | --- | ---: | ---: | ---: |
+| 1 | 16 parallel windows, 128 chunks, no declines | 407 (186–787) | 304 (91–448) | 63% |
+| 32 | 32 serial checks, four chunks each | 378 (180–632) | 140 (108–531) | 56% |
+
+The file-content timer includes layout reads, manifest entry construction
+and chunk verification; it is not raw I/O or CPU time. The 56% is the
+median of the per-mount ratios. Different manifests, receipt lookups and
+physical layouts make these shapes unsuitable as a parallel-versus-serial
+speed comparison. The samples use warm host caches and an unreserved
+host; they are not a power-cut test or an OpenZFS result.
+
+**Test bounded work across files, not a lower per-file threshold.** A
+lower threshold still cannot use the parallel reader for one-chunk
+files and can spend more on joins. Compare the strict path with a
+window assembled from successive validated file layouts. Start with
+at most eight exact chunk records and the existing 2 MiB raw pin limit.
+Account for staged layout rows as well as payload pins. Bind each row
+to the same selected Dataset and inode, data version, chunk index and
+placement receipt as the original check. Import retains the same Pool
+custody until all work returns. The owner checks results in the original
+order; an ineligible or failed window must preserve the strict path's
+read/refusal semantics and cannot confer write or repair authority.
+Keep erasure, redirects requiring a second Pool lookup, scrub and any
+nonterminal provider outside the initial fast path. Do not retain bodies
+for foreground reads, skip any selected check or start another executor
+per mount. This is recovery work, not evidence of shared foreground READ
+routing.
+
+Before a trial can advance, reproduce exact live and snapshot recovery,
+including a damaged selected body, a mismatched receipt and errors on
+both sides of a file boundary. Require refusal without media mutation
+when the original path refuses. Then compare the same short-file image
+shape against stock in alternating same-build and candidate/control runs.
+Record readiness, first full verified read, member reads, planning time,
+and peak staged bytes. Drop the change if it cannot improve readiness
+beyond the same-build spread without making the first full read worse.
+Use matched OpenZFS for the complete ready-through-read outcome before
+promotion; keep clean-export and owner-loss results separate and report
+which integrity checks each carrier performs.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock source | `0452adb50ef8d0004cefdc7a827ca4a98966459b` |
+| Private phase diagnostics | `c89d54320235b0b8b0897a4fade3456ff48ed4cf` |
+| Linux kernel | `7.0.0-44-generic` |
+| Diagnostic binary | `f7a0778d6b118810fa2d17d6e4c71872973002029e8f4d714b7f426d4ce5641c` |
+| Mounted driver | `7c3fec6d35cdd4a584170c15b588d1395fd7f639295fcb5338c5971519ac343a` |
+| Twelve-reopen log | `148022d8e2a09c8ebc09836e4b2880c02aa87fb95a70af2affd9a563143ccf52` |
+
 ### Reuse the verified compact checksum on recovery waves
 
 The candidate compares the compact checksum from the raw frame reader
