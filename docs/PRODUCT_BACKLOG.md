@@ -12882,6 +12882,12 @@ root, a replacement mount, or a failed close still prevents remount.
 The [installed regression](../validation/mounted-volume-preparation/README.md#external-fuse-root-unmount)
 verified exact bytes, fresh reopen, and unchanged `--exit-on-unmount`.
 
+**Taken — snajpagent a013, retain synchronous writes on managed FUSE root remount.**
+Keep the explicit `sync` mount policy when the same local Pool owner replaces
+its root FUSE carrier. Check ordinary writes without `O_SYNC`, with the
+original mount and its replacement. Named filesystems, descriptor-level sync,
+shared mappings, and installed file-sync validation are separate work.
+
 **Shipped — remount a named child after clean Linux unmount.** After
 `umount`, `filesystem mount` can join and close the detached child before
 mounting it again under the same Pool owner. It does not unmount a live
