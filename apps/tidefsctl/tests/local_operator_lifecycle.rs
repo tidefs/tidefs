@@ -17943,11 +17943,11 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     };
     let check_refusal = |target: &str, why: &str| {
         let out = defrag(target);
-        assert!(!out.status.success(), "{out:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains(why),
-            "{out:?}"
-        );
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(why), "{stderr}");
+        assert!(!stderr.contains("not supported"), "{stderr}");
     };
     check_success(&pool.name);
     check_refusal(&named, "is not mounted");
@@ -17977,9 +17977,48 @@ fn dataset_defrag_targets_the_exact_writable_mounted_filesystem() {
     check_success(&pool.name);
     assert_eq!(fs::read(&path).unwrap(), expected);
 
+    let unmount_child = || {
+        success(
+            ctl()
+                .args(["filesystem", "unmount", &named])
+                .output()
+                .unwrap(),
+        );
+    };
+    unmount_child();
+    success(
+        ctl()
+            .args(["filesystem", "mount", &named])
+            .arg(&child_mount)
+            .arg("--read-only")
+            .output()
+            .unwrap(),
+    );
+    let mount_options = |path: &Path| {
+        String::from_utf8(success(
+            Command::new("findmnt")
+                .args(["-rn", "-o", "OPTIONS", "--mountpoint"])
+                .arg(path)
+                .output()
+                .unwrap(),
+        ))
+        .unwrap()
+    };
+    assert!(mount_options(&pool.mount)
+        .trim()
+        .split(',')
+        .any(|option| option == "rw"));
+    assert!(mount_options(&child_mount)
+        .trim()
+        .split(',')
+        .any(|option| option == "ro"));
+    check_refusal(&named, "mounted filesystem is read-only");
+    check_success(&pool.name);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+
     pool.export();
     pool.mount_dataset_again(Some("play"), &["--read-only"], &[]);
-    check_refusal(&named, "cannot defragment");
+    check_refusal(&named, &format!("cannot defragment '{named}': EROFS"));
     check_refusal(&pool.name, "is not mounted");
     assert_eq!(fs::read(pool.mount.join("nested/data")).unwrap(), expected);
     success(Command::new("umount").arg(&pool.mount).output().unwrap());
