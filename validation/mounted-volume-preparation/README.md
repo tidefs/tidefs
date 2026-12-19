@@ -465,6 +465,25 @@ and the KVM secondary-close retry and fresh-guest recovery also passed.
 normal disconnect; the supported carrier supplies the actual result.
 This does not test physical power loss or performance.
 
+The adjacent explicit-unmount fixture uses real FUSE mounts on disposable
+file members. From the repository root, run it with root mount permissions
+and a fresh private `/run`:
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o size=8m tmpfs /run
+  mkdir /run/tidefs
+  exec python3 -B validation/owner-cache-scan/root_unmount_close.py "$@"
+' sh TIDEFSCTL SCRATCH
+```
+
+The fixture injects `EIO` only during FUSE destroy. It checks that a failed
+root close stops the owner without a clean export, then reads the synced
+bytes after reimport. A busy root and a healthy root detach leave the same
+owner available. A failed child close leaves the root attached but may
+fence I/O. Use `--reference` with the old CLI to check the retained rootless
+owner. This is not a block-device or power-loss test.
+
 | Evidence | SHA-256 or NAR hash |
 | --- | --- |
 | Landed source archive | `1638c498c6e1af0132cc52c3ece86a7c4385171f91b6d14264300737ddd68c6c` |
