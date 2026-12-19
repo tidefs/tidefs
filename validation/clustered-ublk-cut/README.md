@@ -3187,13 +3187,17 @@ flush must succeed, with two data submissions total and a separate receipt
 lookup. After all voters restart, both the guard block and the block whose
 reply was lost must match. Add `--rxe-root` to verify those bytes over RDMA.
 
-With `--write-cut` and `--rxe-root`, add `--write-leader-cut` to kill the
-leader kernel when the switch sees the first withheld reply payload. The
-same ublk writer must recover the committed receipt from the two survivors,
-without a third write submission, then flush, read back and return. The
-runner kills the remaining voter kernels and verifies both blocks after
-reopening all three media. This cuts the write's reply, not the persistence
-operation in progress.
+With `--write-cut`, add `--write-leader-cut` to kill the leader kernel
+when the switch sees the first withheld reply payload. The same ublk
+writer must recover the committed receipt from the two survivors, without
+a third write submission, then flush, read back and return. The runner
+kills the remaining voter kernels, checks that a lone voter cannot grant
+an attachment, and verifies both exact blocks after reopening all three
+members and their journals. Without `--rxe-root` this final check uses a
+fresh writer that only reads and then returns its grant; it is not a
+read-only or TCP fallback. With `--rxe-root`, the final check still uses
+the existing read-only RXE path. The fault cuts the reply, not the write
+in progress. See [the installed runs](#installed-ublk-write-reply-loss-without-rxe).
 
 Use `--writer-leader-cut --blocks 2 --member-mib 192` to kill the elected
 voter after a direct write and flush. After a surviving voter confirms a
@@ -4008,3 +4012,32 @@ or performance.
 | Enabled enrollment transcript | `417132900d62f8439bf252dece39f7e030cc26c5e72b7c2ecbcbfd13aa51f275` |
 | Linux journal test log | `ea28dccca04d98914385ab76efbc08285052a3074bfb1d16b8218c352eb72755` |
 | Rocq audit | `6a48773a992dddc5f8ca02828030106c65cdb2e53d1cb48bb8899a379549a5af` |
+
+### Installed ublk write reply loss without RXE
+
+VM102 installed the [`15d55f849` QA bundle](../offline-transfer/README.md#installed-fuse-writeback-remount-and-rename-on-15d55f849)
+in an empty disconnected store and verified all 42 closure paths. Both
+rows used its CLI and Linux `7.3.8` with built-in ublk, and ran with
+`--blocks 2 --member-mib 192 --accel kvm --write-cut`. The second row
+added `--write-leader-cut`. The only fixture code change removed the
+RXE prerequisite for that flag; the old fixture refused this combination
+before any guest booted, and the updated fixture still refuses
+`--write-leader-cut` without `--write-cut`.
+
+| Fault | Withheld write reply payload packets | Write submissions | Receipt queries | Result |
+| --- | ---: | ---: | ---: | --- |
+| Reply lost, leader retained | 8 | 2 | 1 | Pass |
+| Reply withheld, leader kernel cut | 1 | 2 | 1, to a surviving voter | Pass |
+
+Each row observed nine distinct Linux boots and the same journal IDs on
+restart. The original writer flushed and read both blocks before returning
+its grant. A lone voter did not admit another writer, and the fresh ublk
+writer read both exact blocks and returned after quorum was restored. The
+caller did not issue another write to settle the missing reply. This is
+same-host evidence, not independent-node fencing, physical power loss,
+or a qualification of the RXE read route.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Fixture `run.py` used for both rows | `1d0fbd9e16c1dc9ad22f865ef1196484ce1806cae4081e9234ea82e23f858732` |
+| Installed evidence (43 entries) | `c64a49fb022c02c01d17d4451ae11ffff24d55c14b1cdae356ba9775708250a1` |

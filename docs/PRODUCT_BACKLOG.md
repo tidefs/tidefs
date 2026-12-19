@@ -9221,13 +9221,19 @@ combined fix. Sustained performance and an official distribution
 signature are still unqualified. The table includes
 earlier evidence; it does not combine partial passes into release acceptance.
 
-**Taken — session b851, M5 ublk commit-before-reply without RXE.**
-Exercise the existing write-reply fault and voter kernel cut without adding
-an RXE source to the final verifier. Require the same installed writer to
-settle from the surviving quorum's receipt without resubmitting its write,
-a lone-voter refusal on restart, and exact cold ublk readback. This is a
-same-host software prerequisite, not the independent-node bench. Limit
-changes to the clustered ublk fixture and its documentation.
+**Verified — installed clustered ublk lost-reply recovery without RXE.**
+The fixture can now cut the voter before delivering its write reply and
+verify the cold blocks through a newly enrolled writer instead of an RXE
+reader. In both VM102 rows, the offline-installed `15d55f849` writer made
+two data submissions for two blocks and recovered the second result with
+one receipt query. The voter-cut row obtained that receipt from the
+surviving quorum. A lone voter refused attachment after restart; all
+original members and journals reopened and a fresh writer read both exact
+blocks and returned its grant. See [the installed runs](../validation/clustered-ublk-cut/README.md#installed-ublk-write-reply-loss-without-rxe).
+This does not replace the RXE row or qualify physical M5. That test still
+needs independent voter power and storage, an independently controlled
+reply gate and a witnessed cut of the selected voter while the others and
+the holder remain running.
 
 **Verified existing behavior — named ublk reports damaged indexed record headers as I/O errors.**
 On source `bc0db5086d` in VM 104 with Linux `7.0.0-44-generic`, the fixture

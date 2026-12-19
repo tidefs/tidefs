@@ -4773,8 +4773,8 @@ def main():
         require(opts.blocks == 2 and opts.rxe_root and not other and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--write-route-cut requires RXE and --blocks 2 without another scenario')
-    require(not opts.write_leader_cut or (opts.write_cut and opts.rxe_root),
-            '--write-leader-cut requires --write-cut and recovery over RXE')
+    require(not opts.write_leader_cut or opts.write_cut,
+            '--write-leader-cut requires --write-cut')
     require(not opts.reader_control_cut or opts.warm_minority_read,
             '--reader-control-cut requires --warm-minority-read')
     require(not opts.read_probe_cut or (opts.warm_minority_read and not opts.reader_control_cut and
