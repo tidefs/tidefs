@@ -4277,12 +4277,15 @@ the content batch runs.
 The [signed-pair comparison](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#time-the-signed-pair-without-holding-the-writer)
 took this path for compressed overwrites, without a fill timer. It did
 not beat OpenZFS, and the same envelope cannot carry two full 128 KiB
-payloads with their framing. Keep that envelope. Test whether a bounded
-set of receipted payload extents can share durability with a small root
-prepare without copying the payload into it. Compare the number of
-member waits, exact cold state after each barrier, and one-file and
-paired `fsync()` tails against the current path. Count only real
-barriers and replies; do not infer coverage from a posted job.
+payloads with their framing. Keep that envelope. The
+[split overwrite trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#split-the-full-overwrite-pair-before-the-root-suffix)
+used a separate bounded payload prefix in the same append span. One
+worker wrote that prefix and the small root suffix before the existing
+prepare and selector barriers. The split recovered the expected roots
+across the mounted cuts but kept full readback, added a member write
+and missed OpenZFS in all six unpaused comparisons. It remains a
+recovery control. A successor must reduce observed work on the ordinary
+path; moving bytes across a transfer boundary is not enough.
 
 Do not raise the cap to fit the 1 or 16 MiB sync intervals in the
 [stream comparison](../../validation/performance/hosted-singleton/DIRECT-INGEST.md#vary-the-explicit-sync-interval).

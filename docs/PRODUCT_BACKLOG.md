@@ -25511,7 +25511,11 @@ separate content seal. Both Pools recovered exact bytes across three
 cuts. The [unpaused comparison](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#time-the-signed-pair-without-holding-the-writer)
 took the pair on compressible data but trailed OpenZFS in all six
 elapsed-time comparisons. The 256 KiB prepare has no room to frame two
-full 128 KiB bodies. Keep the prototype private. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
+full 128 KiB bodies. A separate [bounded prefix and root suffix](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#split-the-full-overwrite-pair-before-the-root-suffix)
+shared the prepare across two full bodies and recovered exact mounted
+state across worker loss, short transfer and witness replacement. The
+split kept both barriers and also lost all six unpaused OpenZFS
+comparisons. Keep both prototypes private. A follow-up [plain-chunk read on the LZ4 mount](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#read-a-plain-chunk-on-an-lz4-mount-during-the-held-pair)
 finished during the held pair and rejected damaged content and receipt
 frames. The [short LZ4 comparison](../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#compare-the-lz4-paths-with-openzfs)
 recovered exact bytes but missed the read-tail gate. Keep the runtime

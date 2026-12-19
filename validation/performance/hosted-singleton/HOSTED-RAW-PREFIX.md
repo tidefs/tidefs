@@ -1326,6 +1326,85 @@ runtime private until those gates are resolved.
 | Repeat | `dfc291a46551e8e467541962de38e5ca8e202ff35a8a258fa9e6def9fd6b852f` |
 | Dispatch mutation | `0d20d109c27b908d666681570108fb35f50d3e6576906bb6764a7b492b643c61` |
 
+
+### Split the full overwrite pair before the root suffix
+
+The split let two incompressible 128 KiB overwrites share one prepare
+barrier without raising the 256 KiB root-suffix limit. It did not
+qualify against OpenZFS. Keep the runtime private.
+
+The ordered draft used the same receipt quote and signed filesystem
+closure as the compressed pair. Its two chunk-and-manifest pairs fit a
+separate 320 KiB framed prefix budget. The Pool priced both ranges in
+one settled append span before staging and kept the existing exact
+receipt and placement checks. One shared WRITE job used one sealed
+buffer and two positioned writes. The first installed the payloads,
+receipts and an intermediate zero stop. The second replaced that stop
+with the metadata suffix and final stop. The same worker held the
+import claim across both calls and reported completion only after
+releasing it. The Pool owner kept the witness, exact contiguous
+readback, prepare barrier and separate selector barrier. This changes
+neither the on-media layout nor the authority to reclaim or reuse.
+It does not remove a buffer copy or let another writer use the span.
+
+In four mounted cuts, the first write was 265,380 bytes. The second was
+18,326–18,376 bytes. At the hold between calls, each exact payload
+appeared once in the first range and a 96-byte zero stop remained at
+the suffix offset. The normal selectors still named the predecessor.
+A peer Pool synced before release on the other WRITE worker. Release
+recorded one prepare and one selector barrier, with no separate content
+seal. Both successful Pools passed scrub, and fresh read-only mounts
+returned the new bytes. Killing the worker, writing only 1,057 bytes
+of the suffix, or replacing the witness returned EIO and refused a
+subsequent write. The interrupted Pool reopened read-only with both
+old files, and the peer reopened with its completed overwrite. These
+are process and transfer cuts, not physical power-loss tests.
+
+The unpaused comparison used the same binary for the two TideFS arms.
+Both enabled posted roots; only the split arm enabled ordered pairing.
+Two writes entered before their independent concurrent `fsync()` calls,
+with no timer or worker hold. Three rotated rounds of 24 epochs ran at
+each Pool count. OpenZFS used standard sync, 128 KiB records, BLAKE3,
+LZ4, no atime, encryption, or dedup, and enabled flushes. Both used fresh
+512 MiB files on the same ext4 scratch volume. OpenZFS used a loop device;
+TideFS opened the file directly. This does not equate their caches or
+member I/O. Guest CPU steal ranged from 30.1% to 42.7% in the main
+untraced runs.
+
+| Pools | Median elapsed, control / split / OpenZFS (s) | Median run p95 `fsync()`, control / split / OpenZFS (ms) |
+| --- | ---: | ---: |
+| 1 | 2.682 / 3.019 / 0.832 | 207 / 268 / 94 |
+| 2 | 2.665 / 2.655 / 0.707 | 188 / 175 / 39 |
+
+OpenZFS finished first in all six comparisons. The split beat the
+TideFS control in three of six; variation does not support a speedup.
+Separate routing runs took the split in 23 of 24 epochs per Pool, with
+one quote refusal. Both TideFS arms issued 24 prepares and 24 selects
+per Pool. In the width-one trace a lone file used 24 prepares and 24
+selects, with zero pairs. The 26 completed runs passed scrub on 37 Pools
+and recovered exact bytes after read-only reopen. The width-one timing
+was a single control, not a latency qualification.
+
+The trial saved a separate content seal in the held pair, but did not
+reduce publication count in the unpaused workload. It added a second
+positioned write to the prepare and retained full readback. Do not
+promote this transport or raise either bound to improve eligibility.
+Use the mounted cut as a control for custody and recovery; require a
+new design to reduce work the ordinary same-binary control actually does.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `5bc36be67d88a009725318d9deb33f668fad873c` |
+| Private proof model | `db3a66512f813a175e36943e7b353cb956d8ecb8` |
+| Rocq log (four closed theorems; no runtime refinement) | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+| Linux CLI | `b62578fbb2f59a02aa8a008d01e30a472dc20810f18e3f6ff32030a736864f32` |
+| Linux WRITE service | `bfb8bf35e7e107b9a432b47f9893be49f8b3a88c40e6fd478856ae427f3944ea` |
+| Cut driver | `871c732db4041daf1d545890d42a6ae60c73a88dba6bc33ea7ff77c0c99db3cf` |
+| Cut interposer | `bdc7db300966bc4ffc6a978adacad2f4154d870efabe3132d2e1f01da58a97b7` |
+| Four-cut log | `d4b5058386aa45e5c782957de20b085e8f72896a5e0bb0c5e014e466306dea3e` |
+| Comparison driver | `e27e21fbf9562fab93e66a2f11e002992857cc206e4a8955f2b62c9cf6d0a824` |
+| Comparison log | `0f064a6265de6a467aa70ee1d8d0ada37059c4db7c9764c610df38d10f6b203c` |
+
 ### Cut at the payload and fill the deferred queue
 
 The same private binary also returned `EINTR` while its READ worker held
