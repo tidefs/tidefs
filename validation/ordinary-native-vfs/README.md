@@ -783,6 +783,46 @@ missed the gate: 0.363× reference throughput and 2.854× group p95.
 | Exact capacity prefix and cold controls | `4119a56d8ff6c4cbc8f88cb678e725698d28a6393deedae3b4958ae43bafadbb` |
 | Separate paired 128 KiB batched row | `97aa89a78fe06824c45b9e3d2ccaa6032959c87411ee3bc52c9ec262976f2229` |
 
+### Attribute native full-sync latency before changing it
+
+On stock Linux 7.3.8, three measurement pairs each took the same first 40
+writes to a 128 KiB file on identical 128 MiB member clones. The workload
+used a 4 KiB `O_DSYNC` overwrite, `fdatasync`, then full `fsync` on every
+iteration. All six writers survived a QEMU kill after the final
+acknowledgment and read back byte-exact on a fresh native read-only boot;
+the readback did not change the member. No trial moved the span. The
+private timer build used `3f5d9dad5` (same native sources as installed
+`96fdbadbc`) with timestamps and logging only. The installed control and
+instrumented medians for elapsed time were 975.48 and 966.47 ms; medians
+of group p95 were 26.85 and 26.50 ms. These are native attribution runs,
+not additional OpenZFS comparisons.
+
+| Timed work | Median sum over 40 writes | Median share of total |
+| --- | ---: | ---: |
+| Range quote, including root admission | 176.77 ms | 18.3% |
+| Fold admission and successor re-admission, excluding intent clear | 237.63 ms | 24.5% |
+| Fold graph planning | 69.47 ms | 7.2% |
+| Fold publication, including its barriers | 256.77 ms | 26.2% |
+| Covered intent clear, including its barriers | 76.17 ms | 7.9% |
+| All timed member barriers (overlaps publication and clear above) | 342.03 ms | 35.4% |
+
+The 40 full syncs made 120 publication barriers and 80 intent-clear
+barriers in every instrumented arm. Across the range writes and full
+syncs there were 358 completed barriers per arm after excluding mount
+admission. Merely moving or caching the range quote cannot address the
+majority of the cost even if its entire measurement disappears. Do not
+elide a readback or a barrier to reach a timing target. Separate repeated
+admission work from durable selection and measure the same contract.
+
+Private module SHA-256
+`22a3809bcd7ab681917040d6dd55de464736607a7c1c7f2588f240de19d4e1ae`;
+verified evidence SHA-256
+`d46bb4f921d1607b72658a074e5f0e4c06647b9ac0add69ced69fe67029c1f90`.
+The runner's last print named the old manifest and exited nonzero after
+all 12 boots and creation and verification of the correct manifest.
+The retained consoles and images were checked again independently of that
+print, and the measurements were recomputed from all six consoles.
+
 ### Private span replenishment trial
 
 Do not enable this candidate. On the stock 7.3.8 kernel with the installed

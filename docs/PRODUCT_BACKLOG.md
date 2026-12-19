@@ -17165,9 +17165,12 @@ larger media or an increased scan bound. The private candidate completed
 and native writable import refused. Keep it off master. The existing
 FUSE owner repaired that split, committed a new write, and handed back
 to native. This does not replace native repair. Coordinate the missing
-native repair with the shared checkpoint owner. In parallel, isolate the
-cost of the existing native fold and its successor admission without
-changing shared checkpoint behavior. Preserve file bytes, metadata,
+native repair with the shared checkpoint owner. Three matched private
+native timing pairs attributed 18.3% to the repeated range quote, 24.5%
+to fold and successor admission, and 35.4% to member barrier waits in QEMU. The last share overlaps fold
+publication and intent clear. Next test whether the same already
+verified successor can price the next range while keeping durable
+publication and all recovery checks. Preserve file bytes, metadata,
 EOF, backing capacity and durability in the next comparison. Coordinate
 shared page turnover with its owner; this does not take it over, the EOF
 producer, FUSE mixed `syncfs`, or named block throughput. Stock install
