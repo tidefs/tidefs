@@ -35779,6 +35779,11 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
+**Taken — snajpagent, qualify a packed read-cache refresh after hole punch.**
+Compare bounded, size-preserving local root FUSE punches against eviction.
+Leave sparse/writeback semantics and other carriers alone. Check both the
+window returns and competing whole-file admission before adopting it.
+
 **Keep the fill-ticket array.**
 A trial with occupied and live bitmaps shrank slot storage by 120 bytes
 per mount, but checking an unrelated inode with all 16 fills live was
