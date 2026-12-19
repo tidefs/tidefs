@@ -17069,13 +17069,14 @@ three real VM write faults. Native retry settles the same covering root.
 The trial clears selector authority, not the physical rows; it does not
 qualify an exact installed package or a physical power cut.
 
-Next test refusal before effects for insufficient complete fold credit
-and a different, otherwise valid prepared successor. Keep the broader
-native write-admission change private. FUSE writable recovery must not
-fold an uncovered append; only the named, checked covering root may
-permit clear and physical retirement. Check the first subsequent slot
-reuse after each interrupted retire, before adding a producer or running
-the sustained equal-durability append/fold comparison.
+The private byte-credit and successor-mismatch controls now refuse
+without changing the member on retry. The byte limit was instrumented,
+not a naturally full member. Keep the broader native write-admission
+change private. FUSE writable recovery must not fold an uncovered append;
+only the named, checked covering root may permit clear and physical
+retirement. Check the first subsequent slot reuse after each interrupted
+retire, before adding a producer or running the sustained equal-durability
+append/fold comparison.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

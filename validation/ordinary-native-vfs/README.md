@@ -428,16 +428,45 @@ three generation-8 choices at receipt 102 without selecting another graph.
 Rocq checked that the abstract installed read requires the exact coverage,
 inode incarnation, generation, EOF, timestamp and appended bytes and
 that mismatch cannot fall back to projecting the old tail. The model
-assumes authenticated inputs. This trial did not check rejection for short
-fold credit or a semantically different prepared successor, qualify
-writable FUSE recovery, or retire and reuse the raw row slots. It gives no
-performance result and enables no production writer.
+assumes authenticated inputs. The trial does not qualify writable FUSE
+recovery or retire and reuse the raw row slots. It gives no performance
+result and enables no production writer.
 
 The retained QA check-set manifest SHA-256 is
 `1788498ed96398738e7af97321119d0d17ecf9c1ec6fcf32b9b8e2a8a497328f`.
 The individual native interruption and FUSE cold-read check lists are
 `14a9c42d43a1b2080618b335f0ed830755a84033995cbbdf2170e0ecc62d93d0`
 and `c5696c361ed15a9ce197cdde83597a7884145b48df02b0ab4739255c15bdde8f`.
+
+### Refusal before changes on retry
+
+In a one-row control, a fixture reduced only the native append-window
+limit to 12,563 bytes for a complete 12,564-byte fold quote, including
+retirement. The real credit check returned `ENOSPC` before a writable
+mount or any change to the member. The exact 4 KiB prefix and timestamps
+were still readable. This checks the byte boundary, not a naturally full
+member, record exhaustion, or placement rollover.
+
+A separate fixture requested a different timestamp when staging the
+covering graph. The existing growth and publication path wrote the
+successor at the same receipt birth and with the same intent bound as
+the exact control. An injected write failure left both old normals and
+the different prepared witness. Retry with the unmodified trial module
+refused with `EUCLEAN` and changed nothing; native and FUSE read-only
+mounts both recovered the exact original append and timestamps. In a
+separate arm with all three copies selecting the different graph, the
+instrumented mount itself refused on re-admission, before clear. Cold
+native and named FUSE mounts refused the selected mismatch without
+changing the member or falling back to the old projection. The FUSE
+check targets `tidefs/fixture`, not the unnamed Pool-root mount.
+
+Rocq checked the abstract no-effect transition for short byte or choice
+credit and a different prepared graph, and the funded exact control.
+The model assumes exact graph comparison; the mounted checks exercised
+the byte and timestamp cases, not every credit dimension. The private
+native and FUSE refusal check-list hashes are respectively
+`9e4efbb0818d70478a6e43968bb9d7f786fc5aaf4b5d93c3d795dd60ae6faadc`
+and `a7df5fcda6f083b8908df56725662b9f9cb17d6d17e04e1f59a043947e9a9db8`.
 
 ## Same-member read-only prefix
 
