@@ -26400,6 +26400,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, one arena successor during publication.**
+On the disposable buffered arena, test whether one funded disjoint body
+can run on the shared WRITE lane while the prior cut publishes. Keep
+that body outside the old sync frontier and its live view until the
+prior cut completes. Check exact cold state and equal end-to-end work.
+No change to the stock mounted layout or the persistence protocol.
+
 **Measured — four arena grants halve selections under concurrent demand.**
 The [wider-cut trial](design/foreground-storage-redesign.md#fund-four-distinct-writes-in-one-cut)
 raised settled throughput from 3.14 to 4.13 MiB/s with four writers.
