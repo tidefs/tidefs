@@ -29,8 +29,8 @@ def stats(pool):
     row = check_status(status)
     assert row is not None, status
     cache = status['mounted_read_cache']
-    return row | {name: cache['activity'][name] for name in ('hit_probe_ns', 'fixed_reads_deferred',
-                                                           'fixed_reads_inline_busy', 'fixed_reads_inline_unavailable')}
+    return row | {name: value for name, value in cache['activity'].items()
+                  if name == 'hit_probe_ns' or name.startswith('fixed_reads_')}
 
 
 @contextmanager
@@ -45,9 +45,14 @@ def stage_arm(pool, path):
             del pool.env['TIDEFS_QA_SCAN_STAGES']
 
 
-def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir, scan_phase):
+def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir, scan_phase,
+            fixed_workers=None):
+    paced = scan_phase or fixed_workers is not None
     stage_path = stage_dir / f'{trial}.stages' if stage_dir and mode == 'scan' else None
-    with stage_arm(pool, stage_path), tide_mount(pool, f'{trial}-{mode}-{traced}', *options) as root, ExitStack() as stack:
+    tag = f'{trial}-{mode}-{traced}-{fixed_workers}'
+    with stage_arm(pool, stage_path), tide_mount(pool, tag, *options) as root, ExitStack() as stack:
+        if fixed_workers is not None:
+            assert os.statvfs(root).f_flag & os.ST_RDONLY
         readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
                    for i in range(len(bodies) if mode != 'idle' else HOT)]
         fds = [reader.fileno() for reader in readers]
@@ -64,7 +69,7 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
         assert (before['whole_files'], before['windows'], before['two_chance_bytes']) == (HOT, 0, HOT * WIDTH)
         assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + WIDTH
         scanner = None
-        if mode == 'scan' and not scan_phase:
+        if mode == 'scan' and not paced:
             tasks = stack.enter_context(ThreadPoolExecutor(max_workers=1))
             started = Future()
             go = Event()
@@ -93,7 +98,7 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
             (events / 'fuse/fuse_request_send/filter').write_text(f'{callers} && opcode == 15\n')
         stolen, ticks = cpu_steal()['cpu']
         with capture(trace) if traced else nullcontext():
-            if scan_phase:
+            if paced:
                 phase = SCAN_DELAY_NS if mode == 'shifted' else 0
                 count = 0 if mode == 'idle' else MAX_SCAN
                 origin, warm, cold, scan_pid = paced_pair(readers, bodies, hot * HOT_PASSES,
@@ -111,7 +116,7 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
         assert delta['misses'] == delta['scan_bypasses'] == len(cold), delta
         assert not any(delta[k] for k in ('retained_bytes', 'fills', 'evictions', 'sibling_grants')), delta
         both = overlap(warm, cold)
-        assert scan_phase or not cold or min(len(both), len(overlap(cold, warm))) >= HOT, (trial, len(both))
+        assert paced or not cold or min(len(both), len(overlap(cold, warm))) >= HOT, (trial, len(both))
         row = dict(trial=trial, mode=mode, traced=traced, reads=len(warm), scan_reads=len(cold),
                    application=summary(stop - start for start, stop in warm),
                    overlap_application=summary(stop - start for start, stop in both) if both else None,
@@ -119,10 +124,14 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
                    scan_span_ns=cold[-1][1] - cold[0][0] if cold else None,
                    charge=after['retained_bytes'], counters=delta, guest_steal_ticks=later_steal - stolen,
                    guest_cpu_ticks=later_ticks - ticks)
-        if scan_phase:
+        if paced:
             row.update(scan_delay_ns=phase, scanner_pid=scan_pid,
                        warm_schedule=schedule_stats(warm, origin, PACED_WARM_HZ),
                        scan_schedule=schedule_stats(cold, origin + phase, PACED_SCAN_HZ) if cold else None)
+        if fixed_workers is not None:
+            assert delta['fixed_reads_deferred'] == (len(cold) if fixed_workers else 0), delta
+            row.update(worker_credit=fixed_workers, scan_application=summary(stop - start for start, stop in cold)
+                       if cold else None)
         if traced:
             raw = (trace / 'trace').read_text()
             try:
@@ -140,11 +149,11 @@ def measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage
         assert stage_path.is_file(), stage_path
 
 
-def run(cli, scratch, rounds, reverse, dispatch, worker_comparison, stage_dir, scan_phase):
+def run(cli, scratch, rounds, reverse, dispatch, worker_comparison, stage_dir, scan_phase, paced_fixed_worker):
     scan.require_private_runtime()
     scan.configure('one')
     options = ()
-    if worker_comparison:
+    if worker_comparison or paced_fixed_worker:
         workers = Path('/run/tidefs/worker-slots')
         workers.mkdir(mode=0o755)
         (workers / 'limit').write_text('3\n')
@@ -162,6 +171,11 @@ def run(cli, scratch, rounds, reverse, dispatch, worker_comparison, stage_dir, s
                 modes = PHASE_MODES if scan_phase else MODES
                 order = modes[::-1] if bool(trial % 2) != reverse else modes
                 for mode in order:
+                    if paced_fixed_worker:
+                        for credit in ((3, 0) if bool((trial + modes.index(mode)) % 2) != reverse else (0, 3)):
+                            args = ('--read-only',) + (options if credit else ())
+                            measure(pool, bodies, trial, mode, False, scratch, False, args, None, False, credit)
+                        continue
                     flags = (True, False) if bool((trial + modes.index(mode)) % 2) != reverse else (False, True)
                     for traced in ((False,) if worker_comparison else flags):
                         measure(pool, bodies, trial, mode, traced, scratch, dispatch, options, stage_dir, scan_phase)
@@ -183,6 +197,7 @@ if __name__ == '__main__':
     modes.add_argument('--dispatch', action='store_true', help='join competing inline dispatch and scheduler state')
     modes.add_argument('--worker-comparison', action='store_true', help='use identical worker credit without inline-only tracing')
     modes.add_argument('--scan-phase', action='store_true', help='pace separate readers with and without a scan delay')
+    modes.add_argument('--paced-fixed-worker', action='store_true', help='compare read-only imports with and without worker credit')
     parser.add_argument('--stage-dir', type=Path, help='existing empty QA timing directory')
     args = parser.parse_args()
     if args.stage_dir is not None:
@@ -190,4 +205,5 @@ if __name__ == '__main__':
         args.stage_dir = args.stage_dir.resolve(strict=True)
         assert args.stage_dir.is_dir() and not any(args.stage_dir.iterdir())
     assert __debug__ and os.uname().machine == 'x86_64' and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.dispatch, args.worker_comparison, args.stage_dir, args.scan_phase)
+    run(args.tidefs.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse,
+        args.dispatch, args.worker_comparison, args.stage_dir, args.scan_phase, args.paced_fixed_worker)

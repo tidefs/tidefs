@@ -2108,6 +2108,58 @@ cold work on the receiver, but does not identify the expensive stage
 inside that read or predict the speedup from moving it to a worker.
 
 
+### Compare the read-only worker at a fixed scan rate
+
+On a read-only mount, the existing worker lowered warm-read latency
+during a scan at the cost of higher cold-read latency. Neither arm
+changed cache residency or the bytes returned by reads.
+
+Use the [private mount namespace](#run-the-workload). Repeat with
+`--reverse` to reverse the starting workload and configuration order.
+
+```sh
+python3 -B validation/owner-cache-scan/warm_scan_delivery.py TIDEFSCTL SCRATCH --paced-fixed-worker --rounds 4
+```
+
+Both arms import the same Pool read-only. The worker arm configures
+three host slots and imports with `--active-worker-limit 3`; the
+inline arm omits the option. The separate processes offer 300 warm
+and 100 cold 128 KiB reads/s. Every third warm slot aligns with a cold
+slot. The fixture keeps late reads in order and runs without tracing.
+
+On Linux `7.0.0-44-generic`, we used the same frozen TideFS build as
+the [five-carrier comparison](#compare-cephfsfuse-at-two-object-cache-limits).
+Each cell is the median of four trial p95s (inline → worker).
+Scheduled completion starts at the planned slot instead of syscall
+entry, so it includes time the reader spent behind schedule.
+
+| Measure (ms) | Forward | Reverse |
+| --- | ---: | ---: |
+| Warm `pread` at idle | 0.929 → 0.870 | 0.739 → 0.531 |
+| Warm `pread` during scan | 1.424 → 1.007 | 1.255 → 0.649 |
+| Warm scheduled completion during scan | 1.654 → 1.384 | 1.462 → 0.881 |
+| Cold `pread` | 2.278 → 2.824 | 1.811 → 2.057 |
+| Cold scheduled completion | 2.510 → 3.093 | 2.014 → 2.266 |
+
+Warm `pread` and scheduled p95 improved in all eight scan pairs. Cold
+p95 worsened in six of eight pairs on both measures. At idle,
+scheduled p95 improved in four of eight pairs. The worker handled all
+3,048 of its timed cold reads; the other arm reported them as inline
+with the worker unconfigured. Both arms served every warm read from
+the owner cache and bypassed every scan fill. Neither arm evicted a
+file or changed its 16,657,680 charged bytes during measurement.
+
+All 36,576 warm reads, 6,096 cold reads, and 1,016 file checks after
+read-only reimport matched byte-for-byte. Guest CPU steal stayed below
+0.73% per arm. This measures a latency trade-off at one offered rate;
+it does not rank maximum scan throughput, test the writable path, or
+change the default import policy.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Forward run | `e277524e7355cdabe2cf2d87f94fca5c93fed21e19394e5af68c25250ced5fa5` |
+| Reverse run | `ad1ad210bc11586788f715442ce2db6b1bb474edfaa1975930291102973b0d8f` |
+
 ### Compare a bounded worker for writable buffered reads
 
 The worker cut overlapping warm-read p95 by about half, but the scan

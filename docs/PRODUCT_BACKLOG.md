@@ -35591,9 +35591,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — compare the product read-only worker lane at a fixed scan rate (`1550dd71`).**
-Keep the mount read-only in both arms. Compare the receiver with and
-without worker credit at the same warm and cold offered rates.
+**Compare the read-only worker at a fixed scan rate.**
+At 300 warm and 100 cold reads/s, the existing worker improved warm
+syscall and scheduled p95 in all eight scan pairs. It increased cold
+p95 in six of eight pairs. Both read-only imports kept every warm
+hit and bypassed every scan fill. Import defaults are unchanged.
 
 **Trace the warm latency response to scan phase.**
 At fixed offered rates and cache residency, delaying the scanner by
