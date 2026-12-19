@@ -654,13 +654,6 @@ changing the member or replacing a file created during staging. An injected
 entries after a kill. Live extraction, send, and power-loss behavior are
 unchanged or untested by this check.
 
-**Taken — a013: local FUSE writeback zero range over a shared mapping.**
-Check Linux `FALLOC_FL_ZERO_RANGE` on an open shared mapping containing
-unsynced writes. The zero-range call must finish and expose zeroes only
-in its requested range; after sync and owner loss, the adjacent writes
-and selected EOF must also survive. Scope: the ordinary local FUSE root
-with kernel writeback. Native, guest, and cache accounting are separate.
-
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
@@ -46816,6 +46809,17 @@ Missing, relative, or non-executable paths, a missing mount input, and
 conflicting modes were refused. All 22 scoreboard unit tests, the prepared
 checkout and other CLI controls, and the proof suite passed. The fixture
 did not mount a filesystem or qualify the Nix package path.
+
+**FUSE zero range preserves adjacent dirty shared-mapping bytes.**
+With local kernel writeback on Linux `6.8.0-147-generic`, development build
+`22bc2cbe33` zeroed an unaligned range over unsynced mapped data. The
+`KEEP_SIZE` case preserved dirty bytes on both sides; the growing case
+crossed the old partial EOF page and kept the adjacent prefix. The same
+held mapping and descriptor returned exact bytes before sync in both
+cases, as on the ext4 control. After `MS_SYNC` and file `fsync`, killing
+the FUSE owner before closing either handle left the exact bytes and EOF
+on read-only reopen. No runtime change was needed. This did not test a
+write racing zero range, owner loss before sync, or physical power loss.
 
 **Mounted zero range crosses EOF without changing the prefix.**
 The `generic/096` operation geometry passed on `ec7df77c63` with Linux
