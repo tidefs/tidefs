@@ -4237,6 +4237,71 @@ boundary and exact cold checks in the next comparison.
 | Timed run log | `be44b058b743e36c3094389313b32eb055a5b14500b6e4aa1ffb47c65d098fc0` |
 | Common-kernel trace console archive | `56775d2ae3252045ea5d5e43599d6b7109cc9c470a31ed2c01e73d2fce706b65` |
 
+##### Attribute mixed syncfs publications to FUSE calls
+
+With kernel writeback enabled, two timestamp `SETATTR` callbacks selected
+one full root each before every `SYNCFS`. No `MKDIR` or data `WRITE`
+request selected a receipt. Without kernel writeback, opcode 50
+selected one mixed root per turn. Removing the trailing barrier in
+`SYNCFS` cannot remove the two earlier publications in the cached arm.
+
+The census reused the binary, forwarding kernel, raw member geometry and
+64-turn workload from the [matched comparison](#compare-ordinary-syncfs-through-export-with-openzfs),
+with selector reuse disabled. Both arms passed read-only cold reopen,
+including exact bytes, file identities and directories, and both passed
+scrub. A repeat with a narrower observer found the same 64 versus 128
+application choice transitions. This is operation-count evidence, not a
+latency or unclean-recovery result.
+
+| Arm and phase | Complete new receipt choices | Observed member `fdatasync` | Observed member `fsync` |
+| --- | ---: | ---: | ---: |
+| No kernel writeback, before opcode 50 | 0 | 0 | 0 |
+| No kernel writeback, opcode 50 | 64 | 131 | 65 |
+| No kernel writeback, export | 2 | 14 | 4 |
+| Kernel writeback, before opcode 50 | 128 | 135 | 1 |
+| Kernel writeback, opcode 50 | 0 | 0 | 64 |
+| Kernel writeback, export | 2 | 14 | 4 |
+
+The observer matched one witness and both normal writes for each receipt
+choice. In the cached arm, each turn sent `MKDIR`, a page-cache `WRITE`
+and `SETATTR` for file A, a page-cache `WRITE` and `SETATTR` for file B,
+then `SYNCFS`. The choices fell within the two exact `SETATTR`
+request-to-reply intervals. Both requests carried `0x460` (`FATTR_MTIME`,
+`FATTR_FH`, `FATTR_CTIME`). The backing-device counters include the rest
+of the I/O; they reported 342 flushes without kernel writeback and 472
+with it. The owner-side observer counts calls, not device flushes.
+
+The [mounted VFS](../../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs)
+defers ordinary `mkdir` under the mounted policy. Its metadata `SETATTR`
+calls `metadata_setattr_group_commit_intent`. The raw singleton
+[owner](../../crates/tidefs-local-filesystem/src/lib.rs) refuses that intent
+path, so the caller uses `force_commit`, which drains accepted file data
+and selects the dirty root. This agrees with the existing mixed-fill
+[metadata commit investigation](../PRODUCT_BACKLOG.md#raw-singleton-metadata-commit-regression).
+That private trial still failed refill. Do not copy its timestamp-only
+switch: a field mask alone does not establish the request's origin or
+durability contract. In particular, keep explicit metadata operations
+and sync requests on their supported path unless the carrier can prove a
+safe alternative.
+
+This separates two redesign costs. The cached arm needs a funded Pool
+prefix that carries the write's metadata dependency through publication
+without weakening request completion. The arm without writeback already selects
+both overwrites and the namespace once. Reducing that arm's work means
+funding and materializing the two existing-file overwrites together, not
+adding another level of root batching. The current small-file group is
+limited to previously empty files. The [earlier multi-file seal trial](../../validation/mounted-successor-ingress/README.md#seal-two-overwrites-together)
+used a different ingress path and did not show a consistent dense-write
+gain. Count
+selection, member waits and work through export again, then keep the
+matched OpenZFS and exact recovery gates.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic harness and counted rows, `experiment/ordinary-syncfs-census` | `58cf122d8413ede1e63c9512674862a3e2a3fdcc` |
+| Plain console archive | `22fa43f5706be0b7084843d6eccd91f0871b1f0485ea2c8064b1368297618255` |
+| Cached console archive | `87ae2d7b644768dcc80b19ecac058aa2e00e1cbc444998506d0c6e5c0f02f443` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

@@ -26301,12 +26301,14 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, locate ordinary mixed `syncfs` publication costs.**
-On the existing two-overwrite and mkdir workload, count actual member
-barriers and raw choice writes during namespace, file writeback, and
-opcode 50. Use the same binary and forwarding kernel with and without
-kernel writeback. This is diagnostic work for the Pool transaction
-buffer; it does not change namespace, replay or admission policy.
+**Measured — timestamp writeback splits ordinary mixed `syncfs`.**
+The [request census](design/foreground-storage-redesign.md#attribute-mixed-syncfs-publications-to-fuse-calls)
+found two selected roots per cached turn, one on each file's timestamp
+`SETATTR` before opcode 50. Without kernel writeback the owner selected
+one mixed root during opcode 50. Exact cold recovery after export and
+scrub passed both arms. No runtime change. Retain the existing
+[metadata commit investigation](#raw-singleton-metadata-commit-regression)
+and count both boundaries in the next funded transaction comparison.
 
 **Not shipped — reuse a fresh selector for ordinary singleton `syncfs`.**
 The [forwarded mounted trial](design/foreground-storage-redesign.md#reuse-only-a-selector-installed-by-this-syncfs)
@@ -50395,6 +50397,8 @@ those together with the existing reserve and peer promises. In particular,
 a quote for the next file's body is not a bound on the drain for earlier
 writes. Require the unchanged mixed gate and cold recovery for a full
 refill claim.
+
+<a id="raw-singleton-metadata-commit-regression"></a>
 
 **Taken — session three, isolate the raw-singleton FUSE metadata commit regression.**
 After the intent selector cutover, `4dda25e34d` on VM 104 passed the
