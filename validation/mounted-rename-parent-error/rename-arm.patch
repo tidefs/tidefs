@@ -1,0 +1,13 @@
+--- a/apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs
++++ b/apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs
+@@ -10740,4 +10740,10 @@
+             flags,
+         );
++        // Validation-only: arm the engine read inside FUSE_RENAME, not
++        // during Linux permission lookups before the kernel issues it.
++        if let Some(path) = std::env::var_os("TIDEFS_TEST_RENAME_PARENT_GETATTR_EIO") {
++            let path = std::path::PathBuf::from(path);
++            let _ = std::fs::rename(path.with_extension("pending"), path);
++        }
+         let result = self.dispatch_rename_entry_with_outcome(
+             &ctx,

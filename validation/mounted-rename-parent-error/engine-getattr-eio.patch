@@ -1,0 +1,15 @@
+--- a/crates/tidefs-local-filesystem/src/vfs_engine_impl.rs
++++ b/crates/tidefs-local-filesystem/src/vfs_engine_impl.rs
+@@ -7824,2 +7824,12 @@
+         self.validate_optional_file_handle(inode, handle)?;
++        // Validation-only injection at the engine reply boundary.
++        if handle.is_none() {
++            if let Some(arm) = std::env::var_os("TIDEFS_TEST_RENAME_PARENT_GETATTR_EIO") {
++                if std::fs::read_to_string(&arm).ok().and_then(|id| id.trim().parse::<u64>().ok())
++                    == Some(inode.get()) && std::fs::remove_file(arm).is_ok()
++                {
++                    return Err(Errno::EIO);
++                }
++            }
++        }
+         if inode == ROOT_INODE_ID && self.dataset_root_path.is_some() {

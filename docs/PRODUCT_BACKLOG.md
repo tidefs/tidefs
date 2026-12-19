@@ -70,11 +70,14 @@ switched to discovery for an all-missing list and the new binary did not.
 All 249 scanner tests passed with all features enabled; Clippy completed
 with warnings. This does not change `tidefsctl`, label selection, or import.
 
-**Taken — session three, preserve FUSE rename parent read errors.**
-A failed parent attribute read during rename preflight must not report a
-missing name or record a rename. Test both parent positions through ordinary
-Linux FUSE, alongside a real missing name and successful rename and recovery.
-This does not change rename publication, the native path, or cache policy.
+**Fixed — FUSE rename reports a failed parent read as an I/O error.**
+On VM104 the [matched Linux test](../validation/mounted-rename-parent-error/)
+injected `EIO` on the source, distinct destination, and shared parent reads
+inside rename. The old Strict and Writeback mounts reported `ENOENT`; the
+fixed mounts returned `EIO` without changing the source or destination. A
+missing source still returned `ENOENT`. An unarmed rename survived owner
+kill and fresh read-only import in all six rows. This changes neither
+publication nor cache policy and does not qualify physical power loss.
 
 **Taken — session b851, offline-installed native mount outcome.**
 Pin QA source `a1938ec39`, then compare the old and fixed installed
