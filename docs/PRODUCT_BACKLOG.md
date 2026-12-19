@@ -31985,6 +31985,12 @@ alternating 8 MiB Linux trials took 3.27 vs. 3.22 s at the median for the
 write and both syncs (`b2a4bfd23` vs. `cd6e8dae6`). The runs varied too
 widely to claim a speedup or OpenZFS parity.
 
+**Taken — snajpagent, use a narrower parity batch under contention.**
+Try smaller exact reservations when a mounted erasure batch cannot obtain
+its full width. Verify inline fallback with fewer than two slots, exact
+cold reopen, and durable timing with spare capacity. Keep the existing
+stripe format, failure handling and Pool publisher.
+
 `pool mount --active-worker-limit N` caps concurrent extra read, write,
 scrub/repair, checksum readback, and parity workers under one mounted Pool
 owner. The lanes keep separate executors. If a batch cannot reserve its
