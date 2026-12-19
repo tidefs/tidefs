@@ -26317,18 +26317,17 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, reserve a namespace split under two arena write grants.**
-Use the selected arena only. Keep both data placements charged while
-`mkdir` tries to reserve its own pages above the control floor. Verify
-exact-fit and one-short admission, then complete both ordinary mounted
-writes. This does not claim combined publication, the ordinary raw Pool
-checkpoint, or the native named namespace.
+**Measured — namespace split admission alongside two arena write grants.**
+The [allocator and mounted cases](design/foreground-storage-redesign.md#keep-both-overwrite-grants-funded-during-a-split)
+kept both writes funded during the directory edit. The allocator refused
+one page short and accepted the exact fit. The mounted writers completed
+after the split, with exact cold recovery. The experiment stays off
+`master`; one mixed `syncfs` publication remains open.
 
 **Measured — full-length name splits in the selected arena.**
 The [mounted trial](design/foreground-storage-redesign.md#reserve-one-local-split-for-full-length-names)
 filled 84 slots without shortening 255-byte names. Split recovery and
-retained-view checks passed. The experiment stays off `master`; the
-next gate is exact mixed admission while two overwrite grants are held.
+retained-view checks passed. The runtime remains experimental.
 
 **Measured — one funded mounted root `mkdir` in the selected arena.**
 The [bounded trial](design/foreground-storage-redesign.md#fund-a-mounted-directory-edit-before-combining-it-with-writes)

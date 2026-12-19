@@ -4444,13 +4444,6 @@ they do not run the two overwrites in the same barrier interval or
 measure throughput. The trial does not qualify a general namespace,
 power-loss durability, or a product cutover.
 
-With namespace capacity out of the way, qualify coexistence before
-combining publication: hold two actual overwrite grants, refuse a
-split one page short, and show both grants can still finish. Then test
-one fully funded mixed publication and its recovery cuts. Keep the
-control floor and the existing per-Pool and host-worker limits in both
-arms.
-
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Checked model, `ArenaNamespace.v` | `d8b722791dc4b834e5f32759dd3c5340ad7e42f6` |
@@ -4459,6 +4452,47 @@ arms.
 | Linux mount binary | `95dc747c0e356136856b5f154c7d69188b3f94dd8cf05970684cda595e018eb7` |
 | Mounted namespace cases | `35b18d55f2115d89d5c008915bbc1431e0ef17bab58850def6279eb131f743ac` |
 | Frame, allocator and mounted regressions | `5d47b47b3e6d2bf22611cdaeebc7477bc7ea1e2c6277f78517d512d9c089ba91` |
+
+##### Keep both overwrite grants funded during a split
+
+A metadata publication can select `mkdir` while two issued data bodies
+are outstanding. Each write keeps its grain and its 64-page budget.
+The owner admits the split only if free metadata pages cover both write
+budgets, the 22-page namespace budget, and the 20-page control floor.
+The publisher still selects one root at a time. New writes do not take
+credit during the directory edit, and a completed data placement cannot
+select while that edit owns the publisher.
+
+The allocator boundary test uses synthetic occupied metadata slots and
+real issued write grants. At 169 free pages it refuses the split, leaves
+the old selector in place, and completes both writes. At 170 it reserves
+22 pages, completes the split and both writes, then recovers the exact
+live and retained mappings. The calculation does not depend on pages
+becoming free when the directory edit selects.
+
+The disposable Linux mount tests the same path without artificial space
+pressure. The fixture pauses two ordinary full-grain writes inside the
+host WRITE workers before they write the member. `mkdir` splits a full
+leaf and advances the selector with both workers paused. The two file
+writes then select and acknowledge. Cold reopen recovers the new directory
+and both new file bodies, and the retained seed data stays intact. The
+existing process-cut and cross-Pool progress cases pass on the same build.
+
+This test uses three publications. It does not show one `syncfs` selecting
+the directory and both writes, measure publication latency, or cover
+physical power loss. For a mixed publication, preserve the same grants
+and choose one root only after both bodies and the namespace edit are
+ready. The recovery test must distinguish all-old from all-new and reject
+partial selection.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Checked model, `ArenaNamespaceGrants.v` | `fa9eeac42f8c2fc391ee5591fe76f23d7a8b0b2b` |
+| Runtime, experiment only | `83a21427a201fc4028dfa3bec9bb7c879621d28a` |
+| Tests, `experiment/selected-arena-namespace-grants` | `8889f773a87f27b6ab11a08e7fdd05aaef2e01c7` |
+| Linux mount binary | `5b4daad84b5bef6bc3bbbb0fc940acbf4384406358dd0661d804e2601ed42a5f` |
+| Mounted namespace cases | `0991028c67abfcf7cfe1102f104459f8b47bfa932f16c5ed1002ef2f458a96f5` |
+| Allocator and mounted regressions | `456f18f1a9b9566c5e173a124cda19336e60c3af205ad78e827b49da4d36cb10` |
 
 #### Replace a pending same-range overwrite before placing it
 
