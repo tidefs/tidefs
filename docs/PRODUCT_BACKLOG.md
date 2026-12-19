@@ -26304,6 +26304,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, fund one mounted root `mkdir` in the selected overwrite arena.**
+Use a fresh disposable arena, the existing owner and ordered selector, and
+no legacy namespace fallback. Check refusal before staging and recovery
+of the exact name, inode, parent metadata, files and retained view across
+the selecting cut. This does not claim general namespace support, mixed
+admission, or any of the legacy native namespace or cache refresh work.
+
 **Measured — file claims and checkpoint spending in ordinary mixed `syncfs`.**
 The [append trace](design/foreground-storage-redesign.md#separate-the-overwrite-claims-from-the-mixed-checkpoint)
 found equal file-content spending and 57% more checkpoint append bytes
