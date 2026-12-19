@@ -399,7 +399,7 @@ impl PoolExportCompletion {
         if let Some(mounts) = &self.state.secondary {
             let mut mounts = mounts.lock().map_err(|_| "filesystem mount lock poisoned")?;
             if shutdown.load(Ordering::Acquire) {
-                return Ok(Some(String::new()));
+                return Err("pool owner is shutting down".to_string());
             }
             let mountpoint = mounts
                 .check_export_mounts()?
