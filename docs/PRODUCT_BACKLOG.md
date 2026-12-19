@@ -43342,6 +43342,13 @@ same guarantees end to end. This covers the ordinary raw-member block
 writer and its matched zvol gate, not the separate indexed-volume path,
 cluster election, or the hosted overwrite arena.
 
+Session b851 also owns the stock `837133f1f` native-block retained-views
+cut and span-selector I/O failure checks. Use its already verified QA
+module, kernel and CLI. Exercise the existing native writer, then fresh
+ublk handback on the same member, checking the live volume, clone and
+snapshot. This is regression coverage of the shared inventory transition,
+not the named ublk teardown or a repeat of the matched zvol timing.
+
 The [one-wait inline cut screen](design/transaction-writeback.md#one-wait-needs-untorn-whole-images)
 rejects preinitialized empty records alone. Two tears before reply can
 look like losing both copies after an acknowledgement. The model admits
