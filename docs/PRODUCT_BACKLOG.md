@@ -12927,11 +12927,15 @@ package recovered the acknowledged bytes, returned `EIO` for failed
 barriers and preserved the original atime policies. This was not a
 kernel or physical power cut.
 
-**Taken — snajpagent a013, retain explicit kernel writeback on local FUSE root replacement.**
-Check the same Pool owner across clean unmount and a writable replacement.
-Match kernel negotiation and the existing live snapshot rollback refusal;
-read-only carriers still must not enable writeback. Do not change named
-mounts, rollback implementation, or shared-mapping durability semantics.
+**Fixed — managed local FUSE root remounts retain `--writeback-cache`.**
+The [mounted regression](../validation/owner-cache-scan/root_remount_writeback.py)
+on Linux `6.8.0-147-generic` saw ordinary writes lose kernel writeback after
+remount, and live snapshot rollback succeeded where the original carrier
+refused it. The fixed writable carrier under the same Pool owner uses
+kernel writeback and retains that refusal. An intervening read-only mount
+refused writes; the default cache-off control and exact file bytes after
+fresh import also matched expectations. This does not qualify shared
+mappings or physical power loss.
 
 **Fixed — managed local FUSE root remounts retain `--options sync`.**
 The same Pool owner now restores the kernel `sync` option and routes ordinary
