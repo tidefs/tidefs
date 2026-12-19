@@ -17137,6 +17137,17 @@ previously installed CLI and kernel. The next steps are the exact packaged
 retest and a matched OpenZFS file comparison through full sync and reuse.
 Do not enable native EOF intent production on this evidence.
 
+**Taken — session b851, matched mounted one-chunk overwrite comparison.**
+Compare native VFS against an OpenZFS file, not a zvol, on the same guest
+kernel and disposable raw backing with matching `O_DSYNC`, `fdatasync`,
+explicit full `fsync`, and cold data checks. Include the old 4 KiB native
+control and measure 8 KiB and one-grain files with repeated capacity
+drains. Keep per-write and full-sync/drain costs separate as well as
+reporting total sustained work. If the stock kernel cannot load the
+reference, qualify a matched kernel; never time mismatched kernels or
+present that comparison as exact stock-package evidence. This does not
+own the EOF producer, FUSE mixed `syncfs`, or named block throughput.
+
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both
 cases with the existing overwrite log, before introducing EOF entries. A
