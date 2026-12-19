@@ -14982,6 +14982,47 @@ unverified.
 | Owner cuts before barrier and after terminal | `68596c75a062ee387c4ef378aeb0b1be5962ef3f9b9204cb81e74dd38e90f292`, `fe5e3bf853a0d4b3a24aedf544150ed4d7b5f6e0c05e357c738924919b70c307` |
 | Candidate and prior carrier member traces | `29bb56261b61f20a884d6267962caf9f6db974e322815ec8efcbe049e18e8054`, `396c443fc521ca289c126f1eabe5831119fe5ca30870a320c83c8f93a898274c` |
 
+#### Fence an unselected hosted first chunk after refusal
+
+Refusing a stable WRITE does not make its prefix safe to reuse. In the
+private receipt-only trial, the owner fenced the mount when completion
+failed after installing the stable prefix. It left earlier synced roots
+intact. This conservative policy does not reclaim the failed attempt's
+in-memory charges in the live owner; a fresh import rebuilds state from
+the selected root. The change does not add a publisher or change selection.
+
+On Linux 7.0.0-44-generic, the mounted fixture injected `EIO` after
+installing the prefix and charging admission, and separately after
+sealing the manifest. Both failures occurred before installing the new
+inode. In each arm, the original 64 KiB WRITE returned `EIO`, and the open
+file still had size zero. Both full normal selector records matched the
+records captured just before the provider's body write. A subsequent
+WRITE returned `EIO` without changing the member image. Opening an
+unrelated file on the fenced mount also returned `EIO`.
+
+After killing the owner, a read-only import recovered the empty target,
+its guard and the earlier synced file without changing the member image.
+A fresh writable import accepted a new ordinary write and `fsync`. A
+second owner loss and read-only import recovered that new file. CLI
+snapshot extraction recovered the earlier synced file and the empty
+snapshot target. In the no-fault control, the full target content was
+readable before `fsync` and both imports recovered the synced successor.
+The Rocq model distinguishes prefix, prepared manifest and selected root;
+it does not prove the implementation or storage-device behavior.
+
+Keep the runtime private. These are explicit preselection refusals, not
+power cuts or errors during selector I/O. They do not prove that the
+carrier can continue in the same owner after a failure. Qualify the
+actual selector cuts and then decide whether scoped admission rollback
+can replace the coarse fence without discarding earlier accepted work.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Incremental fence and fault patch on the receipt-only trial | `4e80552c73062c8a9925c02720388e0fd3538183ebde08d751ba79eb785ae265` |
+| Candidate CLI and provider | `9271a88818aa40bcfd5f69a5ed295ab1ac6e0043ace85f6b30bd10e3d1ba2746`, `e15692ca39d5f2d6534e1aa602b6f3f3ad118bf66e12ed19c130a1f37395d053` |
+| Prefix and manifest refusals | `05ee5ea69e7d3b49d80dd84c7aff1fcbe4c1b25bb6ea1d27d7e5b225d5852f2b`, `ac324179954cf0ba9b48ce7abaa1aa5b37f66691c96506ba2e4a4cb7484718c0` |
+| Mounted no-fault control | `265db9ba82f5912a0b9d9b68cd6e9a41ec28f0a4d0cfd3b30add56ee0f9bce57` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk
