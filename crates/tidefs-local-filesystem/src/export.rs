@@ -99,6 +99,13 @@ enum SnapshotStage {
         #[cfg(target_os = "linux")]
         pinned: Option<(std::fs::File, PathBuf)>,
     },
+    #[cfg(target_os = "linux")]
+    UnnamedFile {
+        file: std::fs::File,
+        parent: std::fs::File,
+        name: std::ffi::OsString,
+        destination: PathBuf,
+    },
     Stdout(std::fs::File),
 }
 
@@ -155,6 +162,37 @@ impl StagedSnapshotOutput {
         Self::new_named(path, true)
     }
 
+    fn new_offline_extract(destination: Option<&Path>) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        if let Some(path) = destination {
+            use rustix::fs::{open, openat, Mode, OFlags};
+            use rustix::io::Errno;
+
+            let name = checked_snapshot_output_name(path)?;
+            let parent = std::fs::File::from(open(
+                snapshot_output_parent(path),
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?);
+            match openat(
+                &parent, ".", OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o666),
+            ) {
+                Ok(file) => return Ok(Self(SnapshotStage::UnnamedFile {
+                    file: file.into(),
+                    parent,
+                    name: name.to_owned(),
+                    destination: path.to_owned(),
+                })),
+                // Older kernels and filesystems can refuse O_TMPFILE. Do not
+                // hide space, permissions, or other ordinary write errors.
+                Err(Errno::OPNOTSUPP | Errno::INVAL | Errno::ISDIR | Errno::NOENT | Errno::NOSYS) => {},
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Self::new(destination)
+    }
+
     fn new_named(path: &Path, sync_parent: bool) -> io::Result<Self> {
         let name = checked_snapshot_output_name(path)?;
         let parent = snapshot_output_parent(path);
@@ -199,6 +237,8 @@ impl StagedSnapshotOutput {
     pub(crate) fn file_mut(&mut self) -> &mut std::fs::File {
         match &mut self.0 {
             SnapshotStage::File { file, .. } => file.as_file_mut(),
+            #[cfg(target_os = "linux")]
+            SnapshotStage::UnnamedFile { file, .. } => file,
             SnapshotStage::Stdout(file) => file,
         }
     }
@@ -288,12 +328,25 @@ impl StagedSnapshotOutput {
                 published?;
                 #[cfg(target_os = "linux")]
                 if let Some((parent, _)) = pinned {
-                    parent.sync_all().map_err(|error| io::Error::new(error.kind(), format!(
-                        "output was named but directory sync failed; inspect {} before retrying: {error}",
-                        destination.display(),
-                    )))?;
+                    sync_published_snapshot_parent(&parent, &destination)?;
                 }
                 Ok(())
+            }
+            #[cfg(target_os = "linux")]
+            SnapshotStage::UnnamedFile { file, parent, name, destination } => {
+                use rustix::fs::{linkat, AtFlags, CWD};
+                use std::os::fd::AsRawFd as _;
+
+                file.sync_all()?;
+                linkat(CWD, format!("/proc/self/fd/{}", file.as_raw_fd()), &parent, name,
+                    AtFlags::SYMLINK_FOLLOW).map_err(|error| {
+                    if error == rustix::io::Errno::EXIST {
+                        occupied_snapshot_output()
+                    } else {
+                        error.into()
+                    }
+                })?;
+                sync_published_snapshot_parent(&parent, &destination)
             }
             SnapshotStage::Stdout(mut file) => {
                 file.sync_all()?;
@@ -303,6 +356,14 @@ impl StagedSnapshotOutput {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn sync_published_snapshot_parent(parent: &std::fs::File, destination: &Path) -> io::Result<()> {
+    parent.sync_all().map_err(|error| io::Error::new(error.kind(), format!(
+        "output was named but directory sync failed; inspect {} before retrying: {error}",
+        destination.display(),
+    )))
 }
 
 fn snapshot_output_parent(path: &Path) -> &Path {
@@ -492,7 +553,7 @@ impl LocalFileSystem {
         // installing a snapshot in a mounted live owner.
         self.state = state;
         self.clear_snapshot_extract_caches();
-        let mut output = StagedSnapshotOutput::new(destination).map_err(|source| StoreError::Io {
+        let mut output = StagedSnapshotOutput::new_offline_extract(destination).map_err(|source| StoreError::Io {
             operation: "stage snapshot output",
             path: destination.map_or_else(std::env::temp_dir, Path::to_owned),
             source,

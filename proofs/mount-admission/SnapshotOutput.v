@@ -83,6 +83,31 @@ Theorem new_output_requires_complete_synced_body written synced :
   publish written synced Vacant = Complete -> written = true /\ synced = true.
 Proof. destruct written, synced; cbn; intuition discriminate. Qed.
 
+(* The unnamed offline stage has no directory entry at any prefix. Its
+   only possible link is the final name, after sync and claim release. *)
+Definition offline_unnamed_extract_cut written file_synced claim_released linked path :=
+  (if linked && claim_released then publish written file_synced path else path, false).
+
+Theorem offline_unnamed_extract_cut_before_link_leaves_no_entries
+    written file_synced claim_released :
+  offline_unnamed_extract_cut written file_synced claim_released false Vacant = (Vacant, false).
+Proof. reflexivity. Qed.
+
+Theorem offline_unnamed_extract_link_requires_complete_file_and_release
+    written file_synced claim_released linked :
+  offline_unnamed_extract_cut written file_synced claim_released linked Vacant = (Complete, false) ->
+  written = true /\ file_synced = true /\ claim_released = true /\ linked = true.
+Proof. destruct written, file_synced, claim_released, linked; cbn; intuition discriminate. Qed.
+
+Theorem offline_unnamed_extract_never_replaces_existing_file
+    written file_synced claim_released linked :
+  offline_unnamed_extract_cut written file_synced claim_released linked Previous = (Previous, false).
+Proof. unfold offline_unnamed_extract_cut. now rewrite existing_or_concurrent_output_is_not_replaced; destruct linked, claim_released. Qed.
+
+Print Assumptions offline_unnamed_extract_cut_before_link_leaves_no_entries.
+Print Assumptions offline_unnamed_extract_link_requires_complete_file_and_release.
+Print Assumptions offline_unnamed_extract_never_replaces_existing_file.
+
 (* Bundle filenames form an ordered list of candidates. A collision leaves
    the existing entry alone and retries only the next candidate. *)
 Fixpoint publish_bundle written synced candidates : list destination :=
