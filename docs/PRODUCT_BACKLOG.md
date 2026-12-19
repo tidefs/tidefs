@@ -26212,15 +26212,11 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, check last-grain compact buffered admission.**
-Use an actual mounted allocation cut from normal overwrites. Test two
-valid dirty offers for one remaining grain and preserve the accepted
-file's cold result. Keep ordinary admission and the format unchanged.
-
 **Not shipped — two funded compact buffered overwrites.** The
 [private mounted test](design/foreground-storage-redesign.md#fund-two-buffered-overwrites-before-replying)
 held distinct charges for two files and selected each at its own sync or
-close. Replacing the same ranges between syncs reduced publications from
+close. At one free grain, a later valid offer returned `ENOSPC` both
+before the accepted body posted and while it waited for publication. Replacing the same ranges between syncs reduced publications from
 256 to 32 and cut settled time on two fixture sizes. Covering sync took
 longer. With an immediate `fsync` after each WRITE, both compact arms
 selected 256 times. Settled time did not improve consistently, and the

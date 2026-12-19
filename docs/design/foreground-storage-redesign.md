@@ -3913,6 +3913,19 @@ After only `alpha` synced, an owner kill recovered new `alpha` and old
 All 24 grouped and prepaid regression cases passed. These are process
 cuts, not a physical power-loss qualification.
 
+**One grain left.** Three mounted overwrites on an eight-grain member
+left one free grain in the selected allocator. `beta` accepted a
+one-grain write. An otherwise valid one-grain `alpha` write returned
+`ENOSPC` while `beta` was parked and again after the worker had written
+the last grain, before the publisher wrote its witness. The rejected
+write changed neither live bytes nor selectors. A process kill at the
+parked cut recovered the prior files. Releasing the publisher in a
+separate run let `beta` complete `fsync` and close. Cold read-only
+reopen recovered the new `beta` and unchanged `alpha`; selection had
+returned one grain to the allocator and the three retained grains were
+unchanged. This checks pressure in the compact layout, where selecting
+metadata already has fixed space.
+
 Three rotated untraced rounds per size used identical 256/128 KiB
 application writes and 16 pairs of `fsync` calls, one pair every eight
 overwrite rounds. Count through close and unmount, or explicit Pool sync
@@ -3970,6 +3983,8 @@ retained snapshot. The same headroom caveat applies.
 | Untraced comparison | `694bcd6167da75791b99dbf5f5a1ffaa7d44c081675627aa95c956716c7a3f62` |
 | Immediate-sync comparison runner | `43e5d0a89a61786b9aec75132bee573ab8e71374` |
 | Immediate-sync results | `030ac0e10dac4366046038b7db4b86b5aa356e38eb791e6aaf25c64fab419233` |
+| Last-grain mounted oracle | `327197dbafd045b4669519eddee9c0763e5d0c48` |
+| Last-grain results | `27b6c49a1a379f646d504b2ca29a3ee59e8b897cc6eb01de2ee239b5ae5439a7` |
 | Rocq source, four closed results and kernel check | `5c778de9fda3005f0ebbdde9601da03c8d0ce22962574ac190c015bf64bbe035` |
 
 #### Replace a pending same-range overwrite before placing it
