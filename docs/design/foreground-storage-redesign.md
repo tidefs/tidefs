@@ -15377,6 +15377,65 @@ read latency and throughput. Stop if ordinary workloads rarely admit
 more than one request before transfer, or if the measured upper bound
 cannot pay for the added dispatch and checks.
 
+#### Count ordinary overlap before the first receipt read
+
+**Do not make same-frame batching the normal READ path.** A serial caller
+and concurrent readers of disjoint frames offered nothing to combine.
+Four independently ordered callers offered at most five of 128 frame
+transfers per run. Eight callers following the same frame order offered
+119–175 of 256. That concentrated workload warrants a separate test only
+if a real consumer shows the same access pattern.
+
+Each of three disposable file-backed singleton Pools stored a 4 MiB
+file with 32 plain 128 KiB frames, a guard, and a snapshot. Each arm ran
+on a fresh ordinary read-only FUSE mount after clean export. Every reply,
+the final live file and guard, and the snapshot file matched. The member
+image did not change across the read-only arms. There was no fault
+injection, changed routing, candidate scheduler, or throughput comparison.
+
+The fixture used one monotonic trace clock for kernel FUSE request sends
+and owner member read entries. It joined small requests to each caller's
+exact range and selected frame offset. Each accepted small-page call
+produced one unique FUSE READ and one full body transfer. Every transfer
+was bracketed by two observations of that frame's receipt. The census
+counts later requests for the same frame that were already queued before
+its first observed receipt read. The body-only cutoff admits up to one
+more request for a given run and arm. These counts describe the captured
+schedules; a faster or slower execution path can change arrival overlap.
+The receiver must still dequeue and validate each request before it can
+share a check. A kernel event alone does not grant custody or authority.
+
+| Workload | Body transfers per run | Candidate transfers avoided before the receipt, runs 1 / 2 / 3 |
+| --- | ---: | ---: |
+| Four pages with owner deliberately stopped before dispatch | 4 | 3 / 3 / 3 |
+| Serial 4 KiB pages within three frames | 96 | 0 / 0 / 0 |
+| Serial 128 KiB scan | 32 | Not counted; 32 FUSE READs and 32 distinct frames |
+| Four readers of disjoint frames | 32 | 0 / 0 / 0 |
+| Four readers with independent frame orders | 128 | 5 / 5 / 3 |
+| Two readers with the same frame order | 64 | 1 / 1 / 2 |
+| Four readers with the same frame order | 128 | 32 / 8 / 42 |
+| Eight readers with the same frame order | 256 | 152 / 175 / 119 |
+
+Only the positive control stopped the disposable Pool owner. Other arms
+released the callers at the start without a per-frame rendezvous. The
+CPU burner stayed active. Tracing and scheduling can alter queue depth;
+these are counts, not a latency or throughput ranking. Even the largest
+independent-order count is under 4% of its frame transfers before
+charging dispatch, checks, or individual replies. Keep one fresh check
+per ordinary request and seek a cheaper path for independent requests.
+A separate host-wide READ and WRITE design cannot depend on same-frame
+companions arriving.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Stock TideFS source | `05bb18740662594ca00ae8401c7dd7a970aaa957` |
+| Release CLI | `da7898627ad353ef489384f33be599e3a305a2103a6dfc398ada36d71f9e7ba2` |
+| Fixture and independent trace audit, private branch | `ff084a7eee162ef2bc7782f54eda80aef881866b` |
+| Exact three-run census | `df1d7f9971616688f61474b610d5bc5bf0c1173bf2888d9ec54715e9432eaa42` |
+| Joined trace archive, run 1 | `865da8aac9e2c54fb43c2b74eb283434a2bfe525c02c267a4b2439273b7b2043` |
+| Joined trace archive, run 2 | `29371e6b4803924e41789e022f8d84d6d8122b17e43a3e804aee9b964bfd8eca` |
+| Joined trace archive, run 3 | `ddf8cd5d0a084afca89e7755290bb56964362c59bc5b9f44d52982f822ae5310` |
+
 ### Measure reopen through the first full read
 
 Borrowing the verified plain chunk body removed a copy but did not show
