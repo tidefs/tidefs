@@ -26235,19 +26235,15 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, distinguish short-file recovery refusals.**
-Use a disposable singleton image and the existing paired read-only trial.
-Test a well-formed newer placement receipt for a selected chunk and
-combine it with an earlier selected body failure. No runtime promotion,
-publication change, scrub change, or live Pool work.
-
 **Not shipped — bounded cross-file strict recovery.**
 [Two-file pairing](design/foreground-storage-redesign.md#pair-strict-recovery-checks-for-two-short-files)
 kept exact live and snapshot recovery on the tested singleton images.
 With four chunks per file, median readiness fell 25.6% and time through
 first full read fell 10.6% in six mixed pairs. The one-chunk result did
-not separate from the controls. Keep the prototype private until it has
-stronger exact-refusal evidence and a matched ready-through-read result.
+not separate from the controls. The [mounted refusal tests](design/foreground-storage-redesign.md#preserve-the-earlier-refusal-across-a-short-file-pair)
+rejected a valid receipt for the wrong generation and preserved the
+first error across a file boundary. Keep the prototype private pending
+independent performance repeats and a matched ready-through-read result.
 
 **Measured — ordinary reopen checks short files one at a time.**
 The [mounted recovery census](design/foreground-storage-redesign.md#bound-recovery-verification-across-short-files)

@@ -14752,10 +14752,10 @@ from 18.5% lower to 10.6% higher. All mixed pairs recorded zero guest
 steal; the first serial/serial control did not. Keep that control visible;
 steal is not a correction factor for elapsed application time.
 
-Retain the four-chunk readiness result as a lead. Require independent
-images and both clean-export and owner-loss cases, a distinguishable
-cross-file refusal test, and a valid but mismatched receipt before
-considering promotion. Member I/O counts, planning time, and actual peak
+Retain the four-chunk readiness result as a lead. The follow-up below
+checks a distinguishable cross-file refusal and a valid but mismatched
+receipt. Repeat performance on independent images and separate
+clean-export from owner-loss cases before considering promotion. Member I/O counts, planning time, and actual peak
 staged bytes remain unmeasured; the bounds above are admission limits.
 A same-image result must transfer to the ready-through-read endpoint
 against matched OpenZFS. Do not widen the worker count or weaken the
@@ -14771,6 +14771,46 @@ serial verifier to chase the mount-only number.
 | Timed driver | `d6e6b6c130935e029b78e6d8a927c236daf121bc42a9e395384e9e0dd068b32d` |
 | Timed log | `c0b8dbc62aa6978bbd54719ec2b28a2245520668b5e812ea42fb8af96f1f8711` |
 | Rocq compile and kernel check | `74e2d92e481dc171dc108726e8d4279470bf56ad53ed015f86b50da6deaa4f39` |
+
+### Preserve the earlier refusal across a short-file pair
+
+Both read-only FUSE recovery paths refused a later chunk whose current
+receipt had a different generation, even though its bytes were unchanged.
+With an earlier selected body damaged too, both reported the earlier
+body error instead. Neither mounted the damaged images.
+
+The fixture seeded four files and a guard on each of two new 512 MiB
+file-backed singleton images. One layout used one 128 KiB chunk per file;
+the other used four. After a snapshot and two acknowledged overwrites,
+the fixture exported each Pool. The serial and paired paths reopened
+both images read-only and recovered the exact live names, bytes and block
+counts. Both also extracted the exact retained data and guard. Pairing
+accepted two of two pairs on each unmodified image.
+
+Under the normal offline import claim for the named singleton, the
+fixture wrote the later selected chunk's exact bytes with ordinary Pool
+placement, synced and exported. It verified that the canonical Pool
+root bytes and receipt did not change. A separate strict read-only Pool
+open accepted the new receipt and returned the same chunk bytes.
+
+| Chunks per file | Selected generation | Valid current generation | Stale receipt alone | Earlier bad body plus later stale receipt |
+| ---: | ---: | ---: | --- | --- |
+| 1 | 137 | 4100 | Stale receipt, both paths | Earlier body error, both paths |
+| 4 | 150 | 4100 | Stale receipt, both paths | Earlier body error, both paths |
+
+Across the 12 refusals, both modes left the member hash unchanged.
+Restoring just the damaged body brought back the stale-receipt error.
+This differs from flipping a byte in the receipt itself, which failed
+before the filesystem could check the selected chunk. No performance,
+power-loss, or foreground scheduling claim follows from this test.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Selected runtime, unchanged | `6fbce4c55c29514ba708f523e8833b45c7c709b6` |
+| Private offline fixture source | `d4dde1b6e8ffcc12ddffbe87a69faeb955691609` |
+| Offline fixture binary | `ad434c8093b8474e2797fe1dc0d636a80840cd9fc85e0a771fbf123af3782285` |
+| Mounted driver | `b89fb07495203b46207214e634b7a5d09a7c43e33e7219d0a9df8b81bf1326eb` |
+| Mounted refusal log | `4c381405f21cd9075593224c9f4525055a2ef9559dc90d7dbe86701af2d8c0f2` |
 
 ### Reuse the verified compact checksum on recovery waves
 
