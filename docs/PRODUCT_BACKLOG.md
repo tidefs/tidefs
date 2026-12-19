@@ -28879,15 +28879,14 @@ than the scan. Test deferring just the optional post-sync turn. Preserve
 space admission and publication authority, and count any work shifted
 to the next writer before qualifying the change.
 
-**Taken — snajpagent, bound the optional singleton retirement handoff.**
-The [held-service probe](design/foreground-storage-redesign.md#require-a-reclaim-turn-under-sustained-foreground-demand)
-let `fsync()` and later writes finish before the first inventory, with an
-exact cold reopen and clean scrub. Credit-only deferral let the retirement
-wait through the workload and drain afterward; it stays off `master`.
-Test a finite foreground allowance that gives the existing Pool reclaim
-service a turn under sustained FUSE demand. Keep synced-truncate, space
-admission, geometry, and the selector unchanged. This claim excludes
-named-volume retirement, detached publication, and inventory formats.
+**Not shipped — bounded singleton retirement handoff.**
+The [bounded probe](design/foreground-storage-redesign.md#a-forced-reclaim-turn-moves-the-stall-to-write-admission)
+ran the existing reclaim turn before the third post-sync write and
+preserved exact recovery. It moved the stall into `write()` without a
+demonstrable end-to-end gain. Keep the inline path. Before revisiting the
+handoff, measure ordinary root publication apart from inventory work and
+reduce the work that requires exclusive ownership. No change to
+synced-truncate, space admission, geometry, or the selector.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.

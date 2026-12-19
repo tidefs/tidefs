@@ -10916,6 +10916,75 @@ with OpenZFS before changing the default path.
 | Deferred, 226 overwrites | `f9c8875ead3d8ed28c27dcbfd6613aaf8754a4230c40da02f619d78b18104318` |
 | Cut before first inventory | `8166441bf8b7120ce4978e562c7b1fd7dd8d375146b0c198ed34104cd01fda5c` |
 
+#### A forced reclaim turn moves the stall to write admission
+
+**Keep the bounded probe off `master`.** A two-write allowance gave the
+existing reclaim path a turn under sustained writes. It did not lower
+end-to-end latency demonstrably. The write that consumed the turn took
+up to 2.44 s in the timed runs.
+
+The private probe covered the first serial-to-inventory transition on a
+standalone raw singleton root with no attached child or file grant. The
+first eligible sync left one volatile Pool obligation after its final
+barrier. Two accepted nonempty writes consumed the allowance; a failed
+write could not consume it. Before the third write could acquire a permit,
+the owner settled any prior dirty prefix and ran the existing bounded
+reclaim turn. This foreground backstop needed neither an idle tick nor a
+new executor. It stopped using the allowance after the turn. The regular
+admission path still priced the incoming write. An attempted turn did not
+count as installed inventory or make additional space available.
+
+With the idle service held before owner acquisition, the sync after write
+212 returned on serial generation 4. FUSE recorded new READ requests for
+the independent guard, and the application read the exact bytes before
+release. The next two writes completed under existing space admission.
+Write 215 selected the first inventory in both the held run and the run
+with the service enabled. An additional burst omitted the syncs on writes
+213 and 214; write 215 still forced the turn for the prior dirty prefix.
+The three complete runs reopened byte-exact after owner termination and
+passed scrub. A separate kill after the deferred reply and before the
+turn recovered the exact overwrite and guard with no inventory selected.
+The test establishes the forced *attempt* under demand, not that an idle
+worker wins a turn or that reads proceed during a mutating install.
+
+| Fixed workload, two runs per arm | Inline hook | Bounded handoff | OpenZFS |
+| --- | ---: | ---: | ---: |
+| 226 writes and syncs, plus outstanding checkpoint or `zpool sync` | 33.66, 36.38 s | 37.23, 33.85 s | 4.13, 5.43 s |
+| `fsync()` after write 212 | 1,090, 1,045 ms | 608, 211 ms | 14, 9 ms |
+| `write()` 215, excluding its `fsync()` | 1.9, 46.4 ms | 296, 2,437 ms | 0.086, 0.102 ms |
+
+The timed TideFS arms ran the same binary and held the idle service to
+isolate the hook and forced turn. Neither required a first-inventory
+drain after the loop. Each run used a fresh 64 MiB image on the same guest
+filesystem. TideFS used a direct file; OpenZFS used a loop device and
+its native mount. The application wrote the same offsets and bytes and
+synced each overwrite. It did not match the physical work or force
+OpenZFS to perform analogous inventory retirement. Guest steal ranged
+from 33% to 36%. Both OpenZFS runs passed scrub and exact export/import;
+this is not the same crash cut as TideFS owner termination. This sample
+shows latency moving into write admission, not a population-wide speedup
+or regression for TideFS versus its inline control.
+
+Rocq checked the allowance and credit rules in an abstract single-owner
+model. In that model, a no-progress turn leaves settled credit unchanged,
+and an uncertain turn fences new admission. These are not proofs of the
+Rust code, real pressure refusal, or a mid-install failure. Further
+scheduler changes should wait until the exclusive work is smaller. First
+measure steady-state root publication separately from inventory work, and
+separate exact retirement evidence gathering from the mutating install.
+Preserve the checks, then test whether the bounded owner turn becomes
+short enough to keep it out of both syscall tails.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private same-binary probe | `e717f74d00c3831ed54e82536762f7cb17286695` |
+| Linux CLI | `8ceab2f510bf627ff54d3db5f1ea72fadd9f7f279e26a2856e7bd8abcfa48be1` |
+| Timed workload driver | `1e1a07a11d2288f5ee7f8d85b15c56f5d007cd35c99ac58324a14402d0803997` |
+| Bounds and credit model | `785578e06e0786e05c054bcacf79fe253b722c09eb4f986ac803b099c52009b0` |
+| Kill before turn | `73b796aa04f0e6cbd61a1cd893646ce94ed4d72daffe53c95859efafaa62964c` |
+| Burst with unsynced prefix | `bc6f5957d4fb0cb4e29190374b3f6462874c9ddc2a967802ab7c6ba556e2823e` |
+| Idle service enabled | `ded9f47b40e6b2571f52dc824b304c408d8243467e695b6875c170bf348908dc` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
