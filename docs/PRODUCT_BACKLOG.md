@@ -35788,6 +35788,11 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
+**Taken — snajpagent, verify the page-cache control in the mounted working-set comparison.**
+Sample application file pages before and after discard advice on the existing
+isolated TideFS, OpenZFS and CephFS carriers. Separate application page
+residency from owner, ARC and object-request activity. No runtime changes.
+
 **Keep packed-entry eviction after a hole punch.** The
 [matched root FUSE replay](../validation/mounted-ram-admission/README.md#check-packed-cache-retention-after-hole-punch)
 found nine fewer misses on the immediate window return, but four extra
