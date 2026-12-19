@@ -11651,6 +11651,17 @@ the inode incarnation, EOF, timestamps and bytes before either reader
 can retire the prefix. Do not have the two carriers independently infer
 coverage from final size or rewrite acknowledged appends during recovery.
 
+Use the read-only mounted access probe on the held descriptors before
+label activation. The existing writable path must refuse every selected
+EOF prefix until it can verify a covering root. Move the current refusal
+earlier, using the checked width of the exact selected first entry. Do
+not load a second graph or scan file bodies on ordinary no-prefix mounts.
+Keep the raw writer's check; fixed-roster and block consumers do not gain
+admission. Detect regressions by tracing member writes through refusal and
+unwind, not just by comparing before and after images. Later coverage
+admission must bind the named filesystem and exact prefix under the same
+claim along the entire clear, settlement and retirement path.
+
 #### Close the Pool replay frontier during continuing overwrites
 
 **Candidate only, not an active format or recovery rule.** Give the
