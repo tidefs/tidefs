@@ -4412,6 +4412,54 @@ grants held. Do not rely on an idle-`mkdir` success to qualify that case.
 | Mounted directory cuts | `6fcf34ae6d32f89d4a39d9d1f62b9796d66605850399dc658c7aa3b27b202404` |
 | Arena allocator and overwrite regressions | `b4d1737bbb2199bad5d61a3a3e57e81d0706ea36339a47b4482109e2cc6cd317` |
 
+##### Reserve one local split for full-length names
+
+The next arena trial replaces the flat namespace with one index page and
+up to 12 leaves. The index stores each child's exact first name and page
+reference. A leaf holds up to 14 names of up to 255 bytes. Inserting a
+fifteenth splits it into leaves of seven and eight. With at least seven
+names per leaf after a split, an insertion below the 84-name cap always
+has room for another index entry if it needs one. Byte ordering also
+covers non-UTF-8 names and names with a common prefix. It does not depend
+on a hash or a limit on the combined length of application names.
+
+The owner reserves 22 pages before posting `mkdir`: up to two leaves,
+one index, up to 18 inode pages and one selecting root. An insertion
+without a split needs at most 21. Quoting the larger amount avoids an
+owner read before admission. The control thread reads the index and
+one leaf, replaces the changed path and inherits other leaf references.
+Recovery checks full byte bounds, unique inode numbers and each view's
+own retained references. The unpublished flat format is not supported
+by this experiment.
+
+The mounted trial checked 66 names at the 64-create boundary, continued
+to the 84-name cap and then received `ENOSPC` with unchanged selectors.
+Each insert removed one old leaf reference from the index. Cold remount
+recovered all the names and inode numbers and both seed files. At the
+first split, a witness-only process cut recovered the old single leaf;
+a cut with one new normal selector recovered both new leaves and the
+new directory together. The arena allocator, retained view and mounted
+overwrite regressions passed. These cases use real Linux `mkdir`, but
+they do not run the two overwrites in the same barrier interval or
+measure throughput. The trial does not qualify a general namespace,
+power-loss durability, or a product cutover.
+
+With namespace capacity out of the way, qualify coexistence before
+combining publication: hold two actual overwrite grants, refuse a
+split one page short, and show both grants can still finish. Then test
+one fully funded mixed publication and its recovery cuts. Keep the
+control floor and the existing per-Pool and host-worker limits in both
+arms.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Checked model, `ArenaNamespace.v` | `d8b722791dc4b834e5f32759dd3c5340ad7e42f6` |
+| Runtime, experiment only | `84c8ae91a9fa5db3ea935373ae5107d054152641` |
+| Fixtures, `experiment/selected-arena-namespace` | `5c03c49986b9f9a42131ccab90a0001d1dee3d26` |
+| Linux mount binary | `95dc747c0e356136856b5f154c7d69188b3f94dd8cf05970684cda595e018eb7` |
+| Mounted namespace cases | `35b18d55f2115d89d5c008915bbc1431e0ef17bab58850def6279eb131f743ac` |
+| Frame, allocator and mounted regressions | `5d47b47b3e6d2bf22611cdaeebc7477bc7ea1e2c6277f78517d512d9c089ba91` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

@@ -26317,11 +26317,11 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, bound full-name namespace splits in the selected arena.**
-Fit the 64-turn workload in a disposable selected-arena mount without
-shortening names or rewriting every directory page. Verify a split, the
-retained view, and exact recovery through the existing publisher. This
-claim does not cover legacy/native namespace code or mixed admission.
+**Measured — full-length name splits in the selected arena.**
+The [mounted trial](design/foreground-storage-redesign.md#reserve-one-local-split-for-full-length-names)
+filled 84 slots without shortening 255-byte names. Split recovery and
+retained-view checks passed. The experiment stays off `master`; the
+next gate is exact mixed admission while two overwrite grants are held.
 
 **Measured — one funded mounted root `mkdir` in the selected arena.**
 The [bounded trial](design/foreground-storage-redesign.md#fund-a-mounted-directory-edit-before-combining-it-with-writes)
