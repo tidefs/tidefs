@@ -28902,6 +28902,15 @@ handoff, measure ordinary root publication apart from inventory work and
 reduce the work that requires exclusive ownership. No change to
 synced-truncate, space admission, geometry, or the selector.
 
+The [non-inventory sync trace](design/foreground-storage-redesign.md#measure-reclaim-page-checks-on-syncs-without-inventory-changes)
+found about 44,000 strict selected-page checks per 222 ordinary syncs,
+plus 11,000–12,000 checks in commit-tail drains. Encoding the new queue
+took less than 1% of application sync time. Count repeated exact page
+observations across the current publication and its tail before changing
+the queue or scheduling another copy of the same work. Keep checks for
+changed, damaged, or unverified pages. This attribution changed no
+runtime behavior.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the

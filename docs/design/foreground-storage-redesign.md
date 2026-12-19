@@ -10985,6 +10985,87 @@ short enough to keep it out of both syscall tails.
 | Burst with unsynced prefix | `bc6f5957d4fb0cb4e29190374b3f6462874c9ddc2a967802ab7c6ba556e2823e` |
 | Idle service enabled | `ded9f47b40e6b2571f52dc824b304c408d8243467e695b6875c170bf348908dc` |
 
+#### Measure reclaim page checks on syncs without inventory changes
+
+**Ordinary file sync spends more time on reclaim pages than on its
+final barrier.** Two deeper request traces put 35–42% of measured
+application `fsync()` time in checks of the selected reclaim pages while
+preparing the next queue. Encoding the successor queue took under 1%.
+The commit tail also drained the reclaim queue on about one in ten of
+these requests. Deferring the first inventory cannot remove either cost.
+
+The fixture made 226 synced 128 KiB overwrites at one offset on each
+fresh 64 MiB direct-file singleton. It paired the application syscall
+window with the FUSE request ID and checked that the component spans
+nested on the same thread. Production reclaim stayed enabled. Each trace
+excluded three serial span seals and the first inventory, using selector
+state and an install marker instead of disabling those paths. Each trace
+retained 208 syncs before the inventory and 14 after it. This is a fixed
+single-file workload, not a long-run result from an aged Pool.
+
+| Non-inventory request measure | Deep trace 1 | Deep trace 2 |
+| --- | ---: | ---: |
+| Application `fsync()` time, sum of 222 calls | 22.30 s | 23.93 s |
+| Adapter preflush | 14.7% | 15.1% |
+| Prepare queue for the checkpoint | 42.6% | 35.8% |
+| └ Check selected pages for that preparation | 41.8% | 34.6% |
+| └ Encode successor queue for that preparation | 0.4% | 0.6% |
+| Publish the combined filesystem checkpoint | 19.6% | 15.1% |
+| Drain the reclaim queue in the commit tail | 16.2% | 28.6% |
+| Final file sync barrier or selector verification | 0.4% | 0.3% |
+| Selected page checks during checkpoint preparation | 44,593 | 44,232 |
+| Additional page checks inside tail drain | 12,028 | 11,442 |
+
+Percentages are sums divided by application syscall time; nested rows
+are not additive. Each page check counts one strict logical page lookup
+with its receipt, not a device syscall or a unique physical read.
+`pending_checkpoint` loads the selected index. `encode_paged` calls
+`read_page` for each indexed page before deciding which page bytes can be
+reused. The commit tail can invoke the same machinery through a separate
+maintenance transaction. In both traces, the standalone predecessor
+manifest load, successor manifest construction, and post-publication
+filesystem-root readback each took less than 1% of total sync time.
+
+The initial attribution batch included a same-binary control without
+trace output and an application-matched OpenZFS control. With trace
+output off, the 226-iteration workload took 27.30 and 29.29 s. OpenZFS
+on loop-backed files on the same guest filesystem took 4.83 and 4.69 s
+including `zpool sync`. The six TideFS runs passed exact cold reopen
+after owner termination and scrub. Both OpenZFS runs passed export/import
+and scrub, which does not duplicate the TideFS crash cut. Guest steal
+was 31–35% across the comparison. These controls describe the workload
+gap; they are not a performance qualification for instrumentation or a
+proposed redesign.
+
+**Reduce the number of page checks the publisher performs.** Do not
+remove validation because the page content address or selected index is
+unchanged. The earlier [posted read wave](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#park-reclaim-verification-without-publishing-on-the-read-service)
+qualified progress and failure handling on a different carrier. It did
+not win on elapsed time. Another handoff that repeats the same page
+checks is not the next performance test.
+
+First count exact page observations that repeat within one exclusive
+Pool turn, including across checkpoint preparation and the tail. Test
+reuse only where the exact page birth, receipt, selected reference, and
+observation lifetime still hold. Otherwise take the strict read path.
+Keep reclaim corruption refusal before the affected selection; retain
+old durable debt on a failed or stale check. If same-turn reuse cannot
+cut the measured count, test a queue representation whose independently
+verified update cost is proportional to the changed regions. Coordinate
+with mapped and mirror queue work before touching their layouts. Compare
+full application time and the next write tail, with scrub, exact recovery,
+and damaged-page refusal. Do not equate time outside the owner with work
+eliminated.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private coarse trace | `84e3bec65df70bd29189c80298b9ab09fa2f7c05` |
+| Private deep trace | `109ac91262e613e388b5515fdede887fe914558f` |
+| Deep-trace Linux CLI | `f6cc075029cacc0ef480427cdb52bf79b80309e9112f1f36b41bb4e0331ced4f` |
+| Guest driver | `a3563c392b4fd23e1555a3fa56c3802bc874c9da92fa5d8cf652823a3f2cae57` |
+| Deep trace 1 | `a8bed7bf8fe4242f94e90894e8f0a84b5865cc00ecaacf2682f96fca04a86aad` |
+| Deep trace 2 | `62e49b0f9216e459fe42931e076dbf3453089fc34b8438d937617f4dea1fabde` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated
