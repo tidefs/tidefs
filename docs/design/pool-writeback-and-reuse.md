@@ -3377,6 +3377,49 @@ unchanged three-round 2+1 gate in both profiles and measure matched
 same-durability OpenZFS through drain and export. A larger control area,
 earlier refusal of the fill, or a passing mirror is not a fix for 2+1.
 
+
+### Repair a split empty inventory at named native mount
+
+The [mounted split trial](../../validation/ordinary-native-vfs/README.md#private-span-replenishment-trial)
+leaves two valid consecutive span selectors and one unchanged settled Pool
+receipt. Both cold readers choose the exact last acknowledged file, and
+FUSE can repair the mate. Native import refuses before reaching the named
+filesystem. Do not repair at headless claim: that caller has no named
+filesystem key. Let it retain exclusive custody but provide no append
+cursor; defer effects until the named mount authenticates the selected
+root, envelope, namespace and empty intent view.
+
+The native candidate admits only the existing ordered native transition:
+the successor is in its normal first position and the other copy is the
+exact direct predecessor linked from its inventory descriptor. The
+ordinary verifier must observe the full inventory, the canonical root and
+receipt pair in that inventory, a matching settled receipt triple with no
+prepared update or intent bound, and a physically zero header at the
+start of an otherwise empty window. Do not extend this lane to an erased
+copy, a serial seal, marker recovery, or a stale foreign-epoch first
+header. A rejected or ambiguous pair stays read-only; never try the older
+span. Read-only and native block admission stay unchanged.
+
+At the named mount under exclusive custody, recheck both exact span
+images, all three exact Pool receipts and the zero stop. Write only the
+older selector with the already selected encoding, using the existing
+cold selector barrier. Reread both exact span images after the barrier,
+then pass ordinary named writable admission again before returning any
+append authority. An error after starting the repair fences the owner.
+A second failure before the mate becomes durable must not prevent a
+fresh attempt while the same split still exists. Do not substitute
+rereading the mate for rereading the survivor. Allocation after the final
+barrier may still fail; it cannot expose an unchecked writer.
+
+The bounded extra observation and one repair write belong to cold
+recovery, not the steady-state write path. Both readers must still agree
+on the exact old file and metadata before the first post-repair write.
+Reject on any claim-time write, wrong-key repair, unsupported split
+shape, stale recheck, second repair fault that loses access to the
+acknowledged state, or successful append before full re-admission. Keep
+the inventory layout, receipt protocol, reserve and normal rollovers
+unchanged. This is native recovery, not an OpenZFS timing claim.
+
 ## Replace the raw allocator's full-inventory turnover
 
 This is the proposed first implementation for an ordinary direct raw
