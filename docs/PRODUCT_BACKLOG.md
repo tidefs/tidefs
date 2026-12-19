@@ -45722,10 +45722,13 @@ JSON for a path containing quotation marks. Host controls checked both
 artifacts, the recorded command arguments, and unchanged verdicts on
 Linux and macOS. No QEMU boot, guest behavior, or K7 change was involved.
 
-**Taken — snajpagent a013, keep FUSE xfstests reports readable after byte-truncated guest output.**
-Check the host wrapper on a failed guest row with an incomplete UTF-8
-sequence. Preserve the verdict and raw serial log while making the JSON
-diagnostic readable by report consumers. Do not change guest execution.
+**FUSE xfstests reports remain readable after guest output is truncated.**
+A failure diagnostic ending mid-character could prevent publication or
+produce invalid UTF-8 in `validation.json`. The host now reduces and counts
+rows without interpreting their diagnostic bytes, then replaces malformed
+UTF-8 in the JSON detail only. Host controls on Linux and macOS checked that
+a failure still overrides a pass, the manifest and exit code still report
+failure, and the original bytes remain in `qemu-boot.log`. No guest was booted.
 
 The FUSE xfstests host report no longer passes a run after QEMU times out
 or exits nonzero. It records a separate blocked VM result without replacing
