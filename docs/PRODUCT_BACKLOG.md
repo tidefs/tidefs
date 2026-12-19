@@ -19769,6 +19769,13 @@ lifecycle test still verifies nonempty-path refusal and `--no-mount`. This
 covers new live automatic creates, not repair of older missing directories or
 physical power loss.
 
+**Taken — a013: validate live automatic filesystem creation before preparing its path.**
+Use the mounted Linux FUSE owner and its local dataset-create validation.
+An unsupported explicit placement request currently refuses catalog creation
+but creates and syncs its mount directories anyway. Refuse invalid input
+before editing the parent filesystem; retain the directory barriers before
+publishing a valid automatic create. No change to placement support.
+
 **Recover renamed filesystems without a writable import.** When a detached
 automatic filesystem has been renamed and its new mount directory is missing,
 read-only import refuses before attempting directory creation. The owner error
