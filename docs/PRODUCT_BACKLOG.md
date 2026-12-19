@@ -5716,12 +5716,14 @@ hold` returned “unsupported live-owner command” after a read-only remount.
 The unmounted child had already refused correctly. The readout deadline
 did not change either refusal. Clippy and the Rocq kernel check passed.
 
-**Taken — a013: bound connected live property reads.**
-Apply the existing five-second owner reply budget to `get` and `list-props`
-requests from `tidefsctl`. A stopped Linux FUSE owner currently holds these
-calls past the inventory deadline. Verify a bounded refusal with no property
-values and an exact Pool identity, then normal output after resume. Keep
-property writes, owner discovery, and offline inspection unchanged.
+**Live property reads stop waiting for the owner after five seconds.**
+`get` and `list-props` now use the same connected exchange deadline as live
+inventory. In the [Linux FUSE regression](../validation/local-dataset-identity/README.md#bound-the-wait-for-live-property-replies),
+all eight property reads timed out while the owner was stopped, identified
+the selected Pool, and printed no property values. After resume, the same
+reads returned their original results. `pool set` still waited for its
+receipt. The deadline does not cancel owner work or change discovery or
+offline inspection.
 
 **Offline snapshot holds retain the exported roster.** With explicit devices,
 `snapshot holds` reads through the exact read-only members under the Pool
