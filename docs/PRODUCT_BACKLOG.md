@@ -35679,6 +35679,12 @@ when the evicted file and its neighbors returned. Keep the existing
 policy. Evaluate the return of displaced files before changing how
 whole-file copies and windows share the dataset budget.
 
+**Taken — vary the order of whole-file returns under window pressure (`1550dd71`).**
+On mounted FUSE, repeat the cold-copy comparison in multiple return orders
+and count two passes over the returning set plus subsequent window reads.
+Keep the test runnable under `validation/mounted-ram-admission`; do not
+change the cache policy in this slice.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
