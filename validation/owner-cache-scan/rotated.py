@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Compare warm reads after or during a scan on four mounted carriers."""
+"""Compare warm reads after or during a scan on mounted carriers."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +29,8 @@ HERE = Path(__file__).resolve().parent
 scan = load('owner_scan', HERE / 'run.py')
 reference = load('writable_reference', HERE.parent / 'local-read-progress' / 'writable-reopen-reference.py')
 CARRIERS = ('tidefs', 'openzfs', 'ceph-fuse', 'ceph-kernel')
+CEPH_BUDGET_ARM = 'ceph-fuse-16m'
+DATASET_BYTES = 16 << 20
 LENGTHS = (scan.HOT, scan.MAX_SCAN)
 OVERLAP_MODES = ('idle', 'same-pool')
 WARM_ADVICE_MODES = ('discard-warm', 'keep-warm')
@@ -131,7 +133,7 @@ def measure_overlap(root, carrier, trial, mode, stats):
     if carrier == 'tidefs':
         assert (before['whole_files'], before['windows'], before['two_chance_bytes']) == (
             scan.HOT, 0, scan.HOT * scan.WIDTH), before
-        assert before['retained_bytes'] <= 16 << 20 < before['retained_bytes'] + scan.WIDTH
+        assert before['retained_bytes'] <= DATASET_BYTES < before['retained_bytes'] + scan.WIDTH
         assert before['retained_bytes'] == after['retained_bytes'], (before, after)
         assert counters['misses'] == counters['scan_bypasses'] == count, counters
         if mode != 'keep-warm':
@@ -153,7 +155,7 @@ def measure_overlap(root, carrier, trial, mode, stats):
                           counters=counters, before=before, after=after, **schedule)), flush=True)
 
 
-def run(cli, runtime, rounds, overlap_modes, reverse):
+def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -176,7 +178,9 @@ def run(cli, runtime, rounds, overlap_modes, reverse):
         with reference.ceph_mount(runtime, fuse_point, kernel=False, writable=True) as mounted:
             scan.seed(mounted / 'scan')
         modes = overlap_modes or LENGTHS
-        carriers = CARRIERS[::-1] if reverse else CARRIERS
+        carriers = CARRIERS + ((CEPH_BUDGET_ARM,) if ceph_budget else ())
+        if reverse:
+            carriers = carriers[::-1]
         for trial in range(rounds):
             order = modes[::-1] if bool(trial % 2) != reverse else modes
             for i, mode in enumerate(order):
@@ -195,7 +199,10 @@ def run(cli, runtime, rounds, overlap_modes, reverse):
                         with tidefs_mount(pool, f'{trial}-{mode}') as mounted:
                             def stats():
                                 if overlap_modes:
-                                    report = check_status(pool.status())
+                                    status = pool.status()
+                                    if ceph_budget:
+                                        assert status['mounted_read_cache']['dataset_limit_bytes'] == DATASET_BYTES
+                                    report = check_status(status)
                                     assert report is not None
                                     return report
                                 return scan.tide_stats(pool)
@@ -207,13 +214,17 @@ def run(cli, runtime, rounds, overlap_modes, reverse):
                     else:
                         kernel = carrier == 'ceph-kernel'
                         point = kernel_point if kernel else fuse_point
-                        with reference.ceph_mount(runtime, point, kernel=kernel) as mounted:
+                        target = DATASET_BYTES if carrier == CEPH_BUDGET_ARM else None
+                        with reference.ceph_mount(runtime, point, kernel=kernel, object_cache_bytes=target) as mounted:
                             socket = runtime / 'client.bench.asok'
                             if not kernel:
                                 assert socket.is_socket(), socket
                                 scope = {'mode': mode} if overlap_modes else {'scan_files': mode}
+                                observed = ceph_config(socket)
+                                if ceph_budget:
+                                    assert observed == (target if target is not None else 200 << 20), observed
                                 print(json.dumps(dict(carrier=carrier, trial=trial, **scope,
-                                                      client_oc_size=ceph_config(socket))), flush=True)
+                                                      client_oc_size=observed)), flush=True)
                             measure(mounted, carrier, (lambda: {}) if kernel else (lambda: scan.ceph_stats(socket)))
         with tidefs_mount(pool, 'verify', read_only=True) as mounted:
             verify(mounted / 'scan')
@@ -222,8 +233,12 @@ def run(cli, runtime, rounds, overlap_modes, reverse):
         for point, kernel in ((fuse_point, False), (kernel_point, True)):
             with reference.ceph_mount(runtime, point, kernel=kernel) as mounted:
                 verify(mounted / 'scan')
+        if ceph_budget:
+            with reference.ceph_mount(runtime, fuse_point, kernel=False, object_cache_bytes=DATASET_BYTES) as mounted:
+                assert ceph_config(runtime / 'client.bench.asok') == DATASET_BYTES
+                verify(mounted / 'scan')
     assert not scan.zpool('list', '-H', '-o', 'name')
-    print(json.dumps(dict(verified_files=len(CARRIERS) * (scan.HOT + scan.MAX_SCAN))), flush=True)
+    print(json.dumps(dict(verified_files=len(carriers) * (scan.HOT + scan.MAX_SCAN))), flush=True)
 
 
 if __name__ == '__main__':
@@ -234,12 +249,15 @@ if __name__ == '__main__':
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--overlap', action='store_const', const=OVERLAP_MODES, dest='overlap_modes',
                        help='compare an idle warm reader with a concurrent scan')
+    group.add_argument('--ceph-budget', action='store_true',
+                       help='include the idle and scan tests with a 16 MiB CephFS/FUSE object cache')
     group.add_argument('--warm-page-advice', action='store_const', const=WARM_ADVICE_MODES, dest='overlap_modes',
                        help='pace warm reads during a scan with and without warm page discard')
     parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
     args = parser.parse_args()
-    if args.reverse and not args.overlap_modes:
-        parser.error('--reverse requires --overlap or --warm-page-advice')
+    modes = OVERLAP_MODES if args.ceph_budget else args.overlap_modes
+    if args.reverse and not modes:
+        parser.error('--reverse requires --overlap, --ceph-budget, or --warm-page-advice')
     assert __debug__
     run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
-        args.rounds, args.overlap_modes, args.reverse)
+        args.rounds, modes, args.reverse, args.ceph_budget)

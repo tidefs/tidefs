@@ -1683,6 +1683,56 @@ runtime policy.
 | Forward run | `f80614770956011ef525c96154fe6ea36d3b53ac529a87c593d8d6dc326195f2` |
 | Reverse run | `c9cb4788f8085949fbc21b399605f2314a8b401f82afcbf825028981a0e3ca2d` |
 
+### Compare CephFS/FUSE at two object-cache limits
+
+Run the same overlapping scan with the default 200 MiB CephFS/FUSE
+object cache and a 16 MiB object cache, using fresh client mounts on
+the same loopback cluster. The fixture checks the effective setting
+through the client admin socket. Repeat with `--owner-cache-ceph-budget-reverse`
+to reverse the starting workload and carrier order.
+
+```sh
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 3 --owner-cache-ceph-budget
+```
+
+On December 19, 2026, we ran three trials per order with the host's
+idle CPU burner paused. We used the runtime from `tidefs/tidefs@513ff69d6a` with the cache-counter change
+from `tidefs/tidefs@8fae9d8858`, Linux `7.0.0-44-generic`, OpenZFS module `2.4.1-1ubuntu5.1` with tools
+`2.2.2-0ubuntu9.5`, and Ceph `19.2.3-0ubuntu0.24.04.3`. Both orders
+combined checked 68,580 warm reads, 11,430 scan reads, and 5,080 files
+after read-only reimport or remount. A pilot that timed out during
+verification contributed no samples. Aggregate guest CPU steal was
+1.85% and 0.89%; the highest trial values were 8.88% and 3.36%.
+
+The table gives the median of three trials per order (forward / reverse).
+Warm p95 includes all warm reads while running the concurrent workload.
+
+| Carrier | Warm p95 (ms) | Warm MiB/s | Scan MiB/s |
+| --- | ---: | ---: | ---: |
+| TideFS (16 MiB dataset limit) | 1.91 / 1.92 | 90.80 / 98.40 | 56.78 / 56.24 |
+| OpenZFS (default ARC) | 1.17 / 1.26 | 110.85 / 111.00 | 42.18 / 40.76 |
+| Kernel CephFS | 2.92 / 2.80 | 56.36 / 58.61 | 46.51 / 45.61 |
+| CephFS/FUSE (200 MiB) | 2.53 / 2.21 | 65.03 / 69.53 | 28.82 / 31.10 |
+| CephFS/FUSE (16 MiB) | 4.44 / 4.44 | 42.77 / 49.80 | 31.34 / 28.84 |
+
+Both CephFS/FUSE settings sent zero object reads at idle. With the
+scan, the 16 MiB client sent 887–899 read operations per trial against
+381 with the 200 MiB setting. TideFS recorded 1,143 warm owner hits and
+381 scan bypasses in each trial without a fill or eviction. OpenZFS
+kept the lower warm p95 with 90–92 MiB in its guest-wide ARC at the end
+of each scan. TideFS processed the scan faster in both orders.
+
+The 16 MiB settings cover different memory: the CephFS/FUSE setting
+limits cached client object data, while TideFS charges resident copies
+and their tables. OpenZFS and kernel CephFS stayed at their defaults.
+The workloads used file-backed members and one loopback OSD. This is
+not a total-memory, physical-I/O, or distributed performance comparison.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Forward run | `2ca3a7f378a3700987be68796b920d4c106ebd2032ff63af29490a53a2216800` |
+| Reverse run | `4b6bff41cbd4670bc7fc57b4de0c9776087b4cd3be64fcc29e95eda81f953d89` |
+
 ### Compare the same and sibling FUSE receivers during a scan
 
 Moving the scan to the sibling mount lowered overlapping warm-read

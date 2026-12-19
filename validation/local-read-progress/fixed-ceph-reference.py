@@ -19,7 +19,8 @@ spec.loader.exec_module(workload)
 
 
 @contextmanager
-def ceph_mount(runtime, mountpoint, kernel, writable=False):
+def ceph_mount(runtime, mountpoint, kernel, writable=False, *, object_cache_bytes=None):
+    assert object_cache_bytes is None or (not kernel and not writable)
     user = 'seed' if writable else 'bench'
     flags = 'noatime,' + ('rw' if writable else 'ro')
     fuse = None
@@ -31,10 +32,11 @@ def ceph_mount(runtime, mountpoint, kernel, writable=False):
                              'mon_addr=127.0.0.1:3300,ms_mode=secure,mount_timeout=15')
         else:
             log = runtime / 'ceph-fuse.log'
+            cache = [] if object_cache_bytes is None else [f'--client_oc_size={object_cache_bytes}']
             with log.open('wb') as out:
                 fuse = sp.Popen(['ceph-fuse', '-f', '-c', runtime / 'ceph.conf', '--id', user,
                                  '-k', runtime / f'{user}.keyring', '--client_fs', 'qa',
-                                 '-o', flags, mountpoint], stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
+                                 *cache, '-o', flags, mountpoint], stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline and fuse.poll() is None:
                 if sp.run(['mountpoint', '-q', mountpoint], timeout=3).returncode == 0:
