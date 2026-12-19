@@ -184,7 +184,10 @@ def payback_result(lines, arm, mode):
         before, after = (counts(lines, f'payback-{point}') for point in ('before', 'after'))
         delta = {key: after[key] - before[key] for key in before}
         assert min(delta.values()) >= 0 and delta['misses'] > 0, delta
+        retries = int(extract(lines, 'OWNER-SAMPLE-RETRIES '))
+        assert 0 <= retries < 20, retries
         result['owner_payload'] = delta
+        result['owner_sample_retries'] = retries
     return result, files
 
 

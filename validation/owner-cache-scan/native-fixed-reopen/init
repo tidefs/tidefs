@@ -47,6 +47,25 @@ status() {
     tidefsctl pool status "$p" --json
     echo STATUS-END
 }
+payback_status() {
+    # A refused sample is not telemetry. Poll only the retryable busy reply,
+    # after all measured passes and virtual member accounting have finished.
+    i=0
+    until $bb timeout 3 tidefsctl pool status "$p" --json >/after.log 2>&1; do
+        i=$((i + 1))
+        if [ "$i" -ge 20 ] || ! kill -0 "$owner" ||
+            ! $bb grep -q '"kind": "owner_busy"' /after.log ||
+            ! $bb grep -q '"retryable": true' /after.log; then
+            $bb cat /after.log /owner.log
+            return 1
+        fi
+        $bb sleep 0.05
+    done
+    printf 'STATUS payback-after\n'
+    $bb cat /after.log
+    echo STATUS-END
+    printf 'OWNER-SAMPLE-RETRIES %s\n' "$i"
+}
 mount_native() {
     tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f" || return
     if [ -z "$payback" ]; then
@@ -129,7 +148,7 @@ if [ -n "$payback" ]; then
         printf 'STATUS payback-before\n'
         $bb cat /ready.log
         echo STATUS-END
-        status payback-after
+        payback_status
         export_fuse
     else
         $bb cat /native.log
