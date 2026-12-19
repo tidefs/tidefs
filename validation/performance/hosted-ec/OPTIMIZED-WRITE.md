@@ -167,3 +167,57 @@ verify Rust, thread scheduling or device I/O.
 | Candidate source delta from `4fba7798b4` | `8d0fb108f506e7d6af2ee3ac6848d7d93a9cf5e256632abf262a56528e8017e5` |
 | Rotated series 1 / 2 | `44f3bab1f32a6305efc6351be3f34e8b8e7196b9b23834c7b2cf17c317f91aeb` / `c57cf51b4351be63d4cf4d1f3757cfa4b446794168c2803148f3e2f800abc2d8` |
 | Recovery matrix | `6fe36620355e7393cca9165d94ebc6596050c396251aca1f018b6383141616a9` |
+
+## Receipt-owned root shards
+
+Do not ship this trial. It used the existing Pool-owned append for canonical
+root shards on a complete direct raw 2+1 roster, without copying those shards
+into a second Store transaction. It retained serial member barriers, strict
+root and receipt verification, historical predecessor reads, and the same
+selector protocol. After an immutable batch, an exact unchanged seal could
+cover a quiet Store. A dirty Store retained its normal drain. No layout or
+reader changed.
+
+A traced mounted pair confirmed fewer writes. Across the three member
+files, the writer process made 162 ordinary record-header writes before
+and 153 after. It made 183 versus 174 `fdatasync` calls and 78 versus 69
+`fsync` calls. Counts include writable import and export, exclude pool
+creation and read-only reopen, and do not count physical flushes. Tracing
+is not used for the performance verdict.
+
+For untraced timing, rotate the pinned optimized control, candidate and
+OpenZFS 2.4.1 RAIDZ1 as above. Each row is the median of three runs. All 18
+runs verified 8 MiB twice after export and read-only reopen. The candidate
+build contains the listed source delta from `4fba7798b4`, including prior
+FUSE sync and remount fixes. The timing control is the pinned baseline;
+the trace and recovery control already has the read-only FUSE sync fix.
+
+| Series | Role | Durable MiB/s | p95 ms | Export and reopen ms |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Control | 63.37 | 125.99 | 122.92 |
+| 1 | Candidate | 62.62 | 127.34 | 124.05 |
+| 1 | RAIDZ1 | 739.48 | 10.67 | 102.11 |
+| 2 | Control | 62.22 | 128.31 | 123.60 |
+| 2 | Candidate | 63.93 | 124.81 | 124.53 |
+| 2 | RAIDZ1 | 742.88 | 10.60 | 106.53 |
+
+Both series missed the 10% throughput and p95 gate. In a separate Strict
+and Writeback matrix, control and candidate each ran one healthy case and
+one failed post-append root shard read on each member. The injection changed
+a returned byte at the observed new shard's exact frame offset, not the
+media. After owner `SIGKILL`, all four successful file syncs recovered the
+exact 128 KiB. All 12 faults returned `EIO` on sync, retry, and a later
+create, then recovered the prior empty file. The durable guard and all
+three media images were unchanged by read-only reopen and export. These
+checks do not cover a physical cut or all dirty Store work. The private
+Rocq model checks when a seal can replace a drain, the all-member selection
+and acknowledgement gates, and independence from the memory-only log under
+the raw reopen assumption; it does not verify Rust or device I/O.
+
+| VM104 artifact | SHA-256 |
+| --- | --- |
+| Candidate optimized CLI | `a0071807cde00093c909655699f59a0a13a5b4acc3bee0cae54798b6b45cafa4` |
+| Candidate source delta | `a9567fe0c3f6f73d093769bf2e1350dbc32f5843bae537d51adb4cd87251acf8` |
+| Rotated series 1 / 2 | `250d40ecf807d37475278d5960e50ca5005d295feb6c9d4754245a5ed5a82329` / `9a199268efdecfad647a62ee9153bac6e164acff8474879044f27afdbca60ac1` |
+| Recovery matrix | `eb55cf704b4777df59443bf36a5d78f3b63c82c38f84b987e93252bf7b1c2741` |
+| Writable owner trace, control / candidate | `1f52942546d14bdf0b347576da328d76849974af1b1f385fdcc11056fd9b3291` / `9d0f2a5663ea10b8852b0e56dae9db6e8caac40b71eebd886cfae70b0acce362` |

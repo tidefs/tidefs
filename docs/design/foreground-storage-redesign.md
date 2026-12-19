@@ -41,37 +41,15 @@ with no extra-worker credit as a serial control. Reject the candidate
 if the gain fails or if it moves rather than reduces the work, including
 through clean export. This does not replace the OpenZFS release target.
 
-### Keep the raw 2+1 root out of a second transaction
+### Keep the existing raw 2+1 Store drain
 
-The complete direct raw roster already selects a canonical root by its
-converged placement receipt, not the Store intent log. Ordinary root shard
-appends still copy those bytes into the Store commit group and in-memory
-intent log. The next full Store sync then commits a second anchor. Use the
-existing Pool-owned unpublished append for the three root shards. This
-retains encoding, fault injection, tail verification and synchronous record
-appends. The strict prepare and selector barriers remain serial. Exact old
-shards stay readable by the selected predecessor until the decision. Keep
-the existing rollback and fencing. Other Store writes keep their ordinary
-transaction tracking. A missing, non-direct, degraded or changing roster
-keeps the existing publisher.
-
-A successful non-empty immutable batch can supply exact seal frontiers
-for all three members. Compare them under the same Pool owner. A quiet
-member may reuse the seal; if work remains, run the ordinary Store drain
-with that exact prior frontier. The Store alone decides if its first sync
-can be reused **after** staging pending reclaim, receipts and pins. Do not
-skip newly appended records, selector repair, commit or accounting work.
-If the seal is missing or the roster changes, use the original full drain.
-A failed readback still aborts publication. Root publication and the last mounted file or directory sync must
-still propagate their errors.
-
-Run paired optimized Linux FUSE on the complete direct 2+1 roster, both
-Strict and Writeback. Require exact predecessor on a pre-selection read
-fault, exact acknowledged successor after owner loss, coverage of dirty
-Store work, and no mutation during read-only reopen. Use two rotated
-untraced series against the same stock/RAIDZ1 fixture; require at least 10%
-gain in both throughput and p95 without increasing export and import work.
-Close the trial without runtime changes if it misses the gate.
+The [receipt-owned root trial](../../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#receipt-owned-root-shards)
+removed the duplicate Store transaction for canonical root shards on the
+complete direct roster. It reused exact immutable seals only when no
+independent Store work remained. It did not meet the mounted performance
+gate. Keep the existing publisher and drains. Do not retry this scoped
+change as the next route to parity: it leaves independent content, metadata,
+and root publication turns intact.
 
 The next implementation changes the units of allocation and durable
 publication. A physical append frontier cannot serve as both allocator and
