@@ -34901,6 +34901,10 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — repeat the copy on the same live FUSE buffers (`1550dd71`).**
+Compare the first and immediate second copies before the single
+mounted reply. Check bytes and keep the extra copy out of runtime.
+
 **Compare mounted copy CPU and elapsed time.**
 On [the same 128 KiB replies](../validation/owner-cache-scan/README.md#compare-elapsed-and-cpu-time-for-the-mounted-copy),
 mean reply-copy CPU and elapsed time differed by less than 1% after
