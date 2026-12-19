@@ -2042,8 +2042,14 @@ per-dataset rows. Full and cache-only status keep their existing shape.
 Copy only the activity record under each mount's nonblocking cache lock.
 Include each retired tally once and count answered locks after a refusal.
 If a mount or retired tally is missing for one cache, only that cache's
-activity is `null`. The two observations need not describe the same
-instant. A busy registry still returns `owner_busy`. Skip the data turn
+total activity is `null`. `mounted_read_cache.retired_activity` shows
+the read counters from mounts that closed during this import. It stays
+available when a busy live mount prevents a complete total. A `null`
+retired tally means the owner could not collect all closed-mount
+counters. Older owners omit the field. The total already includes
+retired activity, so do not add the two. The read and GETATTR observations
+need not describe the same instant. A busy registry still returns
+`owner_busy`. Skip the data turn
 and the charge ledger. Do not change any read or GETATTR accounting.
 Polling cost scales with mounted carriers rather than resident entries.
 

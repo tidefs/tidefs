@@ -44,7 +44,7 @@ def poll(pool, activity_only, identity, done, start_gate):
             state = 'complete' if coverage['sampled_mounts'] else 'partial'
             assert (cache['activity'] is not None) == (state == 'complete'), cache
             if activity_only:
-                assert set(cache) == {'activity', 'import_id', 'sampling'}, cache
+                assert set(cache) == {'activity', 'import_id', 'sampling', 'retired_activity'}, cache
         samples.append((start, end, state, len(cmd.stdout)))
         done.wait(max(0, .1 - (perf_counter_ns() - start) / 1e9))
     return samples
@@ -96,7 +96,8 @@ def run(cli, member, name, scratch, rounds):
                 count = status(pool, activity_only=True)
                 assert count['pool_uuid'] == base['pool_uuid']
                 cache = base['mounted_read_cache']
-                assert count['mounted_read_cache'] == {key: cache[key] for key in ('import_id', 'sampling', 'activity')}
+                assert count['mounted_read_cache'] == {key: cache[key] for key in
+                                                       ('import_id', 'sampling', 'activity', 'retired_activity')}
                 identity = (base['pool_uuid'], cache['import_id'])
                 readers = [advised(stack.enter_context(path.open('rb', buffering=0))) for path in paths[:HOT]]
                 bodies = [contents(i) for i in range(HOT)]

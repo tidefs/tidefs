@@ -13,7 +13,7 @@ import signal
 import subprocess as sp
 import tempfile
 
-from cache_lifecycle import scan, status
+from cache_lifecycle import ACTIVITY_FIELDS, scan, status
 from concurrent_warm import tide_mount
 from interleaved import advised
 from simultaneous import checked_pread
@@ -49,7 +49,7 @@ def sample(w, pool, expected):
     return sample_row(w, pool, expected)['mounted_read_cache']['activity']
 
 
-def sample_row(w, pool, expected):
+def read_row(w, pool, expected):
     assert select([w.stdout], [], [], 5)[0], 'status record timed out'
     line = w.stdout.readline(8192)
     assert line.endswith(b'\n'), (w.poll(), line)
@@ -57,15 +57,21 @@ def sample_row(w, pool, expected):
     assert row['pool_name'] == pool.name and row['cache_only'] and row['activity_only'], row
     assert row['scope'] == 'local-pool' and row['source_classification'] == 'source:live-owner', row
     cache = row['mounted_read_cache']
-    assert set(cache) == {'activity', 'import_id', 'sampling'}, cache
+    assert set(cache) in (set(ACTIVITY_FIELDS), set(ACTIVITY_FIELDS[:-1])), cache
     assert (row['pool_uuid'], cache['import_id']) == expected, row
-    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), row
-    assert cache['activity'] is not None, row
-    assert row['mounted_getattr_cache']['sampling']['retired_activity_complete'], row
     timing = row['cache_watch']
     assert 0 < timing['poll_ns'] <= timing['elapsed_ns'], timing
     for name in ('skipped_owner_busy', 'skipped_queue_full'):
         assert type(timing[name]) is int and timing[name] >= 0, timing
+    return row, len(line)
+
+
+def sample_row(w, pool, expected):
+    row, _ = read_row(w, pool, expected)
+    cache = row['mounted_read_cache']
+    assert cache['sampling'] == dict(sampled_mounts=1, unavailable_mounts=0, busy_mounts=0, retired_activity_complete=True), row
+    assert cache['activity'] is not None, row
+    assert row['mounted_getattr_cache']['sampling']['retired_activity_complete'], row
     return row
 
 

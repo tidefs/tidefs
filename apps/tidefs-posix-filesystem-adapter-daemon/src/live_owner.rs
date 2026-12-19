@@ -1098,12 +1098,26 @@ impl<T> ActivitySample<T> {
 
 struct MountedCacheActivity {
     reads: ActivitySample<ReadCacheStats>,
+    retired_reads: Option<ReadCacheStats>,
     attrs: ActivitySample<GetattrActivity>,
 }
 
 impl MountedCacheActivity {
     fn new(retired_reads: Option<ReadCacheStats>, retired_attrs: Option<GetattrActivity>) -> Self {
-        Self { reads: ActivitySample::new(retired_reads), attrs: ActivitySample::new(retired_attrs) }
+        Self {
+            reads: ActivitySample::new(retired_reads),
+            retired_reads,
+            attrs: ActivitySample::new(retired_attrs),
+        }
+    }
+
+    fn reads_json(&self, import_id: Option<&str>) -> serde_json::Value {
+        json!({
+            "import_id": import_id,
+            "sampling": self.reads.sampling,
+            "activity": self.reads.activity,
+            "retired_activity": self.retired_reads,
+        })
     }
 
     fn sample(&mut self, mount: &crate::fuse_vfs_adapter::DatasetReplacementHandle) {
@@ -4719,11 +4733,7 @@ fn pool_read_cache_status(
             "activity_only": true,
             "mounted_cache_host_admission": host_admission,
             "mounted_cache_host_bypass_reason": host_bypass_reason,
-            "mounted_read_cache": {
-                "import_id": manifest.cache_import_id,
-                "sampling": report.reads.sampling,
-                "activity": report.reads.activity,
-            },
+            "mounted_read_cache": report.reads_json(manifest.cache_import_id.as_deref()),
             "mounted_getattr_cache": report.attrs,
         }).to_string());
     }
@@ -6387,6 +6397,27 @@ mod tests {
         next.sample_read(&mount);
         assert!(next.reads.is_some());
         assert_eq!(next.read_sampling.sampled_mounts, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn activity_only_reports_retired_reads_independently_of_live_coverage() {
+        let mut closed = crate::read_cache::ReadCache::new(1);
+        closed.insert(9, b"retired", 1);
+        let retired = closed.sample().activity;
+        let mut report = MountedCacheActivity::new(Some(retired), None);
+        let idle = report.reads_json(None);
+        assert_eq!(idle["activity"], idle["retired_activity"]);
+        assert_eq!(idle["retired_activity"]["fills"], 1);
+        report.reads.include(Err(CacheSampleError::Busy), ReadCacheStats::plus);
+        let busy = report.reads_json(None);
+        assert!(busy["activity"].is_null());
+        assert_eq!(busy["retired_activity"], idle["retired_activity"]);
+        assert_eq!(busy["sampling"]["busy_mounts"], 1);
+        let unknown = MountedCacheActivity::new(None, None).reads_json(None);
+        assert!(unknown["retired_activity"].is_null());
+        assert!(unknown["activity"].is_null());
+        assert_eq!(unknown["sampling"]["retired_activity_complete"], false);
     }
 
     #[cfg(target_os = "linux")]

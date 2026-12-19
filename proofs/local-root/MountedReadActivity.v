@@ -62,3 +62,21 @@ Qed.
 Print Assumptions counter_projection_keeps_full_activity.
 Print Assumptions incomplete_activity_never_returns_a_sum.
 Print Assumptions complete_activity_survives_peer_refusal.
+
+(* Report the known closed-mount contribution even when the live total
+   cannot be observed. Unknown retirement still makes the total unknown. *)
+Definition read_report retired live := (counters retired live, retired).
+
+Theorem read_report_keeps_known_retirement n live :
+  In None live -> read_report (Some n) live = (None, Some n).
+Proof.
+  intros Missing. unfold read_report.
+  now rewrite incomplete_activity_never_returns_a_sum by auto.
+Qed.
+
+Theorem read_report_without_live_mounts retired :
+  read_report retired [] = (retired, retired).
+Proof. reflexivity. Qed.
+
+Print Assumptions read_report_keeps_known_retirement.
+Print Assumptions read_report_without_live_mounts.

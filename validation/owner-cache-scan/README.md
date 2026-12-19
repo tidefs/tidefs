@@ -2944,7 +2944,8 @@ not measure activity or order imports.
 
 `cache_lifecycle.py` also checks `mounted_read_cache.retired_activity`
 in full and cache-only JSON and `activity from closed mounts` in full
-text status. The activity-only response keeps its original fields.
+text status. Activity-only JSON includes the same retired tally, both
+as a one-shot query and in the persistent watch.
 On Linux `7.0.0-44-generic`, the older owner failed at the missing
 field. The new owner passed one normal lifecycle and two with detached
 readers. The detached mount's reads remained live after a refused close.
@@ -2953,6 +2954,23 @@ into `retired_activity` without changing the Pool total. Another mount
 of the same dataset started with fresh live counters. When the last
 mount closed, the retired contribution equaled total activity. Reimport
 reset the counters, and all nine file checks returned exact bytes.
+
+The activity-only extension matched full and cache-only status at 21
+watch checkpoints across three runs on Linux `7.0.0-44-generic`. In two
+runs with a detached reader, the retired tally stayed zero until the
+carrier closed, then showed four hits and one fill without changing the
+Pool total. The retired tally equaled the total after the last unmount
+and reset on reimport. All nine file checks returned exact bytes. The
+prior owner omitted the new field; the prior CLI showed it when connected
+to the new owner. The field added 1,172–1,192 bytes per watch row in these
+runs. This is a response-size measurement, not a read-latency claim.
+
+A separate mounted dense-cache check completed 1,024 warm reads and
+verified all 1,024 files after reimport. The median complete activity-only
+reply was 4,048 bytes, versus 7,603 bytes for cache-only. One activity-only
+reply included the retired tally but withheld the live total because a
+mount was busy. Guest CPU steal was 37–39%; use these results to check
+the response shape and size, not latency.
 
 ### Check a warm mapping across live rollback
 

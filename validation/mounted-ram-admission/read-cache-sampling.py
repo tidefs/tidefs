@@ -31,10 +31,13 @@ def check(pool, phase, mounts, admission):
     assert inode['getattr_residency'] == residency, inode
     narrow = json.loads(pool.ctl('pool', 'status', pool.name, '--cache-activity-only', '--json'))
     assert narrow['pool_uuid'] == status['pool_uuid'] and narrow['activity_only'] is True, narrow
-    assert narrow['mounted_read_cache'] == {key: report[key] for key in ('import_id', 'sampling', 'activity')}, narrow
+    assert narrow['mounted_read_cache'] == {key: report[key] for key in
+                                           ('import_id', 'sampling', 'activity', 'retired_activity')}, narrow
     getattr_counts = narrow['mounted_getattr_cache']
     assert getattr_counts == {'activity': attrs['activity'], 'sampling': sampling}, narrow
-    assert not {'statfs', 'mounted_inode_cache', 'mounted_cache_host_admission'}.intersection(narrow), narrow
+    assert not {'statfs', 'mounted_inode_cache'}.intersection(narrow), narrow
+    for key in ('mounted_cache_host_admission', 'mounted_cache_host_bypass_reason'):
+        assert narrow[key] == status[key], narrow
     text = pool.status(text=True)
     fields = ' '.join(f'{k}={str(v).lower()}' for k, v in sampling.items())
     assert f'cache sampling: {fields}\n' in text, text
