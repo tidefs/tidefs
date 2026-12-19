@@ -7264,7 +7264,13 @@ to the size of an interrupt does not give the legacy device a control
 lane. `EAGAIN` sent for an interrupt retries that interrupt. It is not a
 retry contract for the ordinary request the adapter might receive.
 
-**First trial.** Separate the READ loan from the exclusive owner turn.
+The [exact-repeat trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#share-one-immutable-read-across-exact-repeats)
+absorbed four followers into one READ loan without copying a deferred
+frame or lending another member descriptor. A sixth read stayed in the
+ordinary queue. No younger read joined across an older `fsync`. This
+handles the identical-range case; the blanket owner turn remains.
+
+**Next trial.** Separate the READ loan from the exclusive owner turn.
 Keep one native receiver and the existing shared READ and WRITE pools.
 Give the owner a bounded, ordered intake for conflicts rather than a
 blanket hold for every posted read. In the first trial, an operation can

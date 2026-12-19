@@ -1386,6 +1386,47 @@ qualify the private runtime for delivery or establish performance.
 | Deadline run | `fbe95af7197d1e18d6baaa2b19f862f772c4c29b343e2e028560664a88b463b8` |
 | Deadline repeat | `cf2be67bcdb0737c20c25b921956f3da7629c8d2c822ab45c450a6461dd62ee3` |
 
+### Share one immutable READ across exact repeats
+
+Five concurrent 4 KiB direct reads of the same handle and range shared
+one verified payload loan in a private Linux trial. The owner kept one
+reply identity per caller. With the payload held, interrupting a follower
+and the original caller returned `EINTR` to just those two. The other
+three returned exact bytes after release. In a separate run, all five
+received `EINTR`; the owner still held the loan until terminal status.
+The sixth identical request did not join or recycle a withdrawn reply
+slot. It remained in the ordinary queue and returned exact bytes later.
+The preceding binary, with the same four followers, delayed the original
+caller's interrupt until the read finished.
+
+The trial admits a repeat only before an older deferred frame, with the
+same inode, live open handle, range, flags, lock owner and credentials.
+With an older deferred `fsync`, the younger read stayed queued rather
+than joining. In that run, terminal retirement allowed `fsync` to publish.
+In the deadline arm, `fsync` still returned `EIO` and the provider kept
+the import claim beyond owner death. Both Pools passed scrub and recovered
+the expected files in each arm. The peer Pool made progress through the
+other shared READ worker during the hold.
+
+This path saves provider work for identical reads. It neither removes the
+blanket owner turn nor solves full intake for unrelated ordinary frames.
+The Rocq model checks reply identity, bounded occupancy and retirement;
+it does not prove the FUSE loop or the byte comparison. The runtime stays
+private pending wider admission and matched performance tests.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `71d0dc0c6a8daf8535944cc7b200f537dfb6aa8d` |
+| Private Rocq model | `e2e1b3b66c37931cae110626b09f1264c95520f0` |
+| Linux CLI | `53f8f13612812430d230451fc1684207938a359dfd26d35e51b9c66f201a45f8` |
+| Fanout fixture | `f9d60399233a7ecaa3e67df9897626e9e907e8707d7257ff90140c8eae353a10` |
+| Partial withdrawal | `f71f6eee542a6bd0a6d9c10edbdb16dad098d59ae0cec84b7fc253a433fc6202` |
+| Full withdrawal | `16e0705c713e8b340de5387e2566c898735faa779c279e337ab013485cbe5c48` |
+| Preceding binary | `2c62f6af6d95c3deb9b796998c3eac53b58dcfb35585de75d965657d940ebfb5` |
+| Conflict fixture | `2455fde08a9fa4ed60fe68c38461247b2567646c1cc2ad93facb3e22e050f733` |
+| Older `fsync` control | `0be543b55dcdf5e3425f92c229bace074059b2ab59fc4c7724a5fff88a7e39ef` |
+| Deadline fence | `d76face4981386429bb0b9911875a4021565b2b82ca97bae413759845abe762b` |
+
 ## Compare the LZ4 paths with OpenZFS
 
 A short disposable Linux comparison on December 18–19, 2026 tested the
