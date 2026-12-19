@@ -14826,6 +14826,53 @@ admission.
 | Posted owner loss | `f661b5d1f0ff36ba2621f06089964caacf4e96a10f57feb5c4fa808966f1431c` |
 | Retained owner loss | `b1b22c8e21cabc0382fc2f7d6617c8109162e56e677648a1a85c6fed5009954e` |
 
+#### A second native receive slot does not guarantee control progress
+
+The one-buffer receiver suppresses all kernel input while a WRITE waits
+for credit. On two mounted Pools, an independent `fsync` on the waiting
+mount stayed in the FUSE connection. A signal to the waiting writer did
+not interrupt its syscall during the hold. After credit returned, the
+WRITE completed. The independent `fsync` returned `EAGAIN` once the
+owner had a posted write; it succeeded on retry after that write drained.
+
+A private trial added one full-size lookahead buffer on that same kernel
+request stream. With this buffer free, the owner replied to an `fsync` on
+an already synced disjoint file while the host credit was still held.
+In a separate run, it received an interrupt targeting the retained WRITE
+and replied `EINTR` before any offer. A kernel disconnect also left the
+retained WRITE unposted. In each case the fixture checked the waiting
+Pool's image before releasing the credit. After owner termination,
+read-only reopen verified the complete expected files and guards.
+
+A second WRITE filled the lookahead before an independent `fsync` in one
+case and before the signal in another. Neither control made progress
+while the credit stayed held. After release both WRITEs completed and
+reopened with exact bytes. More buffers can postpone this head-of-line
+block, but the measured bound still admits an ordinary WRITE in the
+space the control would need. A separate consumer of the same untyped
+request stream must also have somewhere to put what it receives.
+
+Do not ship the lookahead or size it up to claim control progress. The
+experiment uses a clean-file sync, not a dirty or whole-Pool durability
+boundary. It still uses a test deadline and does not settle the race
+between new credit and an unobserved interrupt. The Rocq model checks
+that a matching interrupt retires the unfunded frame and that full
+lookahead disallows further intake; it does not prove event delivery or
+progress. The next carrier must demonstrate bounded admission and a way
+to service required controls with **all** data receive capacity in use.
+Preserve the exact WRITE reply and publication contracts; do not make
+healthy saturation an error or count another uncredited slot as a fix.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Funded native WRITE base patch | `54c5ad3e393317a413b187f8dd634ca94f36601b37ad1f59682f5f3409bef5ed` |
+| Private lookahead patch | `c5f43ac352392c0bd6620370a740c015bc26bc89cbcac325fc7da0308b487c2c` |
+| Linux 7.0.0-44 candidate CLI | `0085d24688b6db5ed64e7c1719fdc9825c712d842c9d894a3dfd41052e3b5b6e` |
+| No lookahead: independent sync and interrupt | `883ffe036694b9370cb9bb60f9006eddd0ea200ba1999fc2d97a6535357f7aa5`, `a1d4df51aef9a500e6737884a1bcb3ab0371b42d8e046e78d97f5ef5ad13e631` |
+| Free lookahead: independent sync and interrupt | `ee0a8224cace49d5940edfd5eae972e28b6aaffb76ef0c0125d91a8e4db6736d`, `8031c3893c34502b3e22385a569d19964df601c6797b47b6d2e45d60511c3365` |
+| Full lookahead: independent sync and interrupt | `02634c8ebb919e7bf5175ca09c8cb33c13d48ff2ee8b81c9e8253c0a4ec0bc37`, `d060891286af99f9b1e1bd49f61582fe0018ff724e3fbb2373489fab291a5a8f` |
+| Exact waiting mount disconnect | `d12dcd9fdfe43a4e43a9caf8a6c6cdaaf47fe9ff9d1a803b822fd917afa78b65` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk

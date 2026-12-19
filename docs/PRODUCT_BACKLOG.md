@@ -24442,10 +24442,11 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, same-mount controls during native WRITE retention.**
-Use the mounted hosted-append trial to measure exact FUSE delivery of an
-independent sync and an interrupt under host WRITE saturation. Compare
-one held receive buffer with a bounded lookahead, and test the full bound.
+**Rejected as a control-progress guarantee — bounded native lookahead.**
+A spare buffer passed a clean disjoint `fsync` and a matching interrupt
+while a WRITE waited. One more WRITE filled that buffer and blocked
+both controls. Require control progress at full receive capacity before
+selecting a carrier. See [the mounted lookahead test](design/foreground-storage-redesign.md#a-second-native-receive-slot-does-not-guarantee-control-progress).
 
 **Verified in a private prototype — native WRITE waits for a real host credit.**
 One retained 64 KiB first-chunk WRITE dispatched once after a peer Pool
