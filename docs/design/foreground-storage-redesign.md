@@ -4708,9 +4708,9 @@ unselected cut, file `fsync`, `fdatasync`, directory `fsync`, open
 
 The comparison counts selections on file-backed scratch in a VM. It
 establishes neither settled throughput nor physical power-loss safety.
-A block-backed OpenZFS comparison must give both arms the same ordinary
-operations, payload sizes, barrier cadence and effective device settings.
-The runtime stays on its experiment branch.
+The [block-backed comparison](#compare-the-mixed-turn-with-openzfs)
+uses the same ordinary calls in all arms. The runtime stays on its
+experiment branch.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -4720,6 +4720,55 @@ The runtime stays on its experiment branch.
 | Linux mount binary | `c143555641aaf2ac9e3aeba0fc049c89c4e6fd963d3ad992bb9713676949bb49` |
 | Paired mixed turn and recovery | `f39006e5e5cc77086a37c40253cb3a70f1483589aa0365da2ddac8944059894c` |
 | Credit and eager regressions | `ecfdc168760510a5895b19bcb4a66798b500f8c837d937018b5b6f8a61117df2`, `cc5183d2c16b8d137e70424b463db1c1621cbfdc84fb5a89ddc00eee7a06f233` |
+
+##### Compare the mixed turn with OpenZFS
+
+Buffering reduced median device flushes from 411 to 154 and raised
+settled throughput from 1.38 to 1.79 MiB/s. OpenZFS reached 3.80 MiB/s
+and its p95 turn latency was 87 ms versus 277 ms for buffered arena. The
+buffered arm completed 64 selections per run; the eager arm completed
+192. In the first round, fewer flushes did not improve elapsed time.
+
+| Arm | Settled MiB/s | p95 turn, ms | p95 syncfs, ms | 512-byte sectors written | Device flushes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eager arena | 1.382 | 415.335 | 0.007 | 46,360 | 411 |
+| Buffered arena | 1.790 | 277.276 | 186.007 | 39,112 | 154 |
+| OpenZFS | 3.799 | 86.989 | 84.869 | 38,920 | 80 |
+
+Each cell is the median of three runs. Each run created 64 names of
+255 bytes, issued 128 ordinary aligned writes of 128 KiB to two existing
+files on held descriptors, and called `syncfs` after each pair. The
+settled clock includes final sync and export for OpenZFS, or FUSE teardown
+and backing unmount for the arena. Eager arena did not negotiate FUSE
+`SYNCFS`; it selected on every mutating call. The buffered smoke test
+confirmed that `syncfs` selected before teardown. For OpenZFS 2.4.5-1,
+the pinned Linux path reaches `zpl_sync_fs`; its waiting path calls
+`zil_commit_flags`. Neither the OpenZFS log nor the arena witness is a
+substitute for the final settled measurement.
+
+The arms used identical preallocated 2 GiB virtio images and partitions
+with `cache=none` in Linux 7.3.8 guests. OpenZFS occupied the partition
+directly with 4 KiB sectors, 128 KiB records, `sync=standard`, and both
+atime and compression off. The arena occupied a preallocated regular
+file on ext4 over that partition. This matches the application and
+virtual device settings; it does not isolate the cost of ext4 or FUSE.
+The cold guest verified exact output names, both bodies, and retained
+seed bytes in each arm. OpenZFS also passed a scrub. The arena has no
+production scrub here and the trial did not interrupt device power.
+
+The device wrote nearly the same number of sectors in buffered arena
+and OpenZFS, but flushed almost twice as often. Time arena staging,
+member barriers, closure verification and normal-copy publication
+separately before changing their order or durability guarantees. Use
+the same workload for the next comparison, including the eager control.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Fixture and nine rows, `experiment/matched-arena-mixed-syncfs` | `73de2cd77208b68e7688b65266cc6aadb06db94e` |
+| `validation/mounted-overwrite-arena/matched/results.jsonl` | `86e4814f25967e0b6137092c7463a3077ca9d042fca36ee6dfbc1b6abba77f7d` |
+| One-turn smoke including pre-teardown selector | `8e95576a3f507f25c369641144387770d576ef9d38487d9c56d8ad4e01d8350f` |
+| Three-round matrix log | `43e2f8c2ff7a830d1bc929eb8190af44d08a5a9436a036ef5f06571fbfbd42f1` |
+| Linux kernel | `a9d8578df1827a2ba6242de2215a51eda699452011272c0b412758b37779a56f` |
 
 #### Replace a pending same-range overwrite before placing it
 

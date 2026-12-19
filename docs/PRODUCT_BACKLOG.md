@@ -26365,19 +26365,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, block-backed OpenZFS comparison for the mixed arena turn.**
-Use the same 128 KiB bodies, ordinary calls and `syncfs` cadence in both
-arms. Verify real barrier dispatch and cold bytes before reporting settled
-throughput and latency. This comparison does not enable the experiment in
-production.
-
-**Measured — one arena selection for a sequential mixed turn.**
-The [mounted mixed trial](design/foreground-storage-redesign.md#select-one-mixed-turn-at-syncfs)
-selected one directory and two overwrites at each `syncfs`: 64 selections
-across 64 turns versus 192 eager. Live namespace and bytes, metadata
-credit, and exact process-cut recovery passed. The runtime remains
-experimental. Match the workload on block-backed scratch against OpenZFS
-before drawing a performance conclusion.
+**Measured — one mixed arena selection cuts flushes but trails OpenZFS.**
+The [block-backed comparison](design/foreground-storage-redesign.md#compare-the-mixed-turn-with-openzfs)
+measured 1.79 MiB/s settled for buffered arena, 1.38 for eager arena,
+and 3.80 for OpenZFS. All nine runs reopened with the expected names,
+bodies and retained bytes. The runtime remains experimental. Attribute
+the remaining barrier latency before changing the selector protocol.
 
 **Measured — `syncfs` selects two sequential arena overwrites together.**
 The [paired mounted trial](design/foreground-storage-redesign.md#seal-two-buffered-arena-overwrites-on-syncfs)
