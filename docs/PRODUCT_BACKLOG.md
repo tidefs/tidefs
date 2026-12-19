@@ -53,10 +53,16 @@ custody recovers exact live and snapshot bytes. See the
 [matched Linux test](../validation/pack-power/README.md#refuse-cold-open-with-missing-selected-packs).
 This does not close the durable-write timing gate.
 
-**Taken — snajpagent a013, retain kernel Pool lifecycle outcomes on output failure.**
-After successful native Pool import or export, report the confirmed operation
-on stderr if stdout fails. Keep text and JSON success output, refusal,
-and kernel ownership semantics unchanged. Verify with a native kernel owner.
+**Fixed — kernel Pool import and export report confirmed outcomes when stdout fails.**
+On Linux 7.3.8, the old CLI panicked after the kernel had already acquired or
+released the member. The fixed CLI exits 1 and reports the confirmed operation
+and delivery error on stderr. The [native fixture](../validation/ordinary-native-vfs/README.md)
+checked both text and JSON with `/dev/full`, successful stdout, read-only
+mount after import, refusal to mount after export, and unchanged member bytes.
+This changes report delivery, not kernel custody or on-media state.
+The default CLI test run passed (374 passed, 470 ignored), and package-scoped
+Clippy passed with warnings. Clippy including dependencies stopped on existing
+FUSE lints in `crates/tidefs-fuser/src/mnt/fuse_pure.rs`.
 
 **Live `block local-packs` preserves operation reports when stdout fails.**
 On Linux ublk, the old CLI panicked while printing status, configure, move,
