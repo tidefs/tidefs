@@ -46882,12 +46882,14 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
-**Taken — session three, mounted shared-mapping sync and owner loss.**
-Use Strict and Writeback on the local Linux FUSE owner. Check exact
-shared writes after `MS_SYNC` and process loss, including unchanged
-bytes outside the edited ranges and an independently synced guard. If
-a supported writeback sequence loses acknowledged bytes, fix the
-existing delivery path. Do not change native mappings or pool placement.
+**Taken — session three, preserve local read-only file sync semantics.**
+VM104 Writeback recovered `MS_SYNC` data after owner loss and propagated
+an injected member barrier failure with either kernel-cache setting.
+Strict refused shared mappings with `ENODEV`. The cold mount then
+reproduced `EROFS` on valid file `fsync` and `fdatasync`, although
+directory sync succeeded. Preserve the engine's read-only handle and
+fence checks without attempting writeback. Do not change Strict opens,
+native mappings, or any writable sync barrier.
 
 **Not shipped — verifying fresh EC shards in place did not improve file sync.**
 The [optimized comparison](../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#staged-shard-trial)
