@@ -5448,3 +5448,38 @@ and the root's unchanged one.
 Both receivers ran on the same QA host with a disposable signer. This is
 not an independent rebuild, release signing, a physical power cut, or
 performance acceptance.
+
+## Installed native source-alias rename on `531c49c71`
+
+On December 19, 2026, guest b851 packaged exact master revision
+`531c49c712d64438e6f5304cbf973b288a4fcd85`, tree
+`e5ee85bf748d2b300b7c3c972021987a162eab4d`. From the pinned inputs, the same
+QA guest rebuilt the workspace and both modules and reused its verified
+Linux `7.3.8` kernel. Two disconnected receivers each started with an
+empty Nix store and verified the same 42-path closure. The first refused
+an unsigned bundle and a QA-signed bundle for an unselected revision
+before importing any path. The second verified the installed binaries
+and then made its store read-only before exercising them.
+
+With the installed Linux, CLI and VFS module, moving one of three hard
+links preserved the inode and the ability to write through the descriptor
+opened before the move. Cold native VFS and read-only FUSE recovered the
+three names and the acknowledged overwrite after abrupt VM stops. The
+same- and cross-directory cases ran 14 boots including ext4 controls.
+The unmodified `--cross-rename-only` runner passed all 132 matrix boots.
+In all four new selector-failure cases, directory sync and writes through
+the held source were fenced; intact repair moved exactly one binding,
+and damaged prepared metadata refused repair without changing the member.
+See the [native comparison](../ordinary-native-vfs/README.md#move-one-source-hard-link-in-native-vfs)
+for the original installed refusal and the module-only controls.
+
+| Guest b851 evidence | SHA-256 |
+| --- | --- |
+| Exact source archive | `69a77e31a4e16ad38675f7cffa3139b05538d71bea091e18b5101072254e13a6` |
+| QA bundle manifest (`exact-531c49c71-stock.DiYPDQ`) | `7a755bedf89df02b9e6e5a235f3b242bfc10bf6947a00e43523f5e2cd3187055` |
+| Package and first install checks (same directory) | `a3c01273970b2398c390ceb7a2f1e7cd24586774739a4ef716a741d38b035786` |
+| Second install and runtime checks (`531c49c71-installed-source-alias.qqTKdr`) | `aef85e32d77b3de0fe0ebf84229e52580d254106f730834c30d45c30c56c05a7` |
+
+This is local QA with an ephemeral signer. It does not test physical
+power loss, matched performance, an independently rebuilt closure, or
+a release signature.
