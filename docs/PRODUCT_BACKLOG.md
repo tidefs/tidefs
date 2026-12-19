@@ -53,12 +53,13 @@ custody recovers exact live and snapshot bytes. See the
 [matched Linux test](../validation/pack-power/README.md#refuse-cold-open-with-missing-selected-packs).
 This does not close the durable-write timing gate.
 
-**Taken — session b851, offline-installed Pool administration on 77e1bc9b5.**
-Build the next stock QA package, verify the installed native owner's
-confirmed import/export outcome when stdout fails, and run the local
-FUSE/native VFS and ublk/native block handoffs on the same profile. The
-standalone scanner is not an output of the stock profile; its matched
-standalone check remains separate. No runtime or format change.
+**Verified offline from the `77e1bc9b5` QA package — native Pool administration and handoffs.**
+The [installed rows](../validation/offline-transfer/README.md#installed-native-pool-administration-and-handoffs-on-77e1bc9b5)
+verified the confirmed native import/export outcome and unchanged member
+bytes with `/dev/full`, FUSE/native VFS handoff across a backup descriptor
+cut, and native block/ublk recovery of an acknowledged pending growth.
+The standalone scanner is not in the stock profile; its matched standalone
+check remains separate. No physical cut or timing claim.
 
 **Fixed — standalone Pool scans stay on the requested device list.**
 `tidefs-pool-scan scan` enumerates devices only when `--devices` is omitted.

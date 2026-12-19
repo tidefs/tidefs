@@ -4363,6 +4363,46 @@ Check list SHA-256:
 `b70a71d77c4840896b6d14b73686092f69f0362a8e66174884bf2294d82becbb`.
 These are VM cuts, not host and device power loss.
 
+### Installed native Pool administration and handoffs on `77e1bc9b5`
+
+The stock workspace was built offline at
+`77e1bc9b520e4a5a49e05afb7d63c86d78213a30` (tree
+`639e9dd5df84cada44a91be8682861e9e831987e`). The disconnected receiver
+refused unsigned and wrong-revision inputs and verified all 42 closure
+paths. Both native modules rebuilt to the previous package's outputs;
+the pinned Linux `7.3.8` boot image was unchanged. A second empty
+receiver installed the same QA bundle for these three local rows:
+
+- **Kernel Pool report delivery:** With stdout sent to `/dev/full`, both
+  text and JSON returned status 1 and reported the confirmed read-only
+  import or export on stderr, without a panic. Import retained device
+  custody and permitted the correct native mount. Export released custody
+  and a new mount refused without import. Normal reports and the normal
+  owner refusal cases also passed. Both read-only cases checked the whole
+  member remained unchanged.
+- **FUSE/native VFS:** The native writer reopened the FUSE-created inode
+  and its hard link. The neighboring indexed volume was verified via ublk.
+  The cut withheld the backup descriptor write after five staged frames;
+  cold FUSE verified exactly the selected root, bytes, inode and hard links
+  without repairing or changing the member.
+- **Native block/ublk:** The fixture killed QEMU after a native flush and
+  verified a pending indexed growth on cold reopen. ublk and the native
+  path checked exact bytes across all 2,048 blocks of the grown volume.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Package checks (`exact-77e1bc9b5-stock.dcnJ1z`) | `0fd0e12583d992bff987528eec04fa87428fe98a4a40968b3ef29fc5e5b03eb6` |
+| QA bundle manifest | `df9452f262dff9e1a47717ce283a89c39472f90ea32a187bd0f9bacd6e8a1b6a` |
+| QA bundle transfer | `c86c5d21b35a7d5aba52aec71e50b7aaef1bd7b18224a71e6ae80a079655865d` |
+| Installed `tidefsctl` | `38342c6db1e0a79487142df2cf7d31f70978e5cf6baa943c178a4393482f6229` |
+| Checks with cleanup (`77e1bc9b5-installed-native-handoffs.qbCCfJ`) | `5012099bb87486c076b64544d6ec61755228be83a6640fcb91ecc08dd5c5689b` |
+
+All rows and the wrapper exited zero. No test loop or global `/nix`
+mount remained. The default profile does not install `tidefs-pool-scan`;
+this is not evidence for the standalone scanner. The signer was a
+disposable QA key. These selective local histories do not qualify physical
+power loss, complete M3, or performance.
+
 ### Installed ordinary mounted mirror volume turnover on `11df69af9`
 
 A fresh disconnected receiver imported the signed QA bundle for
