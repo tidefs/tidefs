@@ -8,8 +8,8 @@ use rustix::event::{poll, PollFd, PollFlags};
 use std::{collections::{BTreeMap, VecDeque}, ffi::OsStr, io, os::{fd::BorrowedFd, unix::ffi::OsStrExt},
     path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tidefs_canonical_frame::{overwrite_arena::{view::InodeKey, Identity, GRAIN_BYTES}, DatasetId};
-use tidefs_pool_import::overwrite_arena::{admit, Locator, MappingKey, writer::{Dispatch, HostOutcome,
-    PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, Writer}};
+use tidefs_pool_import::overwrite_arena::{admit, Locator, MappingKey, writer::{Dispatch, HostOutcome, MkdirError,
+    PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, Writer}, ROOT_INODE};
 
 pub struct Mount {
     pub member: PathBuf,
@@ -22,7 +22,7 @@ pub struct Mount {
     pub key: [u8; 32],
 }
 
-const ROOT: u64 = 1;
+const ROOT: u64 = ROOT_INODE.0;
 const MAX_HANDLES: usize = 64;
 const WRITE_LIMIT: usize = 2;
 const TTL: Duration = Duration::ZERO;
@@ -33,7 +33,7 @@ struct Read { handle: u64, key: InodeKey, pending: Option<PendingRead>, reply: R
 struct Write { mapping: MappingKey, pending: Option<PendingPlacement>, placed: Option<Locator>, reply: ReplyWrite }
 struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, reply: ReplyWrite }
 struct Sync { ino: u64, reply: ReplyEmpty }
-enum Selecting { Write(usize), Retire }
+enum Selecting { Write(usize), Retire, Mkdir(InodeKey, ReplyEntry) }
 
 struct Arena {
     writer: Option<Writer>,
@@ -60,16 +60,27 @@ impl Arena {
     fn owner_mut(&mut self) -> &mut Writer { self.writer.as_mut().expect("mounted owner") }
 
     fn attr(&self, ino: u64) -> Option<(InodeKey, FileAttr)> {
-        let regular = self.owner().state().live.inodes.iter().find(|(key, _)| key.0 == ino);
-        let (key, kind, size, mode, uid, gid, times) = match regular {
-            Some((&key, inode)) => (key, FileType::RegularFile, inode.size, inode.mode as u16 & 0o7777, inode.uid, inode.gid, inode.times_ns),
-            None if ino == ROOT => (InodeKey(ROOT, 1), FileType::Directory, 0, 0o755, 0, 0, [0; 4]),
+        let live = &self.owner().state().live;
+        let entry = if ino == ROOT {
+            live.root_inode.as_ref().map(|inode| (ROOT_INODE, inode))
+        } else {
+            live.inodes.range(InodeKey(ino, 0)..=InodeKey(ino, u64::MAX))
+                .next().map(|(&key, inode)| (key, inode))
+        };
+        let (key, kind, size, mode, uid, gid, nlink, times) = match entry {
+            Some((key, inode)) => (key, Self::kind(inode.mode), inode.size, inode.mode as u16 & 0o7777,
+                inode.uid, inode.gid, inode.nlink, inode.times_ns),
+            None if ino == ROOT => (ROOT_INODE, FileType::Directory, 0, 0o755, 0, 0, 2, [0; 4]),
             None => return None,
         };
         Some((key, FileAttr { ino, size, blocks: size / 512, atime: time(times[0]), mtime: time(times[1]),
-            ctime: time(times[2]), crtime: time(times[3]), kind, perm: mode, nlink: if ino == ROOT { 2 } else { 1 },
+            ctime: time(times[2]), crtime: time(times[3]), kind, perm: mode, nlink,
             uid, gid, rdev: 0, blksize: GRAIN_BYTES as u32, flags: 0,
         }))
+    }
+
+    fn kind(mode: u32) -> FileType {
+        if mode & 0o170000 == 0o040000 { FileType::Directory } else { FileType::RegularFile }
     }
 
     fn handle(&self, ino: u64, fh: u64) -> Result<Handle, i32> {
@@ -122,6 +133,12 @@ impl Arena {
                 else { self.fail_write(write.mapping.0.0, write.reply, libc::EIO); }
             }
             Selecting::Retire => {}
+            Selecting::Mkdir(expected, reply) => {
+                match self.attr(expected.0) {
+                    Some((key, attr)) if result.is_ok() && key == expected => reply.entry(&TTL, &attr, key.1),
+                    _ => { self.broken = true; reply.error(libc::EIO); }
+                }
+            }
         }
     }
 
@@ -287,16 +304,69 @@ impl Filesystem for Arena {
         match self.attr(ino) { Some((_, attr)) => reply.attr(&TTL, &attr), None => reply.error(libc::ENOENT) }
     }
 
+    fn mkdir(&mut self, req: &Request<'_>, parent: u64, name: &OsStr, mode: u32, umask: u32, reply: ReplyEntry) {
+        if self.broken { reply.error(libc::EIO); return; }
+        if parent != ROOT { reply.error(libc::EOPNOTSUPP); return; }
+        if self.selecting.is_some() || !self.waiting.is_empty() || self.writes.iter().any(Option::is_some) {
+            reply.error(libc::EAGAIN);
+            return;
+        }
+        // The kernel enforces root write/search permission through
+        // DefaultPermissions. There is no setgid parent or ACL inheritance.
+        let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode & !umask, req.uid(), req.gid(), now_ns()) {
+            Ok(issued) => issued,
+            Err(error) => {
+                reply.error(match error {
+                    MkdirError::Invalid => libc::EINVAL,
+                    MkdirError::Exists => libc::EEXIST,
+                    MkdirError::Busy => libc::EAGAIN,
+                    MkdirError::NoSpace => libc::ENOSPC,
+                    MkdirError::Unsupported => libc::EOPNOTSUPP,
+                    MkdirError::Io(e) => { self.broken = true; eprintln!("arena mkdir: {e}"); libc::EIO }
+                });
+                return;
+            }
+        };
+        if let Err(error) = self.control.submit(work) {
+            eprintln!("arena mkdir dispatch: {error}");
+            self.broken = true;
+            reply.error(libc::EIO);
+            return;
+        }
+        self.selecting = Some(Selecting::Mkdir(key, reply));
+    }
+
     fn readdir(&mut self, _: &Request<'_>, ino: u64, _: u64, offset: i64, mut reply: ReplyDirectory) {
-        if ino != ROOT { reply.error(libc::ENOTDIR); return; }
+        let Some((_, attr)) = self.attr(ino) else { reply.error(libc::ENOENT); return; };
+        if attr.kind != FileType::Directory { reply.error(libc::ENOTDIR); return; }
         let Ok(start) = usize::try_from(offset) else { reply.error(libc::EINVAL); return; };
-        let entries = [(ROOT, FileType::Directory, b".".as_slice()), (ROOT, FileType::Directory, b"..".as_slice())]
-            .into_iter().chain(self.owner().state().live.inodes.iter()
-                .map(|(key, inode)| (key.0, FileType::RegularFile, inode.name.as_slice())));
+        let children = (ino == ROOT).then_some(()).into_iter().flat_map(|_| {
+            self.owner().state().live.inodes.iter()
+                .map(|(key, inode)| (key.0, Self::kind(inode.mode), inode.name.as_slice()))
+        });
+        let entries = [(ino, FileType::Directory, b".".as_slice()), (ROOT, FileType::Directory, b"..".as_slice())]
+            .into_iter().chain(children);
         for (index, (ino, kind, name)) in entries.enumerate().skip(start) {
             if reply.add(ino, (index + 1) as i64, kind, OsStr::from_bytes(name)) { break; }
         }
         reply.ok();
+    }
+
+    fn fsyncdir(&mut self, _: &Request<'_>, ino: u64, _: u64, _: bool, reply: ReplyEmpty) {
+        if !self.attr(ino).is_some_and(|(_, attr)| attr.kind == FileType::Directory) {
+            reply.error(libc::ENOTDIR);
+            return;
+        }
+        if self.broken { reply.error(libc::EIO); }
+        else if self.selecting.is_some() { reply.error(libc::EAGAIN); }
+        else { self.reply_sync(reply); }
+    }
+
+    fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
+        if self.broken { reply.error(libc::EIO); }
+        else if self.selecting.is_some() || !self.waiting.is_empty() || self.writes.iter().any(Option::is_some) {
+            reply.error(libc::EAGAIN);
+        } else { self.reply_sync(reply); }
     }
 
     fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
@@ -343,6 +413,7 @@ impl Filesystem for Arena {
     }
 
     fn write(&mut self, _: &Request<'_>, ino: u64, fh: u64, offset: i64, bytes: &[u8], write_flags: u32, _: i32, _: Option<u64>, reply: ReplyWrite) {
+        if matches!(&self.selecting, Some(Selecting::Mkdir(..))) { reply.error(libc::EAGAIN); return; }
         let handle = match self.handle(ino, fh) { Ok(handle) => handle, Err(errno) => { reply.error(errno); return; } };
         if handle.flags & libc::O_ACCMODE == libc::O_RDONLY { reply.error(libc::EBADF); return; }
         let length = self.owner().state().live.inodes[&handle.key].size;

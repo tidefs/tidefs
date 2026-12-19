@@ -2,14 +2,18 @@
 //! Select one completed overwrite or one eligible retirement under the Pool owner.
 
 use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, CONTROL_FLOOR, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES, WRITE_PAGES};
-use crate::overwrite_arena::{refusal, Allocation, Inode, Result};
+use crate::overwrite_arena::{refusal, Allocation, Inode, Result, ROOT_INODE};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
-    overwrite_arena::{page::Tree, root::{Root, TreeRoot}, view::InodeKey, ArenaRef, Choice, Geometry, Identity, ARENA_SLOTS, GRAIN_BYTES},
+    overwrite_arena::{page::Tree, root::{Root, TreeRoot}, view::{encode_namespace, verify_namespace, InodeKey, Name, NAME_LIMIT}, ArenaRef, Choice, Geometry, Identity, ARENA_SLOTS, GRAIN_BYTES},
     DatasetId, FRAME_BYTES,
 };
 
 const DRAIN_PAGES: usize = FOLD_PAGES + 1;
+const MKDIR_PAGES: usize = 2 * edit::POINT_PAGES + 2;
+
+#[derive(Debug)]
+pub enum MkdirError { Invalid, Exists, Busy, NoSpace, Unsupported, Io(crate::ImportError) }
 
 struct Plan<'a> {
     member: &'a File,
@@ -77,7 +81,7 @@ pub(in crate::overwrite_arena) fn inode_row(InodeKey(key, incarnation): InodeKey
     let mut bytes = row(&[key, incarnation, 0, 0, inode.size, inode.data_version, inode.metadata_version,
         inode.times_ns[0] as u64, inode.times_ns[1] as u64, inode.times_ns[2] as u64,
         inode.times_ns[3] as u64, inode.subtree_revision]);
-    for (word, field) in bytes[16..32].chunks_exact_mut(4).zip([inode.mode, inode.uid, inode.gid, 1]) {
+    for (word, field) in bytes[16..32].chunks_exact_mut(4).zip([inode.mode, inode.uid, inode.gid, inode.nlink]) {
         word.copy_from_slice(&field.to_le_bytes());
     }
     bytes
@@ -137,6 +141,7 @@ impl Drop for Permit {
 }
 
 enum Mutation {
+    Mkdir { key: InodeKey, child: Inode, before: [u8; 104], parent: Inode },
     Overwrite { index: usize, mapping: MappingKey, old: Locator, placed: Locator,
         before: Allocation, old_inode: [u8; 104], inode: Inode, fold: Option<(u64, Allocation)> },
     Retire { grain: u64, allocation: Allocation },
@@ -183,6 +188,25 @@ impl Publication {
             slots: std::mem::take(&mut self.slots).into_iter(), staged: BTreeMap::new(), replaced: BTreeSet::new() };
         let stage_error = |error| refusal(format!("stage arena publication: {error}"));
         let body = match &self.edit {
+            Mutation::Mkdir { key, child, before, parent } => {
+                let namespace = root.namespace;
+                plan.read(namespace, &mut frame)?;
+                let mut names: Vec<_> = verify_namespace(root.dataset, namespace, &frame)
+                    .map_err(|error| refusal(format!("verify arena namespace predecessor: {error:?}")))?.collect();
+                let position = names.binary_search_by(|row| row.name.cmp(&child.name))
+                    .err().ok_or_else(|| refusal("arena namespace predecessor already contains name"))?;
+                names.insert(position, Name { inode: *key, name: &child.name });
+                let mut replacement = [0; FRAME_BYTES];
+                root.namespace = encode_namespace(root.dataset, plan.allocate()?, &names, &mut replacement)
+                    .map_err(|error| refusal(format!("encode arena namespace successor: {error:?}")))?;
+                plan.stage(root.namespace, &replacement)?;
+                plan.replaced(namespace);
+                root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
+                    Some(before), &inode_row(ROOT_INODE, parent)).map_err(stage_error)?;
+                root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
+                    None, &inode_row(*key, child)).map_err(stage_error)?;
+                None
+            }
             Mutation::Overwrite { mapping, old, placed, before, old_inode, inode, fold, .. } => {
                 // Remove before inserting, so the intermediate retirement
                 // tree cannot grow beyond the funded selected occupancy.
@@ -266,6 +290,43 @@ impl Writer {
         })
     }
 
+    /// One empty root child. No foreground write claim can coexist with
+    /// this edit; neither the allocator control floor nor data grains are spent.
+    pub fn begin_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64)
+        -> std::result::Result<(InodeKey, Publication), MkdirError> {
+        use MkdirError::*;
+        if name.is_empty() || name.len() > u8::MAX as usize || name == b"." || name == b".."
+            || name.iter().any(|&byte| matches!(byte, 0 | b'/')) {
+            return Err(Invalid);
+        }
+        if self.member.publisher.is_none() || self.pending.iter().any(Option::is_some) { return Err(Busy); }
+        self.check_transport().map_err(Io)?;
+        let live = &self.state.live;
+        let old_parent = live.root_inode.as_ref().ok_or(Unsupported)?;
+        if live.inodes.values().any(|inode| inode.name == name) { return Err(Exists); }
+        if live.inodes.len() >= NAME_LIMIT || ARENA_SLOTS as usize - self.state.pages.len() < MKDIR_PAGES + CONTROL_FLOOR {
+            return Err(NoSpace);
+        }
+        // No unlink or rename in this carrier. Increasing inode numbers
+        // keep directory iteration cookies stable across an append.
+        let ino = live.inodes.last_key_value().map_or(1, |(key, _)| key.0)
+            .checked_add(1).ok_or(NoSpace)?;
+        let key = InodeKey(ino, 1);
+        let child = Inode { name: name.into(), mode: 0o040000 | (mode & 0o777), size: 0, uid, gid,
+            nlink: 2, data_version: 1, metadata_version: 1, times_ns: [now; 4], subtree_revision: 1 };
+        let before = inode_row(ROOT_INODE, old_parent);
+        let mut parent = old_parent.clone();
+        parent.nlink += 1;
+        parent.metadata_version = parent.metadata_version.checked_add(1).ok_or(NoSpace)?;
+        parent.subtree_revision = parent.subtree_revision.checked_add(1).ok_or(NoSpace)?;
+        parent.times_ns[1] = now;
+        parent.times_ns[2] = now;
+        let work = self.begin_publication(MKDIR_PAGES, Mutation::Mkdir { key, child, before, parent })
+            .map_err(Io)?;
+        self.mkdir_in_flight = true;
+        Ok((key, work))
+    }
+
     /// Transfer the single publisher with a bounded exact overwrite edit.
     pub fn begin_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<Publication> {
         let index = self.pending.iter().position(|entry| entry.as_ref().is_some_and(|entry|
@@ -320,7 +381,11 @@ impl Writer {
         { return Err(refusal("arena publication result does not belong to this transition")); }
         self.member.publisher = Some(publisher);
         permit.collected = true;
-        let selected = done.result?;
+        let selected = done.result.inspect_err(|_| {
+            if matches!(edit, Mutation::Mkdir { .. }) {
+                self.owner.store(true, std::sync::atomic::Ordering::Release);
+            }
+        })?;
         let generation = selected.choice.generation;
         // Pins hold physical locators, not metadata nodes. Retained metadata
         // roots are independent and continue to protect their shared slots.
@@ -332,6 +397,12 @@ impl Writer {
         self.choice = selected.choice;
         self.state.root = selected.root;
         match edit {
+            Mutation::Mkdir { key, child, parent, .. } => {
+                self.mkdir_in_flight = false;
+                self.state.live.inodes.insert(key, child);
+                self.state.live.root_inode = Some(parent);
+                Ok(None)
+            }
             Mutation::Overwrite { index, mapping, old, placed, before, inode, fold, .. } => {
                 self.pending[index] = None;
                 self.state.live.inodes.insert(mapping.0, inode);

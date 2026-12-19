@@ -96,30 +96,53 @@ impl Walk<'_> {
         let dataset = self.dataset;
         let frame = self.fetch(namespace, parent)?;
         let mut names = BTreeMap::new();
+        let mut numbers = BTreeSet::new();
         for entry in verify_namespace(dataset, namespace, frame).map_err(|_| Error::Corrupt("invalid arena namespace"))? {
-            if names.insert(entry.inode, entry.name.to_vec()).is_some() { return Err(Error::Corrupt("namespace aliases an inode")); }
+            if !numbers.insert(entry.inode.0) || names.insert(entry.inode, entry.name.to_vec()).is_some() { return Err(Error::Corrupt("namespace aliases an inode")); }
         }
         let mut inodes = BTreeMap::new();
+        let mut root_inode = None;
+        let mut directories = 0;
         self.tree(inode, Tree::Inode, parent, |_, row| {
             let key = InodeKey(u64_at(row, 0), u64_at(row, 8));
             let mode = u32::from_le_bytes(row[16..20].try_into().unwrap());
             let nlink = u32::from_le_bytes(row[28..32].try_into().unwrap());
             let bytes = u64_at(row, 32);
-            let Some(name) = names.remove(&key) else { return Err(Error::Corrupt("invalid initialized arena inode")); };
-            if mode & !0o7777 != 0o100000 || nlink != 1
-                || bytes == 0 || bytes % GRAIN_BYTES != 0 || bytes / GRAIN_BYTES > geometry.grains()
-                || row[96..104] != [0; 8]
-            { return Err(Error::Corrupt("invalid initialized arena inode")); }
-            inodes.insert(key, (0, Inode { name, mode, size: bytes,
+            let is_root = key == super::overwrite_arena::ROOT_INODE;
+            let kind = mode & !0o7777;
+            let name = if is_root {
+                Vec::new()
+            } else {
+                names.remove(&key).ok_or(Error::Corrupt("arena inode has no namespace entry"))?
+            };
+            let valid = match (is_root, kind) {
+                (true, 0o040000) => bytes == 0 && nlink >= 2 && mode & 0o7000 == 0,
+                (false, 0o040000) => {
+                    directories += 1;
+                    bytes == 0 && nlink == 2 && mode & 0o7000 == 0
+                }
+                (false, 0o100000) => nlink == 1 && bytes != 0 && bytes % GRAIN_BYTES == 0
+                    && bytes / GRAIN_BYTES <= geometry.grains(),
+                _ => false,
+            };
+            if !valid || row[96..104] != [0; 8] {
+                return Err(Error::Corrupt("invalid arena inode"));
+            }
+            let inode = Inode { name, mode, size: bytes,
                 uid: u32::from_le_bytes(row[20..24].try_into().unwrap()),
-                gid: u32::from_le_bytes(row[24..28].try_into().unwrap()),
+                gid: u32::from_le_bytes(row[24..28].try_into().unwrap()), nlink,
                 data_version: u64_at(row, 40), metadata_version: u64_at(row, 48),
                 times_ns: [56, 64, 72, 80].map(|offset| u64_at(row, offset) as i64),
                 subtree_revision: u64_at(row, 88),
-            }));
+            };
+            if is_root { root_inode = Some(inode); }
+            else { inodes.insert(key, (0, inode)); }
             Ok(())
         })?;
         if !names.is_empty() { return Err(Error::Corrupt("namespace inode missing")); }
+        if root_inode.as_ref().map_or(2, |inode| inode.nlink) != 2 + directories {
+            return Err(Error::Corrupt("root directory link count differs from namespace"));
+        }
         let mut mappings = BTreeMap::new();
         self.tree(logical, Tree::LogicalGrain, parent, |page, row| {
             let key = InodeKey(u64_at(row, 0), u64_at(row, 8));
@@ -140,7 +163,7 @@ impl Walk<'_> {
             Ok(())
         })?;
         if inodes.values().any(|(next, inode)| *next != inode.size / GRAIN_BYTES) { return Err(Error::Corrupt("initialized file is sparse")); }
-        Ok(ViewState { inodes: inodes.into_iter().map(|(key, (_, inode))| (key, inode)).collect(), mappings })
+        Ok(ViewState { root_inode, inodes: inodes.into_iter().map(|(key, (_, inode))| (key, inode)).collect(), mappings })
     }
 }
 
@@ -221,7 +244,6 @@ pub(super) fn verify(member: &File, geometry: Geometry, choice: Choice, root: Ro
         let dataset = walk.dataset;
         let view = RetainedView::verify(dataset, reference, id, generation, walk.fetch(reference, parent)?)
             .map_err(|_| Error::Corrupt("retained view descriptor failed verification"))?;
-        if view.namespace != root.namespace { return Err(Error::Corrupt("retained namespace differs from immutable namespace")); }
         walk.retained_slots = Some(BTreeSet::new());
         let files = walk.files(view.namespace, view.inode, view.logical, reference, geometry)?;
         let retained: BTreeSet<_> = files.mappings.values().map(|locator| locator.grain).collect();

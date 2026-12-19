@@ -12,7 +12,7 @@ mod remote;
 pub use remote::{Dispatch, HostOutcome, PendingPlacement};
 #[cfg(target_os = "linux")]
 pub use read::PendingRead;
-pub use selection::{Publication, Published};
+pub use selection::{MkdirError, Publication, Published};
 
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
 use std::{collections::BTreeSet, fs::File, io, sync::{Arc, atomic::{AtomicBool, Ordering}}};
@@ -36,6 +36,7 @@ pub struct Writer {
     free: BTreeSet<u64>,
     owner: Arc<AtomicBool>,
     next_sequence: u64,
+    mkdir_in_flight: bool,
     pending: [Option<Reservation>; OUTSTANDING],
     reads: [Option<read::Pin>; read::READ_LIMIT],
     read_credits: read::ReadCredits,
@@ -113,7 +114,7 @@ impl Writer {
         Ok(Self {
             member: member.take().expect("writable epoch has its import claim"),
             choice: epoch.choice, state: epoch.state, free, owner: Arc::new(AtomicBool::new(false)),
-            next_sequence: 1, pending: [None, None],
+            next_sequence: 1, mkdir_in_flight: false, pending: [None, None],
             reads: [None; read::READ_LIMIT], read_credits: Arc::default(), next_read: 1,
         })
     }
@@ -148,6 +149,7 @@ impl Writer {
     /// a retirement row, and worst-case COW pages, excluding control floors.
     pub fn reserve(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<Option<Placement>> {
         self.check_selected_view()?;
+        if self.mkdir_in_flight { return Ok(None); }
         if input.len() as u64 != GRAIN_BYTES {
             return Err(refusal("arena overwrite requires one full grain"));
         }

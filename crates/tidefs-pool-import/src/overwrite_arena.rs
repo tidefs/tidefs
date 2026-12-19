@@ -30,6 +30,8 @@ fn refusal(msg: impl Into<String>) -> ImportError {
     ImportError::Assembly { msg: msg.into() }
 }
 
+pub const ROOT_INODE: InodeKey = InodeKey(1, 1);
+
 pub type Birth = (u64, u64);
 pub type MappingKey = (InodeKey, u64);
 
@@ -60,6 +62,7 @@ pub struct Inode {
     pub size: u64,
     pub uid: u32,
     pub gid: u32,
+    pub nlink: u32,
     pub data_version: u64,
     pub metadata_version: u64,
     pub times_ns: [i64; 4],
@@ -67,6 +70,7 @@ pub struct Inode {
 }
 
 pub struct ViewState {
+    pub root_inode: Option<Inode>,
     pub inodes: BTreeMap<InodeKey, Inode>,
     pub mappings: BTreeMap<MappingKey, Locator>,
 }

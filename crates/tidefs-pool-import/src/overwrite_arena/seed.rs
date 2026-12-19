@@ -76,7 +76,11 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
     let mut seed = Seed { file, dataset, next: 0 };
     let namespace = seed.page(|r, frame| encode_namespace(dataset, r, &names, frame)
         .map_err(|error| refusal(format!("encode arena seed namespace: {error:?}"))))?;
-    let mut inode_rows = [[0; 104]; 2];
+    let root = Inode { name: Vec::new(), mode: 0o040755, size: 0,
+        uid: rustix::process::geteuid().as_raw(), gid: rustix::process::getegid().as_raw(), nlink: 2,
+        data_version: 1, metadata_version: 1, times_ns: [0; 4], subtree_revision: 1 };
+    let mut inode_rows = [[0; 104]; 3];
+    inode_rows[0] = inode_row(super::ROOT_INODE, &root);
     let mut logical_rows = [[0; 88]; 2];
     let mut physical_rows = Vec::with_capacity(grains as usize);
     let mut body = vec![0; GRAIN_BYTES as usize];
@@ -87,8 +91,8 @@ pub fn create_disposable(path: &Path, pool_name: &str, identity: Identity, datas
         file.write_all_at(&body, geometry.data_offset(grain).expect("seed grain")).map_err(device)?;
         logical_rows[index] = logical_row(((name.inode, 0), Locator { grain, birth, digest: *blake3::hash(&body).as_bytes() }));
         physical_rows.push(range_row(grain, Allocation { birth, introduced: 1, death: 0 }));
-        inode_rows[index] = inode_row(name.inode, &Inode { name: Vec::new(), mode: 0o100644,
-            size: GRAIN_BYTES, uid: 0, gid: 0, data_version: 1, metadata_version: 1,
+        inode_rows[index + 1] = inode_row(name.inode, &Inode { name: Vec::new(), mode: 0o100644,
+            size: GRAIN_BYTES, uid: 0, gid: 0, nlink: 1, data_version: 1, metadata_version: 1,
             times_ns: [0; 4], subtree_revision: 1 });
     }
     physical_rows.extend((2..grains).map(|g| row(&[g])));
