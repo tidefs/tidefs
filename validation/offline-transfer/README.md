@@ -3998,6 +3998,23 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Frame and receipt correspondence on `a060acde5`
+
+The disconnected check matched the source archive used to build the host
+and guest QA package. It imported only the 331-path locked Cargo vendor
+closure, not the package runtime. Verus checked the production rotation
+guard and rejected both deliberate mutants. Coq checked the production
+write, batch, receipt and software Join blocks. The clocked checks passed
+186 frame-check cases, 24 full frame hashes and 29 LiteDRAM transactions.
+The scheduled Kôika replay matched the file-backed receipts, allocator
+faults and takeover histories. The final circuit proof objects passed
+`coqchk` with the four reported obligations closed.
+
+The check list in `a060acde5-correspondence.2EUV9Q` has SHA-256
+`cc8a798276aae012877d4d7c06f824a5f02a6d82657c81d0a7193a20bbcb8170`.
+This covers shared software and simulated logic, not the physical board,
+DMA quiescence, a mixed cluster, or performance.
+
 ### Installed local guest reset and handback on `a060acde5`
 
 A fresh disconnected install used the same 42-path package as the host
