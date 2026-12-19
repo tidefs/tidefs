@@ -125,7 +125,7 @@ def run(binaries, scratch, name, magic, grains, foreign, timed=False, census=Fal
             if not census:
                 return
             rows, pages, _, (choice, _, _) = physical_rows(member, magic, grains)
-            stages.append((turn, len(rows), pages, word(choice, 40), word(choice, 56), word(choice, 64)))
+            stages.append((turn, rows, pages, word(choice, 40), word(choice, 56), word(choice, 64)))
 
         overwrite(target / 'alpha', 0x73)
         visit_turn(1)
@@ -202,13 +202,15 @@ def qualify_physical_leaf(work, timed):
             samples[arm] = run(work / arm, pathlib.Path(directory), f'arena-qa-{arm}-leaf',
                                b'TIDAROT3', 262144, None, census=True)
     stock, direct = samples['baseline'], samples['candidate']
+    assert len(stock) == len(direct) == 146
     for a, b in zip(stock, direct):
-        turn, rows, pages, generation, epoch, sequence = a
+        turn, _, pages, _, _, sequence = a
         assert a[:-1] == b[:-1], (a, b)
         saving = sequence - b[-1]
         # The input leaf remains the root through the first split. Later
         # turns start at an interior root and execute the original edits.
         assert saving == int(turn <= 31), (a, b)
+        assert (pages == 1) == (turn < 31), (a, b)
     print(json.dumps(dict(physical_leaf_turns=30, split_turn=31, interior_turns=115,
                           avoided_intermediate_encodes=31, cold_exact=True)), flush=True)
 

@@ -293,8 +293,7 @@ mod tests {
             let rows: Vec<_> = (0..count).map(|i| row(2 * i + 2, 1)).collect();
             root.reference = root.expected(dataset, tree).encode(&rows.concat(), &mut frame).unwrap();
             original.stage(root.reference, &frame).unwrap();
-            for inserted in [1, count, 2 * count + 1] {
-                if inserted % 2 == 0 { continue; }
+            for inserted in [1, (count | 1), 2 * count + 1] {
                 let mut stock = Pages(original.0.clone());
                 let mut direct = Pages(original.0.clone());
                 let stock_root = change(&mut stock, root, dataset, tree, Some(&row(2, 1)), &row(2, 2)).unwrap();
@@ -308,6 +307,11 @@ mod tests {
             for (prev, new) in [(row(2, 2), row(1, 1)), (row(2, 1), row(2, 1))] {
                 assert!(matches!(replace_and_insert_physical_leaf(&mut original, root, dataset,
                     &prev, &row(2, 2), &new), Err(Error::Conflict)));
+                assert_eq!(original.0.len(), 1);
+            }
+            if count > 1 {
+                assert!(matches!(replace_and_insert_physical_leaf(&mut original, root, dataset,
+                    &row(2, 1), &row(2, 2), &row(4, 1)), Err(Error::Conflict)));
                 assert_eq!(original.0.len(), 1);
             }
         }
