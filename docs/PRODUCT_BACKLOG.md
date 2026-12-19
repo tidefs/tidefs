@@ -15431,12 +15431,13 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, exact offline package for native and FUSE held files.**
-Package `2259ce6ea`, install it into an empty disconnected Nix store,
-and use only its runtime to test writable last unlink on the ordinary
-native mount, cold native/FUSE handback, and the changed local FUSE
-regular-file attributes. This does not change the release-integration
-handoff wiring, cluster tests, or the FUSE xfstests performance work.
+**M3 installed native and FUSE held-file checks passed on `2259ce6ea`.**
+The [offline QA install](../validation/offline-transfer/README.md#installed-native-and-fuse-held-files-on-2259ce6ea)
+passed writable last unlink, detached edits, and cold readback through
+native VFS and FUSE after a VM cut. The same package passed the changed
+local FUSE regular-file lookup and final-release attributes in Strict
+and Writeback. This is not a full POSIX or performance pass, an
+independent rebuild, or a release signature.
 
 **M3 ordinary native last unlink keeps a clean held writer.**
 The [installed baseline and candidate checks](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)

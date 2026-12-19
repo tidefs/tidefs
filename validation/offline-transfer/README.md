@@ -4298,6 +4298,51 @@ All four profiles exited zero. These are bounded local canonical paths and
 VM cuts, not an ordinary Pool performance result, physical power loss or
 cumulative M3 acceptance.
 
+### Installed native and FUSE held files on `2259ce6ea`
+
+The `2259ce6ea2fb325d0cece82c519f27349071db9d` archive (tree
+`9407cc59024ed7a835d5a033cc262eb8452c8ab0`) and a detached checkout
+resolved the same four output and derivation paths. Nix compared the
+workspace and both native module rebuilds against the staged outputs
+on VM102. The pinned Linux 7.3.8 kernel was reused. The unsigned bundle
+and the QA-signed bundle selected with the wrong revision both refused
+before importing. Two empty, disconnected Nix stores each installed
+all 42 closure paths using the ephemeral QA signer. The second supplied
+all TideFS runtime inputs to the mounted tests.
+
+- **Local FUSE on Linux 7.0.0-44:** Strict and Writeback matched ext4 for
+  held regular-file identity, size and zero links after `create`, `mknod`
+  and `link`, including reuse of the old pathname. The held `O_PATH`
+  descriptor kept final size, mode and mtime after the detached writer
+  closed, across attribute expiry and same-name recreation. Each fixture
+  used a fresh private runtime directory and left no owner socket.
+- **Native VFS and cold FUSE on packaged Linux 7.3.8:** across ten VM
+  boots, the installed module and CLI matched ext4 for clean last unlink
+  with a writer held, overwrite, shrink, zero extension, a later write
+  after a gap, and file sync. A second held descriptor read the detached
+  bytes. On native VFS the oversized resize and relink attempts refused,
+  and the whole member stayed byte-identical between namespace sync and
+  the VM cut despite later detached edits and syncs. Cold native and
+  FUSE read only the distinct replacement from the original member and
+  left it unchanged. The held-reader control also handed back cleanly.
+
+Rocq checked `HeldRegular`, `OrphanCloseAttr`, and `NativeDetached` from
+the exact archive. The module-only [unlink regressions](../ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)
+remain distinct from these installed tests. Last unlink with pending
+ranges, open-writer rename replacement, and the full POSIX, performance
+and physical hardware gates are not qualified here. The QA signature
+and same-host comparison do not qualify release signing or independent
+rebuild provenance.
+
+| VM102 evidence | SHA-256 |
+| --- | --- |
+| Package checks, `exact-2259ce6ea-stock.wQKMJS` | `71e338bbf7d7dd21cb45586abf142251d1f534a9f2f01c29b0761bbba7a16bc4` |
+| Installed manifest | `5ddaef36eac68fd302ed6046c5059a1cb85f57cfa3367bc783a7809569d6dafc` |
+| Installed CLI | `2b72a380bcad602665f725b5494e58386c253e0985e4db1dd3eca4fdbb2ea782` |
+| Installed VFS module | `39d52b03d889c70dff4978dfecfb724c12b0107d7fd02e0d40415daf637a6162` |
+| Mounted checks, `2259ce6ea-installed-held-files.hYaQr2` | `af2d127c6b5d92b92f805750d2aec0eb0d7179a7311956675967a7ea09c9352a` |
+| Focused proof checks, `2259ce6ea-held-proof.FiJzdL` | `5a93083f45640b1136c38449a5f984be51254db8ecc3a6880a64b96b5f09ef19` |
+
 ### Installed local FUSE and native handback on `c96ff5bd4`
 
 A disconnected x86-64 QA host built the workspace from
