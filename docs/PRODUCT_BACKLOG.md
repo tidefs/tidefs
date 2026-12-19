@@ -24380,6 +24380,12 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
+**Taken — snajpagent, test ordinary FUSE WRITE saturation before using receive slots.**
+On a disposable Linux mount, hold one accepted WRITE and receive an overflow
+WRITE before a control request. Check whether refusing the overflow preserves
+the caller's direct and buffered write semantics. Do not change the TideFS
+runtime, write admission or publication in this carrier test.
+
 **Verified — Linux FUSE can receive a write into a shared slot.**
 [Two receive layouts](design/foreground-storage-redesign.md#receive-a-fuse-write-directly-into-a-shared-slot)
 delivered exact kernel WRITE bytes to a second process without an owner-side
