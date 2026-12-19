@@ -45451,6 +45451,13 @@ tests passed. Both full daemon runs, including the recheck with the raw
 replay change, had 2,607 passes, no failures, and eight ignored. Runtime
 cache policy is unchanged; this is not a mounted or performance test.
 
+**Taken — snajpagent a013, verify zero-range EOF and bytes after Linux FUSE owner loss.**
+Use an ordinary mounted file with dirty data and a warm reader. Compare
+Strict and explicit kernel Writeback for `ZERO_RANGE` across EOF; check
+`KEEP_SIZE` as a control. Verify syscall completion, preserved prefix,
+zeroed bytes and exact EOF after explicit sync and owner loss. Do not
+change ordinary preallocation, copy, or shared writeback admission.
+
 **Extending `fallocate` no longer stalls local Linux FUSE Writeback.**
 The caller was waiting for its reply while the daemon's synchronous page
 notification waited for kernel writeback. The callback still invalidates
