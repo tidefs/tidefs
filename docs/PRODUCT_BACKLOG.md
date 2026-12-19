@@ -5701,9 +5701,9 @@ inspection, hold and release mutations, and snapshot listing are unchanged.
 
 On Linux, all 70 owner-socket tests and 10 mounted and offline hold tests
 passed. A separate mounted test failed on stock and fixed builds: `snapshot
-hold` on an unmounted child returned “unsupported live-owner command”
-instead of “not mounted.” The readout deadline does not change that refusal.
-Clippy and the Rocq kernel check passed.
+hold` returned “unsupported live-owner command” after a read-only remount.
+The unmounted child had already refused correctly. The readout deadline
+did not change either refusal. Clippy and the Rocq kernel check passed.
 
 **Offline snapshot holds retain the exported roster.** With explicit devices,
 `snapshot holds` reads through the exact read-only members under the Pool
@@ -37580,10 +37580,14 @@ only mount. Linux tests verified that `hold`, `holds`, and `release` refuse
 when the root is absent or covered and work when it is visible. Qualified
 targets, unfiltered inventory, and exported behavior are unchanged.
 
-**Taken — a013: mounted qualified snapshot hold refusals.** Pin the exact
-mount state in the existing Linux FUSE lifecycle regression and fix the
-live “unsupported” refusal if it hides an implemented hold or release
-operation. Preserve mount identity, write guards, and the offline path.
+**Live hold edits report the selected mount is read-only.** On Linux FUSE,
+stock `snapshot hold` reported “unsupported live-owner command” after a
+read-only child remount. The fixed `hold` and `release` return status 1
+with no stdout and report the read-only mount. Both leave the child and
+same-named root counts unchanged. `holds` still reads the child count.
+All three commands still refuse an unmounted child, and a writable remount
+allows release. The offline checks, all 11 hold lifecycle tests, and all
+70 owner-socket tests passed, along with Clippy and the Rocq kernel check.
 
 **Qualified live snapshot holds select the mounted filesystem.** Linux
 placed, inspected, and released a hold on `POOL/FILESYSTEM@SNAP` without
