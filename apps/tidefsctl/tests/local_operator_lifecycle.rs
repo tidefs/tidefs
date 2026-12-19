@@ -21717,6 +21717,34 @@ fn live_snapshot_outputs_resolve_relative_paths_from_the_caller() {
     let target = format!("{}@saved", pool.name);
     success(ctl().args(["snapshot", "create", &target]).output().unwrap());
 
+    let refuse_directory_output = |args: &[&str], name: &str| {
+        for suffix in ["/.", "/", "/.."] {
+            let dest = format!("{name}{suffix}");
+            let result = ctl().args(args)
+                .arg("--output").arg(&dest)
+                .current_dir(&caller)
+                .output().unwrap();
+            assert_eq!(result.status.code(), Some(1), "{dest}: {result:?}");
+            assert!(result.stdout.is_empty(), "{dest}: {result:?}");
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(error.contains("output requires a file name") && error.contains(&dest), "{error}");
+            assert!(!caller.join(name).exists() && !owner.join(name).exists(), "{dest}");
+        }
+    };
+    refuse_directory_output(&["snapshot", "extract", &target, "file"], "extract-refuse");
+    #[cfg(feature = "replication-io")]
+    for (name, format, explicit) in [
+        ("stream-v1-refuse", "vfssend1", false),
+        ("stream-v2-refuse", "vfssend2", false),
+        ("explicit-refuse", "vfssend2", true),
+    ] {
+        let mut args = vec!["snapshot", "send", &pool.name, "--format", format];
+        if explicit {
+            args.extend(["--devices", pool.member.to_str().unwrap()]);
+        }
+        refuse_directory_output(&args, name);
+    }
+
     let check = |command: &mut Command, name: &str| {
         let mut run = || command.current_dir(&caller).output().unwrap();
         success(run());
@@ -21737,6 +21765,10 @@ fn live_snapshot_outputs_resolve_relative_paths_from_the_caller() {
     let mut extract = ctl();
     extract.args(["snapshot", "extract", &target, "file", "-o", "extract.bin"]);
     assert_eq!(check(&mut extract, "extract.bin"), saved);
+    fs::create_dir(caller.join("subdir")).unwrap();
+    extract = ctl();
+    extract.args(["snapshot", "extract", &target, "file", "-o", "subdir/./.extract.bin"]);
+    assert_eq!(check(&mut extract, "subdir/.extract.bin"), saved);
     let invalid = ctl()
         .args(["snapshot", "extract", &target, "file", "-o"])
         .arg(std::ffi::OsStr::from_bytes(b"not-utf8-\xff"))
