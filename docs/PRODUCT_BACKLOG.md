@@ -11398,6 +11398,12 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
+**Taken — snajpagent a013, keep held symlink targets readable after unlink on local Linux FUSE.**
+Compare `readlinkat` through a no-follow descriptor against ext4 after the
+last hard link is removed. Keep retention scoped to the live kernel lookup;
+verify that the old name stays absent and that a replacement is independent.
+Rename, native mounts, and persistent orphan changes are out of scope.
+
 **Local Linux FUSE can hard-link a symlink without following it.**
 The [mounted fixture](../validation/fuse-zero-range-growth/README.md#symlink-hard-links)
 matched ext4 for an existing target and a dangling non-UTF-8 target.
