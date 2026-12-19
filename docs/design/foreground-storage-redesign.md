@@ -14889,48 +14889,56 @@ started in a separate run. This was not a power cut or an OpenZFS comparison.
 
 #### Prepare the serving projection before granting write authority
 
-Test one strictly verified startup projection on the retained ordinary
-Linux singleton, rather than cache a result from a permissive read-only
-open. Prepare the eventual writer's Store state without writing. Use that
-same exact selection to resolve access, features, and intent admission
-before granting a writer. Identify and retain separately the checks and
-operations that need writable activation. Neither a read-only verdict nor a
-successful framing scan can grant selector repair, label activation, or a
-writable allocator. Keep one owner and consume the prepared projection at
-most once. Keep current opens for unsupported shapes without any attempted
-mutations. Do not add a wire format or a second retained index.
+Keep the serving open's fresh receipt validation. On a retained raw
+singleton, it can detect damage that occurred after the access probe.
+Reusing the probe's receipt verdict would lose that refusal. The held
+member descriptor, import record and unchanged selector do not revalidate
+receipt bodies. The decision applies to both clean export and owner loss.
 
-The modes currently differ on intent suffix handling and stop validation.
-Selected intents, witnessed suffix recovery, unresolved rebake, pending
-deletions or topology work are outside the first trial. Bind any prepared
-state to the same admitted member and import record, label and roster
-identity, format, exact selected receipt and span authority, append stop
-and receipt ceiling. Retain the current receipt binding and unique
-generation checks; a matching ceiling does not validate its inventory.
-Measure how much of the second observation can be removed under the real
-custody rules. If a changed or damaged selected receipt between preparation
-and activation can reach writable service where the old path would refuse,
-reject the candidate. A short selector or epoch comparison cannot establish
-that the rest of the member stayed intact. Keep writable-only repair,
-physical lifetime checks, and exact filesystem recovery in the charged path.
+Six disposable Linux FUSE cases used the same import path and release
+binary. A private hook paused after the access probe returned and before
+label activation. The fixture modified one byte inside a current physical
+placement receipt reported by the inventory path. Both opens saw the same
+receipt slot in the late cases. The fixture did not change frame headers,
+selectors or labels. This exercised one inventory receipt, not every
+receipt kind or a missing-member or power-cut recovery.
 
-Before widening, cut before access admits, before and during label
-activation, and before the first successor sync. Exercise read-only policy,
-wrong key, changed selection or member, and damaged selected and inherited
-receipts with the same cuts on the unchanged carrier. Require the established
-no-write refusal before activation and exact live and snapshot recovery on
-accepted runs, including a new acknowledged write and another import. Check
-that writable readiness on the small-file workload improves outside control
-spread without increasing peak retained state or delaying the first exact
-read and synced write. Run at least three rotated comparisons against the
-parent and matched OpenZFS on equivalent disposable media. Measure through
-mount, exact read and new synced write plus export, including all validation
-and recovery. Apply the repository's throughput and p95 gate at that
-boundary. If the projection still needs essentially a second full checked
-inventory, keep the old path. This trial does not qualify foreground worker
-routing or change steady-state publication.
+| State at import | Result | Label bytes after attempt | Interior bytes after attempt |
+| --- | --- | --- | --- |
+| Clean export; damaged before the access probe | Probe refused; no mount or control socket remained | Unchanged | Unchanged from injected image |
+| Clean export; damaged after the access probe | Serving open refused; no mount or control socket remained | Unchanged after unwind | Unchanged from injected image |
+| Owner loss after acknowledged overwrite; damaged after the access probe | Serving open refused; no mount or control socket remained | Changed after unwind | Unchanged from injected image |
+| Clean export with persisted `access.readonly=on` | Read-only mount; create returned `EROFS` | Unchanged | Unchanged |
+| Healthy clean export and healthy owner loss | Writable mounts; new synced file survived reopening | Not a no-write comparison | Not a no-write comparison |
 
-| Evidence | Revision or SHA-256 |
+The two late faults produced a receipt checksum error from the serving
+open, after the probe had succeeded. Label activation precedes that open;
+equal final labels on clean export do not mean the path issued no label
+writes. After restoring only the injected byte, each refused case mounted
+writable and checked exact live files, guard and retained snapshot files.
+Each synced a new file, exported, and checked it on a fresh read-only
+import. The property control preserved the image and the checked data.
+
+Do not promote a prepared projection by treating an earlier inventory
+observation as fresh. A narrower replay change may reuse computation over
+freshly checked input, while still observing the current receipts,
+selectors, lifetime records and stop under the serving open's rules.
+Start by pricing that residual work before changing custody. Leave intent,
+witness repair, deletion, rebake, missing member and topology transitions
+on their existing paths. Any candidate must preserve the early no-write
+refusal and the late no-service outcome, plus exact recovery through the
+next synced write and export. Require paired, untraced comparisons through
+that boundary against the current path and matched OpenZFS. This fault
+matrix is neither a speed measurement nor a new recovery protocol.
+
+| Receipt-freshness evidence | Revision or SHA-256 |
+| --- | --- |
+| Source before instrumentation | `367596400549898d518d633728e00d067e3c1299` |
+| Private pause and receipt reporting | `8b8ce10321e1917eaffed785173f0b1cc33406a6` |
+| Linux release CLI | `4f0ac9b3e4b0cd33f6f3de70d9262c712eeaf9d53ccaea50493fe0eed9070acc` |
+| Mounted outcomes | `2f7e83084214b01590a8a4de58e49f63de8a842028d051dbd583feb373a55b1e` |
+
+| Startup timing evidence | Revision or SHA-256 |
 | --- | --- |
 | Source before instrumentation | `48a43c1b55acc93c3a8574de554df497c94d26a9` |
 | Private phase diagnostics | `f2aff1ce011a55fb800e2c79e9969a4f279dabcc` |

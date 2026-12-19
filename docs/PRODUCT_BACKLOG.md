@@ -24357,17 +24357,17 @@ the serving framing and receipt passes accounted for 21–34% of readiness
 for 256 synced small files, versus 3–6% for the dense control. The
 access probe still runs first; there was no third scan. Eight fresh images
 recovered exact live and retained files across export or owner loss and
-accepted a new synced write. Test a single writer-strict startup projection
-that can resolve admission without mutation. Keep the current opens until
-it proves refusal, exact recovery and full-workload gains. No runtime change.
+accepted a new synced write. Keep the access probe and serving receipt
+validation; the late-fault result below shows why.
 
-**Taken — snajpagent, check fresh receipt refusal at writable FUSE activation.**
-On a retained plain raw singleton, hold the ordinary writable import after
-access approval and before activation. Check which late member faults the
-serving Pool refuses, along with healthy and read-only controls. Compare
-mount visibility, selector state and exact recovery. This is diagnostic work
-for the [startup projection](design/foreground-storage-redesign.md#prepare-the-serving-projection-before-granting-write-authority),
-not a change to admission, native replay, receipt formats or sync.
+**Verified — retain fresh receipt validation at writable FUSE activation.**
+The [six mounted cases](design/foreground-storage-redesign.md#prepare-the-serving-projection-before-granting-write-authority)
+separate an early probe refusal, late serving refusal, and healthy and
+read-only controls. The serving open detected new receipt damage after
+both clean export and owner loss without exposing a mount. Reusing the
+probe's receipt verdict would lose that check. Keep both opens. Any replay
+optimization must retain the serving open's fresh checks and prove a net
+recovery gain. No runtime change.
 
 **Completed — pair raw framing reads at import.** Each Pool-bound PUT may
 read its 16-byte footer, 112-byte intervening integrity trailer, and the next
