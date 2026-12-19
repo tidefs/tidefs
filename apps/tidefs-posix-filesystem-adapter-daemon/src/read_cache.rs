@@ -628,6 +628,7 @@ pub(crate) struct ReadCacheStats {
     hit_probe_ns: u64,
     miss_probe_ns: u64,
     hit_bytes: u64,
+    miss_requested_bytes: u64,
     fills: u64,
     fill_bytes: u64,
     refused_fills: u64,
@@ -696,6 +697,7 @@ impl ReadCacheStats {
             hit_probe_ns: self.hit_probe_ns.saturating_add(other.hit_probe_ns),
             miss_probe_ns: self.miss_probe_ns.saturating_add(other.miss_probe_ns),
             hit_bytes: self.hit_bytes.saturating_add(other.hit_bytes),
+            miss_requested_bytes: self.miss_requested_bytes.saturating_add(other.miss_requested_bytes),
             fills: self.fills.saturating_add(other.fills),
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
@@ -739,8 +741,8 @@ impl ReadCacheStats {
 
 impl fmt::Display for ReadCacheStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "hits={} misses={} hit_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={}",
-            self.hits, self.misses, self.hit_bytes, self.fills, self.fill_bytes,
+        write!(f, "hits={} misses={} hit_bytes={} miss_requested_bytes={} fills={} fill_bytes={} refused_fills={} evictions={} evicted_bytes={} sibling_evictions={} invalidations={}",
+            self.hits, self.misses, self.hit_bytes, self.miss_requested_bytes, self.fills, self.fill_bytes,
             self.refused_fills, self.evictions, self.evicted_bytes, self.sibling_evictions, self.invalidations)?;
         write!(f, " window_hits={} window_hit_bytes={} window_fills={} window_fill_bytes={} window_refused_fills={} window_local_room_refusals={}",
             self.window_hits, self.window_hit_bytes, self.window_fills, self.window_fill_bytes,
@@ -2195,6 +2197,7 @@ impl ReadCache {
         });
         if reply.is_none() {
             self.stats.misses = self.stats.misses.saturating_add(1);
+            self.stats.miss_requested_bytes = self.stats.miss_requested_bytes.saturating_add(u64::from(size));
         }
         reply
     }
@@ -6035,6 +6038,25 @@ mod tests {
         assert_eq!(reply, [b'c', b'd', 0xab, 0xab, 0xab, 0xab, 0xab, 0xab]);
         assert_eq!(cache.get_with_end(1, 0, 4, 7, true, unexpected), None);
         assert_eq!((cache.stats.hits, cache.stats.hit_bytes, cache.stats.misses), (1, 2, 3));
+        assert_eq!(cache.stats.miss_requested_bytes, 13);
+    }
+
+    #[test]
+    fn miss_requested_bytes_counts_probe_width_and_saturates_across_mounts() {
+        let mut a = ReadCache::new(0);
+        let mut b = ReadCache::new(0);
+        for size in [0, 4096, 131072] {
+            assert_eq!(a.get_range(1, 0, size, 0), None);
+        }
+        assert_eq!((a.stats.misses, a.stats.miss_requested_bytes), (3, 135168));
+        assert_eq!(b.get_range(2, 0, 8192, 0), None);
+        let mut pool = a.sample();
+        pool.include(b.sample());
+        assert_eq!((pool.activity.misses, pool.activity.miss_requested_bytes), (4, 143360));
+        b.stats.miss_requested_bytes = u64::MAX - 1;
+        assert_eq!(b.get_range(2, 0, 8192, 0), None);
+        assert_eq!(b.stats.miss_requested_bytes, u64::MAX);
+        assert_eq!(a.stats.plus(b.stats).miss_requested_bytes, u64::MAX);
     }
 
     #[test]

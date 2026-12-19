@@ -35708,10 +35708,11 @@ last delayed the cascade rather than preventing it. Reverse order saved
 three total misses but filled 52 times as many bytes. Future trials
 must account for victim sizes and bytes filled, not just miss counts.
 
-**Taken — show read-cache miss request bytes in live Pool status (`1550dd71`).**
-Count the lengths of requests that miss the owner cache. Verify mixed-width
-FUSE reads, aggregation after a child unmount, and isolation from a second
-Pool. Do not change admission or count the result as member I/O.
+**Live Pool status shows the byte demand of read-cache misses.**
+`miss_requested_bytes` counts request lengths alongside the miss count.
+The [mounted check](../validation/mounted-ram-admission/README.md#count-the-request-bytes-of-read-cache-misses)
+verified mixed-width FUSE reads, child unmount, and isolation between
+Pools. The counter measures cache-probe demand, not member I/O.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm

@@ -232,6 +232,26 @@ revisits hit in each build. Compared with the pre-shift baseline, reclaim
 cut refills by just 56 KiB while adding one eviction and six fill
 refusals.
 
+### Count the request bytes of read-cache misses
+
+Run the [miss request bytes check](miss-request-bytes.py) in a private
+runtime on Linux FUSE:
+
+```sh
+python3 -B validation/mounted-ram-admission/miss-request-bytes.py TIDEFSCTL SCRATCH
+```
+
+On Linux `7.0.0-44-generic`, a 128 KiB root miss and an 8 KiB child miss
+added two misses and 139,264 requested bytes. The warm root reread
+added 131,072 served hit bytes and zero miss bytes. Child unmount kept
+the Pool total and moved 8,192 bytes into `retired_activity`. A 64 KiB
+miss on a second admitted Pool did not change the first Pool's counters.
+The full and cache-only JSON reports agreed with the activity-only
+report, and the text report showed the same total. Read-only reimport
+reset the counters and returned both files byte-for-byte. The stock
+build (`tidefs/tidefs@9ad6aa0168`, tested with `--legacy`) omitted the
+field without changing the existing hit or miss counts.
+
 ### Count misses after a cold copy returns
 
 Keep the existing second-window refusal at the dataset byte limit.

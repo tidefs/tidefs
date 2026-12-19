@@ -406,7 +406,10 @@ total contributed by closed mounts. It is also available with
 `--cache-only --json`.
 `hits` and `misses` count daemon probes, not application reads: Linux page
 hits and reads that bypass this cache count as neither. `hit_bytes` counts
-bytes served, even for short reads. `fills` and `fill_bytes` count accepted
+bytes served, even for short reads. `miss_requested_bytes` sums the lengths
+of probes that miss, before the read result is known. A miss can return fewer
+bytes at EOF or fail, so this counter is not bytes served or member I/O.
+Older owners omit it. `fills` and `fill_bytes` count accepted
 whole files and partial read windows. `refused_fills` counts rejected
 attempts. A first partial read makes no fill attempt. `evictions` and
 `evicted_bytes` measure capacity removals. `sibling_evictions` counts the subset displaced by
