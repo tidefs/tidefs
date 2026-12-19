@@ -35909,6 +35909,11 @@ The [mounted check](../validation/mounted-ram-admission/README.md#count-the-requ
 verified mixed-width FUSE reads, child unmount, and isolation between
 Pools. The counter measures cache-probe demand, not member I/O.
 
+**Taken — snajpagent, report whole-file scan-bypass payload bytes.**
+Count candidate payload bytes next to `scan_bypasses` in the mounted
+owner cache and verify mixed widths, child retirement and Pool isolation
+through live status. Do not change admission, fill or member-read policy.
+
 **Count guest storage reads separately from owner-cache misses.**
 In the [matched backing-file comparison](../validation/mounted-ram-admission/README.md#separate-owner-misses-from-guest-block-reads),
 warm ext4 masked the trial's extra block reads. With cold ext4 backing,
