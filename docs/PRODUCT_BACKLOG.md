@@ -36010,6 +36010,11 @@ dataset budget unused. Test any reuse signal against the matching
 one-pass scan and the switch between two sets that each fit. Keep the
 current policy until a candidate passes those controls.
 
+**Taken — snajpagent, challenge a private short-repeat byte reserve.**
+Compare the fixed-reserve trial against stock on the mounted wide-arrival
+fixture with three arrivals and a longer continuation. Own only short-file
+admission and the comparison fixture, not dispatch or verification.
+
 **Keep stock admission when short repeats compete with wider arrivals.**
 The [mounted competing-arrival test](../validation/mounted-ram-admission/README.md#introduce-wider-files-after-the-short-repeat)
 found two extra 128 KiB misses in each tight layout after third-touch
