@@ -15803,6 +15803,21 @@ passed all 176 exchange boots on `d66fc1213` with no substituted runtime.
 This does not qualify FUSE-origin exchange, physical power cuts, or
 performance.
 
+**Taken — b851: bound the ordinary native rename planner stack.**
+The exact `d66fc1213` install passed exchange, directory replacement and
+vacant directory moves, but hit a kernel double fault on the live indexed
+cross-parent regular-file replacement with 20 seed entries. The console
+shows the stack pointer adjacent to the task guard during a directory
+page read. The planner added 320 bytes of fixed stack over `802936265`;
+the same module passed the earlier test-only run, so a single green boot
+cannot close this. Keep the existing namespace proof and exact successor
+checks. Separate temporary planning work from the active call chain and
+compare compiled frames; test repeated indexed replacement and both
+exchange and rename recovery with the proposed module and exact package.
+Do not change kernel stack configuration, wire format, or barriers.
+VM102 failed runtime ledger (`d66fc1213-installed-exchange-retest.2WnusS`):
+`c7cc814fcc7e8f57a65c3385ea1398ae4c2235e6bf0cec4b87f645b21aee7900`.
+
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
 publishes both parent edits and the source inode metadata in one authenticated
