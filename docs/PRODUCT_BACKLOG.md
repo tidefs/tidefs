@@ -35393,6 +35393,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — compare refills at the edge of adjacent cached windows (`1550dd71`).**
+Check whether a repeated overlapping read discards a recently used
+window. Compare exact mounted hits and charges before changing how the
+owner replaces it.
+
 **Keep a short EOF tail when the last full page fills.**
 Replace the paid page in place when the new page joins the tail in the
 same file generation. Two mounted runs turned 16 next-tail misses into
