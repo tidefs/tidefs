@@ -23,7 +23,12 @@ more than 2 GiB of scratch disk and 2 GiB of memory for the inner guest.
 3. Run `nix build --no-write-lock-file --max-jobs 1 --cores 8
    --print-out-paths --no-link .#kernel .#modules .#userspace` there.
    Pass the resulting kernel's `bzImage` and the two OpenZFS outputs to
-   the runner. Do not copy software into an installed kernel or toolkit.
+   the runner. The module derivation uses the same pinned LLVM as the
+   kernel and adds the LLVM linker and binary tools to its own build
+   inputs. The wrapped Clang needs one unused-argument diagnostic flag;
+   otherwise the module build probe can incorrectly report that the
+   built kernel does not support modules. The recipe keeps all feature
+   probes enabled. Do not copy software into an installed kernel or toolkit.
 
 ## Run on isolated media
 

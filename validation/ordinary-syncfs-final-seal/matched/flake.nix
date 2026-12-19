@@ -25,7 +25,16 @@
     in {
       packages.${system} = {
         inherit kernel;
-        modules = zfs { inherit kernel; configFile = "kernel"; kernelModuleMakeFlags = [ "LLVM=1" ]; };
+        modules = (zfs {
+          inherit kernel;
+          configFile = "kernel";
+          kernelModuleMakeFlags = [ "LLVM=1" ];
+        }).overrideAttrs (old: {
+          nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.llvmPackages_19.lld pkgs.llvmPackages_19.llvm ];
+          preConfigure = (old.preConfigure or "") + ''
+            export NIX_CFLAGS_COMPILE="$NIX_CFLAGS_COMPILE -Wno-unused-command-line-argument"
+          '';
+        });
         userspace = zfs { configFile = "user"; enablePython = false; };
       };
     };
