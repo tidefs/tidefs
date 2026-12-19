@@ -4302,6 +4302,68 @@ matched OpenZFS and exact recovery gates.
 | Plain console archive | `22fa43f5706be0b7084843d6eccd91f0871b1f0485ea2c8064b1368297618255` |
 | Cached console archive | `87ae2d7b644768dcc80b19ecac058aa2e00e1cbc444998506d0c6e5c0f02f443` |
 
+##### Separate the overwrite claims from the mixed checkpoint
+
+The plain mount holds two file claims before `SYNCFS`, but neither
+contains the exact namespace and reclaim work needed to select the turn.
+On the cached mount, each writeback and timestamp pair consumes its own
+checkpoint. The extra checkpoint writes metadata again; it does not
+write either file body twice.
+
+Each 64 KiB overwrite charged 68,217 bytes, including 1,071 for one
+canonical root. The quote had zero UNWRITTEN conversion credit. The
+first content seal moved its root allowance into the filesystem's staged
+checkpoint. The second consumed its content backing and released its
+root allowance. The ordinary owner temporarily removes the last root
+placeholder while it prices the actual checkpoint under the same owner
+turn. The combined checkpoint quote observed no other held payload or
+root growth in this run. It is not a transferable reservation at `WRITE`
+or `MKDIR` admission.
+
+| In 64 turns, before close and export | No kernel writeback | Kernel writeback |
+| --- | ---: | ---: |
+| Simultaneous file claims from the workload | 2 | 1 |
+| File content batches | 128 | 128 |
+| File content and placement record bytes, excluding the one 288-byte receipt ceiling refill | 8,589,568 | 8,589,568 |
+| Checkpoints selecting the workload | 64 | 128 |
+| Checkpoint append bytes, including placement records and the canonical root pair | 2,327,012 | 3,652,292 |
+| Append bytes in one such checkpoint | 24,939–43,938 | 16,618–39,421 |
+
+A file batch wrote 67,106 record bytes plus a 96-byte stopping header.
+The receipt ceiling advanced once outside these coalesced records in
+each arm. The resource ledger, append record count, and guest device
+counters measure different things. The checkpoint row excludes the
+three fixed selector writes and the stopping header. Device counters
+still include them, the extra barriers, and work during export. The
+trace confirms two private content seals even when the owner selects one
+mixed root. It does not show that accepted writes fail to drain under
+pressure, or that deleting a duplicate root allowance would make room
+for the full checkpoint.
+
+The selected arena must give a namespace edit its own page and recovery
+budget before admitting it to the same turn as a funded overwrite. Keep
+the two file grants and the control floor intact as the candidate takes
+custody of the edits. Charge reclaim and a receipt/epoch refill or handoff
+where the selected format requires them. The current compact carrier's
+fixed namespace is not evidence that a mounted `mkdir` fits. Qualify one
+bounded namespace edit against the same publisher first. Then test
+exact-fit and one-unit-short admission with the older edits already held;
+refusal must leave those edits payable. A crash before selection must not
+recover a lone new name, and a successful covering barrier must recover
+the two files and name together. Repeat the settlement comparison without
+instrumentation before promoting runtime code.
+
+The spending trace ran on the same disposable raw geometry and forwarding
+kernel as the census. Both arms passed exact read-only reopen and scrub
+after clean export. These are counts, not a latency or crash result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic source | `8a347278650973aee81f2e524fcd998ceb60e95e` |
+| Harness and rows, `experiment/ordinary-syncfs-spending` | `693a18a68d277df1d992b9fa8de00fb9084c573d` |
+| Plain live console | `a8cf015162d667b386ab759c27f6357c5bde6bd842a58d8c222e0369b348e30c` |
+| Cached live console | `06863119ea4469ce2c1ab29e3b05ebfa935ae668be8fe0938b4463f80ca88e81` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

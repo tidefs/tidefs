@@ -26304,12 +26304,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, account for ordinary mixed `syncfs` spending.**
-Trace the two buffered claims and the actual content, checkpoint and
-reclaim appends for the existing two-overwrite and `mkdir` carrier.
-Separate the quote, the fixed reserve and the records that reached the
-member. This is diagnostic work for the selected-arena design. It does
-not change legacy claim sizing, timestamp handling, or checkpoint policy.
+**Measured — file claims and checkpoint spending in ordinary mixed `syncfs`.**
+The [append trace](design/foreground-storage-redesign.md#separate-the-overwrite-claims-from-the-mixed-checkpoint)
+found equal file-content spending and 57% more checkpoint append bytes
+with kernel writeback, before close and export. The two file claims on
+plain FUSE are not a quote for the full namespace and reclaim checkpoint.
+Both modes passed exact reopen and scrub. This closes the spending trace;
+no legacy claim sizing, timestamp handling or checkpoint policy changes.
 
 **Measured — timestamp writeback splits ordinary mixed `syncfs`.**
 The [request census](design/foreground-storage-redesign.md#attribute-mixed-syncfs-publications-to-fuse-calls)
