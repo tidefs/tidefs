@@ -7927,6 +7927,131 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "requires /dev/fuse in a private Linux mount namespace"]
+    fn pool_export_receipt_requires_winning_fuse_shutdown_admission() {
+        use crate::fuse_vfs_adapter::FuseVfsAdapter;
+        use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
+        use tidefs_local_filesystem::{PoolDatasetOwner, RootAuthenticationKey};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let backing = scratch.path().join("store");
+        let path = scratch.path().join("mount");
+        fs::create_dir(&backing).unwrap();
+        fs::create_dir(&path).unwrap();
+        let pool = SharedPoolDatasetOwner::new(
+            PoolDatasetOwner::open_with_root_authentication_key(
+                &backing,
+                tidefs_local_object_store::StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+            )
+            .unwrap(),
+        );
+        let adapter = FuseVfsAdapter::new(Box::new(VfsLocalFileSystem::from_shared_filesystem(
+            pool.clone(),
+        )))
+        .unwrap();
+        let engine = adapter.engine_handle();
+        let replacement = adapter.dataset_replacement_handle();
+        let session = fuser::spawn_mount2(adapter, &path, &[]).unwrap();
+        crate::wait_for_mount_init(&session).unwrap();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut owner = start_local_fuse_owner(
+            LiveOwnerConfig {
+                pool_name: "tank".into(),
+                pool_uuid: [0x54; 16],
+                backing_dir: backing,
+                mountpoint: path.clone(),
+                runtime_dir: scratch.path().join("run"),
+                read_only: false,
+                rebuild_only: false,
+            },
+            engine,
+            replacement,
+            pool.clone(),
+            Arc::clone(&shutdown),
+            RootCarrierStartup::Managed {
+                session: Some(session),
+                path: &path,
+                exit_on_unmount: false,
+                policy: ManagedRootPolicy {
+                    profile: CoherencyProfile::Strict,
+                    fixed_read_cache: false,
+                    request_demand: None,
+                    writeback_cache_timeout: None,
+                    fs_name: "tidefs".into(),
+                    mount_options: Default::default(),
+                },
+            },
+        )
+        .unwrap_or_else(|error| panic!("start mounted test owner: {}", error.reason));
+        let endpoint = owner.endpoint.as_ref().unwrap();
+        let manifest: LiveOwnerManifest =
+            serde_json::from_slice(&fs::read(&endpoint.manifest_path).unwrap()).unwrap();
+        let mut client = UnixStream::connect(&endpoint.socket_path).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::PoolExport, "tank");
+        request.output = LivePoolAdminOutput::MachineJson;
+        assert!(!shutdown.load(Ordering::Acquire));
+        writeln!(client, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !shutdown.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            shutdown.load(Ordering::Acquire),
+            "first export did not admit shutdown"
+        );
+        assert!(!FuseExportUnmount::path_is_mountpoint(&path).unwrap());
+        owner.drain_carriers().unwrap();
+        crate::close_mounted_filesystem(&pool).unwrap();
+        owner.retire_endpoint().unwrap();
+        owner.complete_export(Ok(()));
+
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        let first: LivePoolAdminResponse = serde_json::from_str(&reply).unwrap();
+        assert_eq!(first.exit_code, 0, "{first:?}");
+        let LivePoolAdminResponseBody::MachineJson(report) = first.body else {
+            panic!("first export did not return a completion receipt");
+        };
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(
+            report["mountpoint"],
+            path.canonicalize().unwrap().to_str().unwrap()
+        );
+        assert_eq!(report["shutdown_completed"], true);
+
+        // Enter at the export handler to select the race deterministically:
+        // the second client passed the early dispatch check but reached the
+        // registry only once the real socket request had admitted shutdown.
+        let late = pool_export(
+            &request,
+            &manifest,
+            #[cfg(feature = "block-volume")]
+            &owner.block_export,
+            &owner.export_completion,
+            &shutdown,
+        );
+        eprintln!(
+            "checked primary: {}; delayed reply: {late:?}",
+            report["mountpoint"]
+        );
+        assert_eq!(late.exit_code, 1, "{late:?}");
+        let LivePoolAdminResponseBody::Error {
+            message,
+            machine_json,
+        } = late.body
+        else {
+            panic!("late export did not return a refusal");
+        };
+        assert!(message.contains("pool owner is shutting down"));
+        assert!(machine_json.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn pool_export_mount_identity_requires_one_fuse_mount() {
         let path = Path::new("/mnt/with space");
         let fuse = b"42 20 0:18 / /mnt/with\\040space rw - fuse tidefs rw\n";
