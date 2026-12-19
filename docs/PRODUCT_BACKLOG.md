@@ -8434,10 +8434,14 @@ flush. If stdout fails, the CLI exits 1 and reports the output failure and
 any owner errors on stderr. Direct status, Pool scan, offline routes, and
 text output are unchanged.
 
-**Taken — a013: deadline for Pool-scoped live dataset inventory.** Apply the
-existing five-second connected readout budget to live `dataset list`,
-`filesystem list`, and `volume list` for a selected Pool. Keep normal and
-exported inventory, snapshot scans, and mutating commands unchanged.
+**Pool-scoped live dataset inventory stops waiting for a stalled owner.**
+`dataset list`, `filesystem list`, and `volume list` use one five-second
+budget for the connected owner exchange. A timeout reports the selected Pool
+and exits 1 without inventory rows. On Linux, the former CLI accepted a valid
+reply after the deadline; the fixed CLI refused it for all three commands.
+A real FUSE owner and an exported Pool returned the same dataset paths and
+types in text and JSON. Snapshot lists and mutating commands keep their
+existing reply behavior. The deadline does not cancel work in the owner.
 
 **Aggregate inventory stops waiting for a stalled connected owner.**
 The old `pool list` stalled on a partial reply and never queried a later

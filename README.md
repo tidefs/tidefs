@@ -384,7 +384,9 @@ without a name to inspect live userspace pools on this host.
 `filesystem list` and `volume list` provide the corresponding typed views.
 Aggregate inventory allows five seconds for each connected owner to reply.
 If an owner times out, the command keeps the other rows, reports the error,
-and exits nonzero. Commands targeting one named Pool are unchanged.
+and exits nonzero. The three dataset listings also use that deadline for a
+single live Pool selected with `--pool`. If its reply times out, the command
+reports the error without listing any datasets.
 A busy FUSE writer does not block dataset listing. The list still shows
 committed datasets and their mountpoints; it shows `-` (JSON `null`) when
 current space usage and availability cannot be sampled. Use `pool scan
