@@ -17911,6 +17911,13 @@ refusal/fencing test open. It needs a controlled fault at the member read
 boundary or a confirmed eviction there; do not treat a cache hit as a
 new observation of the device.
 
+**Taken — session b851, post-selection member-read fault fixture.**
+Use a private diagnostic VFS module built from the installed control's source
+and stock kernel. Inject one `EIO` into the unrelated layout or receipt read
+only during installed-state verification, after both selector readbacks.
+Keep the rest of the mounted path unchanged and use stock binaries for cold
+handback. This is native-origin QA, not a new storage or validation mode.
+
 **Exact installed `837133f1f` ordinary cross-directory rename.** All
 four vacant/replacement and inline/indexed cases passed in 44 disconnected
 KVM boots. Both acknowledged replacements preserved the victim's old inode
