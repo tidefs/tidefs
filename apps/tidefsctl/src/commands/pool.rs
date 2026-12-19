@@ -1279,12 +1279,14 @@ fn handle_pool_import(
         };
         match result {
             Ok(()) => {
-                if json {
-                    println!("{}", serde_json::json!({"ok": true, "pool_name": pool_name, "owner": "kernel", "read_only": read_only}));
-                } else {
-                    let mode = if read_only { "read-only" } else { "range-writes" };
-                    println!("pool imported {mode} by kernel: {pool_name}");
-                }
+                let mode = if read_only { "read-only" } else { "range-writes" };
+                write_kernel_pool_outcome(
+                    "import",
+                    format_args!("pool imported {mode} by kernel: {pool_name}"),
+                    json.then(|| serde_json::json!({
+                        "ok": true, "pool_name": pool_name, "owner": "kernel", "read_only": read_only,
+                    })),
+                );
                 return;
             }
             Err(error) => {
@@ -1761,6 +1763,17 @@ fn try_write_pool_stdout(
     let mut out = io::stdout().lock();
     write(&mut out)?;
     out.flush()
+}
+
+fn write_kernel_pool_outcome(
+    operation: &str,
+    outcome: std::fmt::Arguments<'_>,
+    report: Option<serde_json::Value>,
+) {
+    write_pool_stdout(operation, Some(outcome), |stdout| match report {
+        Some(report) => writeln!(stdout, "{report}"),
+        None => writeln!(stdout, "{outcome}"),
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2450,16 +2463,18 @@ fn handle_pool_export(
         if let Err(error) = result {
             exit_pool_export_error(&pool_name, json, None, error);
         }
-        if json {
-            println!("{}", serde_json::json!({
-                "pool_name": pool_name,
-                "operation": "export",
-                "state": "Exported",
-                "owner_kind": "kernel",
-            }));
-        } else {
-            println!("pool exported by kernel: {pool_name}");
-        }
+        write_kernel_pool_outcome(
+            "export",
+            format_args!("pool exported by kernel: {pool_name}"),
+            json.then(|| {
+                serde_json::json!({
+                    "pool_name": pool_name,
+                    "operation": "export",
+                    "state": "Exported",
+                    "owner_kind": "kernel",
+                })
+            }),
+        );
         return;
     }
 
