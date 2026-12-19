@@ -1783,3 +1783,52 @@ integrated package of current `master`.
 | Four workload pairs | `1c8d5fd446084c72d7caef7ae0d9c1daf60ec362a7403d33b406925a2b55549f` |
 | Diagnostic block build | `02549a28de9e52de1ee0f6290de1ec0bb9ca971cef959724bfa7a264e5b2b8c4` |
 | Native block FLUSH, fault and cold handback | `6fd7ca7e980eb9adc7d6d5226216560e18b8f03355f23a76ba7deaef9353de72` |
+
+#### Native append chooses EOF across hard links
+
+The exact installed `531c49c71` kernel carrier opened an `O_APPEND`
+descriptor but returned `EOPNOTSUPP` on write. The two rejected calls
+left the file positions, native and FUSE readback, and every member
+byte unchanged. Ext4 accepted two concurrent 64 KiB records through
+separate aliases, preserved both inode identities, and retained exact
+bytes after an abrupt VM stop. Both an open-time flag and `F_SETFL`
+were exercised. Each append kept its own record contiguous.
+
+Keeping the same installed CLI and Linux `7.3.8` kernel, the rebuilt
+VFS module matched those results. `pwrite` with inherited append and
+`pwritev2(RWF_APPEND)` appended without moving the open description's
+position. `RWF_NOAPPEND` wrote at the explicit offset. The file-size
+limit admitted exactly four bytes of an eight-byte append and returned
+`EFBIG` with no position change on the next call. The same bytes and
+inode identities were present through both aliases in cold native VFS
+and read-only FUSE. The baseline and candidate each ran 14 boots,
+including ext4 controls.
+
+For both flag schedules, an injected first-normal-selector write error
+returned `EIO` without advancing the description. Reads through the
+other alias and a separate inode and file sync were fenced. Cold
+read-only native VFS left both old aliases and the full member intact.
+Intact repair recovered exactly the staged append and preserved both
+aliases in native VFS and read-only FUSE (12 boots). The checked-in
+`--sync-growth-only` runner adds a hard-linked `O_SYNC|O_APPEND` arm:
+`writev` returned only the accepted 128 KiB prefix across a chunk
+boundary; failure left the non-EOF position intact; readmission and
+cold handback preserved the exact bytes, identity, link count, and the
+reported success timestamps. All 22 boots passed, including the old
+single-link cases. The focused changed-package build and 250-theorem
+namespace audit passed.
+
+The full-root publication still requires a clean predecessor. The
+separate selected-intent lane keeps its one-link admission rule.
+Detached append, sparse or pending-intent predecessors, and writable
+mappings are not covered. The prior same-kernel `generic/001` timing
+(90.36 s vs ext4 3.46 s) remains a failed gate, not a timing for this
+patch. The change fixes correctness and does not qualify performance.
+
+| VM102 evidence | SHA-256 |
+| --- | --- |
+| Installed baseline (`native-append-offset-fixture.fOkE8q/baseline`) | `118ca3131826c99f64daa9ad04a74cad31e2bd93f8eb1de0da1e04d5156aad76` |
+| Rebuilt module live and cold, same directory `/candidate` | `b0f71d515479edc357b1a8edc248a814c790da13822e25f7734ffb299483d2fc` |
+| Selector failures (`native-append-offset-fault.oiIzcv/candidate`) | `b1745d07a18d1a158c7018d0f2c0eb407e4a17de73fd7d3454754ac423c1e3f2` |
+| Sync-growth regression (`native-append-offset-linked-regression.7iSuty`) | `7e4986759f5f4bf48bb473288178360eaa5b3acf815f0ae5c53ee62a8ba836dc` |
+| Rebuilt module stage (`native-append-offset-build.LqlB98`) | `8a1d30b729a3b0c52fed7ddefdbe2dde78d1bd580be97d23e92d8cf30c3b21f8` |

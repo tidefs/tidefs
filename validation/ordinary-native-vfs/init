@@ -963,6 +963,7 @@ growseed|growlive|growfault|growold|growrepair|growhandoff|growinvalid|growspanf
     old=$($bb sed -n 's/.* tidefs_growth_old=\([0123]\).*/\1/p' /proc/cmdline)
     sync_arg=
     if $bb grep -qw tidefs_growth_sync=1 /proc/cmdline; then sync_arg=osync; fi
+    if $bb grep -qw tidefs_growth_linked=1 /proc/cmdline; then export TIDEFS_GROW_LINKED=1; fi
     access=range-writes
     case "$phase" in growold|growhandoff) access=read-only;; esac
     if [ "$phase" = growspanfuse ]; then

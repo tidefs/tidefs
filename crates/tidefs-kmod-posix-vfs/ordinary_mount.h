@@ -405,16 +405,23 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	if (sb_rdonly(sb))
 		return -EROFS;
 	if (iocb->ki_pos < 0 ||
-	    (iocb->ki_flags & (IOCB_DIRECT | IOCB_APPEND | IOCB_NOWAIT)))
+	    (iocb->ki_flags & (IOCB_DIRECT | IOCB_NOWAIT)))
 		return -EOPNOTSUPP;
 	if (!len)
 		return 0;
 	inode_lock(inode);
+	/* VFS unlink serializes with inode_lock; only a published pin sets this. */
+	detached = inode->i_private != NULL;
+	if (detached && (iocb->ki_flags & IOCB_APPEND)) {
+		rc = -EOPNOTSUPP;
+		goto unlock;
+	}
+	/* Linux has resolved the per-call flags. It selects EOF here, while
+	 * the same inode lock covers all alias writes and the size update.
+	 */
 	rc = generic_write_checks(iocb, from);
 	if (rc <= 0)
 		goto unlock;
-	/* VFS unlink serializes with inode_lock; only a published pin sets this. */
-	detached = inode->i_private != NULL;
 	grow = iocb->ki_pos == i_size_read(inode);
 	if (!grow && !detached && (rc != len || len > 4096 ||
 		      !(iocb->ki_flags & (IOCB_DSYNC | IOCB_SYNC)))) {

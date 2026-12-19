@@ -730,37 +730,38 @@ def native_sync_growth(seed):
         assert values and all(a == b for a, b in (value.split(':') for value in values)), values
         return values
 
-    def run(path, phase, label, old, fault=None):
+    def run(path, phase, label, fault=None):
         return boot(path, 'inline', phase, f'sync-grow-{label}', fault=fault,
-                    extra=f'tidefs_growth_old={old} tidefs_growth_sync=1')
+                    extra=f'tidefs_growth_old={old} tidefs_growth_sync=1 tidefs_growth_linked={linked}')
 
-    for old in (0, 2):
-        image = work / f'sync-grow-{old}.raw'
+    for old, linked in ((0, 0), (2, 0), (2, 1)):
+        case = f'{old}-linked' if linked else str(old)
+        image = work / f'sync-grow-{case}.raw'
         sp.run(['cp', '--sparse=always', seed, image], check=True)
-        run(image, 'growseed', f'seed-{old}', old)
+        run(image, 'growseed', f'seed-{case}')
         prior = select(image)
         assert prior == [prior[0]] * 3
         generation = u64(prior[0], 0) + 1
-        failed = work / f'sync-grow-fault-{old}.raw'
+        failed = work / f'sync-grow-fault-{case}.raw'
         sp.run(['cp', '--sparse=always', image, failed], check=True)
-        live = stamps(run(image, 'growlive', f'live-{old}', old), 'ack')
+        live = stamps(run(image, 'growlive', f'live-{case}'), 'ack')
         assert len(live) == 1
         selected = select(image)
         assert selected == [selected[2]] * 3 and u64(selected[2], 0) == generation
-        assert stamps(run(image, 'growhandoff', f'handoff-{old}', old), 'cold') == live * 2
+        assert stamps(run(image, 'growhandoff', f'handoff-{case}'), 'cold') == live * 2
         assert select(image) == selected
-        conf = evidence / f'sync-grow-fault-{old}.conf'
+        conf = evidence / f'sync-grow-fault-{case}.conf'
         conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                         f'sector = "{slots[generation & 1] // 512}"\n')
-        out = run(failed, 'growfault', f'fault-{old}', old, fault=f'blkdebug:{conf}:{failed}')
+        out = run(failed, 'growfault', f'fault-{case}', fault=f'blkdebug:{conf}:{failed}')
         assert 'I/O error, dev vda' in out and 'Structure needs cleaning' in out
         pending = select(failed)
         assert pending[:2] == prior[:2] and u64(pending[2], 0) == generation
-        out = run(failed, 'growold', f'old-{old}', old)
+        out = run(failed, 'growold', f'old-{case}')
         assert select(failed) == pending
-        stamp = stamps(run(failed, 'growrepair', f'repair-{old}', old), 'cold')
+        stamp = stamps(run(failed, 'growrepair', f'repair-{case}'), 'cold')
         assert len(stamp) == 1 and select(failed) == [pending[2]] * 3
-        assert stamps(run(failed, 'growhandoff', f'recovered-{old}', old), 'cold') == stamp * 2
+        assert stamps(run(failed, 'growhandoff', f'recovered-{case}'), 'cold') == stamp * 2
         failed.unlink()
         image.unlink()
 

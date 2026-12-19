@@ -17262,12 +17262,12 @@ in both schedules. A cold owner reopened all 8 MiB and the synced FUSE
 file in each case. This is local M3, not clustered election or a physical
 power cut.
 
-**Taken — session b851, ordinary native Linux append offsets.**
-Compare the installed ordinary native iterator with ext4 for concurrent
-appends through hard links, short counts, and Linux positional append flags.
-Use only the current stable EOF publication and size bound. Check exact
-cold bytes and a real selector failure. Do not change the shared prefix,
-pending data rules, block paths, FUSE-origin writes, or detached files.
+**Ordinary native Linux append offsets and retained hard links.**
+The [native VFS checks](../validation/ordinary-native-vfs/README.md#native-append-chooses-eof-across-hard-links)
+cover concurrent writes, positional flags, short counts and selector
+failure on the clean, linked EOF path. This uses the existing full-root
+write. It does not change pending intents, detached files or the failed
+`generic/001` performance gate.
 
 **Taken — session b851, use the common recovery prefix for local EOF growth.**
 Specify and check bounded, contiguous appends to one ordinary local file

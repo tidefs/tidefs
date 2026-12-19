@@ -75,6 +75,7 @@ static void large(int dir, const char *phase, int arm)
     const off_t prior = arm == 3 ? 116 * 4096 : before_cut;
     const size_t added = arm == 3 ? append_len : grain;
     char data[4096];
+    const int linked = getenv("TIDEFS_GROW_LINKED") != NULL;
     if (!strcmp(phase, "growseed")) {
         int fd = openat(dir, "subdir/grow", O_WRONLY | O_CREAT | O_EXCL, 0644);
         CHECK(fd >= 0);
@@ -88,11 +89,15 @@ static void large(int dir, const char *phase, int arm)
             pos += (off_t)n;
         }
         CHECK(fsync(fd) == 0 && close(fd) == 0);
+        if (linked)
+            CHECK(linkat(dir, "subdir/grow", dir, "subdir/growalias", 0) == 0);
     } else if (!strcmp(phase, "growlive") || !strcmp(phase, "growfault")) {
-        int fd = openat(dir, "subdir/grow", O_RDWR | (full_sync ? O_SYNC : 0));
+        int fd = openat(dir, linked ? "subdir/growalias" : "subdir/grow",
+                        O_RDWR | (linked ? O_APPEND : 0) | (full_sync ? O_SYNC : 0));
         CHECK(fd >= 0);
         check_large(fd, prior);
-        CHECK(lseek(fd, 0, SEEK_END) == prior);
+        off_t pos = linked ? 8 : prior;
+        CHECK(lseek(fd, pos, SEEK_SET) == pos);
         ssize_t written;
         if (arm == 2) {
             // Cross two grains and leave an unconsumed suffix in the vector.
@@ -106,7 +111,7 @@ static void large(int dir, const char *phase, int arm)
         }
         if (!strcmp(phase, "growfault")) {
             CHECK(written == -1 && errno == EIO);
-            CHECK(lseek(fd, 0, SEEK_CUR) == prior);
+            CHECK(lseek(fd, 0, SEEK_CUR) == pos);
             CHECK(fsync(fd) == -1 && errno == EIO);
             CHECK(pread(fd, data, 1, 0) == -1 && errno == EIO);
         } else {
@@ -125,7 +130,16 @@ static void large(int dir, const char *phase, int arm)
     } else {
         int fd = openat(dir, "subdir/grow", O_RDONLY);
         CHECK(fd >= 0);
-        check_large(fd, !strcmp(phase, "growold") || !strcmp(phase, "growspanfuse") ? prior : prior + (off_t)added);
+        off_t size = !strcmp(phase, "growold") || !strcmp(phase, "growspanfuse") ? prior : prior + (off_t)added;
+        check_large(fd, size);
+        if (linked) {
+            struct stat orig, alias;
+            int other = openat(dir, "subdir/growalias", O_RDONLY);
+            CHECK(other >= 0 && fstat(fd, &orig) == 0 && fstat(other, &alias) == 0);
+            CHECK(orig.st_ino == alias.st_ino && orig.st_nlink == 2 && alias.st_nlink == 2);
+            check_large(other, size);
+            CHECK(close(other) == 0);
+        }
         if (full_sync) stamp(fd, "cold");
         CHECK(close(fd) == 0);
     }

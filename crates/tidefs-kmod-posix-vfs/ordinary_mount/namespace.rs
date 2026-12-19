@@ -529,7 +529,7 @@ impl Namespace {
     pub(super) fn growth_base(&self, n: u64, offset: u64) -> Result<(u64, &File, u64)> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
         if inode.kind != FILE
-            || inode.links != 1
+            || inode.links == 0
             || inode.size != offset
             || inode.attr.mode & 0o6000 != 0
         {
@@ -545,6 +545,10 @@ impl Namespace {
 
     /// Exact inode incarnation and dense allocated base of a selected append.
     pub(super) fn append_base(&self, n: u64, eof: u64) -> Result<(u64, u64, u64)> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.links != 1 {
+            return Err(unsupported());
+        }
         let (version, file, timestamp) = self.growth_base(n, eof)?;
         let grain = wire::NATIVE_GROWTH_GRAIN;
         if file.len() as u64 != eof.div_ceil(grain) {
@@ -556,8 +560,7 @@ impl Namespace {
                 return Err(unsupported());
             }
         }
-        let birth = self.0.get(&n).ok_or_else(dirty)?.birth;
-        Ok((birth, version, timestamp))
+        Ok((inode.birth, version, timestamp))
     }
 
     pub(super) fn check_append_cover(&self, first: wire::AppendEntry, eof: u64, stamp: u64) -> Result<()> {
