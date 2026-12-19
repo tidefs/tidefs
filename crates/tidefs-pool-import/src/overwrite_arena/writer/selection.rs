@@ -487,6 +487,69 @@ mod tests {
     use crate::overwrite_arena::{admit, seed::create_disposable};
 
     #[test]
+    fn split_cannot_spend_either_held_overwrite() {
+        for extra in [0, 1] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("member");
+            let locks = dir.path().join("locks");
+            let id = Identity { pool: [1; 16], member: [2; 16] };
+            let secret = [4; 32];
+            create_disposable(&path, "arena-qa-grant-credit", id, DatasetId([3; 16]), &secret, 4).unwrap();
+            let mut admission = Some(admit(&path, &locks, id, false).unwrap());
+            let mut writer = Writer::start(&mut admission, &secret).unwrap();
+            for i in 0..12 {
+                let mut name = [b'a'; 255];
+                name[253] = b'A' + i;
+                let (_, work) = writer.begin_mkdir(&name, 0o750, 42, 43, 456).unwrap();
+                writer.finish_publication(work.run()).unwrap();
+            }
+            let before = writer.choice;
+            let preferred = writer.state.live.mappings.clone();
+            let free_pages = 2 * WRITE_PAGES + CONTROL_FLOOR + MKDIR_PAGES - 1 + extra;
+            // Charge synthetic non-reachable occupancy in the allocator only.
+            // Both write grants and all selected media stay real.
+            for slot in 0..ARENA_SLOTS {
+                if writer.state.pages.len() == ARENA_SLOTS as usize - free_pages { break; }
+                writer.state.pages.entry(slot).or_insert(before.root);
+            }
+            let mappings = [(InodeKey(2, 1), 0), (InodeKey(3, 1), 0)];
+            let writes = mappings.map(|mapping| writer.reserve(mapping,
+                vec![mapping.0.0 as u8; GRAIN_BYTES as usize].into()).unwrap().unwrap());
+            let dir_name = [b'z'; 255];
+            let edit = writer.begin_mkdir(&dir_name, 0o750, 42, 43, 789);
+            assert_eq!(writer.choice, before);
+            assert_eq!(writer.state.live.mappings, preferred);
+            let work = if extra == 0 {
+                assert!(matches!(edit, Err(MkdirError::NoSpace)));
+                assert_eq!(writer.publisher_head().unwrap().choice(), before);
+                None
+            } else {
+                let (_, work) = edit.unwrap();
+                assert_eq!(work.slots.len(), MKDIR_PAGES);
+                assert_eq!(free_pages - work.slots.len(), 2 * WRITE_PAGES + CONTROL_FLOOR);
+                Some(work)
+            };
+            assert!(writer.free.is_empty());
+            let placed = writes.map(|write| writer.collect(write.run()).unwrap().unwrap());
+            if let Some(work) = work { writer.finish_publication(work.run()).unwrap(); }
+            assert!(writer.preserves_held_writes(0));
+            for (mapping, replacement) in mappings.into_iter().zip(placed) {
+                writer.select_overwrite(mapping, replacement, 999).unwrap();
+                assert!(writer.preserves_held_writes(0));
+            }
+            writer.export().unwrap();
+            let member = admit(&path, &locks, id, true).unwrap();
+            let state = member.inspect_metadata(&secret).unwrap().state;
+            assert_eq!(state.live.inodes.values().any(|inode| inode.name == dir_name), extra == 1);
+            assert_eq!(state.retained.as_ref().unwrap().files.mappings, preferred);
+            for (mapping, replacement) in mappings.into_iter().zip(placed) {
+                assert_eq!(state.live.mappings[&mapping], replacement);
+            }
+            member.export().unwrap();
+        }
+    }
+
+    #[test]
     fn mkdir_uses_neither_the_control_floor_nor_retained_pages() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("member");

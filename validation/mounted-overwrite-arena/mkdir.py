@@ -13,7 +13,7 @@ import stat
 import subprocess
 import tempfile
 
-from run import ARENA, COPIES, DATA, FRAME, GRAIN, KEY, expect_io, pread, until, word
+from run import ARENA, COPIES, DATA, FRAME, GRAIN, KEY, expect_io, overwrite, pread, until, word
 
 
 def run(bins, work):
@@ -23,15 +23,24 @@ def run(bins, work):
     locks, sockets = work / "locks", work / "sockets"
     locks.mkdir(mode=0o700)
     sockets.mkdir(mode=0o700)
+    pair = work / "held-pair"
+    pair.mkdir()
+    arm, release = pair / "arm", pair / "release"
+    first, second = pair / "first", pair / "second"
+    pair_env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE="held-pair",
+                    TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_RELEASE=str(release),
+                    TIDEFS_ARENA_QA_READY=str(first), TIDEFS_ARENA_QA_READY_PEER=str(second),
+                    TIDEFS_ARENA_QA_MEMBER=str(pair / "member"))
     hosts = []
     try:
         for lane in ("read", "write"):
-            proc = subprocess.Popen([bins / "tidefs-arena-host", lane, sockets, locks, "2", "1"])
+            proc = subprocess.Popen([bins / "tidefs-arena-host", lane, sockets, locks, "3", "2"],
+                                    env=pair_env if lane == "write" else None)
             hosts.append(proc)
             sock = sockets / f"arena-{lane}.sock"
             until(lambda: sock.is_socket() or proc.poll() is not None, f"{lane} ready")
             assert proc.poll() is None
-        for index, stage in enumerate(("ack", "witness", "one-normal")):
+        for index, stage in enumerate(("ack", "witness", "one-normal", "held-pair")):
             case(bins, work, locks, sockets, shim, index, stage)
     finally:
         for proc in reversed(hosts):
@@ -46,7 +55,7 @@ def run(bins, work):
 
 def case(bins, work, locks, sockets, shim, index, stage):
     base = work / stage
-    base.mkdir()
+    base.mkdir(exist_ok=True)
     member, mount = base / "member", base / "mnt"
     mount.mkdir()
     arm, ready = base / "arm", base / "ready"
@@ -135,6 +144,41 @@ def case(bins, work, locks, sockets, shim, index, stage):
         check_files()
         arm.touch()
         stamp = None
+        if stage == "held-pair":
+            first, second, release = base / "first", base / "second", base / "release"
+            targets = (mount / "alpha", mount / "beta")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads:
+                writes = [threads.submit(overwrite, target, tag) for target, tag in zip(targets, (0xc1, 0xd2))]
+                try:
+                    until(lambda: (first.exists() and second.exists()) or any(w.done() for w in writes),
+                          "two file bodies paused in host WRITE workers")
+                    assert not any(w.done() for w in writes)
+                    assert [pread(member, offset, FRAME) for offset in COPIES] == [before] * 3
+                    (mount / child_name).mkdir(mode=0o777)
+                    stamp = check_directory()
+                    now = pread(member, COPIES[0], FRAME)
+                    assert word(now, 40) == word(before, 40) + 1 and len(name_index(now)) == 2
+                    assert not any(w.done() for w in writes)
+                    # A read of an inode with its own pending write waits
+                    # for that write. Inspect media without imposing a
+                    # disjoint-read contract on these two inodes.
+                    assert pread(member, DATA, 4 * GRAIN) == b"A" * GRAIN + b"B" * GRAIN + bytes(2 * GRAIN)
+                finally:
+                    release.touch()
+                for write in writes:
+                    write.result(timeout=8)
+            now = pread(member, COPIES[0], FRAME)
+            assert word(now, 40) == word(before, 40) + 3
+            sync(mount, whole=True)
+            detach(kill=True)
+            start()
+            assert check_directory() == stamp and set(os.listdir(mount)) == expected | {child_name}
+            assert pread(mount / "alpha", 0, GRAIN) == b"\xc1" * GRAIN
+            assert pread(mount / "beta", 0, GRAIN) == b"\xd2" * GRAIN
+            assert pread(member, DATA, 2 * GRAIN) == b"A" * GRAIN + b"B" * GRAIN
+            detach()
+            print("PASS: mkdir split selects while both host WRITE grants are held; exact cold names and bytes", flush=True)
+            return
         if stage == "ack":
             (mount / child_name).mkdir(mode=0o777)
             stamp = check_directory()
