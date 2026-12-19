@@ -51301,6 +51301,31 @@ Mounted trace archives (SHA-256):
 (Strict), `a6ff4c36d1c2fabc59e852b2eeac5c00d9efbb196d9bd96422d36633d94e2679`
 (Writeback).
 
+**Not shipped — joining a held file's body and selector recovered the grant, not named progress.**
+The private mapped writer could fill 63,700,992 bytes on a 64 MiB Linux
+loop member while holding a synced 128 KiB FUSE file grant. In Strict
+and Writeback, its separate staging path accepted a full conversion
+write but refused `fsync`. One funded publication of that file's body,
+extents and root synced and recovered it in both profiles. At the Store
+cut after checked preparation and before selector writes, fresh imports
+recovered the unwritten zeros and the 128 KiB grant. After `fsync`
+acknowledged, they recovered the replacement bytes. Both cuts preserved
+the fill, guard and whole named volume; read-only import did not write.
+The checked model covers the budget inequality, not placement, Rust
+refinement or physical power loss.
+
+The first named `pwrite` still returned `ENOSPC` in both private runs.
+The same fixture on unmodified `c49aea8f1a` stopped at 62,521,344 fill
+bytes and completed all three named writes and the file conversion in
+both profiles, with exact cold recovery. This is not a production grant
+regression or an acceptable lower capacity floor. Keep the private
+publisher off `master`; the sustained mixed refill gate is still open.
+VM104 log SHA-256, private pressure comparison / four selector cuts /
+stock comparison:
+`f523cf17bba1c162be2009ab086865d2b1357ffac520b0818ec2c5a7440bdbce` /
+`d89701832c256cd10d9ef3f722f6e4270f0135213bc5f114eafb6ca2a3a6b697` /
+`d3c61cfe0a9a6490ce2344f825b6d3c9429be5e10309d25dd8b7f874a7c6e959`.
+
 **Rejected — fitting the known control records did not restore refill.**
 The same private binary on VM 104 quoted the retained canonical pair,
 generation marker and exact replacement pages on predecessor-free sectors
