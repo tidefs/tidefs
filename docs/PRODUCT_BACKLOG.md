@@ -5692,6 +5692,12 @@ roster and lists `first@saved` and `second@saved`. A wrong key prints no
 inventory, and neither read changes the member. The root and volume-only
 checks still pass; live and raw-member listing are unchanged.
 
+**Taken — a013: connected live `snapshot holds` reply deadline.**
+Give text hold inspection the existing absolute five-second readout
+budget for the selected local Pool. Verify Pool-wide, bare-name, and
+qualified requests. Leave hold/release mutations, snapshot list, offline
+inspection, and installed native replacement/inventory validation alone.
+
 **Offline snapshot holds retain the exported roster.** With explicit devices,
 `snapshot holds` reads through the exact read-only members under the Pool
 import claim. The Linux mirror test checked the named and complete report,
