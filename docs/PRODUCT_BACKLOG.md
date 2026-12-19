@@ -17186,9 +17186,9 @@ This addresses the premature capacity failure, not the throughput gate.
 Three matched private timing pairs attributed 18.3% to range quoting,
 24.5% to fold and successor admission, and 35.4% to member barriers
 (overlapping fold publication and intent clear). Retaining a quote would
-drop the fresh pre-write damage checks for at most 18.3% savings. Retest
-on an exact package and repeat the matched comparison; preserve file
-bytes, metadata, EOF, backing capacity and durability. Shared page
+drop the fresh pre-write damage checks for at most 18.3% savings. The exact `837133f1f` QA install repeated all 41 cases.
+Repeat the matched comparison without changing file bytes, metadata, EOF,
+backing capacity or durability. Shared page
 turnover, EOF production, FUSE mixed `syncfs` and named block throughput
 remain separately owned.
 
@@ -17202,8 +17202,8 @@ fenced the owner; fresh admission retried and completed. A missing mate
 and damaged selected inventory still refuse writable admission. Scope
 excludes native block and userspace.
 The exact `5ca602b8b` QA package installed offline and repeated the
-26-boot matrix with its installed binaries. Replenishment integration,
-physical cuts and signed release acceptance remain open.
+26-boot matrix with its installed binaries. Physical cuts and signed
+release acceptance remain open.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

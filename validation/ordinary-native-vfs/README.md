@@ -958,6 +958,22 @@ change, a physical cut, or a matched OpenZFS performance result.
 | Native VFS module | `3fdf304ac0de88b0c0b64c5bc3e9181b787605465629aedc6e8e516baec652b3` |
 | Native block module (build only) | `4029a9e00d8097047959c6649e0a1ecefe3640abea1be47c2d4efe25a5eb181c` |
 
+The exact `837133f1f9399619a0ba1ac12d70bfb579d8d2a4` package installed
+42 paths into an empty disconnected QA store. Nix compared separately
+built workspace and native module outputs in the same guest; the pinned
+kernel was verified, not separately rebuilt. A second empty QA receiver
+imported the bundle and repeated all 41 mounted cases with the installed
+CLI, kernel and native VFS module. Both installed modules matched the
+private build byte for byte. The previous installed module remained the
+only negative-control module. This did not use an independent operator,
+a release signer, or physical power-cut equipment.
+
+| Exact installed evidence | SHA-256 |
+| --- | --- |
+| QA bundle manifest | `1a9c505c4630bb26849338adf8d4d4ef23d840d126abc35072fb8eee303998a1` |
+| Exact package and offline install check-list | `6c2ed31fded2f2faedfb5e84fdc60400a888e21f1cfb6ec12442fc5491e7e602` |
+| Installed mounted check-list | `075f83ec2eedecb522fa57e49a30f13f5324508cc6820d904243350a7ec93394` |
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
