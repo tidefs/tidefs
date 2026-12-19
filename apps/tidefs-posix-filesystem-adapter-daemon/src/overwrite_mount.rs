@@ -70,8 +70,11 @@ impl Arena {
 
     fn attr(&self, ino: u64) -> Option<(InodeKey, FileAttr)> {
         let live = &self.owner().state().live;
+        let mkdir = self.owner().visible_mkdir();
         let entry = if ino == ROOT {
-            live.root_inode.as_ref().map(|inode| (ROOT_INODE, inode))
+            mkdir.map(|(_, _, parent)| parent).or(live.root_inode.as_ref()).map(|inode| (ROOT_INODE, inode))
+        } else if let Some((key, child, _)) = mkdir.filter(|(key, _, _)| key.0 == ino) {
+            Some((key, child))
         } else {
             live.inodes.range(InodeKey(ino, 0)..=InodeKey(ino, u64::MAX))
                 .next().map(|(&key, inode)| (key, inode))
@@ -224,7 +227,7 @@ impl Arena {
         } else if ready[0].is_some() {
             ready[1] = None;
         }
-        if ready.iter().any(Option::is_some) {
+        if self.owner().visible_mkdir().is_some() || ready.iter().any(Option::is_some) {
             let work = self.owner_mut().begin_overwrites(ready).map_err(|e| io::Error::other(e.to_string()))?;
             self.control.submit(work)?;
             self.selecting = Some(Selecting::Writes(ready.map(|write| write.is_some())));
@@ -270,7 +273,8 @@ impl Arena {
 
     fn settle_syncs(&mut self) {
         if self.selecting.is_some() { return; }
-        let idle = self.writes.iter().all(Option::is_none) && self.waiting.is_empty();
+        let idle = self.writes.iter().all(Option::is_none) && self.waiting.is_empty()
+            && self.owner().visible_mkdir().is_none();
         if idle || self.broken { self.sealing = false; }
         for index in 0..self.syncs.len() {
             if self.syncs[index].as_ref().is_some_and(|sync| self.broken ||
@@ -279,6 +283,19 @@ impl Arena {
                 self.reply_sync(sync.reply);
             }
         }
+    }
+
+    fn refuse_mkdir(&mut self, error: MkdirError, reply: ReplyEntry) {
+        reply.error(match error {
+            MkdirError::Invalid => libc::EINVAL,
+            MkdirError::Exists => libc::EEXIST,
+            MkdirError::Busy => libc::EAGAIN,
+            MkdirError::NoSpace => libc::ENOSPC,
+            MkdirError::Unsupported => libc::EOPNOTSUPP,
+            MkdirError::Io(e) => { self.broken = true; eprintln!("arena mkdir: {e}"); libc::EIO }
+        });
+        // A failed attempt can still leave ready placements to drive.
+        self.drive_or_fence();
     }
 
     fn drive_or_fence(&mut self) {
@@ -375,7 +392,7 @@ impl Filesystem for Arena {
         // without waiting for unrelated unacknowledged host requests.
         if self.buffered && !self.broken {
             let ready = self.placed_cut();
-            if ready.iter().any(Option::is_some) {
+            if self.owner().visible_mkdir().is_some() || ready.iter().any(Option::is_some) {
                 let writer = self.owner_mut();
                 if let Err(error) = writer.begin_overwrites(ready).and_then(|work| writer.finish_publication(work.run())) {
                     eprintln!("arena export selection: {error}");
@@ -395,8 +412,13 @@ impl Filesystem for Arena {
     }
 
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
-        let target = (parent == ROOT).then(|| self.owner().state().live.inodes.iter()
-            .find_map(|(key, inode)| (inode.name == name.as_bytes()).then_some(key.0))).flatten();
+        if self.buffered && self.broken { reply.error(libc::EIO); return; }
+        let target = (parent == ROOT).then(|| {
+            self.owner().visible_mkdir().and_then(|(key, child, _)|
+                (child.name == name.as_bytes()).then_some(key.0))
+                .or_else(|| self.owner().state().live.inodes.iter()
+                    .find_map(|(key, inode)| (inode.name == name.as_bytes()).then_some(key.0)))
+        }).flatten();
         match target.and_then(|ino| self.attr(ino)) {
             Some((key, attr)) => reply.entry(&TTL, &attr, key.1),
             None => reply.error(libc::ENOENT),
@@ -404,6 +426,7 @@ impl Filesystem for Arena {
     }
 
     fn getattr(&mut self, _: &Request<'_>, ino: u64, reply: ReplyAttr) {
+        if self.buffered && self.broken { reply.error(libc::EIO); return; }
         match self.attr(ino) { Some((_, attr)) => reply.attr(&TTL, &attr), None => reply.error(libc::ENOENT) }
     }
 
@@ -414,6 +437,24 @@ impl Filesystem for Arena {
             reply.error(libc::EAGAIN);
             return;
         }
+        let mode = mode & !umask;
+        let uid = req.uid();
+        let gid = req.gid();
+        let now = now_ns();
+        if self.buffered {
+            if self.sealing { reply.error(libc::EAGAIN); return; }
+            match self.owner_mut().reserve_mkdir(name.as_bytes(), mode, uid, gid, now) {
+                Ok(key) => {
+                    let (_, attr) = self.attr(key.0).expect("reserved directory is visible");
+                    reply.entry(&TTL, &attr, key.1);
+                }
+                Err(error) => {
+                    if matches!(error, MkdirError::Busy) { self.sealing = true; }
+                    self.refuse_mkdir(error, reply);
+                }
+            }
+            return;
+        }
         // A placement may have arrived after the poll turn and before
         // this request. Collect it without delaying an isolated mkdir.
         if let Err(error) = self.poll_writes() {
@@ -422,30 +463,12 @@ impl Filesystem for Arena {
             reply.error(libc::EIO);
             return;
         }
-        if self.buffered && (self.sealing || self.writes.iter().flatten().any(|write| write.pending.is_some())) {
-            // Only already-placed bodies can join an eager directory edit.
-            reply.error(libc::EAGAIN);
-            return;
-        }
         let ready = self.placed_cut();
-        // The kernel enforces root write/search permission through
-        // DefaultPermissions. There is no setgid parent or ACL inheritance.
-        let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode & !umask, req.uid(), req.gid(), now_ns(), ready) {
+        // DefaultPermissions enforces root write/search permission. This
+        // carrier has no setgid parent or ACL inheritance.
+        let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode, uid, gid, now, ready) {
             Ok(issued) => issued,
-            Err(error) => {
-                reply.error(match error {
-                    MkdirError::Invalid => libc::EINVAL,
-                    MkdirError::Exists => libc::EEXIST,
-                    MkdirError::Busy => libc::EAGAIN,
-                    MkdirError::NoSpace => libc::ENOSPC,
-                    MkdirError::Unsupported => libc::EOPNOTSUPP,
-                    MkdirError::Io(e) => { self.broken = true; eprintln!("arena mkdir: {e}"); libc::EIO }
-                });
-                // The nonblocking collection above may have consumed the
-                // last readiness signal, even though no mkdir work posted.
-                self.drive_or_fence();
-                return;
-            }
+            Err(error) => { self.refuse_mkdir(error, reply); return; }
         };
         if let Err(error) = self.control.submit(work) {
             eprintln!("arena mkdir dispatch: {error}");
@@ -457,12 +480,15 @@ impl Filesystem for Arena {
     }
 
     fn readdir(&mut self, _: &Request<'_>, ino: u64, _: u64, offset: i64, mut reply: ReplyDirectory) {
+        if self.buffered && self.broken { reply.error(libc::EIO); return; }
         let Some((_, attr)) = self.attr(ino) else { reply.error(libc::ENOENT); return; };
         if attr.kind != FileType::Directory { reply.error(libc::ENOTDIR); return; }
         let Ok(start) = usize::try_from(offset) else { reply.error(libc::EINVAL); return; };
         let children = (ino == ROOT).then_some(()).into_iter().flat_map(|_| {
             self.owner().state().live.inodes.iter()
                 .map(|(key, inode)| (key.0, Self::kind(inode.mode), inode.name.as_slice()))
+                .chain(self.owner().visible_mkdir().map(|(key, child, _)|
+                    (key.0, FileType::Directory, child.name.as_slice())))
         });
         let entries = [(ino, FileType::Directory, b".".as_slice()), (ROOT, FileType::Directory, b"..".as_slice())]
             .into_iter().chain(children);
@@ -492,6 +518,7 @@ impl Filesystem for Arena {
     }
 
     fn open(&mut self, _: &Request<'_>, ino: u64, flags: i32, reply: ReplyOpen) {
+        if self.buffered && self.broken { reply.error(libc::EIO); return; }
         let Some((key, attr)) = self.attr(ino) else { reply.error(libc::ENOENT); return; };
         if attr.kind != FileType::RegularFile { reply.error(libc::EISDIR); return; }
         if flags & (libc::O_APPEND | libc::O_TRUNC) != 0 { reply.error(libc::EOPNOTSUPP); return; }

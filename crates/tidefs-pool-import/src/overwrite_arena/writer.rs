@@ -37,6 +37,7 @@ pub struct Writer {
     owner: Arc<AtomicBool>,
     next_sequence: u64,
     mkdir_in_flight: bool,
+    pending_mkdir: Option<Arc<selection::Mkdir>>,
     pending: [Option<Reservation>; OUTSTANDING],
     reads: [Option<read::Pin>; read::READ_LIMIT],
     read_credits: read::ReadCredits,
@@ -114,7 +115,7 @@ impl Writer {
         Ok(Self {
             member: member.take().expect("writable epoch has its import claim"),
             choice: epoch.choice, state: epoch.state, free, owner: Arc::new(AtomicBool::new(false)),
-            next_sequence: 1, mkdir_in_flight: false, pending: [None, None],
+            next_sequence: 1, mkdir_in_flight: false, pending_mkdir: None, pending: [None, None],
             reads: [None; read::READ_LIMIT], read_credits: Arc::default(), next_read: 1,
         })
     }
@@ -125,7 +126,8 @@ impl Writer {
 
     fn preserves_held_writes(&self, extra_pages: usize) -> bool {
         let pending = self.pending.iter().flatten().count();
-        ARENA_SLOTS as usize - self.state.pages.len() >= pending * WRITE_PAGES + CONTROL_FLOOR + extra_pages
+        let namespace = self.pending_mkdir.as_ref().map_or(0, |_| selection::MKDIR_PAGES);
+        ARENA_SLOTS as usize - self.state.pages.len() >= pending * WRITE_PAGES + namespace + CONTROL_FLOOR + extra_pages
     }
 
     fn check_transport(&self) -> Result<()> {

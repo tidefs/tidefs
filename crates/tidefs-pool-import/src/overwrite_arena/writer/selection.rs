@@ -3,7 +3,7 @@
 
 use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES};
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result, ROOT_INODE};
-use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
+use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt, sync::Arc};
 use tidefs_canonical_frame::{
     overwrite_arena::{page::Tree, root::{Root, TreeRoot}, view::{encode_name_index, encode_name_leaf, verify_name_index, verify_name_range, InodeKey, Name, NameEdge, NAME_LEAF_LIMIT, NAME_LIMIT, NAME_SPLIT}, ArenaRef, Choice, Geometry, Identity, ARENA_SLOTS, GRAIN_BYTES},
     DatasetId, FRAME_BYTES,
@@ -12,7 +12,7 @@ use tidefs_canonical_frame::{
 const DRAIN_PAGES: usize = FOLD_PAGES + 1;
 // Reserve the possible split without reading a namespace page on the
 // owner turn. The edit uses two name pages, or three if it splits.
-const MKDIR_PAGES: usize = 2 * edit::POINT_PAGES + 4;
+pub(super) const MKDIR_PAGES: usize = 2 * edit::POINT_PAGES + 4;
 
 #[derive(Debug)]
 pub enum MkdirError { Invalid, Exists, Busy, NoSpace, Unsupported, Io(crate::ImportError) }
@@ -143,9 +143,15 @@ impl Drop for Permit {
 }
 
 enum Mutation {
-    Mkdir { key: InodeKey, child: Inode, before: [u8; 104], parent: Inode, writes: [Option<Overwrite>; OUTSTANDING] },
-    Overwrite([Option<Overwrite>; OUTSTANDING]),
+    Cut { mkdir: Option<Arc<Mkdir>>, writes: [Option<Overwrite>; OUTSTANDING] },
     Retire { grain: u64, allocation: Allocation },
+}
+
+pub(super) struct Mkdir {
+    key: InodeKey,
+    child: Inode,
+    before: [u8; 104],
+    parent: Inode,
 }
 
 struct Overwrite {
@@ -225,21 +231,15 @@ impl Publication {
         let stage_error = |error| refusal(format!("stage arena publication: {error}"));
         let mut bodies = [None; OUTSTANDING];
         match &self.edit {
-            Mutation::Mkdir { key, child, before, parent, writes } => {
-                root.namespace = stage_name(&mut plan, root.dataset, root.namespace,
-                    Name { inode: *key, name: &child.name })?;
-                root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
-                    Some(before), &inode_row(ROOT_INODE, parent)).map_err(stage_error)?;
-                root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
-                    None, &inode_row(*key, child)).map_err(stage_error)?;
-                for (body, write) in bodies.iter_mut().zip(writes) {
-                    if let Some(write) = write {
-                        write.stage(&mut plan, &mut root, generation)?;
-                        *body = Some(write.placed);
-                    }
+            Mutation::Cut { mkdir, writes } => {
+                if let Some(edit) = mkdir {
+                    root.namespace = stage_name(&mut plan, root.dataset, root.namespace,
+                        Name { inode: edit.key, name: &edit.child.name })?;
+                    root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
+                        Some(&edit.before), &inode_row(ROOT_INODE, &edit.parent)).map_err(stage_error)?;
+                    root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode,
+                        None, &inode_row(edit.key, &edit.child)).map_err(stage_error)?;
                 }
-            }
-            Mutation::Overwrite(writes) => {
                 for (body, write) in bodies.iter_mut().zip(writes) {
                     if let Some(write) = write {
                         write.stage(&mut plan, &mut root, generation)?;
@@ -284,6 +284,7 @@ impl Writer {
     /// remain. An acknowledged overwrite was already selected and sealed.
     pub fn verify_sync(&self) -> Result<()> {
         self.check_transport()?;
+        if self.pending_mkdir.is_some() { return Err(refusal("arena mkdir is not selected")); }
         self.publisher_head()?;
         let root = self.member.read_root(self.choice)
             .map_err(|error| refusal(format!("verify arena sync root: {error:?}")))?;
@@ -315,11 +316,32 @@ impl Writer {
         })
     }
 
-    /// Select one empty root child and only the exact, already collected
-    /// placements supplied by the owner. Never recruit pending bodies.
+    /// Select one empty root child and only the exact, already collected writes.
     pub fn begin_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64,
         ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING])
         -> std::result::Result<(InodeKey, Publication), MkdirError> {
+        let edit = self.make_mkdir(name, mode, uid, gid, now)?;
+        let key = edit.key;
+        let work = self.begin_cut(Some(Arc::new(edit)), ready).map_err(MkdirError::Io)?;
+        Ok((key, work))
+    }
+
+    /// Fund the exact edit without changing the selected namespace. Reads of
+    /// the namespace stay on this overlay until the matching cut is collected.
+    pub fn reserve_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64)
+        -> std::result::Result<InodeKey, MkdirError> {
+        let edit = self.make_mkdir(name, mode, uid, gid, now)?;
+        let key = edit.key;
+        self.pending_mkdir = Some(Arc::new(edit));
+        Ok(key)
+    }
+
+    pub fn visible_mkdir(&self) -> Option<(InodeKey, &Inode, &Inode)> {
+        self.pending_mkdir.as_ref().map(|edit| (edit.key, &edit.child, &edit.parent))
+    }
+
+    fn make_mkdir(&self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64)
+        -> std::result::Result<Mkdir, MkdirError> {
         use MkdirError::*;
         if name.is_empty() || name.len() > u8::MAX as usize || name == b"." || name == b".."
             || name.iter().any(|&byte| matches!(byte, 0 | b'/')) {
@@ -329,7 +351,9 @@ impl Writer {
         self.check_transport().map_err(Io)?;
         let live = &self.state.live;
         let old_parent = live.root_inode.as_ref().ok_or(Unsupported)?;
-        if live.inodes.values().any(|inode| inode.name == name) { return Err(Exists); }
+        if self.pending_mkdir.as_ref().is_some_and(|edit| edit.child.name == name)
+            || live.inodes.values().any(|inode| inode.name == name) { return Err(Exists); }
+        if self.pending_mkdir.is_some() { return Err(Busy); }
         if live.inodes.len() >= NAME_LIMIT || !self.preserves_held_writes(MKDIR_PAGES) {
             return Err(NoSpace);
         }
@@ -347,24 +371,7 @@ impl Writer {
         parent.subtree_revision = parent.subtree_revision.checked_add(1).ok_or(NoSpace)?;
         parent.times_ns[1] = now;
         parent.times_ns[2] = now;
-        let mut folds = self.eligible_retirements();
-        let mut writes: [Option<Overwrite>; OUTSTANDING] = [None, None];
-        let mut pages = MKDIR_PAGES;
-        for (i, request) in ready.into_iter().enumerate() {
-            if let Some((mapping, placed, changed_ns)) = request {
-                if writes.iter().flatten().any(|write| write.mapping.0 == mapping.0) {
-                    return Err(Io(refusal("duplicate inode in mixed arena publication")));
-                }
-                let fold = if self.free.len() < OUTSTANDING { folds.next() } else { None };
-                let write = self.overwrite_edit(mapping, placed, changed_ns, fold).map_err(Io)?;
-                pages += write.edit_pages();
-                writes[i] = Some(write);
-            }
-        }
-        drop(folds);
-        let work = self.begin_publication(pages, Mutation::Mkdir { key, child, before, parent, writes }).map_err(Io)?;
-        self.mkdir_in_flight = true;
-        Ok((key, work))
+        Ok(Mkdir { key, child, before, parent })
     }
 
     /// Transfer the single publisher with a bounded exact overwrite edit.
@@ -372,11 +379,16 @@ impl Writer {
         self.begin_overwrites([Some((mapping, placed, changed_ns)), None])
     }
 
-    /// Transfer one finite cut of exact placed grants to the only publisher.
+    /// Transfer one finite cut of exact placed grants and any reserved mkdir.
     pub fn begin_overwrites(&mut self, ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING]) -> Result<Publication> {
+        self.begin_cut(self.pending_mkdir.clone(), ready)
+    }
+
+    fn begin_cut(&mut self, mkdir: Option<Arc<Mkdir>>,
+        ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING]) -> Result<Publication> {
         let mut writes: [Option<Overwrite>; OUTSTANDING] = [None, None];
         let mut folds = self.eligible_retirements();
-        let mut pages = 1;
+        let mut pages = if mkdir.is_some() { MKDIR_PAGES } else { 1 };
         for (index, item) in ready.into_iter().enumerate() {
             let Some((mapping, placed, changed_ns)) = item else { continue; };
             if writes.iter().flatten().any(|write| write.mapping.0 == mapping.0) {
@@ -390,7 +402,10 @@ impl Writer {
         }
         if pages == 1 { return Err(refusal("empty arena write cut")); }
         drop(folds);
-        self.begin_publication(pages, Mutation::Overwrite(writes))
+        let has_mkdir = mkdir.is_some();
+        let work = self.begin_publication(pages, Mutation::Cut { mkdir, writes })?;
+        self.mkdir_in_flight = has_mkdir;
+        Ok(work)
     }
 
     fn overwrite_edit(&self, mapping: MappingKey, placed: Locator, changed_ns: i64,
@@ -424,6 +439,7 @@ impl Writer {
 
     /// Charge one eligible exact retirement, without yet returning its grain.
     pub fn begin_retirement(&mut self) -> Result<Option<Publication>> {
+        if self.pending_mkdir.is_some() { return Ok(None); }
         let Some((grain, retired)) = self.eligible_retirements().next() else { return Ok(None); };
         if !self.preserves_held_writes(0) { return Ok(None); }
         self.begin_publication(DRAIN_PAGES, Mutation::Retire { grain, allocation: retired }).map(Some)
@@ -439,7 +455,7 @@ impl Writer {
         self.member.publisher = Some(publisher);
         permit.collected = true;
         let selected = done.result.inspect_err(|_| {
-            if matches!(edit, Mutation::Mkdir { .. }) || self.pending.iter().flatten()
+            if matches!(edit, Mutation::Cut { mkdir: Some(_), .. }) || self.pending.iter().flatten()
                 .any(|pending| matches!(pending.state, PlacementState::Placed { visible: true, .. })) {
                 // A failed selection cannot roll back a view a reader may
                 // already have consumed.
@@ -458,17 +474,18 @@ impl Writer {
         self.choice = selected.choice;
         self.state.root = selected.root;
         match edit {
-            Mutation::Mkdir { key, child, parent, writes, .. } => {
-                self.mkdir_in_flight = false;
-                self.state.live.inodes.insert(key, child);
-                self.state.live.root_inode = Some(parent);
-                for write in writes.into_iter().flatten() { self.install_overwrite(write, generation); }
-                Ok(None)
-            }
-            Mutation::Overwrite(writes) => {
+            Mutation::Cut { mkdir, writes } => {
                 let mut freed = None;
                 for write in writes.into_iter().flatten() {
                     freed = self.install_overwrite(write, generation).or(freed);
+                }
+                if let Some(mkdir) = mkdir {
+                    self.mkdir_in_flight = false;
+                    self.pending_mkdir = None;
+                    let Mkdir { key, child, parent, .. } = Arc::into_inner(mkdir).expect("collected single mkdir");
+                    self.state.live.inodes.insert(key, child);
+                    self.state.live.root_inode = Some(parent);
+                    return Ok(None);
                 }
                 Ok(freed)
             }
