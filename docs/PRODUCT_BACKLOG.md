@@ -5692,6 +5692,12 @@ roster and lists `first@saved` and `second@saved`. A wrong key prints no
 inventory, and neither read changes the member. The root and volume-only
 checks still pass; live and raw-member listing are unchanged.
 
+**Taken — a013: connected live snapshot list deadline.** Give the
+Pool-scoped `snapshot list` CLI readout a single connected reply deadline.
+Verify Pool-name and explicit-member routes, text and JSON, and recovery
+with a real Linux FUSE owner. Leave owner work, offline listing, and snapshot
+mutations unchanged.
+
 **Live `snapshot holds` stops waiting after five seconds.** Pool-wide,
 bare-name, and qualified inspection now share the existing connected
 readout budget. Stock published valid replies after 6.27 seconds; the
