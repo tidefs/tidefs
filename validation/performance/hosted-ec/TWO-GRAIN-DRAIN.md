@@ -13,6 +13,12 @@ barriers were unchanged. Rocq checked the slicing and all-leaves predicate
 under the modeled exact seal; it did not refine Rust or prove I/O. No
 owner cut or damaged-group test ran on this candidate.
 
+The TideFS binaries in this trial used our VM's low-memory build options:
+`opt-level=0` and `no-prepopulate-passes` for local object store, Pool
+runtime, and local filesystem. The stock/candidate pair used identical
+flags. These timings do not qualify an optimized TideFS release against
+OpenZFS or rule out a gain on an optimized build.
+
 ## Matched FUSE and RAIDZ1
 
 On VM104 (Linux `7.0.0-44-generic`), use the

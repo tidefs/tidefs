@@ -13,6 +13,12 @@ proposed. The private Rocq extension checked that only three verified
 prepares authorize selection; it did not refine the Rust or prove I/O.
 No process or power-loss cut was run for this candidate.
 
+The TideFS binaries in this trial used our VM's low-memory build options:
+`opt-level=0` and `no-prepopulate-passes` for local object store, Pool
+runtime, and local filesystem. The stock/candidate pair used identical
+flags. These timings do not qualify an optimized TideFS release against
+OpenZFS or rule out a gain on an optimized build.
+
 On VM104 (Linux `7.0.0-44-generic`), two series each alternated a
 verified build from `4fba7798b4`, that same build with only the candidate
 Pool and Store code, and OpenZFS 2.4.1 RAIDZ1. Use the existing

@@ -46851,8 +46851,9 @@ The [raw 2+1 two-grain trial](../validation/performance/hosted-ec/TWO-GRAIN-DRAI
 shared batches and saved 15 member sync calls in a traced eight-client pair.
 In two untraced comparisons, write throughput and p95 moved less than 2%
 in either direction; all 18 runs reopened with the exact 8 MiB. Stock
-TideFS remained about 15× slower than RAIDZ1 for both metrics. Keep the
-current code; no candidate fault cut or runtime change landed.
+TideFS was about 15× slower than RAIDZ1 for both metrics in the diagnostic
+builds, which ran three core crates unoptimized. An optimized matched
+baseline is separate. No candidate fault cut or runtime change landed.
 
 **Keep the serial raw 2+1 canonical root prepare.**
 An [isolated FUSE trial](../validation/performance/hosted-ec/ROOT-PREPARE.md)
