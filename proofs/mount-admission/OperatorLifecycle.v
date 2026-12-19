@@ -574,6 +574,24 @@ Proof. split; [reflexivity | discriminate]. Qed.
 
 Print Assumptions read_only_bookmark_gate_reports_refusal_without_edit.
 
+(* Only create and destroy on the selected filesystem receive the
+   filesystem-specific reply. Other sources and operations keep dispatch. *)
+Inductive snapshot_edit_operation := CreateSnapshot | DestroySnapshot | OtherSnapshotOperation.
+
+Definition reports_read_only_snapshot_edit operation exact_mounted_source read_only_guard :=
+  match operation with
+  | CreateSnapshot | DestroySnapshot => exact_mounted_source && read_only_guard
+  | OtherSnapshotOperation => false
+  end.
+
+Theorem reports_read_only_only_for_selected_filesystem_edit operation selected read_only_guard :
+  reports_read_only_snapshot_edit operation selected read_only_guard = true <->
+  (operation = CreateSnapshot \/ operation = DestroySnapshot) /\
+    selected = true /\ read_only_guard = true.
+Proof. destruct operation, selected, read_only_guard; intuition discriminate. Qed.
+
+Print Assumptions reports_read_only_only_for_selected_filesystem_edit.
+
 Definition may_import_under_lease explicit_members authority : bool :=
   andb explicit_members authority.
 Theorem remote_frontend_has_no_local_import authority :

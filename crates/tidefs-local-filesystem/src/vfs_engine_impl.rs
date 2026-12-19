@@ -1410,13 +1410,16 @@ impl VfsLocalFileSystem {
         }
         if Self::live_admin_request_mutates_mounted_state(request) {
             if let Err(error) = self.ensure_mounted_mutation_allowed("administer mounted pool") {
-                if error == Errno::EROFS && matches!(request.command,
-                    LivePoolAdminCommand::DatasetDefrag
-                        | LivePoolAdminCommand::SnapshotBookmarkCreate
-                        | LivePoolAdminCommand::SnapshotBookmarkDelete
-                        | LivePoolAdminCommand::SnapshotHold
-                        | LivePoolAdminCommand::SnapshotRelease
-                ) {
+                if error == Errno::EROFS
+                    && (matches!(
+                        request.command,
+                        LivePoolAdminCommand::DatasetDefrag
+                            | LivePoolAdminCommand::SnapshotBookmarkCreate
+                            | LivePoolAdminCommand::SnapshotBookmarkDelete
+                            | LivePoolAdminCommand::SnapshotHold
+                            | LivePoolAdminCommand::SnapshotRelease
+                    ) || self.is_mounted_filesystem_snapshot_edit(request))
+                {
                     // This command is implemented. Preserve the refusal from
                     // the selected mount instead of letting dispatch call it unsupported.
                     return Ok(live_admin_error(1, "mounted filesystem is read-only"));
@@ -1531,6 +1534,22 @@ impl VfsLocalFileSystem {
                 }
             }
         })
+    }
+
+    fn is_mounted_filesystem_snapshot_edit(&self, request: &LivePoolAdminRequest) -> bool {
+        if !matches!(
+            request.command,
+            LivePoolAdminCommand::SnapshotCreate | LivePoolAdminCommand::SnapshotDestroy
+        ) {
+            return false;
+        }
+        let Some(LivePoolAdminArg::String(target)) = request.args.0.get("target") else {
+            return false;
+        };
+        matches!(
+            resolve_live_snapshot_source(&self.fs.borrow(), target),
+            Ok(LiveSnapshotSource::MountedFilesystem { .. })
+        )
     }
 
     fn live_mounted_access_readonly_change_target(
