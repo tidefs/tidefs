@@ -24481,6 +24481,12 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
+**Taken — snajpagent, price hosted receipt-only first writes through `fsync`.**
+Compare the same binary with receipt-only completion off and on, then
+matched OpenZFS on equivalent disposable member files. Rotate run order
+and check throughput, tail latency, and exact cold data. This does not
+cover general extraction or prove independent same-mount control progress.
+
 **Verified in a private prototype — hosted first-chunk selector cuts.**
 Owner loss before either selector changed recovered the predecessor. One
 new synced copy recovered the exact successor even without a successful
