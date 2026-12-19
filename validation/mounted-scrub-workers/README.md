@@ -311,3 +311,34 @@ own lifetime and reuse proof.
 | Unheld timing, first block | `01e5298aec87f9aaf33bec87ae053a79c88076bec47679d947e44e0010f847c2` |
 | Unheld timing, second block | `82a14fff22cd424f2c614d789c7f278ba896242b41ef796af8e3e741446fa5a3` |
 | Unheld timing, third block | `c9bd5dc208c5312ca4f23741553f6722ef8feffceeb379c3f614f999256d7439` |
+
+### Unheld foreground control missed its deadlines
+
+Use a viable foreground-only control before comparing mixed service. On
+Linux `7.0.0-44-generic`, a single client opened the guard file, read an
+exact 256 KiB range with `O_DIRECT`, and closed it for each offer. Each
+build ran two 2-second trials per offer period without scrub. The pilot
+required no more than 1% deadline misses in each trial at the chosen
+period. Latency starts at the planned offer and includes any backlog.
+
+| Offer period | Stock misses per trial | Candidate misses per trial | Guest CPU steal across trials |
+| --- | --- | --- | --- |
+| 5 ms, 400 offers | 108, 370 | 137, 327 | 23.8–34.9% |
+| 10 ms, 200 offers | 185, 12 | 93, 5 | 13.9–37.4% |
+| 20 ms, 100 offers | 9, 4 | 21, 25 | 10.7–22.4% |
+
+No period passed, so the matched mixed-service matrix did not run. CPU
+steal is a guest-wide counter, not a per-read explanation. The one mixed
+setup check completed 89 clean scans, but it has no matched control and
+does not qualify either build. All pilot trials reopened both files
+exactly and left the read-only member images unchanged. The runtime
+remains experimental.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock source, exact candidate parent | `24dffda273215663646bf968daa3071c2f12a3d8` |
+| Stock CLI | `ed239c1cbac2fc6bb5f31bb4a01d18344f86d31632bae393836c850d51c92163` |
+| Candidate CLI | `8b159f881009c678020e922f9d571f1521f134545edeea02216cd2b55fa6c41d` |
+| All foreground-only pilot trials | `2e51e5ea7be1ce9d0d65abafdb64db652c5f29a7780fa3740e3f29ff69e0bccf` |
+| Setup checks | `aa7149746cd1d1463f69dd875b0a39be3093e1f878cc01dc471d72441c01af0d` |
+| Input manifest | `a9f8ead1a872c59447254984e655af4cecf8e8c04b9c3ae4c6aab19648047a9b` |
