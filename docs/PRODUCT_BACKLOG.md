@@ -24412,6 +24412,11 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
+**Taken — snajpagent, connect retained native ingress to a hosted WRITE.**
+Use the private detached append path to bind one retained native WRITE to
+real host-wide credit. Check cross-Pool custody, progress and exact recovery
+on scoped disposable mounts. Keep the candidate off `master`.
+
 **Verified in a private prototype — a mounted sync can wait for another Pool's host WRITE credit.**
 A third Pool's original `fsync` resumed without a caller retry after one of
 two credits returned, while the other credit stayed held. An expiry kept the
