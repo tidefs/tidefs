@@ -183,3 +183,24 @@ mtime or ctime. After syncing the files and directory, the test kills the
 owner, opens the Pool read-only, and checks exact source timestamps, inode
 identities, and file bytes. The success marker is `FUSE-WHOLE-COPY-ATIME-PASS`.
 The test does not cover `F_SETFL` changes after open, native mounts, or power loss.
+
+## Symlink hard links
+
+From the repository root, run with root mount permissions and provide a
+scratch directory on ext4. The test creates disposable file-backed Pools.
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o size=8m tmpfs /run
+  mkdir /run/tidefs
+  exec python3 -B validation/fuse-zero-range-growth/symlink_hard_link.py "$@"
+' sh TIDEFSCTL SCRATCH
+```
+
+The fixture calls `linkat` without following the source symlink. An alias
+shares the symlink inode and link count; it does not change the referent.
+It checks a dangling target with raw non-UTF-8 bytes as well as an existing
+referent. After unlinking the original name and syncing both directories,
+it kills the FUSE owner and checks the surviving inode, link count, and
+target on reimport. A final unlink survives clean read-only reopen. Use
+`--reference` to require the old `EOPNOTSUPP` on TideFS while ext4 succeeds.

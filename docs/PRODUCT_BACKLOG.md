@@ -11398,12 +11398,14 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
-**Taken — snajpagent a013, hard-link a symlink on local Linux FUSE.**
-Check the no-follow hard-link operation against ext4, then allow the
-existing hard-link transaction to alias a symlink inode. Verify shared
-identity, raw target bytes, and exact recovery after removing one name.
-Keep directory refusal and ordinary file links unchanged; do not extend
-native mounting, special-file links, or on-disk formats.
+**Local Linux FUSE can hard-link a symlink without following it.**
+The [mounted fixture](../validation/fuse-zero-range-growth/README.md#symlink-hard-links)
+matched ext4 for an existing target and a dangling non-UTF-8 target.
+After removing the original name, syncing both directories, and killing
+the owner, the surviving name had the same inode and exact target bytes
+in strict and writeback modes. Regular links and directory refusal were
+unchanged. This does not qualify native mounts, special-file hard links,
+or physical power loss.
 
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
