@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 
@@ -15,6 +16,19 @@ REPORT = '    # ── Parse validation rows from boot log' + REPORT
 REPORT = REPORT.replace('${pkgs.gawk}/bin/awk', 'awk').replace(
     '${../../scripts/xfstests-guest-rows.awk}', str(ROOT / 'scripts/xfstests-guest-rows.awk')).replace(
     '${pkgs.python3}/bin/python3', 'python3').replace("''${", '${')
+
+if sys.platform == 'darwin':
+    # BSD cp has no -T. For the static-path host fixtures, emulate its
+    # no-directory rule and leave ordinary copy behavior to BSD cp.
+    exact_cp = r'''
+fixture_exact_cp() {
+  [ "$#" -eq 4 ] && [ "$1" = -T ] && [ "$2" = -- ] || return 99
+  [ ! -d "$4" ] && cp -- "$3" "$4"
+}
+'''
+    REPORT = exact_cp + REPORT.replace('${pkgs.coreutils}/bin/cp', 'fixture_exact_cp')
+else:
+    REPORT = REPORT.replace('${pkgs.coreutils}/bin/cp', 'cp')
 
 # Run the actual launcher up to environment preflight. Package paths are
 # inert stand-ins: neither the original nor the replay may start a VM.
@@ -230,6 +244,68 @@ HAS_KVM=0
         assert set(report['rows'][0]['outcome']) == {want_outcome}, report
 
 
+def check_publication(row, outcome, rc, *, obstruction=None, diagnostic=None):
+    with tempfile.TemporaryDirectory() as work:
+        workspace = Path(work).resolve()
+        report_dir = workspace / 'publish'
+        output = report_dir / 'validation.json'
+        serial = workspace / 'qemu-boot.log'
+        serial.write_text('kernel_version=fixture\n' + ACTIVE + row + DONE)
+        artifacts = ('qemu-guest-memory.elf', 'crash.cmds', 'qmp-dump-0.log')
+        for name in artifacts:
+            (workspace / name).write_bytes(name.encode() + b'\0')
+        (workspace / artifacts[0]).chmod(0o600)
+        # Admit a valid primary path, then simulate a report destination
+        # that collided while the guest was running.
+        harness = r'''
+RUN_DIR=$PWD
+VAL_LOG=$PWD/qemu-boot.log
+CRASHDUMP_FILE=$PWD/qemu-guest-memory.elf
+CRASH_ANALYSIS=$PWD/crash-analysis.txt
+CRASH_CMDS=$PWD/crash.cmds
+QEMU_RC=0
+QEMU_TIMED_OUT=0
+HAS_KVM=0
+case "$OBSTRUCTION" in
+  '') ;;
+  parent) printf '%s' 'keep parent' > publish ;;
+  *) mkdir -p "publish/$OBSTRUCTION"
+     printf '%s' 'keep nested file' > "publish/$OBSTRUCTION/$OBSTRUCTION" ;;
+esac
+'''
+        env = {key: value for key, value in os.environ.items() if not key.startswith(PREFIX)}
+        env.update(LC_ALL='C', OBSTRUCTION=obstruction or '')
+        env[PREFIX + 'CRASHDUMP'] = '1'
+        launcher = 'set -euo pipefail\n' + CONFIG + harness + REPORT
+        result = subprocess.run(['bash', '-s', '--', '--tests', 'generic/009', '--output', str(output)],
+                                env=env, cwd=workspace, input=launcher.encode(),
+                                capture_output=True, timeout=10)
+        assert result.returncode == rc, (obstruction, result)
+        report = json.loads((workspace / 'validation.json').read_bytes())
+        assert set(report['rows'][0]['outcome']) == {outcome}, (obstruction, report)
+        if obstruction:
+            path = report_dir if obstruction == 'parent' else report_dir / obstruction
+            assert f'ERROR: could not {diagnostic}: {path}'.encode() in result.stderr, (obstruction, result)
+            assert b'VALIDATION: PASS' not in result.stdout, (obstruction, result)
+            assert b'Validation copied to:' not in result.stdout, (obstruction, result)
+            if obstruction == 'parent':
+                assert report_dir.read_bytes() == b'keep parent'
+                return
+            assert list(path.iterdir()) == [path / obstruction], (obstruction, result)
+            assert (path / obstruction).read_bytes() == b'keep nested file', obstruction
+            manifest = report_dir / 'validation-manifest.json'
+            assert not manifest.is_file(), (obstruction, result)
+        else:
+            assert b'VALIDATION: PASS' in result.stdout and not result.stderr, result
+            assert json.loads(output.read_text()) == report
+            manifest = json.loads((report_dir / 'validation-manifest.json').read_text())
+            assert manifest['verdict'] == 'go' and Path(manifest['log']).read_bytes() == serial.read_bytes()
+            for name in artifacts:
+                assert (report_dir / name).read_bytes() == (workspace / name).read_bytes(), name
+            assert (report_dir / artifacts[0]).stat().st_mode & 0o777 == 0o600
+            assert not (report_dir / 'crash-analysis.txt').exists()
+
+
 def check_invalid_setting(setting, value):
     with tempfile.TemporaryDirectory() as work:
         settings = Path(work) / 'passed-preflight'
@@ -310,6 +386,17 @@ for path in (None, '', 'publish/validation.json', 'publish/validation.json/', 'm
 check_output_becomes_directory(PASS, 2, 'pass')
 check_output_becomes_directory(FAIL, 1, 'fail')
 
+check_publication(PASS, 'pass', 0)
+for target, error in (
+        ('parent', 'create validation output directory'),
+        ('qemu-boot.log', 'write validation boot log'),
+        ('qemu-guest-memory.elf', 'write validation crash artifact'),
+        ('qmp-dump-0.log', 'write validation crash artifact'),
+        ('SUMMARY.md', 'write validation summary'),
+        ('validation-manifest.json', 'write validation manifest')):
+    check_publication(PASS, 'pass', 2, obstruction=target, diagnostic=error)
+    check_publication(FAIL, 'fail', 1, obstruction=target, diagnostic=error)
+
 check('clean completion', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'})
 check('replace an existing report', ACTIVE + PASS + DONE, 0, False, 0, {ROW: 'pass'},
       existing_output=True)
@@ -371,4 +458,4 @@ check('UTF-8 diagnostic', (ACTIVE + FAIL.replace('mismatch', diagnostic) + PASS 
 check('byte-truncated diagnostic after a pass',
       (ACTIVE + PASS + f'TIDEFS-ROW FAIL: {ROW} -- ' + diagnostic).encode() + b'\xe2\x82\n' + DONE.encode(),
       0, False, 1, {ROW: 'fail'}, expected_detail=diagnostic + '\ufffd')
-print('FUSE host report: row outcomes, guest completion, decimal settings, timeout limits, output paths, rerun settings, and diagnostic bytes checked')
+print('FUSE host report: row outcomes, guest completion, decimal settings, timeout limits, report publication, rerun settings, and diagnostic bytes checked')
