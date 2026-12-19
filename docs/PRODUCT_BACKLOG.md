@@ -46875,6 +46875,13 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
+**Taken — session three, mounted shared-mapping sync and owner loss.**
+Use Strict and Writeback on the local Linux FUSE owner. Check exact
+shared writes after `MS_SYNC` and process loss, including unchanged
+bytes outside the edited ranges and an independently synced guard. If
+a supported writeback sequence loses acknowledged bytes, fix the
+existing delivery path. Do not change native mappings or pool placement.
+
 **Not shipped — verifying fresh EC shards in place did not improve file sync.**
 The [optimized comparison](../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#staged-shard-trial)
 confirmed 25 newly staged observations replaced 25 strict reconstructions
