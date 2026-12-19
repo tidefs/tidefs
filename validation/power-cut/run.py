@@ -191,7 +191,8 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
          console=None, exit_status=0, nvme_serial=None):
     dst = opts.artifacts
     kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
-    argv = guest_command(opts.kernel, dst / 'boot.cpio.gz', mode, disk, members,
+    kernel = dst / 'bzImage' if opts.external_boot else opts.kernel
+    argv = guest_command(kernel, dst / 'boot.cpio.gz', mode, disk, members,
                          kvm=kvm, extra_cmdline=extra_cmdline, nvme_serial=nvme_serial)
     pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
                 opts.mixed_resize_pressure or opts.mixed_hold_pressure)
@@ -1912,13 +1913,14 @@ def main():
     os.umask(0o077)
     dst.mkdir(mode=0o700)
     stage(opts, dst)
-    if opts.external_boot == 'stage':
-        with (dst / 'boot.sha256').open('x') as out:
-            for path in (opts.cli, opts.kernel, opts.busybox, dst / 'boot.cpio.gz', opts.ublk):
-                if isinstance(path, Path):
-                    with path.open('rb') as f:
-                        print(hashlib.file_digest(f, 'sha256').hexdigest(), path, file=out)
-        return
+    if opts.external_boot:
+        shutil.copyfile(opts.kernel, dst / 'bzImage')
+        with (dst / 'boot.sha256').open('x') as manifest:
+            for name in ('bzImage', 'boot.cpio.gz'):
+                with (dst / name).open('rb') as f:
+                    print(f'{hashlib.file_digest(f, "sha256").hexdigest()}  {name}', file=manifest)
+        if opts.external_boot == 'stage':
+            return
     if opts.mirror_grant_cut:
         a, b = (dst / name for name in ('mirror-a.raw', 'mirror-b.raw'))
         for disk in (a, b):

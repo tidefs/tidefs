@@ -43,11 +43,20 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" \
 ```
 
 Use the installed `tidefsctl`, static BusyBox, and the matching uncompressed
-ublk module or `builtin`. The staging step records the hashes in
-`boot.sha256`; it doesn't touch the scratch device. The pinned QEMU kernel
-has built-in NVMe, ext4 and 8250 console support. The bench boot method and
-console must be independently suitable for the target. For example, with
-8250 serial, select these kernel arguments (use the recorded values):
+ublk module or `builtin`. Staging writes `bzImage`, `boot.cpio.gz` and
+`boot.sha256` without touching the scratch device. Keep the manifest and
+its digest with the package provenance. Copy all three files to the bench,
+check the manifest against the recorded digest, then verify both local files:
+
+```sh
+(cd "$BENCH_BOOT_DIR" && sha256sum --strict -c boot.sha256)
+```
+
+Boot those verified files. A manifest copied with the images checks their
+bytes against the recorded digest, not the publisher's identity. The pinned
+QEMU kernel has built-in NVMe, ext4 and 8250 console support. The bench boot
+method and console must be independently suitable for the target. For example,
+with 8250 serial, select these kernel arguments (use the recorded values):
 
 ```text
 console=ttyS0,115200 rdinit=/init loglevel=4 panic=-1 tidefs_m2_device=/dev/nvme0n1 tidefs_m2_uuid=<ext4-uuid> tidefs_m2_nvme_wwid=<namespace-wwid> tidefs_m2=<phase>
@@ -79,8 +88,11 @@ post-cut media hashes. Boot `verify` on the original twice-cut media; a
 copy is for retention, not a replacement for the cold-device observation.
 
 To rehearse the same boot path without hardware, add `--external-boot
-rehearse` in place of `--external-boot stage`. The runner creates a private
-emulated NVMe namespace and a byte-identical clone under the same device
+rehearse` in place of `--external-boot stage`. This writes the same three
+boot files and boots the exact kernel and initramfs it records. If advancing
+a rehearsed pair to the bench, transfer those files, not a separately staged
+initramfs. The runner creates a private emulated NVMe namespace and a
+byte-identical clone under the same device
 name with a different controller serial in its namespace WWID. Wrong
 filesystem UUID, missing
 device, missing or zero WWID, and the clone must all refuse and leave
