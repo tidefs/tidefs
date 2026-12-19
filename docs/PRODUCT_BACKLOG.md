@@ -39876,10 +39876,11 @@ or near-full rebuild performance evidence.
 
 ### M3: ordinary named host-carrier handoffs on the M2 package
 
-**Taken — session b851, M3 pending host requests on stock `837133f1f`.**
-Use the unchanged local owner-loss fixture and stock kernel to check the
-error and exact reattach results for pending FUSE `fsync` and ublk write.
-This does not cover clustered commit-before-reply or change owner logic.
+**Passed — pending host requests on stock `837133f1f`.** The mounted
+FUSE `fsync` returned `ECONNABORTED` and the pending direct ublk write
+returned `EIO` on local owner loss. Fresh attachments returned the last
+synced bytes and the failed write left a hole. See the [installed run](../validation/offline-transfer/README.md#installed-local-owner-loss-on-837133f1f).
+This does not cover cluster commit-before-reply.
 
 **Host owner-loss and handoff rows passed on `220dd99e4`.** The
 same disconnected QA bundle rejected pending FUSE and ublk operations

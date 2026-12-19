@@ -4298,6 +4298,23 @@ All four profiles exited zero. These are bounded local canonical paths and
 VM cuts, not an ordinary Pool performance result, physical power loss or
 cumulative M3 acceptance.
 
+### Installed local owner loss on `837133f1f`
+
+On December 19, 2026 the stock QA CLI and Linux 7.3.8 kernel ran the
+archived `validation/power-cut/run.py --owner-loss` fixture with built-in
+ublk. The QEMU guest kept running. It stopped each owner with an open
+client descriptor, observed the new request pending in the kernel, then
+killed the owner. The FUSE `fsync` returned `ECONNABORTED` (103) and the
+ublk direct write returned `EIO` (5). Fresh attachments recovered both
+previously synced values; the failed write left its target a hole.
+
+The fixture and wrapper exited zero. The console, media and input checks
+are retained in `exact-837133f1f-owner-loss-retry.qtqD5W`; check-list
+SHA-256: `38b827dd4617b5b8ea57e2ab8a245df25cace7de8ce9b746508fd9eba0170b33`.
+The initial wrapper used an unsupported argument and stopped before boot.
+This is local process loss before the pending operation executes, not
+commit-before-reply or physical power loss.
+
 ### Combined offline host recovery on `a060acde5`
 
 The archived `check.sh` ran twice with disposable QA keys in a disconnected
