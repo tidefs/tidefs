@@ -9034,9 +9034,37 @@ impl FuseVfsAdapter {
         // which is satisfied here by flushing above when requested.
         if let Some(efh) = efh.as_ref() {
             let e = self.engine.lock().unwrap();
-            if let Err(errno) = e.release(efh) {
-                if release_error.is_none() {
-                    release_error = Some(errno);
+            // Capture the engine's final metadata after writeback, before
+            // release can remove the inode. A lookup does not pin its data.
+            let final_attr = if last_unlinked
+                && release_error.is_none()
+                && self.local_linux_request_flags
+                && !self.guest_transport
+                && self.has_forget_refcount(ino)
+            {
+                e.getattr(InodeId::new(ino), Some(efh), &Self::system_request_ctx())
+                    .ok()
+                    .filter(|attr| attr.kind == NodeKind::File && attr.posix.nlink == 0)
+            } else {
+                None
+            };
+            match e.release(efh) {
+                Ok(()) => {
+                    if let Some(attr) = final_attr {
+                        let refs = self.forget_refcounts.lock().unwrap();
+                        if refs.contains_key(&ino) {
+                            // Refresh an unlink projection, never create one
+                            // for a different namespace operation.
+                            if let Some(saved) = self.removed_lookup_attrs.lock().unwrap().get_mut(&ino) {
+                                *saved = attr;
+                            }
+                        }
+                    }
+                }
+                Err(errno) => {
+                    if release_error.is_none() {
+                        release_error = Some(errno);
+                    }
                 }
             }
         }
