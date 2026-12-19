@@ -360,3 +360,15 @@ Qed.
 
 Print Assumptions local_repeated_pass_exact.
 Print Assumptions local_failure_survives_repeat.
+
+(* Replaying a report uses the effective VM deadline as an explicit
+   argument, even when the first launch expanded its default deadline. *)
+Definition fuse_vm_deadline (explicit : option nat) (configured minimum : nat) :=
+  match explicit with Some limit => limit | None => Nat.max configured minimum end.
+
+Theorem fuse_report_replays_effective_deadline explicit configured minimum ambient next_minimum :
+  let effective := fuse_vm_deadline explicit configured minimum in
+  fuse_vm_deadline (Some effective) ambient next_minimum = effective.
+Proof. reflexivity. Qed.
+
+Print Assumptions fuse_report_replays_effective_deadline.

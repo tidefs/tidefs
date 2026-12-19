@@ -2228,8 +2228,26 @@ PYROWS
       JSON_SCOPE=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke tranche")
       JSON_SUMMARY=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke validation from a pinned stable Linux QEMU guest launched outside the Nix build sandbox.")
       JSON_COVERAGE=$(json_string "upstream xfstests $TEST_SCOPE requested rows")
-      printf -v report_command 'nix run .#fuse-xfstests-validation -- --tests %q --output %q' "$TEST_LIST" "$JSON_OUT"
-      JSON_COMMAND=$(json_string "$report_command")
+      # Supply the effective deadline explicitly so auto-expansion happens
+      # only on the original launch. Quote the full command as shell words.
+      report_command=(env
+        "TIDEFS_FUSE_XFSTESTS_TMPDIR=$TMPDIR"
+        "TIDEFS_FUSE_XFSTESTS_PER_TEST_TIMEOUT=$PER_TEST_TIMEOUT_SEC"
+        "TIDEFS_FUSE_XFSTESTS_GENERIC_013_TIMEOUT=$GENERIC_013_TIMEOUT_SEC"
+        "TIDEFS_FUSE_XFSTESTS_QEMU_MEMORY_MB=$QEMU_MEMORY_MB"
+        "TIDEFS_FUSE_XFSTESTS_STORE_IMAGE_MB=$STORE_IMAGE_MB"
+        "TIDEFS_FUSE_XFSTESTS_PANIC_ON_WARN=$PANIC_ON_WARN_MODE"
+        "TIDEFS_FUSE_XFSTESTS_CRASHDUMP=$CRASHDUMP_MODE"
+        "TIDEFS_FUSE_XFSTESTS_CRASH_BIN=$CRASH_BIN"
+        "TIDEFS_FUSE_XFSTESTS_KERNEL_IMG=$KERNEL_IMG"
+        "TIDEFS_FUSE_XFSTESTS_KERNEL_VMLINUX=$KERNEL_VMLINUX"
+        "TIDEFS_FUSE_XFSTESTS_MODULE_DIR=$MODULE_DIR"
+        nix run .#fuse-xfstests-validation -- --timeout "$TIMEOUT_SEC"
+        --tests "$TEST_LIST" --output "$JSON_OUT")
+      if [ "$TRACE_XFSTESTS" -eq 1 ]; then report_command+=(--trace-xfstests); fi
+      if [ "$KEEP_TMP" -eq 1 ]; then report_command+=(--keep-tmp); fi
+      JSON_COMMAND=$(${pkgs.python3}/bin/python3 -c \
+        'import json, shlex, sys; print(json.dumps(shlex.join(sys.argv[1:])))' "''${report_command[@]}")
       mkdir -p "$OUT_DIR"
       cp "$JSON_FILE" "$JSON_OUT"
       cp "$VAL_LOG" "$OUT_DIR/qemu-boot.log"
