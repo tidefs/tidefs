@@ -39876,6 +39876,11 @@ or near-full rebuild performance evidence.
 
 ### M3: ordinary named host-carrier handoffs on the M2 package
 
+**Taken — session b851, M3 pending host requests on stock `837133f1f`.**
+Use the unchanged local owner-loss fixture and stock kernel to check the
+error and exact reattach results for pending FUSE `fsync` and ublk write.
+This does not cover clustered commit-before-reply or change owner logic.
+
 **Host owner-loss and handoff rows passed on `220dd99e4`.** The
 same disconnected QA bundle rejected pending FUSE and ublk operations
 on owner loss, recovered native block writes through cold ublk readback,
