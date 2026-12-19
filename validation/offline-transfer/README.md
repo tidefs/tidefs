@@ -4928,3 +4928,72 @@ Fixture checks SHA-256:
 `dad8a5bacebc68e4c14cc51278420e10df41c6b69ecdaa18a2c54800b3006285`.
 QA-disk archive SHA-256:
 `222693d25bd4c2a8b645c321588a77cbdc8f3f467f48b34fe229a44e058b4a53`.
+
+### Installed FUSE file sync and mapping recovery on 09e2e0674
+
+Stock QA source `09e2e06742cbf6eff8f251bcfdb1603286e6d058`, tree
+`b0ac65e03d0d93366340666d6fedac7ee4b369d7`, source archive SHA-256
+`a9e6a798bbb6764c5ead466a38d2f969d8df33dcf735fc77438e3c5ba37190b9`.
+The workspace did not exist in the build store and was built offline with
+locked inputs. The pinned Linux 7.3.8 kernel and both module identities
+and bytes matched the previous package; both modules were rebuilt. A
+fresh disconnected receiver verified all 42 paths. Wrong-revision and
+unsigned controls were rejected before import. This used a disposable QA
+signer, not a release key or an independent rebuild.
+
+A second empty disconnected store verified 42 paths for each of the
+candidate and `77e1bc9b5` packages. The archived
+[`mounted-mapping-sync`](../mounted-mapping-sync/README.md) fixture used
+their installed `tidefsctl` on VM102's Linux `7.0.0-44-generic`. The older
+package recovered the file but returned `EROFS` on read-only `fsync`.
+All six candidate rows passed. Strict refused writable shared mappings
+with `ENODEV`; Writeback preserved the synced shared edits across owner
+`SIGKILL` without retaining the `MAP_PRIVATE` edit. In both cache
+settings the injected member `fdatasync` failure returned `EIO` to
+`MS_SYNC` and the subsequent file `fsync`; cold recovery selected the
+predecessor. All six candidate read-only rows accepted file `fsync`,
+`fdatasync` and directory sync, refused writes and left the full member
+unchanged. This is a FUSE process-loss test, not a native mount or a
+physical power cut.
+
+Rocq 9.3 and `rocqchk` checked the archived `MountedFinalSync` model.
+The two file-sync properties were closed under the global context. The
+model checks route selection and the handle and fence conditions for
+read-only success; the mounted run does not inject a stale or fenced
+read-only handle.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| QA manifest | `795c9bdf7968e66dd134772d304a052fe5164bee90cfb34fdb8647ae21dcc783` |
+| QA transfer | `f704a845c7828bcb63d8769b4a81522732ff0aaeda6883544f7fb934d257c422` |
+| QA package checks | `909b5db43ba7740aa11c7b5028c69f4e4ed4e76b35979f8c4a62bc52efb54d10` |
+| Installed `tidefsctl` | `612472043d2a8b480a2e86812afe447f35e937e77c2af42a1d97e771f220c147` |
+| Fixture and model manifest | `71cd1f5294d843c8f787cf79044741dea57aed325c4f594a529dac9f67b3ccbc` |
+| Installed checks (57 entries) | `46d8e4a9440ed6924cc22d86cde2b3219d683a68821b3fc7b1436d8c2bb3834b` |
+
+### Portable M2 boot pair from 09e2e0674
+
+A third empty disconnected store verified all 42 paths of the same QA
+package, using its `tidefsctl` and pinned kernel. The archived staging
+control produced neither a local kernel image nor a relative manifest.
+The fixture from `d1471ab47` emitted `bzImage`, `boot.cpio.gz` and
+`boot.sha256` without booting media in `stage` mode. Both files verified
+from a relocated directory. Appending one byte to either file separately
+made the documented strict check fail; restoring the bytes passed again.
+
+The `rehearse` mode booted and retained its own output files, not a
+separately built initramfs. All nine emulated NVMe boots passed: five
+identity refusals with unchanged media; a cut after the acknowledged rename
+and volume flush; a second cut in recovery; cold verification of the exact
+acknowledged results; and live FUSE and ublk `EIO` after stored damage,
+with fresh read-only and writable FUSE and fresh writable ublk admission
+refused without changing the members. The fixture did not change the
+cut or admission logic. The exact boot pair, nine consoles, two cut images
+and wrong-namespace clone are retained. The VM rehearsal cannot qualify
+physical power removal, device persistence or the bench console and relay.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| Fixture patch against the QA source | `d5629a1a009fe2bf7f0c05aee66818e412c6221211fdcbcec7419f40bbf85ba8` |
+| Exact booted pair manifest (`tested-boot/boot.sha256`) | `3013158ff4ada8fa2073ba55ac591e7f6cf0074eef548cde448b5a2645fedcf2` |
+| Installed checks (40 entries) | `fdb04f83b5daa434ba7c74e36a0dc1f839ef344878c16b0df1ee28061080645d` |

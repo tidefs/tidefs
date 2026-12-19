@@ -40798,11 +40798,13 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
-**Taken — session b851, stage a portable exact M2 boot pair.**
-Make external staging and rehearsal emit a relative manifest for both
-kernel and initramfs. Rehearsal must boot those same output files. Verify a
-relocated copy, refuse changed boot bytes, and replay the installed NVMe
-fixture. Do not change the cut, admission or media behavior.
+**Delivered — portable exact M2 boot pair.** Staging now copies the
+kernel and emits a relative manifest for both boot files. Rehearsal boots
+and retains those exact outputs. The [installed NVMe rehearsal and transfer
+checks](../validation/offline-transfer/README.md#portable-m2-boot-pair-from-09e2e0674)
+passed, including after relocation and with a one-byte mutation to either
+file refused. The cut and admission logic are unchanged. Physical power
+removal still requires the approved bench.
 
 **Pinned native block packaging fixed.** Commit `27d6fd980` supplies the
 shared AVX2 verifier with the pinned Clang builtin headers without changing
@@ -46918,11 +46920,13 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
-**Taken — session b851, offline-installed FUSE file sync on 09e2e0674.**
-Build the stock QA package and exercise the archived shared-mapping and
-read-only sync rows with its installed CLI. Compare the old package's
-cold failure with the candidate. Keep the writable member-barrier fault
-and the two kernel-cache settings; do not change production semantics.
+**Installed check — FUSE file sync on 09e2e0674.** The [stock QA
+package](../validation/offline-transfer/README.md#installed-fuse-file-sync-and-mapping-recovery-on-09e2e0674)
+verified all 42 closure paths offline. The prior installed package
+reproduced the cold file `fsync` failure; all six candidate rows passed.
+Both writable fault rows still returned `EIO` and reopened the exact
+predecessor. Strict still refused writable shared mappings; all cold
+read-only syncs succeeded without changing member bytes.
 
 **Delivered — local read-only file sync preserves handle and fence checks.**
 The FUSE adapter now takes the engine's read-only sync path before
