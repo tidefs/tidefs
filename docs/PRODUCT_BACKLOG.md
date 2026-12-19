@@ -45867,17 +45867,21 @@ UTF-8 in the JSON detail only. Host controls on Linux and macOS checked that
 a failure still overrides a pass, the manifest and exit code still report
 failure, and the original bytes remain in `qemu-boot.log`. No guest was booted.
 
-**Taken — snajpagent a013, require guest completion for the FUSE xfstests host verdict.**
-Check the host report when QEMU exits zero after the last row but before
-the guest finishes its teardown sequence. Preserve the completed row
-results and keep a missing guest completion separate from a row failure.
-
 The FUSE xfstests host report no longer passes a run after QEMU times out
 or exits nonzero. It records a separate blocked VM result without replacing
 completed guest rows. An existing row failure still takes precedence.
 Host controls exercised the report, manifest and exit status using simulated
 VM outcomes; they did not boot a guest. Rocq checked the report model in
 [`RowRun.v`](../proofs/xfstests/RowRun.v).
+
+**A zero QEMU exit alone does not complete FUSE xfstests validation.**
+The old host report passed when the log ended after a verified row. The
+wrapper now blocks that run unless the guest emits its completion marker
+after teardown and the final sync. Linux and macOS host controls preserved
+the row result, rejected an incomplete or inexact marker, and kept real row
+failures separate from a blocked guest. The Nix expression parsed and the
+extracted guest shutdown tail emitted the marker only on successful `sync`
+return. These checks did not boot a guest or run mounted xfstests.
 
 The FUSE guest mount-helper controls now check `pool import --foreground`
 with `--exit-on-unmount`, the exact target and member, and the requested

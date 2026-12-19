@@ -483,10 +483,12 @@ mount readiness, cleanup, and row reporting on the host. The guest emits
 A blocked or skipped row retains that classification. These controls neither
 start a VM nor count as mounted xfstests passes.
 
-The FUSE host wrapper records a timeout or nonzero QEMU exit separately
-from guest row results. A verified row can still be marked `pass`, but
-an incomplete VM run cannot produce a passing manifest or exit status.
-An observed row failure still makes the run fail. The host control supplies
+The FUSE host wrapper requires a zero QEMU exit without a timeout and
+an exact `TIDEFS_FUSE_XFSTESTS_DONE` line from the guest. The guest emits
+this line after teardown and the final `sync` return, before poweroff.
+Without it, even a zero QEMU exit blocks the overall run. A completed row
+keeps its own verdict, and an observed row failure still makes the run
+fail. The host control supplies
 simulated VM outcomes to the wrapper's report code and checks the published
 JSON, manifest, and command status. It also checks that paths containing
 quotes, backslashes, tabs, or Unicode survive JSON decoding, and that the
