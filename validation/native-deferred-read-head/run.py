@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Run one deferred-read causal cut against fresh member files in an isolated Linux guest."""
 import contextlib
+import ctypes
+import errno
 import hashlib
 import json
 import mmap
 import os
 from pathlib import Path
 import secrets
+import queue
+import signal
+import threading
 import subprocess as sp
 import sys
 import tempfile
@@ -17,7 +22,7 @@ if not __debug__:
     raise SystemExit('run this fixture with Python assertions enabled')
 base, scratch = map(lambda arg: Path(arg).resolve(strict=True), sys.argv[1:3])
 case = sys.argv[3]
-assert case in ('control', 'retry', 'conflict')
+assert case in ('control', 'retry', 'conflict', 'cancel', 'cancel-control')
 assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
 assert scratch.is_mount() and scratch != Path('/')
 assert Path('/run').is_mount() and not any(Path('/run/tidefs').iterdir())
@@ -88,7 +93,8 @@ class Pool:
                        TIDEFS_QA_HOSTED_READ=str(service), TIDEFS_QA_NATIVE_ORDINARY_READ='1',
                        TIDEFS_QA_NATIVE_ORDINARY_READ_PAIR='1', TIDEFS_QA_NATIVE_ATTRIBUTION='1')
             if self.path.name == '0':
-                env.update(LD_PRELOAD=str(base / 'hold.so'), QA_FUSE_INTAKE=str(self.path.parent / 'fuse-intake'))
+                env.update(LD_PRELOAD=str(base / 'hold.so'), QA_FUSE_INTAKE=str(self.path.parent / 'fuse-intake'),
+                           QA_FUSE_REPLY=str(self.path.parent / 'fuse-reply'))
         ro = ['--read-only'] if readonly else []
         with self.log.open('ab') as log:
             self.owner = sp.Popen([cli, 'pool', 'import', self.name, '--foreground', '--exit-on-unmount',
@@ -135,6 +141,27 @@ def deferred_read(pools, reader, root):
             assert os.preadv(fd, [page], offset) == 4096
             return page[:]
 
+    signal.signal(signal.SIGUSR1, lambda *_: None)
+    signal.siginterrupt(signal.SIGUSR1, True)
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.pread.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_long)
+    libc.pread.restype = ctypes.c_ssize_t
+
+    def cancellable_read(fd, who):
+        with mmap.mmap(-1, 4096) as page:
+            view = (ctypes.c_char * 4096).from_buffer(page)
+            who.put(threading.get_ident())
+            copied = libc.pread(fd, view, 4096, 4096)
+            err = ctypes.get_errno()
+            del view
+            if copied == -1:
+                return err
+            assert copied == 4096
+            return page[:]
+
+    reply = root / 'fuse-reply'
+    cancellation = case in ('cancel', 'cancel-control')
+
     with contextlib.ExitStack() as stack, ThreadPoolExecutor(max_workers=5) as jobs:
         def open_observed(pool, name, expected, peer):
             # Clean-view registration is optional at OPEN. Retry only fresh
@@ -164,7 +191,7 @@ def deferred_read(pools, reader, root):
         peer, p_peer = open_observed(b, 'clean', b.clean, True)
         plans = [p_clean, p_guard, p_peer]
         dirty = None
-        if case == 'conflict':
+        if case == 'conflict' or cancellation:
             dirty = stack.enter_context((a.mountpoint / 'data').open('r+b', buffering=0))
             assert dirty.write(a.edit) == len(a.edit)
         before = [selector_images(p) for p in pools]
@@ -183,11 +210,35 @@ def deferred_read(pools, reader, root):
             if dirty is not None:
                 sync = jobs.submit(os.fsync, dirty.fileno())
                 wait(lambda: [r[0] for r in rows(intake)[seen:]].count('20') == 1, a.owner)
-            later = jobs.submit(read_at, guard, 4096)
-            wait(lambda: [r[0] for r in rows(intake)[seen:]].count('15') == 3, a.owner)
+            if cancellation:
+                who = queue.Queue(maxsize=1)
+                canceled = jobs.submit(cancellable_read, guard, who)
+                thread_id = who.get(timeout=1)
+                wait(lambda: [r[0] for r in rows(intake)[seen:]].count('15') == 3, a.owner)
+                later = jobs.submit(read_at, guard, 8192)
+                want = a.guard[8192:12288]
+            else:
+                later = jobs.submit(read_at, guard, 4096)
+                want = a.guard[4096:8192]
+            expected = 4 if cancellation else 3
+            wait(lambda: [r[0] for r in rows(intake)[seen:]].count('15') == expected, a.owner)
             got = [r for r in rows(intake)[seen:] if r[0] == '15']
-            assert len({r[1] for r in got}) == 3 and got[0][3] != got[1][3] == got[2][3], got
+            assert len({r[1] for r in got}) == expected, got
+            assert all(r[3] == got[1][3] and r[3] != got[0][3] for r in got[1:]), got
             assert not later.done() and len(rows(trace)) == mark + 6
+            if cancellation:
+                target = got[2][1]
+                signal.pthread_kill(thread_id, signal.SIGUSR1)
+                wait(lambda: any(r[0] == '36' and r[2] == target for r in rows(intake)[seen:]), a.owner)
+                if case == 'cancel':
+                    assert canceled.result(timeout=1) == errno.EINTR
+                    wait(lambda: any(r[0] == target for r in rows(reply)), a.owner)
+                    assert [int(r[1]) for r in rows(reply) if r[0] == target] == [-errno.EINTR]
+                    assert not slow.done() and not fast.done() and not sync.done() and not later.done()
+                    assert len(rows(trace)) == mark + 6
+                else:
+                    time.sleep(.15)
+                    assert not canceled.done() and not any(r[0] == target for r in rows(reply))
             second.with_suffix('.release').touch(exist_ok=False)
             assert fast.result(timeout=3) == a.guard[:4096]
             if case == 'retry':
@@ -208,7 +259,22 @@ def deferred_read(pools, reader, root):
             if dirty is not None:
                 sync.result(timeout=5)
                 a.start_bytes = a.edit
-            assert later.result(timeout=5) == a.guard[4096:8192]
+            assert later.result(timeout=5) == want
+            if cancellation:
+                if case == 'cancel-control':
+                    outcome = canceled.result(timeout=5)
+                    assert outcome in (errno.EINTR, a.guard[4096:8192]), outcome
+                else:
+                    outcome = errno.EINTR
+                # The control may accept a requeued interrupt after the
+                # frame starts. It must not reply while still unstarted.
+                target_status = -errno.EINTR if outcome == errno.EINTR else 0
+                wait(lambda: any(r[0] == got[-1][1] for r in rows(reply)), a.owner)
+                replies = rows(reply)
+                assert [int(r[1]) for r in replies if r[0] == target] == [target_status]
+                [(sync_id,)] = [(r[1],) for r in rows(intake)[seen:] if r[0] == '20']
+                assert [r[0] for r in replies if r[0] in (sync_id, got[-1][1])] == [sync_id, got[-1][1]], replies[-20:]
+                print(f'INTERRUPT target={target} status={target_status} barrier={sync_id} survivor={got[-1][1]}', flush=True)
             print('READS', got, 'CONFLICT', dirty is not None, 'HELD-WORKERS', took[2][1], took[5][1], flush=True)
         finally:
             for hold in (first, second):

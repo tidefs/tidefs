@@ -11,6 +11,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 static int same_member(int fd, const char *path)
@@ -97,6 +98,28 @@ ssize_t read(int fd, void *buf, size_t count)
         _exit(70);
     dprintf(out, "%u %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
             h.opcode, (uint64_t)h.unique, target, (uint64_t)h.nodeid);
+    close(out);
+    return len;
+}
+
+ssize_t writev(int fd, const struct iovec *iov, int count)
+{
+    ssize_t (*real)(int, const struct iovec *, int) = dlsym(RTLD_NEXT, "writev");
+    const ssize_t len = real(fd, iov, count);
+    const char *trace = getenv("QA_FUSE_REPLY");
+    if (!trace || count <= 0 || len < (ssize_t)sizeof(struct fuse_out_header)
+        || iov[0].iov_len < sizeof(struct fuse_out_header))
+        return len;
+    struct stat expected, actual;
+    if (stat("/dev/fuse", &expected) != 0 || fstat(fd, &actual) != 0
+        || !S_ISCHR(actual.st_mode) || actual.st_rdev != expected.st_rdev)
+        return len;
+    struct fuse_out_header h;
+    memcpy(&h, iov[0].iov_base, sizeof(h));
+    int out = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (out < 0)
+        _exit(70);
+    dprintf(out, "%" PRIu64 " %d\n", (uint64_t)h.unique, h.error);
     close(out);
     return len;
 }

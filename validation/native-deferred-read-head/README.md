@@ -29,3 +29,16 @@ All cases check the peer Pool's reads, held selectors, scrub and exact cold
 reopen. An OPEN can decline a clean view; the fixture retries a bounded number
 of fresh OPENs before the cut and requires actual shared READ traffic before
 it starts. An inline read is not evidence for the cut.
+
+## Cancel an unstarted READ
+
+With the same workers and setup, use `cancel-control` with the retirement
+runtime (`9bd86c521c`) and `cancel` with `d7456379f4`. The fixture queues a
+real dirty-file `fsync()` and two reads behind the two held loans. It signals
+only the thread whose read entered between the barrier and the surviving
+read. Use the same `run.py` and observer in both arms. The candidate must
+reply once to the target FUSE unique with `EINTR` before either worker is
+released. The control must wait; it can deliver a requeued interrupt after
+starting the request. Both arms check the exact FIFO order of the surviving
+replies and recover the synced bytes. This cut deliberately leaves one free
+frame so the kernel interrupt can reach the native receiver.
