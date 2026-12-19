@@ -634,6 +634,12 @@ both gained access to the new child, despite matching restored bytes and
 mode bits. Procedure and test: `1d21a4e4d2`. No runtime change or
 signed release claim.
 
+**Taken — a013: validate one-shot live cache activity report scope.**
+Check the live reply to `pool status --cache-activity-only --json` confirms
+activity-only mode as the watch does. On mismatch, report a refusal rather
+than substitute cache-only data. Keep ordinary status and cache-only queries
+unchanged; no changes to cache sampling, owners, or watch scheduling.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
