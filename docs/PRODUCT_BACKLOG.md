@@ -50525,6 +50525,15 @@ map, left just 2,097,152 bytes discarded in separate Writeback runs.
 Neither policy is a release fix. A single batch must be able to reclaim
 metadata with its last otherwise-undiscoverable children without
 exposing a partial batch as new free space.
+A later private build completed three discard/refill rounds in both
+profiles with a read-only inventory census. With the unmodified
+fixture, the same build fell short by 524,288 bytes in the last Strict
+refill and by 262,144 bytes in the first Writeback refill. A follow-up
+build passed the unmodified Strict fixture (240,910,336 bytes first,
+241,696,768 bytes in each refill) but still fell 262,144 bytes short in
+the first unmodified Writeback refill. Cold data and the converted FUSE
+grant remained exact; retained snapshot scrub passed. Do not treat the
+instrumented success or a single Strict pass as the mounted gate.
 The full 2+1 refill gate remains open. Session three owns the shared raw
 inventory page layout and the matching Store and native checkpoint readers
 and writers (`store/raw_inventory*`, `store/raw_span*`, and
