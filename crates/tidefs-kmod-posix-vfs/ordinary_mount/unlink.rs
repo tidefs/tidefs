@@ -97,11 +97,25 @@ impl<'a> Retirement<'a> {
         state: &'a envelope::Verified,
     ) -> Result<Self> {
         let (attr, version, file) = state.namespace.unlink_base(inode)?;
+        Self::file(held, id, inode, state, attr.size(), version, file)
+    }
+
+    pub(super) fn for_truncate(
+        held: &VerifiedPoolRoot<'_>, id: [u8; 16], inode: u64, state: &'a envelope::Verified,
+    ) -> Result<Self> {
+        let (attr, _, version, file) = state.namespace.truncate_base(inode)?;
+        Self::file(held, id, inode, state, attr.size(), version, file)
+    }
+
+    fn file(
+        held: &VerifiedPoolRoot<'_>, id: [u8; 16], inode: u64, state: &'a envelope::Verified,
+        size: u64, version: u64, file: &'a super::content::File,
+    ) -> Result<Self> {
         Ok(Self {
             inode,
             file: Some(file),
-            size: attr.size(),
-            keys: dropped_content(held, id, inode, version, attr.size(), &state.manifest)?,
+            size,
+            keys: dropped_content(held, id, inode, version, size, &state.manifest)?,
             dropped: 0,
             has_map: false,
             accounted: 0,
@@ -168,31 +182,45 @@ impl<'a> Retirement<'a> {
         Ok(true)
     }
 
-    pub(super) fn remove_inode(self, sb: &mut [u8], count: u64) -> Result<()> {
+    fn exact_charge(&self) -> Result<u64> {
         if self.keys.iter().count() != self.dropped
             || (self.file.is_some() && !self.has_map && self.size != 0)
         {
             return Err(unsupported());
         }
-        clear_inode(sb, self.inode, count, self.accounted)
+        Ok(self.accounted)
+    }
+
+    pub(super) fn remove_inode(self, sb: &mut [u8], count: u64) -> Result<()> {
+        clear_inode(sb, self.inode, count, self.exact_charge()?)
+    }
+
+    pub(super) fn clear_content(self, sb: &mut [u8]) -> Result<()> {
+        debit_content(sb, self.exact_charge()?)
     }
 }
 
 pub(super) fn clear_inode(sb: &mut [u8], inode: u64, count: u64, accounted: u64) -> Result<()> {
+    debit_content(sb, accounted)?;
+    let tail = sb.len() - 76;
+    let bit = inode.checked_sub(1).ok_or_else(dirty)?;
+    let byte = sb[44..tail].get_mut((bit / 8) as usize).ok_or_else(dirty)?;
+    *byte &= !(1 << (bit % 8));
+    set64(sb, 28, count.checked_sub(1).ok_or_else(dirty)?);
+    Ok(())
+}
+
+fn debit_content(sb: &mut [u8], accounted: u64) -> Result<()> {
     let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
     if sb[tail + 28..tail + 60] != [0; 32] || sb[tail + 68..] != [0; 8] {
         return Err(unsupported());
     }
-    let bit = inode.checked_sub(1).ok_or_else(dirty)?;
-    let byte = sb[44..tail].get_mut((bit / 8) as usize).ok_or_else(dirty)?;
-    *byte &= !(1 << (bit % 8));
     for at in [tail + 12, tail + 20] {
         let used = u64_at(sb, at)?
             .checked_sub(accounted)
             .ok_or_else(unsupported)?;
         set64(sb, at, used);
     }
-    set64(sb, 28, count.checked_sub(1).ok_or_else(dirty)?);
     Ok(())
 }
 

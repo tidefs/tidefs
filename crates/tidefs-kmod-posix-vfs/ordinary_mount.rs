@@ -473,7 +473,7 @@ fn recover_selected(selected: &SelectedMount<'_>, key: &[u8; 32], started: &mut 
         let next = prepared_commit(held, row, reference)?;
         if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
             // Exchange ends with two inode records before the common commit
-            // tail. Identify the namespace suffix before single-inode times.
+            // tail. Identify the namespace suffix before single-inode edits.
             if !rename::recover(held, row, reference, root, &next, state, key, started, None)?
                 && !times::recover(held, row, reference, root, &next, state, key, started)?
             {
@@ -1445,6 +1445,53 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
 }
 
 #[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_truncate(
+    mount: *const c_void, inode: u64, stamp: i64, out: *mut namespace::Attr,
+) -> i32 {
+    // SAFETY: C pins the inode and mount, owns the inode and I/O locks,
+    // checks legal setattr flags and supplies private result storage.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            if live.detached.get(&inode).is_some() {
+                return Err(ordinary::unsupported());
+            }
+            let resident = live.current.as_ref().unwrap_or(&state.namespace);
+            let (old, birth, _, _) = resident.truncate_base(inode)?;
+            let request = times::Times {
+                inode, atime: None, mtime: Some(stamp), ctime: stamp, truncate_birth: Some(birth),
+            };
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let mut started = false;
+            let operation = mutate(
+                member, target, &live.key, Mutation::Times(&request), &mut started,
+                &mut live.frontier, resident,
+            ).and_then(|(ns, writer)| {
+                let (attr, actual_birth, _, _) = ns.truncate_base(inode)?;
+                if birth != actual_birth || !old.matches_truncate(&attr, stamp) {
+                    return Err(ordinary::dirty());
+                }
+                *out = attr;
+                live.current = Some(ns);
+                live.writer = writer;
+                Ok(())
+            });
+            if operation.is_err() && started {
+                live.frontier = None;
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
 unsafe extern "C" fn tidefs_ordinary_set_times(
     mount: *const c_void, inode: u64, fields: u8, atime: i64, mtime: i64, ctime: i64,
     out: *mut namespace::Attr,
@@ -1465,7 +1512,7 @@ unsafe extern "C" fn tidefs_ordinary_set_times(
             let old = resident.attr(inode)?;
             let request = times::Times {
                 inode, atime: (fields & 1 != 0).then_some(atime),
-                mtime: (fields & 2 != 0).then_some(mtime), ctime,
+                mtime: (fields & 2 != 0).then_some(mtime), ctime, truncate_birth: None,
             };
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;

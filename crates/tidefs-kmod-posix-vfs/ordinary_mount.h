@@ -33,6 +33,8 @@ int tidefs_ordinary_grow(const void *mount, u64 ino, u64 at, const u8 *bytes, si
 			 u64 timestamp, struct tidefs_ordinary_attr *attr);
 int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
 int tidefs_ordinary_namespace_ready(const void *mount);
+int tidefs_ordinary_truncate(const void *mount, u64 ino, s64 stamp,
+                             struct tidefs_ordinary_attr *out);
 int tidefs_ordinary_set_times(const void *mount, u64 ino, u8 fields, s64 atime,
                               s64 mtime, s64 ctime, struct tidefs_ordinary_attr *out);
 int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t len,
@@ -549,6 +551,43 @@ static int tidefs_ordinary_resize_detached(struct mnt_idmap *idmap,
 	return rc;
 }
 
+static int tidefs_ordinary_truncate_named(struct mnt_idmap *idmap,
+                                          struct dentry *dentry, struct iattr *attrs)
+{
+	const unsigned int allowed = ATTR_SIZE | ATTR_MTIME | ATTR_CTIME | ATTR_FILE | ATTR_OPEN;
+	struct inode *inode = d_inode(dentry);
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(inode->i_sb);
+	struct tidefs_ordinary_attr applied;
+	s64 stamp;
+	int rc;
+
+	/* notify_change supplies the resolved clock, also for pathname truncate.
+	 * Do not turn privilege stripping or a combined metadata edit into a
+	 * size-only operation. Linux has already checked O_TRUNC write access.
+	 */
+	if (attrs->ia_size != 0 || (attrs->ia_valid & ~allowed) ||
+	    (inode->i_mode & (S_ISUID | S_ISGID)) ||
+	    ((attrs->ia_valid & ATTR_OPEN) && !(attrs->ia_valid & ATTR_FILE)) ||
+	    ((attrs->ia_valid & ATTR_FILE) && !(attrs->ia_valid & ATTR_OPEN) &&
+	     !(attrs->ia_file->f_mode & FMODE_WRITE)))
+		return -EOPNOTSUPP;
+	rc = setattr_prepare(idmap, dentry, attrs);
+	if (rc)
+		return rc;
+	if (!tidefs_ordinary_ns(attrs->ia_ctime, &stamp))
+		return -EOVERFLOW;
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_truncate(view->state, inode->i_ino, stamp, &applied);
+	if (!rc) {
+		i_size_write(inode, applied.size);
+		inode->i_blocks = applied.blocks;
+		inode_set_mtime_to_ts(inode, ns_to_timespec64(applied.times[1]));
+		inode_set_ctime_to_ts(inode, ns_to_timespec64(applied.times[2]));
+	}
+	mutex_unlock(&view->io);
+	return rc;
+}
+
 static int tidefs_ordinary_set_file_times(struct mnt_idmap *idmap,
                                            struct dentry *dentry, struct iattr *attrs)
 {
@@ -564,7 +603,8 @@ static int tidefs_ordinary_set_file_times(struct mnt_idmap *idmap,
 	if (sb_rdonly(inode->i_sb))
 		return -EROFS;
 	if (attrs->ia_valid & ATTR_SIZE)
-		return tidefs_ordinary_resize_detached(idmap, dentry, attrs);
+		return inode->i_private ? tidefs_ordinary_resize_detached(idmap, dentry, attrs)
+			: tidefs_ordinary_truncate_named(idmap, dentry, attrs);
 	if ((attrs->ia_valid & ~allowed) || !(attrs->ia_valid & ATTR_CTIME) ||
 	    !(attrs->ia_valid & (ATTR_ATIME | ATTR_MTIME)) ||
 	    !(attrs->ia_valid & (ATTR_TOUCH | ATTR_TIMES_SET)))

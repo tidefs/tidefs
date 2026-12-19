@@ -66,6 +66,14 @@ impl Attr {
         self == *expected
     }
 
+    pub(super) fn matches_truncate(mut self, next: &Self, timestamp: i64) -> bool {
+        self.size = 0;
+        self.blocks = 0;
+        self.times[1] = timestamp;
+        self.times[2] = timestamp;
+        self == *next
+    }
+
     pub(super) fn permit_detached_write(&self) -> Result<()> {
         if self.mode & 0o6000 != 0 {
             return Err(unsupported());
@@ -701,6 +709,14 @@ impl Namespace {
 
     pub(super) fn inode_kind(&self, n: u64) -> Result<u32> {
         self.0.get(&n).map(|inode| inode.kind).ok_or_else(dirty)
+    }
+
+    pub(super) fn truncate_base(&self, n: u64) -> Result<(Attr, u64, u64, &Arc<File>)> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.kind != FILE || inode.links == 0 || inode.attr.mode & 0o6000 != 0 {
+            return Err(unsupported());
+        }
+        Ok((inode.attr, inode.birth, inode.data_version, inode.file.as_ref().ok_or_else(dirty)?))
     }
 
     pub(super) fn unlink_base(&self, n: u64) -> Result<(Attr, u64, &Arc<File>)> {

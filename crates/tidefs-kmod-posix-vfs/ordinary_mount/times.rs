@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Publish explicit regular-file times without changing data or directory rows.
+//! Publish single-inode times or an empty file without changing directory rows.
 use super::{
     envelope::{self, metadata_key, u64_at},
     fold::{alloc, push, replace_edge, set64, successor, verify_prepared_graph},
     namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
-    wire, write,
+    unlink::Retirement, wire, write,
 };
 use crate::{
     blake3,
@@ -18,7 +18,7 @@ use crate::{
     },
     volume_keys_wire,
 };
-use kernel::{error::code, prelude::*};
+use kernel::{alloc::KBox, error::code, prelude::*};
 
 const ATIME_OFFSET: usize = 80;
 const ROW: usize = wire::MANIFEST_ROW_BYTES;
@@ -29,6 +29,7 @@ pub(super) struct Times {
     pub(super) atime: Option<i64>,
     pub(super) mtime: Option<i64>,
     pub(super) ctime: i64,
+    pub(super) truncate_birth: Option<u64>,
 }
 
 #[inline(never)]
@@ -77,20 +78,35 @@ pub(super) fn plan(
         tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
     }
     let [inode_key, sb_key, manifest_key] = chosen.ok_or(code::ENOSPC)?;
-    let mut manifest = alloc(&state.manifest)?;
-    let rows = manifest.get_mut(wire::MANIFEST_HEADER..).ok_or_else(dirty)?;
+    let mut retirement = if let Some(birth) = request.truncate_birth {
+        let (_, actual_birth, _, _) = state.namespace.truncate_base(request.inode)?;
+        if actual_birth != birth || request.atime.is_some() || request.mtime != Some(request.ctime) {
+            return Err(unsupported());
+        }
+        Some(KBox::new(Retirement::for_truncate(held, id, request.inode, state)?, GFP_KERNEL)?)
+    } else {
+        None
+    };
+    let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
+    let rows = state.manifest.get(wire::MANIFEST_HEADER..).ok_or_else(dirty)?;
     let inode_row = state.namespace.inode_row(request.inode)?;
     let mut inode = None;
     let mut sb = alloc(&state.superblock)?;
     set64(&mut sb, 20, generation);
-    let mut seen_sb = false;
+    let mut sb_row = None;
     let objects = held.objects();
-    for (i, row) in rows.chunks_exact_mut(ROW).enumerate() {
+    for (i, original) in rows.chunks_exact(ROW).enumerate() {
+        if let Some(removed) = retirement.as_mut() {
+            if removed.drop_edge(&objects, original, id, old.transaction)? {
+                continue;
+            }
+        }
+        let mut row = *<&[u8; ROW]>::try_from(original).map_err(|_| dirty())?;
         match row[0] {
-            1 if !seen_sb => { replace_edge(row, sb_key, &sb); seen_sb = true; }
+            1 if sb_row.is_none() => sb_row = Some(manifest.len()),
             1 => return Err(dirty()),
             2 if i == inode_row => {
-                let mut bytes = read_edge(&objects, row, 144)?;
+                let mut bytes = read_edge(&objects, &row, 144)?;
                 if bytes.len() != 144 || !bytes.starts_with(&wire::INODE_MAGIC)
                     || u64_at(&bytes, 12)? != request.inode || u32_at(&bytes, 28)? != 2
                 {
@@ -106,19 +122,28 @@ pub(super) fn plan(
                         set64(&mut bytes, offset, value as u64);
                     }
                 }
-                replace_edge(row, inode_key, &bytes);
+                if request.truncate_birth.is_some() {
+                    set64(&mut bytes, 52, 0);
+                    set64(&mut bytes, 60, generation);
+                }
+                replace_edge(&mut row, inode_key, &bytes);
                 inode = Some(bytes);
             }
             6 => return Err(unsupported()),
             _ => (),
         }
+        manifest.extend_from_slice(&row, GFP_KERNEL)?;
     }
-    if !seen_sb {
-        return Err(dirty());
+    if let Some(removed) = retirement {
+        KBox::into_inner(removed).clear_content(&mut sb)?;
     }
+    let sb_row = sb_row.ok_or_else(dirty)?;
+    replace_edge(&mut manifest[sb_row..sb_row + ROW], sb_key, &sb);
     let inode = inode.ok_or_else(dirty)?;
+    let entries = ((manifest.len() - wire::MANIFEST_HEADER) / ROW) as u64;
     set64(&mut manifest, 12, tx);
     set64(&mut manifest, 20, generation);
+    set64(&mut manifest, 28, entries);
     let signed = successor(tx, generation, &sb, &manifest, [0; 32], secret)?;
     let digest = *blake3::hash(&signed).as_bytes();
     let mut graph = KVVec::new();
@@ -142,10 +167,10 @@ pub(super) fn recover(
     };
     let id = reference.id;
     let objects = held.objects();
-    // Distinguish the fixed four records from a data-growth suffix before
-    // consuming its staged inode. An exact regenerated graph is the authority.
+    // Distinguish the four-record inode update from a growth suffix. It
+    // either leaves content alone or removes it. Reproduce the exact graph.
     let sb_key = metadata_key(id, &wire::superblock_name(new.transaction));
-    if held.index.sequence(sb_key) != Some(first + 2) || new.manifest_entries != old.manifest_entries {
+    if held.index.sequence(sb_key) != Some(first + 2) || new.manifest_entries > old.manifest_entries {
         return Ok(false);
     }
     let manifest = objects.read_receipted(
@@ -165,11 +190,25 @@ pub(super) fn recover(
         }
     }
     let Some(inode) = changed else { return Ok(false) };
+    let number = u64_at(&inode, 12)?;
+    let version = u64_at(&inode, 60)?;
+    let truncate_birth = if version == new.generation && u64_at(&inode, 52)? == 0 {
+        // A metadata-only edit retains the old data version, strictly
+        // below a new native generation. Take birth from the old view.
+        let (_, birth, _, _) = state.namespace.truncate_base(number)?;
+        Some(birth)
+    } else {
+        if new.manifest_entries != old.manifest_entries {
+            return Ok(false);
+        }
+        None
+    };
     let request = Times {
-        inode: u64_at(&inode, 12)?,
-        atime: Some(u64_at(&inode, ATIME_OFFSET)? as i64),
+        inode: number,
+        atime: if truncate_birth.is_some() { None } else { Some(u64_at(&inode, ATIME_OFFSET)? as i64) },
         mtime: Some(u64_at(&inode, MTIME_OFFSET)? as i64),
         ctime: u64_at(&inode, CTIME_OFFSET)? as i64,
+        truncate_birth,
     };
     // A field omitted in the request has the original signed value. Recovery
     // may replay the resolved value explicitly; the resulting bytes must match.

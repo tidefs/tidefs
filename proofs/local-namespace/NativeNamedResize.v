@@ -1,0 +1,108 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool Lia.
+Require Import AuthenticatedMappingResize.
+
+(* The selected layout is an extensional map of verified bytes. None inside
+   the selected EOF is a hole, not an unreadable or unverifiable mapping.
+   Replacing a boundary object may pad with explicit zeroes; its observation
+   must agree with this map. A history of accepted range writes, if admitted,
+   must already be included in the observed predecessor image. *)
+Section Transition.
+  Context {Byte : Type}.
+  Variable zero : Byte.
+
+  Record file := File {
+    ino : nat;
+    incarnation : nat;
+    links : nat;
+    body : @image Byte
+  }.
+  Record view := View {
+    live : nat -> option file;
+    names : nat -> option nat;
+    snapshot : nat -> option file
+  }.
+  Definition edit f eof :=
+    File (ino f) (incarnation f) (links f)
+      (extend (clip (body f) (Nat.min eof (size (body f)))) eof).
+  Definition choose selected (old : view) inode birth eof :=
+    match selected, live old inode with
+    | true, Some f =>
+        if (ino f =? inode) && (incarnation f =? birth) && (0 <? links f) then
+          View (fun q => if q =? inode then Some (edit f eof) else live old q)
+            (names old) (snapshot old)
+        else old
+    | _, _ => old
+    end.
+  Definition phase (witness exact_graph selector : bool) :=
+    witness && exact_graph && selector.
+  Definition handle (v : view) id birth :=
+    match live v id with
+    | Some f => if (ino f =? id) && (incarnation f =? birth) then Some f else None
+    | None => None
+    end.
+
+  Theorem failed_publication_keeps_view old i b eof w g s :
+    w = false \/ g = false \/ s = false ->
+    choose (phase w g s) old i b eof = old.
+  Proof.
+    intros [W|[G|S]]; unfold phase.
+    - now rewrite W.
+    - rewrite G. now destruct w.
+    - rewrite S. now destruct w, g.
+  Qed.
+
+  Theorem stale_incarnation_cannot_resize old i b eof f :
+    live old i = Some f -> incarnation f <> b -> choose true old i b eof = old.
+  Proof. intros F H; apply Nat.eqb_neq in H. unfold choose; rewrite F, H.
+    now destruct (ino f =? i). Qed.
+
+  Theorem new_eof_is_exact f eof : size (body (edit f eof)) = eof.
+  Proof. reflexivity. Qed.
+
+  Theorem kept_prefix_is_exact f eof pos : pos < eof -> pos < size (body f) ->
+    read_byte zero (body (edit f eof)) pos = read_byte zero (body f) pos.
+  Proof.
+    intros L R. unfold edit, read_byte, extend, clip; cbn [body size mapped].
+    assert ((pos <? eof) = true) as A by now apply Nat.ltb_lt.
+    assert ((pos <? size (body f)) = true) as B by now apply Nat.ltb_lt.
+    assert ((pos <? Nat.min eof (size (body f))) = true) as C
+      by (apply Nat.ltb_lt; lia). now rewrite A, B, C.
+  Qed.
+
+  Theorem extension_reads_holes f eof pos : size (body f) <= pos < eof ->
+    read_byte zero (body (edit f eof)) pos = Some zero.
+  Proof.
+    intros [L R]; unfold edit, read_byte, extend, clip; cbn [body size mapped].
+    apply Nat.ltb_lt in R. rewrite R.
+    assert (Nat.min eof (size (body f)) <= pos) as H by lia.
+    now rewrite (proj2 (Nat.ltb_ge _ _) H).
+  Qed.
+
+  Theorem removed_suffix_cannot_return f cut eof pos : cut <= pos < eof ->
+    read_byte zero (body (edit (edit f cut) eof)) pos = Some zero.
+  Proof. intros H. apply extension_reads_holes. now rewrite new_eof_is_exact. Qed.
+
+  (* Each resolved alias and retained handle reaches the same inode and
+     incarnation after the edit. The proof does not authorize retirement of
+     the old graph: snapshot and independent recovery obligations still own it. *)
+  Theorem selection_preserves_identity old i b eof f a :
+    live old i = Some f -> ino f = i -> incarnation f = b -> 0 < links f ->
+    names old a = Some i ->
+    let next := choose true old i b eof in
+    names next a = Some i /\ handle next i b = Some (edit f eof) /\
+    links (edit f eof) = links f /\ snapshot next = snapshot old.
+  Proof.
+    intros F I B L N; apply Nat.ltb_lt in L.
+    unfold choose; rewrite F, I, B, !Nat.eqb_refl, L; cbn [names snapshot].
+    split; [exact N|]. split; [|now split].
+    unfold handle. simpl. rewrite ?Nat.eqb_refl.
+    cbn [edit ino incarnation]. now rewrite ?I, ?B, ?Nat.eqb_refl.
+  Qed.
+
+  Theorem other_inode_unchanged old i j b eof : i <> j ->
+    live (choose true old i b eof) j = live old j.
+  Proof. intros H; apply Nat.neq_sym, Nat.eqb_neq in H.
+    unfold choose; destruct (live old i); [|reflexivity].
+    destruct (_ && _ && _); cbn [live]; [now rewrite H|reflexivity]. Qed.
+End Transition.
