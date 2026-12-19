@@ -45176,6 +45176,12 @@ Linux release daemon suite reported 2,583 passed, 24 failed, and 8 ignored;
 only the old readdir and missing-xattr tests are absent from the previous
 failure list. No runtime or mounted cursor behavior changed.
 
+**Taken — snajpagent a013, preserve non-pass outcomes across repeated local xfstests rows.**
+Use the local scoreboard CLI to verify that another completed attempt cannot
+turn an earlier failure, mismatch or skip into a passing row. Keep the
+current single-attempt rules and leave guest verdicts, row selection and
+mount policy unchanged.
+
 **The local xfstests scoreboard preserves output mismatches.**
 The checker can print a previous duration before reporting a golden-output
 mismatch. The scoreboard now reports `diff` instead of `pass`, keeps the
