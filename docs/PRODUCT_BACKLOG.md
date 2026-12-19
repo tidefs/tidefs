@@ -5540,6 +5540,11 @@ owner's catalog. Both now refuse without changing the catalog, import claim,
 or replacement file. Exact members still work for live requests and exported
 inventory. Name-only routing is unchanged.
 
+**Taken — snajpagent a013, report the mount path checked during live Pool export.**
+Check the completion receipt after a supervised Linux FUSE root moves or
+is detached while the owner stays live. Keep the existing export preflight
+and completion rules, and leave the standalone block locator unchanged.
+
 **Live Pool export verifies the owner's completion receipt.**
 The old CLI accepted an export receipt with the wrong Pool name. It now
 checks the name, UUID, and completed shutdown before reporting success in
