@@ -26297,6 +26297,14 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, matched OpenZFS gate for the grouped small-unit trial.**
+Compare the existing private 128 KiB allocation with 4 KiB verification
+units against current stock FUSE, its disabled arm and OpenZFS on fresh
+matched singleton members. Include synced overwrite through export,
+buffered and direct 4 KiB reads, and full 128 KiB reads after read-only
+reopen. This claims the comparison only, not a read cache or publication
+change.
+
 **Private trial — 4 KiB units inside one ordinary allocation.** The
 [one-allocation trial](design/foreground-storage-redesign.md#keep-one-allocation-for-thirty-two-small-verification-units)
 cut member bytes per cold 4 KiB FUSE read from 133,628 to 7,708. It
