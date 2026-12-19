@@ -45465,12 +45465,15 @@ tests passed. Both full daemon runs, including the recheck with the raw
 replay change, had 2,607 passes, no failures, and eight ignored. Runtime
 cache policy is unchanged; this is not a mounted or performance test.
 
-**Taken — snajpagent a013, verify zero-range EOF and bytes after Linux FUSE owner loss.**
-Use an ordinary mounted file with dirty data and a warm reader. Compare
-Strict and explicit kernel Writeback for `ZERO_RANGE` across EOF; check
-`KEEP_SIZE` as a control. Verify syscall completion, preserved prefix,
-zeroed bytes and exact EOF after explicit sync and owner loss. Do not
-change ordinary preallocation, copy, or shared writeback admission.
+**Linux FUSE zero-range across EOF survived owner loss after `fsync`.**
+On `7c0a2c7342`, Strict and explicit kernel Writeback completed an unaligned
+zero-range with a warm reader and dirty writes on both sides of the start
+of the range. On Linux `6.8.0-147-generic`, a fresh read-only import after
+owner `SIGKILL` preserved the exact bytes, file identity, and block charge.
+Growth returned 20,857 bytes; `KEEP_SIZE` retained 13,099 bytes. Only the
+Writeback arm recorded `FUSE_WRITE_CACHE` writes. The owner was killed
+before either file descriptor closed. No product change was needed. This
+checks owner loss on a private file member, not physical power loss.
 
 **Extending `fallocate` no longer stalls local Linux FUSE Writeback.**
 The caller was waiting for its reply while the daemon's synchronous page
