@@ -46413,10 +46413,13 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
-**Taken — a013: FUSE xfstests JSON output names.** Reject a primary
-`--output` filename that the launcher uses for a report sidecar before
-VM startup. Cover ordinary and optional crash diagnostics without changing
-the report schema, row verdicts, or native K7.
+**FUSE xfstests refuses JSON output names reserved for sidecars.** The
+old launcher returned success even when it replaced the requested report
+with the boot log, summary, or manifest. The launcher now rejects reserved
+basenames, including case variants and optional crash diagnostics, before
+VM setup. Linux and macOS host controls reproduced all three overwrites and
+verified that refusal leaves existing files untouched. An ordinary output
+name still publishes and replays. No VM was booted or mounted row run.
 
 **FUSE xfstests manifests preserve the effective rerun settings.**
 The old command replayed a 30-second run with a 1,629-second deadline
