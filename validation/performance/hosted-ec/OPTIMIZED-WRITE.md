@@ -96,9 +96,20 @@ runs for the performance decision:
 | 2 | 65.49 / 121.96 | 64.60 / 123.65 | 707.34 / 11.05 |
 
 Each cell is the median of three runs. All 18 runs checked 8 MiB twice
-after clean export and read-only reopen. The separate fault fixture lost
-the stock owner before the planned injection and did not qualify the
-candidate for fault recovery. No runtime or proof change was shipped.
+after clean export and read-only reopen. No runtime or proof change was
+shipped.
+
+A separate FUSE matrix ran stock and candidate in Strict and Writeback.
+With no injection, a successful file `fsync` survived owner `SIGKILL`
+with the exact 128 KiB file. A single bit flipped in the post-barrier
+read buffer of either a data or parity shard made the original `fsync`,
+its retry, and a later create return `EIO`. All eight injected runs
+reopened with the previous empty file and exact durable guard. Read-only
+reopen did not change any backing file in the 12 runs. This tests a
+fault in a read observation and process loss, not damaged persistent
+media or power loss. An earlier run reported the expected error on
+closing a FUSE handle after killing its owner; the final runner allows
+that error only after the explicit cut.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -106,3 +117,4 @@ candidate for fault recovery. No runtime or proof change was shipped.
 | Stock stage trace log | `685a033288a055cc231b6a07c34f5f4532895908c701cf7e5b70531673463b16` |
 | Candidate stage trace log | `8397271ca296086724affccf2bff75cd3dba1c154d1d8594134b76456212b7cd` |
 | Matched series 1 / 2 | `2ba3d88df73cf1333d43e1956a2d8206ea00c672000624a971700eea86daa6c1` / `1d998849b6b2dcd284f01c2661f88f748f7ecde27af6f3972d3ec7531e94eec6` |
+| Stock / candidate FUSE fault logs | `9a415e2a36b74ce0c3a1b1641ad4fab5a5da89684a06e85aad92e5ed6e0c0abf` / `08edb350643081ec52420be55833f93d3437938cb34ec1f95319275aea6e4509` |
