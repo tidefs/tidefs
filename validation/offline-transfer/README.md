@@ -5580,3 +5580,35 @@ replacement, which cold native VFS and read-only FUSE both observed.
 This is same-guest QA with an ephemeral signer and abrupt VM stops. It
 is not independent rebuild, release signing, electrical power-cut evidence,
 exchange coverage, or native performance acceptance.
+
+### Installed native exchange on `d66fc1213`
+
+On December 19, 2026, VM102 rebuilt the workspace and both modules from
+`d66fc12134799d131efae0326a1b6428bd25adb6`, tree
+`47d0a4ae70f67180be5cce17220db7abd400a9a8`, against pinned inputs and the
+verified Linux `7.3.8` kernel. A disconnected empty Nix store refused an
+unsigned bundle and a signed bundle for the unselected revision before
+import. Two empty stores independently imported the same 42-path closure
+on VM102. The second mounted its store read-only and used the installed
+CLI, kernel and module without substitution. The VFS module's SHA-256
+matched the earlier test-only module; the installed CLI was rebuilt from
+this revision.
+
+The repository's `--exchange-only` runner passed all 176 boots: inline and
+indexed directories, both parent relationships, and four type pairings.
+Tests checked held descriptors, directory ancestry and link counts,
+acknowledged and interrupted selector writes, a read-only predecessor,
+refusal of damaged prepared state without member writes, and exact repair
+of the intact prepare. Cold native VFS and read-only FUSE agreed on the
+exchanged names, identities and contents after acknowledgment and repair.
+
+| VM102 evidence | SHA-256 |
+| --- | --- |
+| Exact source archive | `dd7c42b8e59d848c5da40e663186283a69da5a64c48c55fd4b8079bd2aa90dd9` |
+| QA bundle manifest (`exact-d66fc1213-stock.casNNX`) | `9b4f1bdd9566d847e2937d8b286517d4eed787917a8e79f3b7307b8811fbfd1d` |
+| Package and first install checks (same directory) | `5e921b3a90a881d8549711eedc7469557836d776ea4fdc82f536c1af935190bf` |
+| Second install and exchange checks (`d66fc1213-installed-exchange-retest.2WnusS`) | `abc9cb999b9d7bf0e4e473e9f989e40f0db15d632bf8336428e96274ef8d2b96` |
+
+This is same-guest QA with an ephemeral signer and abrupt VM stops. It
+is not independent rebuild, release signing, electrical power-cut evidence,
+FUSE-origin exchange, or native performance acceptance.

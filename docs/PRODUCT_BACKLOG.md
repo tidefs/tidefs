@@ -15794,8 +15794,10 @@ parents' link counts. The existing namespace transaction publishes both
 bindings; prepared recovery seals only a verified exact replan. The
 [exchange checks](../validation/ordinary-native-vfs/README.md#native-exchange-and-cold-repair)
 passed 176 boots with the test-only module and 253 regression boots.
-Exact-package exchange qualification is pending. This does not qualify
-FUSE-origin exchange, physical power cuts, or performance.
+The [exact offline install](../validation/offline-transfer/README.md#installed-native-exchange-on-d66fc1213)
+passed all 176 exchange boots on `d66fc1213` with no substituted runtime.
+This does not qualify FUSE-origin exchange, physical power cuts, or
+performance.
 
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
