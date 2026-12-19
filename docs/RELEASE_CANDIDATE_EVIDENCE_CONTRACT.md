@@ -47,7 +47,7 @@ Always runs for both profiles. No dependency.
 |  | `scripts/ci-test-runner.sh --crates "$TIDEFS_RUST_FAST_CRATES" --json ci-test-summary.json` |
 |  | `cargo test -p tidefs-transport --locked send_message_missing_session_fails` |
 | Crates tested | `tidefs-xtask`, `tidefs-extent-map`, `tidefs-schema-codec-posix-filesystem-adapter`, `tidefs-secret-key-policy-runtime` |
-| Uploaded artifact | `release-candidate-rust-summary` |
+| Uploaded artifact | `release-candidate-rust-summary-<attempt>` |
 | Artifact path | `ci-test-summary.json` |
 | Retention | 14 days |
 | Historical manifest producer | Issue 645 (Focused Rust lane-local evidence manifest) |
@@ -75,6 +75,33 @@ does not run the disconnected installer. The receiver still needs a detached
 signature from a trusted publisher and the independently selected full Git
 revision. See [offline transfer](../validation/offline-transfer/README.md).
 
+### Runtime report collection
+
+Each QEMU, xfstests, and RDMA matrix job creates a fresh scratch directory
+under the runner's temp directory after host preflight. It uploads only its
+`reports/` directory, even when the target fails. If the target produces no
+report, there is nothing to upload. A later cleanup step removes that job's
+scratch directory. Runtime artifact names include the run attempt so a retry
+cannot reuse an earlier attempt's upload. The index lists expected names for
+its own attempt and paths relative to each uploaded artifact root. On a
+partial rerun, find artifacts for matrix jobs that were not rerun under their
+producing attempt. The Rust summary and Nix bundle use the artifact names
+reported by their producing jobs. Expected names and paths do not establish
+that an artifact was uploaded or that the target passed. A rerun replaces the
+top-level index, not the per-attempt runtime artifacts.
+
+To check the workflow's report routing and index without dispatching a run,
+execute from the repository root with `yq` (Mike Farah), `jq`, `bash`, and
+Python 3:
+
+```sh
+yq -o=json .github/workflows/release-candidate.yml |
+  python3 validation/release-candidate/test_runtime_evidence.py
+```
+
+This test runs the resolved workflow steps with controlled runner outcomes.
+It does not upload artifacts or run the QEMU guests.
+
 ### qemu
 
 Always runs for both profiles. Depends on `nix`. Single matrix entry.
@@ -85,8 +112,8 @@ Always runs for both profiles. Depends on `nix`. Single matrix entry.
 | Timeout | 120 min |
 | Matrix target | `kmod-xfstests-smoke` |
 | Command | `nix run .#kmod-xfstests-smoke -- --timeout 1800` |
-| Uploaded artifact | `release-candidate-qemu-kmod-xfstests-smoke` |
-| Artifact path glob | `/tmp/tidefs-validation/**` |
+| Uploaded artifact | `release-candidate-qemu-kmod-xfstests-smoke-<attempt>` |
+| Expected artifact path | `kmod-xfstests-smoke/**/qemu.log` |
 | Retention | 14 days |
 | Historical manifest producer | Issue 644 (Kernel fsync lane-local evidence manifest) |
 
@@ -100,11 +127,11 @@ Full profile only. Depends on `qemu`. Matrix of three targets.
 | Timeout | 240 min |
 | Profile gate | `if: inputs.profile == 'full'` |
 
-| Target | Command | Artifact name | Artifact path glob |
+| Target | Command | Artifact name | Expected artifact paths |
 |---|---|---|---|
-| `fuse` | `nix run .#fuse-xfstests-validation` | `release-candidate-xfstests-fuse` | `/tmp/tidefs-validation/**` |
-| `kmod-smoke` | `nix run .#kmod-xfstests-smoke -- --timeout 3600` | `release-candidate-xfstests-kmod-smoke` | `/tmp/tidefs-validation/**` |
-| `k7-vfs` | `nix run .#k7-vfs-xfstests-validation` | `release-candidate-xfstests-k7-vfs` | `/tmp/tidefs-validation/**` |
+| `fuse` | `nix run .#fuse-xfstests-validation -- --output <reports>/validation.json` | `release-candidate-xfstests-fuse-<attempt>` | `validation.json`, `qemu-boot.log` |
+| `kmod-smoke` | `nix run .#kmod-xfstests-smoke -- --timeout 3600` | `release-candidate-xfstests-kmod-smoke-<attempt>` | `kmod-xfstests-smoke/**/qemu.log` |
+| `k7-vfs` | `nix run .#k7-vfs-xfstests-validation -- --output <reports>/validation.json` | `release-candidate-xfstests-k7-vfs-<attempt>` | `validation.json` |
 
 | Attribute | Value |
 |---|---|
@@ -123,8 +150,8 @@ Full profile only. Depends on `qemu`. Matrix of two targets.
 
 | Target | Command | Artifact name | Artifact path globs |
 |---|---|---|---|
-| `host-probe` | `nix run .#rdma-probe` | `release-candidate-rdma-host-probe` | `/tmp/tidefs-rdma-two-node/**`, `/tmp/tidefs-validation/**` |
-| `qemu-two-node` | `nix run .#qemu-rdma-two-node-nixos -- --validation-dir /tmp/tidefs-rdma-two-node` | `release-candidate-rdma-qemu-two-node` | `/tmp/tidefs-rdma-two-node/**`, `/tmp/tidefs-validation/**` |
+| `host-probe` | `nix run .#rdma-probe -- --validation-dir <reports>` | `release-candidate-rdma-host-probe-<attempt>` | `summary.env` |
+| `qemu-two-node` | `nix run .#qemu-rdma-two-node-nixos -- --validation-dir <reports>` | `release-candidate-rdma-qemu-two-node-<attempt>` | `summary.env`, `node-a/**`, `node-b/**` |
 
 | Attribute | Value |
 |---|---|
@@ -428,7 +455,7 @@ workflows. Key differences:
 
 | Aspect | Standalone | Release Candidate |
 |---|---|---|
-| **Rust Fast** (`rust-fast.yml`) | Uploads `rust-fast-summary` (7 day retention). PR-triggered; path-filtered to skip `docs/**`. | Uploads `release-candidate-rust-summary` (14 day retention). Same crates and transport test. Manual only. |
+| **Rust Fast** (`rust-fast.yml`) | Uploads `rust-fast-summary` (7 day retention). PR-triggered; path-filtered to skip `docs/**`. | Uploads `release-candidate-rust-summary-<attempt>` (14 day retention). Same crates and transport test. Manual only. |
 | **Nix Checks** (`nix-checks.yml`) | Builds core packages and both native modules. PR-triggered; path-filtered. | Builds both native modules and explicitly exports the matching kernel and default package with them. Manual only; unsigned output. |
 | **QEMU Smoke** (`qemu-smoke.yml`) | 7 matrix targets including `kernel-teardown-validation`, `kernel-no-daemon-teardown-validation`, `kernel-fsync-validation`, `kernel-mmap-validation`, `fuse-vm-test`, `qemu-ublk-smoke`. | 1 target: `kmod-xfstests-smoke`. |
 | **xfstests** (`xfstests.yml`) | 3 targets (same). Manual dispatch. 7 day retention. | 3 targets (same). Manual only, as part of `full` profile. 14 day retention. |
@@ -449,7 +476,7 @@ source, or behavior changes are made by this contract.
 1. **QEMU smoke scope mismatch**: `docs/GITHUB_CI.md` describes the QEMU
    Smoke workflow as having seven targets (including kernel-teardown and
    kernel-no-daemon-teardown), but the RC only runs `kmod-xfstests-smoke`.
-   The RC QEMU job artifact name (`release-candidate-qemu-${{ matrix.name }}`)
+   The RC QEMU job artifact name (`release-candidate-qemu-<target>-<attempt>`)
    uses a matrix variable but the matrix has only one entry, so a reader
    inspecting the artifact list might expect more QEMU targets in the RC.
    The live release-candidate workflow matrix keeps this to one target:

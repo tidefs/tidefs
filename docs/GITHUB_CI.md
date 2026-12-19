@@ -259,7 +259,9 @@ may use non-secret repository variables for scheduling gates, such as
   `evidence-manifest.json` records with explicit outcomes.
 - `Release Candidate` is a manual-only self-hosted workflow. The `smoke`
   profile runs Rust, Nix, and QEMU smoke lanes; the `full` profile also runs
-  xfstests and RDMA. The Nix lane exports `default`, both native modules,
+  xfstests and RDMA. Each runtime matrix job uploads only reports from its
+  own scratch directory, including reports produced on failure. The Nix lane
+  exports `default`, both native modules,
   and their pinned kernel as `release-candidate-offline-unsigned-<attempt>`. The
   workflow does not sign, publish, or perform a disconnected install of the
   bundle. Each run uploads a top-level

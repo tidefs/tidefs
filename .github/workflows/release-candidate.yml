@@ -33,6 +33,8 @@ jobs:
     name: Rust smoke
     runs-on: [self-hosted, linux, x64, tidefs, nix]
     timeout-minutes: 45
+    outputs:
+      summary_artifact: ${{ steps.summary.outputs.artifact }}
 
     steps:
       - name: Checkout
@@ -51,11 +53,16 @@ jobs:
       - name: Run transport smoke test
         run: nix develop .#ci --command bash -c 'cargo test -p tidefs-transport --locked send_message_missing_session_fails'
 
+      - name: Name Rust summary artifact
+        if: always()
+        id: summary
+        run: printf 'artifact=release-candidate-rust-summary-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
       - name: Upload Rust summary
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: release-candidate-rust-summary
+          name: ${{ steps.summary.outputs.artifact }}
           path: ci-test-summary.json
           if-no-files-found: ignore
           retention-days: 14
@@ -121,7 +128,6 @@ jobs:
       matrix:
         include:
           - name: kmod-xfstests-smoke
-            command: nix run .#kmod-xfstests-smoke -- --timeout 1800
 
     steps:
       - name: Checkout
@@ -132,18 +138,30 @@ jobs:
           test -c /dev/kvm
           test -c /dev/fuse
 
+      - name: Allocate runtime scratch
+        id: scratch
+        run: bash scripts/release-candidate-runtime.sh prepare
+
       - name: Run target
-        run: timeout --foreground 7200s bash -lc '${{ matrix.command }}'
+        env:
+          TARGET: ${{ matrix.name }}
+          SCRATCH: ${{ steps.scratch.outputs.dir }}
+        run: bash scripts/release-candidate-runtime.sh run "$TARGET" "$SCRATCH"
 
       - name: Upload runtime output
-        if: always()
+        if: ${{ always() && steps.scratch.outputs.dir != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: release-candidate-qemu-${{ matrix.name }}
-          path: |
-            /tmp/tidefs-validation/**
+          name: release-candidate-qemu-${{ matrix.name }}-${{ github.run_attempt }}
+          path: ${{ steps.scratch.outputs.dir }}/reports/
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Clean runtime scratch
+        if: ${{ always() && steps.scratch.outputs.dir != '' }}
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.dir }}
+        run: rm -rf -- "$SCRATCH"
 
   xfstests:
     name: ${{ matrix.target }}
@@ -156,11 +174,8 @@ jobs:
       matrix:
         include:
           - target: fuse
-            command: nix run .#fuse-xfstests-validation
           - target: kmod-smoke
-            command: nix run .#kmod-xfstests-smoke -- --timeout 3600
           - target: k7-vfs
-            command: nix run .#k7-vfs-xfstests-validation
 
     steps:
       - name: Checkout
@@ -171,18 +186,30 @@ jobs:
           test -c /dev/kvm
           test -c /dev/fuse
 
+      - name: Allocate runtime scratch
+        id: scratch
+        run: bash scripts/release-candidate-runtime.sh prepare
+
       - name: Run target
-        run: timeout --foreground 14400s bash -lc '${{ matrix.command }}'
+        env:
+          TARGET: ${{ matrix.target }}
+          SCRATCH: ${{ steps.scratch.outputs.dir }}
+        run: bash scripts/release-candidate-runtime.sh run "$TARGET" "$SCRATCH"
 
       - name: Upload xfstests output
-        if: always()
+        if: ${{ always() && steps.scratch.outputs.dir != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: release-candidate-xfstests-${{ matrix.target }}
-          path: |
-            /tmp/tidefs-validation/**
+          name: release-candidate-xfstests-${{ matrix.target }}-${{ github.run_attempt }}
+          path: ${{ steps.scratch.outputs.dir }}/reports/
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Clean runtime scratch
+        if: ${{ always() && steps.scratch.outputs.dir != '' }}
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.dir }}
+        run: rm -rf -- "$SCRATCH"
 
   rdma:
     name: ${{ matrix.name }}
@@ -195,9 +222,7 @@ jobs:
       matrix:
         include:
           - name: host-probe
-            command: nix run .#rdma-probe
           - name: qemu-two-node
-            command: nix run .#qemu-rdma-two-node-nixos -- --validation-dir /tmp/tidefs-rdma-two-node
 
     steps:
       - name: Checkout
@@ -208,19 +233,30 @@ jobs:
           test -c /dev/kvm
           command -v modinfo >/dev/null
 
+      - name: Allocate runtime scratch
+        id: scratch
+        run: bash scripts/release-candidate-runtime.sh prepare
+
       - name: Run target
-        run: timeout --foreground 10800s bash -lc '${{ matrix.command }}'
+        env:
+          TARGET: ${{ matrix.name }}
+          SCRATCH: ${{ steps.scratch.outputs.dir }}
+        run: bash scripts/release-candidate-runtime.sh run "$TARGET" "$SCRATCH"
 
       - name: Upload RDMA output
-        if: always()
+        if: ${{ always() && steps.scratch.outputs.dir != '' }}
         uses: actions/upload-artifact@v7
         with:
-          name: release-candidate-rdma-${{ matrix.name }}
-          path: |
-            /tmp/tidefs-rdma-two-node/**
-            /tmp/tidefs-validation/**
+          name: release-candidate-rdma-${{ matrix.name }}-${{ github.run_attempt }}
+          path: ${{ steps.scratch.outputs.dir }}/reports/
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Clean runtime scratch
+        if: ${{ always() && steps.scratch.outputs.dir != '' }}
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.dir }}
+        run: rm -rf -- "$SCRATCH"
 
   candidate-evidence-index:
     name: Candidate evidence index
@@ -242,6 +278,7 @@ jobs:
         env:
           PROFILE: ${{ inputs.profile }}
           RUST_SMOKE_RESULT: ${{ needs['rust-smoke'].result }}
+          RUST_SUMMARY_ARTIFACT: ${{ needs['rust-smoke'].outputs.summary_artifact }}
           NIX_RESULT: ${{ needs.nix.result }}
           NIX_BUNDLE_ARTIFACT: ${{ needs.nix.outputs.offline_artifact }}
           QEMU_RESULT: ${{ needs.qemu.result }}
@@ -255,6 +292,7 @@ jobs:
           nix develop .#ci --command jq -S -n \
             --arg profile "$PROFILE" \
             --arg rust_smoke_result "$RUST_SMOKE_RESULT" \
+            --arg rust_summary_artifact "$RUST_SUMMARY_ARTIFACT" \
             --arg nix_result "$NIX_RESULT" \
             --arg nix_bundle_artifact "$NIX_BUNDLE_ARTIFACT" \
             --arg qemu_result "$QEMU_RESULT" \
@@ -280,6 +318,16 @@ jobs:
                 "failed"
               else
                 "missing_evidence"
+              end;
+            def runtime_artifact($base): $base + "-" + $run_attempt;
+            def runtime_paths($target):
+              if $target == "fuse" then ["validation.json", "qemu-boot.log"]
+              elif $target == "k7-vfs" then ["validation.json"]
+              elif $target == "kmod-xfstests-smoke" or $target == "kmod-smoke" then
+                ["kmod-xfstests-smoke/**/qemu.log"]
+              elif $target == "host-probe" then ["summary.env"]
+              elif $target == "qemu-two-node" then ["summary.env", "node-a/**", "node-b/**"]
+              else error("unknown runtime evidence target: " + $target)
               end;
             def artifact($name; $paths):
               {
@@ -377,7 +425,9 @@ jobs:
                   status: lane_status($rust_smoke_result; ["smoke", "full"]),
                   artifacts: [
                     artifact(
-                      "release-candidate-rust-summary";
+                      (if $rust_summary_artifact == "" then
+                         "release-candidate-rust-summary-" + $run_attempt
+                       else $rust_summary_artifact end);
                       ["ci-test-summary.json"]
                     )
                   ],
@@ -416,16 +466,14 @@ jobs:
                   matrix_jobs: [
                     {
                       name: "kmod-xfstests-smoke",
-                      artifact_name: "release-candidate-qemu-kmod-xfstests-smoke",
-                      expected_artifact_path_patterns: [
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      artifact_name: runtime_artifact("release-candidate-qemu-kmod-xfstests-smoke"),
+                      expected_artifact_path_patterns: runtime_paths("kmod-xfstests-smoke")
                     }
                   ],
                   artifacts: [
                     artifact(
-                      "release-candidate-qemu-kmod-xfstests-smoke";
-                      ["/tmp/tidefs-validation/**"]
+                      runtime_artifact("release-candidate-qemu-kmod-xfstests-smoke");
+                      runtime_paths("kmod-xfstests-smoke")
                     )
                   ],
                   lane_local_manifest: lane_manifest(
@@ -443,38 +491,32 @@ jobs:
                   matrix_jobs: [
                     {
                       target: "fuse",
-                      artifact_name: "release-candidate-xfstests-fuse",
-                      expected_artifact_path_patterns: [
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      artifact_name: runtime_artifact("release-candidate-xfstests-fuse"),
+                      expected_artifact_path_patterns: runtime_paths("fuse")
                     },
                     {
                       target: "kmod-smoke",
-                      artifact_name: "release-candidate-xfstests-kmod-smoke",
-                      expected_artifact_path_patterns: [
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      artifact_name: runtime_artifact("release-candidate-xfstests-kmod-smoke"),
+                      expected_artifact_path_patterns: runtime_paths("kmod-smoke")
                     },
                     {
                       target: "k7-vfs",
-                      artifact_name: "release-candidate-xfstests-k7-vfs",
-                      expected_artifact_path_patterns: [
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      artifact_name: runtime_artifact("release-candidate-xfstests-k7-vfs"),
+                      expected_artifact_path_patterns: runtime_paths("k7-vfs")
                     }
                   ],
                   artifacts: [
                     artifact(
-                      "release-candidate-xfstests-fuse";
-                      ["/tmp/tidefs-validation/**"]
+                      runtime_artifact("release-candidate-xfstests-fuse");
+                      runtime_paths("fuse")
                     ),
                     artifact(
-                      "release-candidate-xfstests-kmod-smoke";
-                      ["/tmp/tidefs-validation/**"]
+                      runtime_artifact("release-candidate-xfstests-kmod-smoke");
+                      runtime_paths("kmod-smoke")
                     ),
                     artifact(
-                      "release-candidate-xfstests-k7-vfs";
-                      ["/tmp/tidefs-validation/**"]
+                      runtime_artifact("release-candidate-xfstests-k7-vfs");
+                      runtime_paths("k7-vfs")
                     )
                   ],
                   lane_local_manifest: lane_manifest(
@@ -492,35 +534,23 @@ jobs:
                   matrix_jobs: [
                     {
                       name: "host-probe",
-                      artifact_name: "release-candidate-rdma-host-probe",
-                      expected_artifact_path_patterns: [
-                        "/tmp/tidefs-rdma-two-node/**",
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      artifact_name: runtime_artifact("release-candidate-rdma-host-probe"),
+                      expected_artifact_path_patterns: runtime_paths("host-probe")
                     },
                     {
                       name: "qemu-two-node",
-                      artifact_name: "release-candidate-rdma-qemu-two-node",
-                      expected_artifact_path_patterns: [
-                        "/tmp/tidefs-rdma-two-node/**",
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      artifact_name: runtime_artifact("release-candidate-rdma-qemu-two-node"),
+                      expected_artifact_path_patterns: runtime_paths("qemu-two-node")
                     }
                   ],
                   artifacts: [
                     artifact(
-                      "release-candidate-rdma-host-probe";
-                      [
-                        "/tmp/tidefs-rdma-two-node/**",
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      runtime_artifact("release-candidate-rdma-host-probe");
+                      runtime_paths("host-probe")
                     ),
                     artifact(
-                      "release-candidate-rdma-qemu-two-node";
-                      [
-                        "/tmp/tidefs-rdma-two-node/**",
-                        "/tmp/tidefs-validation/**"
-                      ]
+                      runtime_artifact("release-candidate-rdma-qemu-two-node");
+                      runtime_paths("qemu-two-node")
                     )
                   ],
                   lane_local_manifest: lane_manifest(
@@ -577,5 +607,6 @@ jobs:
         with:
           name: release-candidate-evidence-index
           path: release-candidate-evidence-index/index.json
+          overwrite: true
           if-no-files-found: error
           retention-days: 14
