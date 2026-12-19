@@ -18062,9 +18062,13 @@ The [one-file `837133f1f` comparison](design/foreground-storage-redesign.md#repe
 recovered all six cut images and still missed parity in every pair.
 Throughput spread exceeded 5%; keep the timings diagnostic. Native issued
 two lower flushes and five writes per acknowledged rename in every arm.
-Next separate preparation, stop/selector checks, both member waits and
-readback on this carrier. Do not remove a barrier or change inventory or
-checkpoint work owned by another session.
+The [paired publisher probes](design/foreground-storage-redesign.md#attribute-the-one-file-publisher)
+accounted for both waits: 1.762 ms of the 2.069 ms median publication
+stage mean, with zero reservation refills. Do not select a framing or
+readback micro-optimization to meet the one-file target. Close this
+attribution slice; the rename parity gap remains open. Any further
+publisher change needs an end-to-end ordering/acknowledgment argument,
+separate from the other session's inventory and checkpoint work.
 
 | Arm | Read I/Os | Write I/Os | Written sectors | Flushes | Median lower flush time (s) |
 | --- | ---: | ---: | ---: | ---: | ---: |

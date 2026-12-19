@@ -13097,6 +13097,45 @@ before choosing a change; keep the two-barrier recovery rule.
 QA evidence: `matched-837133f1f-rename-one.aTezw0`; check-list SHA-256
 `7b7c7177ae7d84820846c7e075161dee3f3d6ca4c2e0f92c9d2b66691abf017a`.
 
+##### Attribute the one-file publisher
+
+Three new counterbalanced pairs on the same VM backing compared the
+exact-source native module above with a timing-only build. The kernel,
+CLI, input workload, and cold verifier were unchanged. All six arms cut
+QEMU after acknowledgement and verified exact cold state. Exact and
+probed medians were 423.734 and 421.336 ops/s, and 2.520 and 2.604 ms p95.
+Within each arm, neither throughput nor p95 spread exceeded 3.3%. The
+probes bracketed 545 calls per arm. No timed call refilled receipt credit.
+
+| Stage | Median of three per-run means (ms/rename) |
+| --- | ---: |
+| Admission / plan / installed verification, respectively | 0.029 / 0.162 / 0.105 |
+| Whole publication | 2.069 |
+| Prepare frames and stage index | 0.085 |
+| Recheck predecessor selectors and stop | 0.004 |
+| Append and write witness | 0.194 |
+| Prepare wait (`Member::sync`) | 0.916 |
+| Read back exact append | 0.003 |
+| Recheck old normals and new witness / write both normals | 0.005 / 0.004 |
+| Activation wait (`Member::sync`) | 0.850 |
+| Recheck all successor copies / install index and root state | 0.005 / 0.006 |
+
+The two waits together cost 1.755–1.814 ms per rename, 85% of
+publication and about three quarters of wall-clock time in the probed
+arms. These are elapsed times on the matched VM member, not standalone
+physical flush latency or a sum of p95s. Even making every other stage
+free would not match the observed reference on this backing. Do not
+select readback, duplicate frame construction or packing as a fix for
+the one-file gap. Keep the existing prepare and activation cuts. Revisit
+publication only with a transition that actually reduces the ordered
+waits and establishes the same acknowledged outcome, or with a member
+interface that demonstrably enforces the needed order. This does not
+rule out work to remove namespace scan costs at larger breadths.
+
+QA evidence: `matched-837133f1f-rename-probe.qNfDE1`; check-list SHA-256
+`f148b51fd90f6c58af62c6bb8bd5b8d3ac4ce2e162de54701f757393dcca2928`.
+The probes remain QA-only.
+
 ##### Keep the ordering boundary for the existing selector protocol
 
 A final flush does not order intermediate crash images. With append,
