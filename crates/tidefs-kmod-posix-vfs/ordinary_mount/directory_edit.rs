@@ -554,12 +554,13 @@ pub(super) fn rename(
     child: u64,
     kind: u32,
     victim: u64,
+    exchange_kind: Option<u32>,
     vacant: impl Fn(Key) -> bool,
 ) -> Result<Edit> {
     let owner = u64_at(old, 12)?;
     let count = u64_at(old, 28)?;
     let next = count
-        .checked_sub(u64::from(victim != 0))
+        .checked_sub(u64::from(victim != 0 && exchange_kind.is_none()))
         .ok_or_else(dirty)?;
     let mut added = alloc(&(to.len() as u32).to_le_bytes())?;
     added.extend_from_slice(to, GFP_KERNEL)?;
@@ -567,6 +568,12 @@ pub(super) fn rename(
         &wire::directory_entry_fields(child, generation, kind),
         GFP_KERNEL,
     )?;
+    let back = exchange_kind.map(|kind| {
+        let mut entry = alloc(&(from.len() as u32).to_le_bytes())?;
+        entry.extend_from_slice(from, GFP_KERNEL)?;
+        entry.extend_from_slice(&wire::directory_entry_fields(victim, generation, kind), GFP_KERNEL)?;
+        Ok::<_, Error>(entry)
+    }).transpose()?;
     let mut edit = Edit {
         root: KVVec::new(),
         edges: KVVec::new(),
@@ -578,11 +585,16 @@ pub(super) fn rename(
     };
     let root = match u16_at(old, 10)? {
         wire::DIRECTORY_INLINE if prior.is_empty() => {
-            let deleted = remove_entry(old.get(36..).ok_or_else(dirty)?, from, child)?;
-            let rows = if victim == 0 {
-                insert_entry(&deleted, to, &added)?
+            let rows = old.get(36..).ok_or_else(dirty)?;
+            let left = if let Some(back) = back.as_ref() {
+                replace_entry(rows, from, child, back)?
             } else {
-                replace_entry(&deleted, to, victim, &added)?
+                remove_entry(rows, from, child)?
+            };
+            let rows = if victim == 0 {
+                insert_entry(&left, to, &added)?
+            } else {
+                replace_entry(&left, to, victim, &added)?
             };
             if rows.len() <= wire::DIRECTORY_INLINE_MAX {
                 edit.root = alloc(&wire::directory_header(
@@ -603,7 +615,8 @@ pub(super) fn rename(
             } else {
                 Mutation::Replace(victim, &added)
             };
-            let root = match tree.edit(at, prior, objects, from, Mutation::Remove(child))? {
+            let left = back.as_ref().map_or(Mutation::Remove(child), |entry| Mutation::Replace(child, entry));
+            let root = match tree.edit(at, prior, objects, from, left)? {
                 Some(deleted) => tree
                     .edit(deleted, prior, objects, to, change)?
                     .ok_or_else(dirty)?,

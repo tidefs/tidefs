@@ -472,8 +472,10 @@ fn recover_selected(selected: &SelectedMount<'_>, key: &[u8; 32], started: &mut 
     if ranges.is_empty() {
         let next = prepared_commit(held, row, reference)?;
         if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
-            if !times::recover(held, row, reference, root, &next, state, key, started)?
-                && !rename::recover(held, row, reference, root, &next, state, key, started, None)?
+            // Exchange ends with two inode records before the common commit
+            // tail. Identify the namespace suffix before single-inode times.
+            if !rename::recover(held, row, reference, root, &next, state, key, started, None)?
+                && !times::recover(held, row, reference, root, &next, state, key, started)?
             {
                 growth::recover(held, row, reference, root, &next, state, key, started)?;
             }
@@ -1236,6 +1238,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
     to: *const u8,
     to_len: usize,
     stamp: i64,
+    exchange: bool,
     victim_write_access: bool,
     child_attr: *mut namespace::Attr,
     parent_attr: *mut namespace::Attr,
@@ -1254,13 +1257,13 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
             let from = slice::from_raw_parts(from, from_len);
             let to = slice::from_raw_parts(to, to_len);
-            let request = rename::Rename {
-                parent, destination, child, victim, edit: rename::NameEdit::Move { from, to }, stamp,
-            };
+            let edit = if exchange { rename::NameEdit::Swap { from, to } }
+                else { rename::NameEdit::Move { from, to } };
+            let request = rename::Rename { parent, destination, child, victim, edit, stamp };
             let resident = live.current.as_ref().unwrap_or(&state.namespace);
             let victim_links = if victim == 0 { 0 } else { resident.attr(victim)?.links() };
             let victim_directory = victim != 0 && resident.inode_kind(victim)? == namespace::DIR;
-            let detached = (victim_directory || victim_links == 1)
+            let detached = (!exchange && (victim_directory || victim_links == 1))
                 .then(|| live.prepare_detach(resident, victim, stamp, victim_directory, victim_write_access))
                 .transpose()?;
             let mut started = false;
@@ -1270,7 +1273,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     member, target, &live.key, Mutation::Rename(&request),
                     &mut started, &mut live.frontier, resident,
                 )?;
-                if ns.lookup(destination, to)? != child || ns.lookup(parent, from)? != 0
+                if ns.lookup(destination, to)? != child || ns.lookup(parent, from)? != if exchange { victim } else { 0 }
                 {
                     return Err(ordinary::dirty());
                 }
@@ -1288,7 +1291,9 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     live.detached_bytes = total;
                 } else if victim != 0 {
                     let attr = ns.attr(victim)?;
-                    if attr.links() == 0 || attr.links().checked_add(1) != Some(victim_links) {
+                    if attr.links() == 0 || (if exchange { Some(attr.links()) }
+                        else { attr.links().checked_add(1) }) != Some(victim_links)
+                    {
                         return Err(ordinary::dirty());
                     }
                     *victim_attr = attr;

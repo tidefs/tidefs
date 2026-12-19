@@ -24,6 +24,7 @@ live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
 dir_move_only = sys.argv[-1] in ('--directory-move-only', '--directory-replacement-only')
 dir_replace = sys.argv[-1] == '--directory-replacement-only'
+exchange_only = sys.argv[-1] == '--exchange-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
 sync_growth_only = sys.argv[-1] == '--sync-growth-only'
@@ -35,10 +36,10 @@ read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 overwrite_faults_only = sys.argv[-1] == '--overwrite-faults-only'
 refill_frontier_only = sys.argv[-1] == '--refill-frontier-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or dir_move_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
+if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or dir_move_only or exchange_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only|--owner-output-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--exchange-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only|--owner-output-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -52,7 +53,10 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
 if block is not None:
     shutil.copyfile(block, tree / 'block.ko')
 (tree / 'bin/sh').symlink_to('busybox')
-for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross', 'check-dir-move', 'check-symlink', 'check-times'):
+helpers = ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross', 'check-dir-move', 'check-symlink', 'check-times')
+if exchange_only:
+    helpers += ('check-exchange',)
+for helper in helpers:
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -69,7 +73,7 @@ with archive.open('xb') as f:
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
 def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100, intervene=None,
-         *, writer_fence=None):
+         *, writer_fence=None, exchange_digest=None):
     prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     signal = console.with_suffix('.signal')
@@ -134,7 +138,34 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'fault': 'M3:ordinary-native-write-fenced',
               'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
     with console.open('xb') as f:
-        if intervene is not None:
+        if exchange_digest is not None:
+            assert phase in ('exchangelive', 'exchangefault') and marker is None
+            mode = phase.removeprefix('exchange')
+            with sp.Popen(args, stdin=sp.PIPE, stdout=f, stderr=sp.STDOUT) as vm:
+                def wait_signal(token):
+                    deadline = time.monotonic() + seconds
+                    while time.monotonic() < deadline and vm.poll() is None:
+                        if token in signal.read_bytes().splitlines():
+                            return
+                        time.sleep(0.02)
+                    raise RuntimeError(console.read_text(errors='replace')[-6000:])
+
+                try:
+                    wait_signal(b'QA:ready')
+                    before = exchange_digest(disk)
+                    vm.stdin.write(b'go\n')
+                    vm.stdin.flush()
+                    wait_signal(b'QA:negative-done')
+                    assert exchange_digest(disk) == before
+                    vm.stdin.write(b'edit\n')
+                    vm.stdin.flush()
+                    wait_signal(f'QA:{mode}-done'.encode())
+                finally:
+                    if vm.poll() is None:
+                        vm.kill()
+                    vm.wait(timeout=10)
+                assert vm.returncode == -9
+        elif intervene is not None:
             assert marker is None
             with sp.Popen(args, stdin=sp.PIPE, stdout=f, stderr=sp.STDOUT) as vm:
                 try:
@@ -174,7 +205,12 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
         output += '\n' + signals.pop(0) + '\n'
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
-    if marker is not None:
+    if exchange_digest is not None:
+        assert len(signals) == 4 and signals[:2] == ['QA:ready', 'QA:negative-done'], signals
+        assert re.fullmatch(rf'HELD:{mode} a=\d+ b=\d+ guard=\d+', signals[2]), signals
+        assert signals[3] == f'QA:{mode}-done' and 'M3:exit=' not in output, (signals, output[-6000:])
+        output += '\n' + signals[2] + '\n'
+    elif marker is not None:
         faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'fuseoverwritefault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'dirmovefault', 'crosssyncfault', 'crosssyncpendingfault'}
         if writer_fence:
@@ -2599,6 +2635,96 @@ if dir_move_only:
             native_directory_move(shape, across, dir_replace)
             action = 'replacement' if dir_replace else 'vacant move'
             print(f'PASS native directory {action} across={across} shape={shape}')
+    raise SystemExit(0)
+
+
+def native_exchange(shape, across, pair):
+    slots = (282624, 286720, 290816)
+    tag = f'exchange-{shape}-{across}-{pair}'
+    seed = work / f'{tag}-seed.raw'
+
+    def digest(disk):
+        with disk.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').digest()
+
+    def selectors(disk):
+        with disk.open('rb') as f:
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, off) for off in slots]
+
+    def run(disk, phase, label, fault=None):
+        paced = digest if phase in ('live', 'fault') else None
+        output = boot(disk, shape, 'exchange' + phase, f'{tag}-{label}', fault,
+                      extra=f'tidefs_exchange_cross={across} tidefs_exchange_pair={pair}',
+                      exchange_digest=paced)
+        if phase in ('seed', 'refuse'):
+            return None
+        mode = {'live': 'live', 'fault': 'fault', 'old': 'old'}.get(phase, 'cold')
+        identity = re.findall(rf'^HELD:{mode} a=(\d+) b=(\d+) guard=(\d+)$', output, re.M)
+        assert len(identity) == 1 and len(set(identity[0])) == 3, output[-6000:]
+        return identity[0]
+
+    with seed.open('xb') as f:
+        f.truncate(128 << 20)
+    run(seed, 'seed', 'seed')
+    identity = run(seed, 'old', 'before')
+    old = selectors(seed)
+    assert old == [old[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', old[0])
+    for armed in (False, True):
+        label = 'prepared' if armed else 'acknowledged'
+        disk = work / f'{tag}-{label}.raw'
+        sp.run(['cp', '--sparse=always', seed, disk], check=True)
+        fault = None
+        if armed:
+            cfg = evidence / f'{tag}-selector-fault.conf'
+            cfg.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                           f'sector = "{slots[(generation + 1) & 1] // 512}"\n')
+            fault = f'blkdebug:{cfg}:{disk}'
+        assert run(disk, 'fault' if armed else 'live', label, fault) == identity
+        staged = selectors(disk)
+        witness = staged[2]
+        assert u64(witness, 0) == generation + 1 and u64(witness, 8) > birth
+        if armed:
+            assert staged[:2] == old[:2]
+            unchanged = digest(disk)
+            assert run(disk, 'old', 'prepared-old') == identity
+            assert selectors(disk) == staged and digest(disk) == unchanged
+            broken = work / f'{tag}-damaged.raw'
+            sp.run(['cp', '--sparse=always', disk, broken], check=True)
+            with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0) as image:
+                cursor, candidates = 294912, []
+                # Lose one byte of a newly staged inode, not a shared object.
+                while image[cursor:cursor + 8] == b'VLOSREC1':
+                    seq, length = struct.unpack_from('<QQ', image, cursor + 16)
+                    body = cursor + 96
+                    if (birth < seq <= u64(witness, 8) and image[body:body + 8] == b'VFSINOD1'
+                            and u64(image, body + 12) == int(identity[0])):
+                        candidates.append(body + 68)
+                    cursor += 224 + length
+                assert len(candidates) == 1, candidates
+                image[candidates[0]] ^= 0x80
+                image.flush()
+                os.fsync(f.fileno())
+            unchanged = digest(broken)
+            run(broken, 'refuse', 'prepared-damaged')
+            assert selectors(broken) == staged and digest(broken) == unchanged
+            broken.unlink()
+            assert run(disk, 'repair', 'prepared-repaired') == identity
+        assert selectors(disk) == [witness] * 3
+        unchanged = digest(disk)
+        assert run(disk, 'new', f'{label}-native') == identity
+        assert run(disk, 'fuse', f'{label}-fuse') == identity
+        assert selectors(disk) == [witness] * 3 and digest(disk) == unchanged
+        disk.unlink()
+    seed.unlink()
+
+
+if exchange_only:
+    for shape in ('inline', 'indexed'):
+        for across in (0, 1):
+            for pair in ('rr', 'dr', 'dd', 'rs'):
+                native_exchange(shape, across, pair)
+                print(f'PASS native namespace exchange across={across} pair={pair} shape={shape}')
     raise SystemExit(0)
 
 

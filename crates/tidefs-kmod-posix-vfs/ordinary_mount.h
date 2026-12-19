@@ -42,7 +42,7 @@ int tidefs_ordinary_create(const void *mount, u64 parent, const u8 *name, size_t
 
 int tidefs_ordinary_rename(const void *mount, u64 parent, u64 destination, u64 child, u64 victim,
                            const u8 *from, size_t from_len, const u8 *to, size_t to_len,
-                           s64 stamp, bool victim_write_access,
+                           s64 stamp, bool exchange, bool victim_write_access,
                            struct tidefs_ordinary_attr *child_attr,
                            struct tidefs_ordinary_attr *parent_attr,
                            struct tidefs_ordinary_attr *destination_attr,
@@ -682,27 +682,37 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 	struct inode *victim = d_inode(to);
 	struct tidefs_ordinary_attr child, parent, destination, displaced;
 	bool directory = S_ISDIR(source->i_mode);
+	bool exchange = flags & RENAME_EXCHANGE;
 	int rc;
 
 	if (sb_rdonly(old_dir->i_sb))
 		return -EROFS;
-	if (flags & ~RENAME_NOREPLACE || !(S_ISREG(source->i_mode) || directory))
-		return -EOPNOTSUPP;
-	if (victim && flags & RENAME_NOREPLACE)
-		return -EEXIST;
-	if (victim && !(directory ? S_ISDIR(victim->i_mode) : S_ISREG(victim->i_mode)))
-		return -EOPNOTSUPP;
+	if (exchange) {
+		if (flags != RENAME_EXCHANGE)
+			return -EINVAL;
+		if (!victim)
+			return -ENOENT;
+		if (source == victim)
+			return 0;
+	} else {
+		if (flags & ~RENAME_NOREPLACE || !(S_ISREG(source->i_mode) || directory))
+			return -EOPNOTSUPP;
+		if (victim && flags & RENAME_NOREPLACE)
+			return -EEXIST;
+		if (victim && !(directory ? S_ISDIR(victim->i_mode) : S_ISREG(victim->i_mode)))
+			return -EOPNOTSUPP;
+	}
 	mutex_lock(&view->io);
 	rc = tidefs_ordinary_rename(view->state, old_dir->i_ino, new_dir->i_ino,
 				   source->i_ino,
 				   victim ? victim->i_ino : 0,
 				   from->d_name.name, from->d_name.len,
 				   to->d_name.name, to->d_name.len, ktime_get_real_ns(),
-				   victim && atomic_read(&victim->i_writecount) > 0,
+				   exchange, victim && atomic_read(&victim->i_writecount) > 0,
 				   &child, &parent, &destination, &displaced);
 	if (!rc) {
 		if (victim) {
-			if (displaced.links) {
+			if (exchange || displaced.links) {
 				set_nlink(victim, displaced.links);
 			} else {
 				clear_nlink(victim);
@@ -711,10 +721,10 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 			inode_set_ctime_to_ts(victim, ns_to_timespec64(displaced.times[2]));
 		}
 		i_size_write(old_dir, parent.size);
-		if (directory)
+		if (directory || exchange)
 			set_nlink(old_dir, parent.links);
 		if (old_dir != new_dir) {
-			if (directory)
+			if (directory || exchange)
 				set_nlink(new_dir, destination.links);
 			i_size_write(new_dir, destination.size);
 			inode_set_mtime_to_ts(new_dir, ns_to_timespec64(destination.times[1]));

@@ -15753,16 +15753,14 @@ bytes. Ext4 completed all six and recovered the exact swapped bindings and
 subtrees after abrupt stop. Both carriers refused a missing name and an
 ancestor/descendant cycle in this fixture.
 
-**Taken — session b851, ordinary native exchange correction.** Close that
-observed behavior gap in the current native namespace transaction. Swap both
-verified bindings under the same owner and publish once; retain each open
-inode and subtree, preserve per-inode link counts and allocation, and check
-both directions of ancestry and each affected parent's link-count delta.
-Require exact predecessor-based replan on cold repair, with no second
-publication path or weaker barrier. Own the native planner, model and
-mounted checks only; leave FUSE-origin writes, Pool/manifest layout and
-native performance work separate. Run the existing refusal and recovery
-lanes as regressions; this correctness work does not qualify performance.
+**Ordinary native exchange now swaps both bindings.** Same- and cross-parent
+exchanges preserve the held inodes and subtrees and adjust the affected
+parents' link counts. The existing namespace transaction publishes both
+bindings; prepared recovery seals only a verified exact replan. The
+[exchange checks](../validation/ordinary-native-vfs/README.md#native-exchange-and-cold-repair)
+passed 176 boots with the test-only module and 253 regression boots.
+Exact-package exchange qualification is pending. This does not qualify
+FUSE-origin exchange, physical power cuts, or performance.
 
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now

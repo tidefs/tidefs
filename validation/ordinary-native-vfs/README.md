@@ -1586,6 +1586,60 @@ its check manifest SHA-256 is
 This reproduces missing native behavior. It does not qualify TideFS
 exchange recovery, electrical power cuts, or performance.
 
+#### Native exchange and cold repair
+
+Pass `--exchange-only` to run the exchange matrix instead of the full
+fixture. It tests regular/regular, directory/regular, directory/directory,
+and regular/symlink pairs within one parent and across parents, with both
+inline and indexed parent directories. The two original handles and the
+unrelated guard must keep their inode identities and contents. Moved
+directories keep their children; `..` and the parent link counts must
+reflect the swap. Each live boot gates the exchange on byte-for-byte
+member equality after the missing-name, cycle, incompatible-flag, and
+same-inode cases.
+
+The acknowledged arm stops QEMU after both parent syncs. The prepared
+arm fails the actual first normal selector write, checks that the live
+writer is fenced, and cold-opens the unchanged predecessor read-only. A
+copy with a damaged staged inode must refuse writable repair without
+changing any member byte. The intact copy must repair to the complete
+swap. Both arms cold-open the same selected result through native VFS
+and read-only FUSE without any further writes.
+
+The native bridge and planner use one namespace transaction with both
+bindings verified. No inode allocation, new wire tag, or extra selector
+is needed. Cold repair reconstructs the swap from the predecessor and
+checks the entire staged graph before sealing. Namespace recovery must
+run before timestamp replay: the first candidate incorrectly tried to
+interpret the last inode as a standalone timestamp update, and refused
+intact prepared exchange.
+
+`NativeExchange.v` models the two-name transition, preserved inode state,
+parent counts, ancestry refusal, and predecessor-or-complete recovery.
+All nine theorems closed; the local-namespace entry point checked 270
+closures. The model assumes correct ancestry and exact validation of the
+prepared graph; it does not prove the bridge or storage I/O.
+
+Against the exact installed `802936265` CLI and Linux `7.3.8`, only the
+native module was replaced for this development check. On VM102 the
+16 arms completed 176 QEMU boots in `native-exchange-retest.w7tNHF`;
+its checked manifest SHA-256 is
+`afae503c43fe1dd22444ade608b87266ac0d421fc80c4717085f384d06120764`.
+The candidate module SHA-256 is
+`9da8fd409e5cae27ff677363b5d3a07fa4d06d78e311bef629a36ca5529f0645`.
+The repository entry point repeated all 176 boots in
+`native-exchange-entrypoint.NlUTsa` (manifest SHA-256
+`b03e0b38a5b6718e0a6b260a38b854410135101dc1d8a872134cf093ecb9ba87`).
+The same candidate passed 253 regression boots: 44 directory replacement,
+44 vacant directory moves, 132 cross-parent rename and alias cases, 21
+`rmdir` cases, and 12 explicit timestamp cases with cold repair. The
+regression manifest in `native-exchange-regressions.A7MBzm` is
+`4bbd86a7374bd54bf78ef14d10861d610ab606a52f837e3edd6946eae0d3a19c`.
+
+This covers ordinary named native exchange and read-only handback, not
+FUSE-origin exchange, concurrent pending range grants, other storage
+profiles, electrical power cuts, or performance.
+
 #### Move one source hard link in native VFS
 
 On the exact installed `c53ee0998` build, moving one of three names to a

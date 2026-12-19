@@ -201,6 +201,48 @@ timewrite|timefault|timeold|timerepair|timenative|timenow|timefuse|timedamage)
         tidefsctl pool export "$p" --owner kernel
     fi
     echo "M3:ordinary-named-$phase-verified";;
+exchangeseed|exchangelive|exchangefault|exchangeold|exchangerepair|exchangenew|exchangefuse|exchangerefuse)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    export CROSS=$($bb sed -n 's/.* tidefs_exchange_cross=\([01]\).*/\1/p' /proc/cmdline)
+    export SHAPE=$($bb sed -n 's/.* tidefs_exchange_pair=\([rd][rds]\).*/\1/p' /proc/cmdline)
+    export INDEX=0
+    if [ "$shape" = indexed ]; then export INDEX=1; fi
+    case "$phase" in
+        exchangeseed)
+            tidefsctl pool create --zero "$p" --no-mount --devices "$f"
+            tidefsctl filesystem create "$target" --no-mount --devices "$f"
+            import
+            /bin/check-exchange seed /child
+            export_pool;;
+        exchangefuse)
+            import --read-only
+            $bb awk '$5 == "/child" && / - fuse[. ]/ && $6 ~ /^ro(,|$)/ { ro=1 } END { exit !ro }' /proc/self/mountinfo
+            /bin/check-exchange coldnew /child
+            export_pool;;
+        *)
+            $bb insmod /vfs.ko
+            access=range-writes
+            case "$phase" in exchangeold|exchangenew) access=read-only;; esac
+            tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+            if [ "$phase" = exchangerefuse ]; then
+                $bb sha256sum "$f" >/before
+                if tidefsctl filesystem mount "$target" /native --owner kernel "--$access"; then exit 49; fi
+                $bb sha256sum -c /before
+            else
+                tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+                $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+                case "$phase" in
+                    exchangelive|exchangefault)
+                        signal QA:ready; read -r go; [ "$go" = go ]
+                        /bin/check-exchange "${phase#exchange}" /native;;
+                    exchangeold) /bin/check-exchange coldold /native;;
+                    exchangerepair|exchangenew) /bin/check-exchange coldnew /native;;
+                esac
+                $bb umount /native
+            fi
+            tidefsctl pool export "$p" --owner kernel;;
+    esac
+    echo "M3:ordinary-named-$phase-verified";;
 dirmoveseed|dirmovelive|dirmovefault|dirmoveold|dirmoverepair|dirmovenew|dirmovefuse|dirmoverefuse)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     across=$($bb sed -n 's/.* tidefs_dir_move_across=\([01]\).*/\1/p' /proc/cmdline)
