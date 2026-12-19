@@ -24481,6 +24481,11 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
+**Taken — snajpagent, per-copy owner cuts on the hosted receipt-only first WRITE.**
+Cut its ordinary `fsync` at the native singleton selector copies after
+provider completion. Check exact cold imports and the next synced write.
+Do not change selector policy or duplicate the native bulk carrier trial.
+
 **Verified in a private prototype — fence hosted preselection refusal.**
 Refusals after prefix install and manifest seal returned `EIO` without
 changing the selected root. Fresh import recovered prior synced content
