@@ -654,6 +654,13 @@ changing the member or replacing a file created during staging. An injected
 entries after a kill. Live extraction, send, and power-loss behavior are
 unchanged or untested by this check.
 
+**Taken — a013: remove the completed live extraction spool before stdout.**
+Check Linux `snapshot extract` with no `--output`: after the owner has
+staged the snapshot and the CLI has opened it, a kill during stdout delivery
+must leave no spool path. Keep exact sparse bytes and reject owner/staging
+errors without output. Cuts before the owner confirms staging and explicit
+output files are separate.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
