@@ -4953,6 +4953,53 @@ charged cut as negative controls. The runtime remains experimental.
 | Mounted control, ordering and process cut | `b54e8ff9449bacb4d60d07bc3a499bb5aed4c48b873fe7e0be7c6e11087aaad1` |
 | Rocq `ArenaSuccessorCut`, compiled and checked | `fff22885420b155386de0ada66ac55fea6d0d13ff197423b96ebde5983972407` |
 
+##### Offer the successor without holding publication
+
+A separate unheld census found that 32 of 32 later writes reached the
+shared WRITE worker's positioned write before the first `syncfs`
+returned. Two of 32 did so with the feature off: publication can finish
+before the caller receives its sync reply. The census uses application
+and worker timestamps, not the exact internal cut boundary. The held
+trial establishes that boundary. In the nine uninstrumented timing
+runs, the client offered the later write during the first `syncfs` in
+all 32 turns per arm. The two arena modes advanced 64 selections each
+and ended with the same four free, four live and eight retired grains.
+The successor removed 314–925 `EAGAIN` retries per control run but did
+not remove a durability wait.
+
+Each turn overwrote the first 128 KiB file and called `syncfs`. A
+second thread offered a disjoint 128 KiB overwrite 1 ms after the start
+gate. The caller joined both operations before the second `syncfs`.
+Timing includes close and final settlement. The arms rotated on the same
+Linux 7.3.8 nested fixture and equal virtio device geometry. OpenZFS
+2.4.5 used `sync=standard`, 128 KiB records and compression off. It
+matched the application work and sync calls, not arena usable capacity.
+
+All three rounds failed the predeclared 15% CPU-steal limit. The outer
+QA guest reported 21.3–34.3% steal across the live nested boots. These
+raw measurements are context, not a speed ranking.
+
+| Observed range | Four grants | One successor | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Settled MiB/s | 1.93–3.88 | 1.17–4.11 | 4.45–5.80 |
+| First `syncfs` p95 (ms) | 48.5–185.2 | 55.6–321.4 | 48.4–88.1 |
+| Second `syncfs` p95 (ms) | 42.2–224.7 | 37.7–151.5 | 23.0–30.5 |
+| Virtio flushes | 148 | 149–150 | 77–79 |
+
+All 15 matrix runs reopened byte-exact in a fresh guest, including
+retained seed bytes and exact directory contents. OpenZFS passed scrub.
+The one-file and four-file controls offered no successor. They made one
+selection per turn in both modes and had no retries. Leave the runtime
+experimental. Use a quieter host for timing and treat the two-barrier
+cost independently of admission retries. Do not grow the window based
+on this result.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Fixture and rows, `experiment/arena-successor-pipeline` | `1a0ea33e24cb221a175757f912b18c16c14ee984` |
+| `validation/mounted-overwrite-arena/matched/successor-pipeline-results.jsonl` | `413be40e8231dbb6ccd30e51648dbcc260747f058cd756fea09244cba5d77f91` |
+| Matched matrix log | `3547aa528e5eaaeb01b949b2cce72692fc70b04ed5a9bef2c85c2d860fe7befb` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

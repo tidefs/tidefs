@@ -26417,17 +26417,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, unheld arena successor comparison.**
-Compare settled work and both barriers with a successor offered during
-publication. Rotate the two arena modes and matched OpenZFS, and check
-cold bytes, retained data and actual overlapping WRITE work separately.
-
 **Measured — one later body can overlap an arena publication.**
 The [mounted successor trial](design/foreground-storage-redesign.md#place-one-successor-outside-a-sealed-cut)
 let the older `syncfs` finish while the later WRITE worker remained held.
-An unselected successor stayed out of cold recovery. Keep the runtime
-experimental until an equal-work pipeline comparison measures settled
-throughput and latency. The existing persistence protocol is unchanged.
+An unselected successor stayed out of cold recovery. The [unheld trial](design/foreground-storage-redesign.md#offer-the-successor-without-holding-publication)
+placed 32 of 32 later bodies before the first sync returned, versus 2 of
+32 in the control. CPU steal disqualified all timing rounds. Keep the
+runtime experimental and keep both persistence barriers.
 
 **Measured — four arena grants halve selections under concurrent demand.**
 The [wider-cut trial](design/foreground-storage-redesign.md#fund-four-distinct-writes-in-one-cut)
