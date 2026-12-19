@@ -47,6 +47,16 @@ status() {
     tidefsctl pool status "$p" --json
     echo STATUS-END
 }
+mount_native() {
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f" || return
+    if [ -z "$payback" ]; then
+        imported=$(/bin/probe now)
+        printf 'MEMBER mount imported '
+        $bb cat /sys/block/vda/stat
+        mounting=$(/bin/probe now)
+    fi
+    tidefsctl filesystem mount "$p/root" "$m" --owner kernel --read-only
+}
 measure() {
     printf 'PHASE %s before ' "$1"
     $bb awk '/^cpu / { print; exit }' /proc/stat
@@ -98,14 +108,12 @@ case "$arm" in
     fuse)
         mount_fuse --read-only --options noatime,allow_other;;
     native)
-        tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
         if [ -z "$payback" ]; then
-            imported=$(/bin/probe now)
-            printf 'MEMBER mount imported '
-            $bb cat /sys/block/vda/stat
-            mounting=$(/bin/probe now)
-        fi
-        tidefsctl filesystem mount "$p/root" "$m" --owner kernel --read-only;;
+            mount_native
+        elif ! mount_native >/native.log 2>&1; then
+            $bb cat /native.log
+            exit 1
+        fi;;
     *) exit 2;;
 esac
 end=$(/bin/probe now)
@@ -124,6 +132,7 @@ if [ -n "$payback" ]; then
         status payback-after
         export_fuse
     else
+        $bb cat /native.log
         /bin/probe held "$f"
         $bb umount "$m"
         ! $bb grep -q " $m " /proc/self/mountinfo
