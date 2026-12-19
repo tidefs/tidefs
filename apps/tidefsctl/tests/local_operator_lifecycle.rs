@@ -21900,6 +21900,29 @@ fn mounted_snapshot_extract_selects_the_named_filesystem() {
     assert!(!destination.exists());
     assert_eq!(success(extract(&pool.mount, &root_snapshot, None)), root_bytes);
     pool.export();
+
+    // Reopen with the named filesystem as the first mount and no root carrier.
+    pool.mount_dataset_again(Some("child"), &[], &[]);
+    assert_eq!(success(extract(&pool.mount, &child_snapshot, None)), child_bytes);
+    for output in [None, Some(destination.as_path())] {
+        let refused = extract(&pool.mount, &root_snapshot, output);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("'root' is not mounted"),
+            "{refused:?}"
+        );
+    }
+    assert!(!destination.exists());
+
+    let root = work.path().join("attached-root");
+    fs::create_dir(&root).unwrap();
+    success(ctl().args(["filesystem", "mount", &pool.name]).arg(&root).output().unwrap());
+    assert_eq!(success(extract(&root, &root_snapshot, None)), root_bytes);
+    success(extract(&root, &root_snapshot, Some(&destination)));
+    assert_eq!(fs::read(destination).unwrap(), root_bytes);
+    assert_eq!(success(extract(&pool.mount, &child_snapshot, None)), child_bytes);
+    pool.export();
 }
 
 #[test]
