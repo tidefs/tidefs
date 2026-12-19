@@ -35630,6 +35630,11 @@ Passing the verified frame to FUSE preserved exact reads but lowered
 cold scheduled p95 in only four of eight pairs. The runtime keeps the
 existing reply interface and range assembly.
 
+**Taken — attribute read-only fixed worker latency (`1550dd71`).**
+On one mounted Pool, pair traced and untraced arms at the same offered
+rates. Separate dispatch and worker handoff from member work before
+choosing another change to the read path.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
