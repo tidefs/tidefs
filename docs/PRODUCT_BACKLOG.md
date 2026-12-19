@@ -35027,7 +35027,9 @@ both arms; this guest run does not qualify performance.
 The [mounted test](../validation/owner-cache-scan/README.md#check-sibling-write-isolation-at-the-cache-limit)
 kept the sibling warm in both directions. Root overwrites refreshed
 resident copies; child overwrites dropped them and refilled on reread.
-Check whether the root refresh rule can safely cover mounted children.
+**Taken — qualify bounded overwrite refresh on mounted children (`1550dd71`).**
+Trace mount uniqueness and dataset replacement before extending refresh.
+Check both cache isolation and the cases that must still invalidate.
 
 **Check writable close retention at the owner cache limit.**
 In the [mounted comparison](../validation/owner-cache-scan/README.md#check-writable-close-at-the-owner-cache-limit),
