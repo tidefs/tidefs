@@ -25,6 +25,14 @@ per qualifying read, not a member transfer. The result does not justify
 changing the reply interface or holding frame allocations through FUSE
 completion. Locate a larger cold cost before proposing another handoff.
 
+The [read-only worker trace](../../validation/owner-cache-scan/README.md#locate-cold-time-in-the-read-only-worker)
+places more time in member work and range assembly than in worker
+admission, handoff or planning. The trace measures wall time with a
+memory-backed member. It cannot say how much the worker ran or waited,
+or how a physical member would change the result. Do not tune worker
+credit from this trace. Measure running and waiting separately before
+choosing a change to member reads.
+
 ### Keep the raw 2+1 dependency readback on the owner
 
 The [matched result](../../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#join-member-readbacks)

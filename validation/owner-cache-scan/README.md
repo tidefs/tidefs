@@ -2201,6 +2201,57 @@ kept 16,657,680 charged bytes. This trial changes no runtime behavior.
 | Forward run | `b57f8015c7efba91898fc95caebc9d741c0f35612dbb5d70e5fb7631fe1d454d` |
 | Reverse run | `bf7a39398eac289b4deace90290027dc8ec453c99f23e23fa94f82bd1c18483c` |
 
+### Locate cold time in the read-only worker
+
+Member work and range assembly took the most time in 136 of the 160
+slowest cold `pread` calls (the 20 slowest in each traced arm). Worker
+admission and handoff took much less time. The trace measures wall
+time and does not split time running from time waiting inside a stage.
+
+On Linux `7.0.0-44-generic`, we used the paced fixture with three
+worker slots, 300 warm and 100 cold 128 KiB reads/s, and a read-only
+Pool with one tmpfs-backed file member. We paired four traced and
+untraced arms per order on the same release binary
+(`tidefs/tidefs@9ad6aa0168`). No product probes or runtime changes.
+
+We matched the scanner's `pread` to FUSE send and end by request ID,
+then checked one ordered set of user-space probes within that request.
+The FUSE dispatcher admitted and submitted the job. A different
+thread entered the worker, prepared the plan, ran `MemberReadPlan::read`,
+and completed the FUSE request. All 3,048 traced cold reads matched.
+None used the live fallback. Handoff starts at entry to Rayon's enqueue
+function, so it includes enqueue as well as waiting for the worker.
+
+| Interval | Forward p50 / p95 (µs) | Reverse p50 / p95 (µs) |
+| --- | ---: | ---: |
+| FUSE send to worker admission entry | 300 / 565 | 280 / 690 |
+| Admission entry to enqueue entry | 40 / 135 | 44 / 225 |
+| Enqueue entry to worker start | 85 / 192 | 89 / 239 |
+| Plan preparation | 177 / 332 | 177 / 398 |
+| Member work and range assembly | 862 / 1,462 | 890 / 1,658 |
+| Range assembly return to FUSE request end | 43 / 98 | 44 / 144 |
+
+Median trial cold `pread` p95 rose from 2.752 to 2.907 ms with tracing
+in the forward order and from 3.639 to 3.882 ms in reverse. Cold
+scheduled completion p95 rose from 3.017 to 3.168 ms and from 3.893 to
+4.243 ms. These pairs show tracing can affect the measurements; they
+do not bound the cost of each probe. Guest CPU steal peaked at 1.57%
+and 1.40% in the measured orders. The pilot ran outside the quiet
+window and does not contribute to the results.
+
+The fixture checked 18,288 warm and 6,096 cold reads, and verified
+1,016 files after read-only reimport. All warm reads hit the owner
+cache and all cold reads bypassed fill and ran on the worker. The
+charge stayed at 16,657,680 bytes, with no fills or evictions during
+the scan. This result guides where to measure next; it does not
+measure physical storage or qualify a tuning change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock build | `99f49e3e253841510882ff2c7fe0c8577e252066953d7dff2d371bc16beaa4b7` |
+| Forward run | `52e609226715d78b8bf708dc56b53ac78cc697f8ca1fa17ad1fd02da699b1da9` |
+| Reverse run | `ae54868f66253b6870b98fcd1433978ae1d9a139762effc512c93c1a1f6ce272` |
+
 ### Compare a bounded worker for writable buffered reads
 
 The worker cut overlapping warm-read p95 by about half, but the scan
