@@ -1942,8 +1942,8 @@ reporting partial sums. Read-cache charges come from the governor and
 remain separate. Check `mounted_cache_host_admission` to see whether
 the cache can retain data.
 
-For Linux whole-Pool FUSE imports, full and `--cache-only --json` status
-also report `mounted_cache_host_bypass_reason`. The reason describes
+For Linux whole-Pool FUSE imports, full, cache-only, and activity-only
+status report `mounted_cache_host_bypass_reason`. The reason describes
 the import decision, not the current availability of host slots:
 
 - `policy_disabled`: The configured host slot count was zero.
@@ -1954,8 +1954,11 @@ the import decision, not the current availability of host slots:
 When no reason applies or is known, the field is `null`. Full text status
 shows a separate bypass-reason line when one is known. A slot becoming
 free does not change an existing owner's admission state. Query a new
-import to see a new decision. Activity-only status still omits admission
-and charge data.
+import to see a new decision. Activity-only status and its watch report
+both fields from the owner’s startup decision without sampling the
+governor. A null activity sample can still carry that decision. An older
+owner can omit both fields; absence does not mean bypass or reservation.
+Use cache-only status for current byte charges and limits.
 
 ### Interpret read-cache hit and miss counts
 

@@ -2463,6 +2463,38 @@ still shows both idle datasets and returns the original file bytes.
 Activity-only status never includes the idle list. Use `--control`
 with `tidefs/tidefs@5a767adce0` to check the previous report.
 
+### Watch host cache admission
+
+Run the check in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/cache_watch_admission.py TIDEFSCTL SCRATCH
+```
+
+Two mounted Pools share one host slot. Check the activity-only watch,
+one-shot activity, cache-only, and full JSON. When the reserved Pool
+exports, the bypassed Pool keeps `slots_busy` until reimport, even
+though the slot is free. The first watch refuses the successor import.
+On the new import, three exact reads produce one fill and two hits.
+The check also covers unconfigured policy, zero slots, and malformed
+policy. Use `--control` with `tidefs/tidefs@25b3c62dfd`: that owner
+reports the reasons in cache-only and full JSON but omits both fields
+from activity-only rows. Use `--watch-cli` to select a different
+client binary. The old client can read the new fields from a new owner;
+a new client cannot infer them from an old owner.
+
+On Linux `7.0.0-44-generic`, all four old/new client-owner combinations
+matched the expected counts and import transitions. The new owner on
+base `tidefs/tidefs@7019c1732d` repeated the mounted check with both
+clients. The cache watch lifecycle and busy-reply checks also passed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Control release CLI | `2ee78040bab03796daf751cae9ba449d51a0e47ea6cdffff75bc135d83ddc804` |
+| New release CLI on the updated base | `8ce58426893878c8c795bd3d05ab18ea7f9ab40819cce5805e812104a6dc420c` |
+| Admission report with the control owner | `757376a5a8d80597de342a0a16313a86cfba5f7cba803fb248188195d3d3ee09` |
+| Admission report with the new owner | `f86b8d49ad6c63aecd489ed0adb24e78918fdfc3430e616a63e7079dd55f35f2` |
+
 ### Watch one live cache import
 
 Run this check on Linux in the [private mount namespace](#run-the-workload):
