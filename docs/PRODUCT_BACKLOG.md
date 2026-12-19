@@ -11398,6 +11398,12 @@ On Linux 6.8.0-147, both the host filesystem and local TideFS FUSE refused
 unchanged. Following `chmod` changed the target mode, and no-follow
 `utimensat` changed the link's timestamp. No setter change was needed.
 
+**Taken — snajpagent a013, preserve regular-file attributes through an O_PATH descriptor after local Linux FUSE unlink.**
+Compare `fstat` against ext4 after closing the writable descriptor, when
+Linux can reuse the regular-file creation or hard-link reply. Limit this
+slice to local Linux lookup accounting; regular file I/O, rename, unnamed
+files, and durable reclaim are outside this work.
+
 **Local Linux FUSE preserves held FIFO and Unix-socket attributes after unlink.**
 The [mounted fixture](../validation/fuse-zero-range-growth/README.md#fifo-and-unix-socket-attributes-after-unlink)
 matched ext4 on Linux 6.8.0-147. Stock writeback returned `ESTALE` on held
