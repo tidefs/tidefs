@@ -15456,6 +15456,14 @@ local FUSE regular-file lookup and final-release attributes in Strict
 and Writeback. This is not a full POSIX or performance pass, an
 independent rebuild, or a release signature.
 
+**Taken — session b851, ordinary native replacement with a surviving hard link.**
+Compare native regular-file replacement with ext4 when the displaced inode
+has at least two links. Keep its remaining name, file data and held descriptor
+live; the destination must select the moved source. Exercise same- and
+cross-directory rename and cold native/FUSE readback after an acknowledged
+rename or failed selector write. Work on the local native namespace edit
+only, not FUSE-origin rename, pending ranges, or shared Pool publication.
+
 **M3 ordinary native replacement keeps a clean displaced writer.**
 The [native replacement tests](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-native-replacement-rename)
 cover regular files with one link in the existing same- and cross-directory
