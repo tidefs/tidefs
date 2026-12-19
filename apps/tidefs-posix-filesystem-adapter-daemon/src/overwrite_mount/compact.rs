@@ -30,6 +30,7 @@ use trace::{Timing, Trace};
 const ROOT: u64 = 1;
 const FILES: [(u64, &str, u64); 2] = [(2, "alpha", 2 * GRAIN_BYTES), (3, "beta", GRAIN_BYTES)];
 const MAX_HANDLES: usize = 64;
+const MAX_SYNC_WAITERS: usize = 8;
 
 struct Job {
     fh: u64,
@@ -44,7 +45,7 @@ struct WriteJob {
     count: u32,
     reply: ReplyWrite,
     phase: WritePhase,
-    sync: Option<ReplyEmpty>,
+    sync: [Option<ReplyEmpty>; MAX_SYNC_WAITERS],
     timing: Timing,
 }
 
@@ -115,8 +116,8 @@ impl Mount {
             return;
         }
         if let Some(write) = self.writes.iter_mut().find(|job| job.ino == ino) {
-            if write.sync.is_none() {
-                write.sync = Some(reply);
+            if let Some(slot) = write.sync.iter_mut().find(|slot| slot.is_none()) {
+                *slot = Some(reply);
             } else {
                 reply.error(libc::EAGAIN);
             }
@@ -128,12 +129,12 @@ impl Mount {
     fn settle_write(job: WriteJob, error: Option<i32>) {
         if let Some(errno) = error {
             job.reply.error(errno);
-            if let Some(sync) = job.sync {
+            for sync in job.sync.into_iter().flatten() {
                 sync.error(errno);
             }
         } else {
             job.reply.written(job.count);
-            if let Some(sync) = job.sync {
+            for sync in job.sync.into_iter().flatten() {
                 sync.ok();
             }
         }
@@ -597,7 +598,7 @@ impl Filesystem for Mount {
                     timing
                 },
                 phase: WritePhase::Body(body),
-                sync: None,
+                sync: std::array::from_fn(|_| None),
             }),
             Ok(None) => reply.error(libc::EAGAIN),
             Err(error) if error.raw_os_error() == Some(libc::ENOSPC) => reply.error(libc::ENOSPC),
