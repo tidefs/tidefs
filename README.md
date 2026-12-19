@@ -955,9 +955,10 @@ sparse files. Omit `--output` to write the file's bytes to standard output.
 For stdout, the command stages the file in the system temporary directory
 (`TMPDIR` on Linux) and releases the Pool claim before writing any bytes.
 
-For a live Pool, omit `--devices`. `POOL/FILESYSTEM@SNAP` selects the named
-filesystem, which must be mounted by the live owner. If it is not mounted,
-the command refuses rather than reading a snapshot from the primary filesystem.
+For a live Pool, omit `--devices`. `POOL@SNAP` selects the root filesystem;
+`POOL/FILESYSTEM@SNAP` selects the named filesystem. The selected filesystem
+must have a visible mount. If it does not, extraction refuses rather than
+reading from another filesystem.
 On Linux, live extraction to stdout stages the file in a private directory
 under `TMPDIR`. Use a host directory, not a FUSE mount. The owner releases its
 Pool borrow before the CLI copies the staged file to stdout.

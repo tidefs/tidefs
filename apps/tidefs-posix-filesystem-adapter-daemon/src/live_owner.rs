@@ -2919,12 +2919,10 @@ fn snapshot_extract(
         owner.handle_live_snapshot_extract_request(request)
             .unwrap_or_else(|_| unsupported_admin_command_response(request))
     };
-    let source = match request_arg_str(&request.args, "target") {
-        Ok(Some(target)) => match canonical_snapshot_source(target) {
-            Ok(source) => Some(source),
-            Err(error) => return live_admin_typed_error(error),
-        },
-        Ok(None) => None,
+    let source = match required_request_arg_str(&request.args, "target")
+        .and_then(canonical_snapshot_source)
+    {
+        Ok(source) => source,
         Err(error) => return live_admin_typed_error(error),
     };
     #[cfg(target_os = "linux")]
@@ -2937,31 +2935,23 @@ fn snapshot_extract(
         if shutdown.load(Ordering::Acquire) {
             return LivePoolAdminResponse::error(1, "pool owner is shutting down");
         }
-        let (source_id, primary_id, source) = {
+        let (source_id, primary_id) = {
             let owner = mounts.primary.borrow();
-            let primary_id = owner.mounted_dataset_id();
-            // The unqualified request still addresses the primary filesystem,
-            // but must prove that its attachment can be reached as well.
-            let source_id = match source {
-                Some(name) => owner.dataset_catalog().lookup(name).ok().map(|id| *id.as_bytes()),
-                None => Some(primary_id),
+            let Ok(source_id) = owner.dataset_catalog().lookup(source) else {
+                return filesystem_snapshot_unmounted(source);
             };
-            let name = source.unwrap_or_else(|| owner.mounted_dataset_path()).to_owned();
-            (source_id, primary_id, name)
-        };
-        let Some(source_id) = source_id else {
-            return filesystem_snapshot_unmounted(&source);
+            (*source_id.as_bytes(), owner.mounted_dataset_id())
         };
         if let Some(mount) = mounts.mounts.iter().find(|mount| mount.dataset_id == source_id) {
             if mount.session.guard.is_finished() || !mount.unmount.is_visible_for_report() {
-                return filesystem_snapshot_unmounted(&source);
+                return filesystem_snapshot_unmounted(source);
             }
             return extract(&mount.owner);
         }
         if primary_id != source_id
             || !mounts.primary_mount.as_ref().is_some_and(FuseExportUnmount::is_visible_for_report)
         {
-            return filesystem_snapshot_unmounted(&source);
+            return filesystem_snapshot_unmounted(source);
         }
         return extract(primary);
     }

@@ -3503,25 +3503,8 @@ fn handle_extract(args: SnapshotExtractArgs) {
             .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
         return;
     }
-    let (pool_name, snapshot_arg) = match args.snapshot_name.split_once('@') {
-        Some((source, _)) if source.contains('/') => {
-            let named = parse_named_snapshot_target(&args.snapshot_name)
-                .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
-            // An older owner requires snapshot_name and cannot mistake a named
-            // request for a request to read its primary filesystem.
-            (named.pool, ("target", LivePoolAdminArg::String(named.target)))
-        }
-        Some((pool, snap)) if !pool.is_empty() && !snap.is_empty() => {
-            (pool.to_string(), ("snapshot_name", LivePoolAdminArg::String(snap.to_string())))
-        }
-        _ => {
-            eprintln!(
-                "tidefsctl snapshot extract: invalid snapshot name '{}'; expected POOL@SNAPSHOT or POOL/FILESYSTEM@SNAPSHOT",
-                args.snapshot_name
-            );
-            process::exit(1);
-        }
-    };
+    let NamedSnapshotTarget { pool, target, .. } = parse_named_snapshot_target(&args.snapshot_name)
+        .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
     let file_path = match LocalFileSystem::normalize_snapshot_extract_path(&args.file_path) {
         Ok(path) => path,
         Err(err) => {
@@ -3535,7 +3518,7 @@ fn handle_extract(args: SnapshotExtractArgs) {
 
     #[cfg(target_os = "linux")]
     if args.output.is_none() {
-        extract_live_snapshot_stdout(&pool_name, snapshot_arg, file_path)
+        extract_live_snapshot_stdout(&pool, target, file_path)
             .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
         return;
     }
@@ -3550,10 +3533,10 @@ fn handle_extract(args: SnapshotExtractArgs) {
     super::live_owner::route_unique_reachable_owner_with_format_and_args(
         "snapshot",
         "extract",
-        &pool_name,
+        &pool,
         false,
         super::live_owner::live_admin_args([
-            snapshot_arg,
+            ("target", LivePoolAdminArg::String(target)),
             ("file_path", LivePoolAdminArg::String(file_path)),
             ("output", output),
         ]),
@@ -3562,7 +3545,7 @@ fn handle_extract(args: SnapshotExtractArgs) {
 
 #[cfg(target_os = "linux")]
 fn extract_live_snapshot_stdout(
-    pool: &str, snapshot: (&'static str, LivePoolAdminArg), file_path: String,
+    pool: &str, target: String, file_path: String,
 ) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -3578,7 +3561,7 @@ fn extract_live_snapshot_stdout(
         .tempdir_in(&parent).map_err(temp_error)?;
     let path = spool.path().join("file");
     let args = super::live_owner::live_admin_args([
-        snapshot,
+        ("target", LivePoolAdminArg::String(target)),
         ("file_path", LivePoolAdminArg::String(file_path)),
         ("output", live_snapshot_output_arg(Some(&path))?),
     ]);

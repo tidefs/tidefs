@@ -2530,6 +2530,27 @@ Qed.
 
 Print Assumptions live_snapshot_extract_requires_visible_source.
 
+(* The CLI gives an omitted filesystem the same catalog key as an
+   explicit root. Neither selection consults the owner's first mount. *)
+Definition extract_source (root : nat) (named : option nat) :=
+  match named with None => root | Some source => source end.
+
+Theorem extract_bare_is_explicit_root root carrier running expected observed covers :
+  live_snapshot_extract_carrier (extract_source root None) carrier running expected observed covers =
+  live_snapshot_extract_carrier (extract_source root (Some root)) carrier running expected observed covers.
+Proof. reflexivity. Qed.
+
+Theorem extract_bare_never_reads_named_carrier root carrier running expected observed covers :
+  root <> carrier ->
+  live_snapshot_extract_carrier (extract_source root None) carrier running expected observed covers = None.
+Proof.
+  intro Different. unfold live_snapshot_extract_carrier, extract_source.
+  apply Nat.eqb_neq in Different. now rewrite Different.
+Qed.
+
+Print Assumptions extract_bare_is_explicit_root.
+Print Assumptions extract_bare_never_reads_named_carrier.
+
 (* The two-operand command always requests the root, even when the primary
    mounted engine belongs to a named filesystem. *)
 Definition live_legacy_hold_carrier root carrier running expected observed covers :=
