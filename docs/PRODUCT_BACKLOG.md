@@ -34909,6 +34909,10 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — isolate source and scratch touches before the warm copy (`1550dd71`).**
+Use the real mount with no touch, source only, destination only, and
+both. Count the touch cost as well as the copy before judging a gain.
+
 **Repeat the warm reply copy without changing the buffers.**
 On the [live mount](../validation/owner-cache-scan/README.md#repeat-the-copy-on-the-same-mounted-buffers),
 the first 128 KiB copy averaged 169–188 µs and the immediate second
