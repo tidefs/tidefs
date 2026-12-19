@@ -3998,6 +3998,40 @@ SHA-256: `86d688e4ca0186e97ad09b5818e21f8e8900f25eb417a8e04ff04a5175bcfffe`.
 The three Linux voters ran on one authorized host. This is not a physical
 owner cut or independent-node fencing acceptance.
 
+### Installed raw erasure recovery with one member absent on `11df69af9`
+
+The disconnected receiver verified all 42 paths for
+`11df69af96ff858fbb193f77817138a5ce23b292` (tree
+`1c1b102b99cee00bcf2bcbbe3997266167ec4325`). It refused unsigned
+and wrong-revision inputs before import. The kernel and two native module
+outputs match `a060acde5`; both modules passed offline rebuild checks. The
+workspace was built offline. The bundle used a disposable QA signer.
+
+The [archived fixture](../mounted-ec-body-read/README.md#clean-mounted-export-with-one-member-absent)
+ran through Linux FUSE on `7.0.0-44-generic`, using three 64 MiB loop
+members and the two independently installed QA bundles. The prior
+`a060acde5` CLI refused all three single omissions in each of Strict and
+Writeback. The installed candidate returned the exact 128 KiB file on
+all six cold omissions, rejected writes and let scrub report incomplete
+protection without repair. Writable and rebuild admission, two omissions,
+and a missing member plus damaged survivor body, receipt, export witness
+or selector all refused. Full member digests were unchanged by reads,
+scrubs and refusals. The restored full roster read the exact file and
+passed scrub. When the old CLI published a successor to the full roster,
+the unchanged but stale export witness could not authorize a subset;
+the restored full roster read the successor.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Package checks (`exact-11df69af9-stock.u9wiej`) | `df60c197cf7381c54a7dc783a190ff269014d9cc7901edfb7290e4f8304be251` |
+| QA bundle manifest | `f89ad012cbd3663ef1d6c8506489a79cac15b1833141f5d253f744ba8ecdc603` |
+| QA bundle transfer | `73b4fb9a35bb3beb4d49a149cfabe8fd34689c9a481630da0098927de49411b7` |
+| Mounted checks (`11df69af9-installed-member-loss.boY0iD`) | `78dd604cbdccb16aa8a927deb2cef97830905c6a867a75b2af5b48ee3c183a21` |
+
+The omission was in the import roster, not a physical disconnection.
+This does not qualify interrupted publication, physical durability,
+degraded writable service, rebuild, or performance.
+
 ### Frame and receipt correspondence on `a060acde5`
 
 The disconnected check matched the source archive used to build the host

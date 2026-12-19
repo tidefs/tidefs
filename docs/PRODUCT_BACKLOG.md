@@ -46841,11 +46841,12 @@ readback, publication ordering and full-roster recovery, and refuse a
 failed prepare. This does not claim per-file content fan-in, near-full
 admission, mirrored/native/hosted writes, or changed selector semantics.
 
-**Taken — session b851, offline-installed raw 2+1 absent-member recovery on `11df69af9`.**
-Use the pinned mounted fixture with the installed package and the previous
-installed CLI as control and later writer. Verify exact degraded bytes,
-unsafe admission refusal, and unchanged media; no write-path or timing gate
-is in this slice.
+**Offline-installed raw 2+1 absent-member recovery passed on `11df69af9`.**
+The [installed control and candidate](../validation/offline-transfer/README.md#installed-raw-erasure-recovery-with-one-member-absent-on-11df69af9)
+ran the same fixture in Strict and Writeback. The candidate returned the
+exact selected file with each member omitted; the control refused all
+omissions. Unsafe admission and a stale witness refused without modifying
+member bytes. This is clean-export recovery only.
 
 **Verified on VM104 — clean mounted export, exact cold read-only raw 2+1 with one absent member.**
 The [mounted fixture](../validation/mounted-ec-body-read/README.md#clean-mounted-export-with-one-member-absent)
