@@ -333,8 +333,8 @@ impl Mount {
         }
         // Unlike per-file sync, this request already covers both jobs. A
         // completed head need not become durable before the covered tail.
-        let group = self.checkpoint_group;
-        if group && self.covering.is_some()
+        let group = self.checkpoint_group || self.covering.is_some();
+        if self.covering.is_some()
             && self.writes.iter().any(|job| matches!(job.phase, WritePhase::Body(_)))
         {
             return Ok(());
@@ -359,7 +359,7 @@ impl Mount {
                     Some(placement)
                 };
                 let first = ready(0).expect("ready compact head");
-                let second = if self.checkpoint_group { ready(1) } else { None };
+                let second = if group { ready(1) } else { None };
                 (first, second)
             };
             let width = 1 + usize::from(second.is_some());
@@ -786,11 +786,11 @@ impl Filesystem for Mount {
 
     fn fsyncdir(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
         // The compact root is the only directory; default opendir is stateless with fh 0.
-        if ino != ROOT || fh != 0 {
+        if !self.cover {
+            // The unbuffered carrier has no directory data to drain.
+            reply.ok();
+        } else if ino != ROOT || fh != 0 {
             reply.error(libc::EBADF);
-        } else if !self.cover {
-            // Preserve the trait's behavior when the experiment is disabled.
-            reply.error(libc::ENOSYS);
         } else {
             self.cover(reply);
         }

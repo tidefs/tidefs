@@ -43,7 +43,7 @@ def run(case, scenario):
         tail.mkdir()
     case.lane('write', held_pool=0, prepaid=True, hold_tail=tail)
     stage = 'one-normal' if scenario == 'one-normal' else 'before-witness'
-    owner = case.mount(0, cut=stage, generation=4, separate=not case.group, prepaid=True)
+    owner = case.mount(0, cut=stage, generation=4, separate=True, prepaid=True)
     peer = case.mount(1, separate=True, prepaid=True)
     old = case.choices(0)
     head = case.head(0)
@@ -64,7 +64,7 @@ def run(case, scenario):
             time.sleep(0.01)
         (tail / 'release').touch()
     if scenario == 'disabled':
-        fixture.exact(root, b'covered\n')  # Linux treats FSYNCDIR ENOSYS as success.
+        fixture.exact(root, b'covered\n')  # The old carrier replies without draining.
         assert case.choices(0) == old and not (case.path / 'cut-ready').exists()
         case.kill(0, owner)
         expected = ('AB', 'C')

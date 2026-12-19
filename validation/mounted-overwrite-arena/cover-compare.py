@@ -102,8 +102,7 @@ def run_compact(root, bins, arm, grains, data):
                 os.fsync(member.fileno())
         case.lane("read")
         case.lane("write", held_pool=0, prepaid=True)
-        case.group = case.cover
-        owner = case.mount(0, prepaid=True, separate=not case.cover)
+        owner = case.mount(0, prepaid=True, separate=True)
         generation = case.head(0)[0]
         start_use = case.census()
         begin, row = timed(case.targets[0], data, case.cover)
