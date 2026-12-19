@@ -46421,6 +46421,11 @@ VM setup. Linux and macOS host controls reproduced all three overwrites and
 verified that refusal leaves existing files untouched. An ordinary output
 name still publishes and replays. No VM was booted or mounted row run.
 
+**Taken — a013: decimal FUSE xfstests launch settings.** Preserve the
+requested decimal timeouts and guest sizes across launcher arithmetic,
+guest setup, published JSON, and replay when arguments have leading zeros.
+No change to the row selector, verdict policy, or native K7 runner.
+
 **FUSE xfstests manifests preserve the effective rerun settings.**
 The old command replayed a 30-second run with a 1,629-second deadline
 under different ambient settings. Linux and macOS host controls now
