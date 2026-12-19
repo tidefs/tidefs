@@ -17059,9 +17059,19 @@ The [shared read-only replay path](../validation/ordinary-native-vfs/README.md#r
 now serves both carriers. Both refuse writable import of a selected EOF
 prefix before changing the member, even when the log ends cleanly.
 Neither an append producer nor covering-root recovery or retirement is
-enabled. Next verify real covering-root selection and interrupted
-retirement on the same media before enabling any writer. The current
-checks do not qualify an exact installed package or a physical power cut.
+enabled in the product. A [private covering-fold trial](../validation/ordinary-native-vfs/README.md#private-covering-fold-and-selector-clear-trial)
+now shows that both read-only carriers recover the exact prefix across
+three real VM write faults. Native retry settles the same covering root.
+The trial clears selector authority, not the physical rows; it does not
+qualify an exact installed package or a physical power cut.
+
+Next test refusal before effects for insufficient complete fold credit
+and a different, otherwise valid prepared successor. Keep the broader
+native write-admission change private. FUSE writable recovery must not
+fold an uncovered append; only the named, checked covering root may
+permit clear and physical retirement. Check the first subsequent slot
+reuse after each interrupted retire, before adding a producer or running
+the sustained equal-durability append/fold comparison.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

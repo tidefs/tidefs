@@ -394,6 +394,51 @@ power loss.
 | Userspace owner | `8becd5dd6f9463a7321956acd14ef1ec887f0509201b2b1d4524da01a9cc1089` |
 | Existing overwrite control | `8659adf55082471cf0f4a0bf0f065a45c3b81a8845717d6b3deb22a235bef959` |
 
+## Private covering-fold and selector-clear trial
+
+Starting from `5570a8873`, the trial folded two already selected 4 KiB
+append entries on a disposable singleton. It used the real native growth
+planner, receipt publication and mount path, with no producer and no wire
+change. The native module and read-only userspace package built offline;
+the native import CLI was the retained harness on Linux 7.3.8, and FUSE
+ran on Linux 7.0.0-44. These were private overlays, not an installed
+candidate or evidence of physical power loss.
+
+The initial append prefix had selector generation 6 and Pool receipt
+birth 76. The signed covering graph moved the receipt birth to 102 at
+generation 7, keeping the append bound until a separate generation-8
+clear. QEMU block write errors stopped the native mount at three points:
+
+| Verified selector state | Normal generations | Witness | Cold view |
+| --- | --- | --- | --- |
+| Cover staged, first normal write failed | 6, 6 | 7 | Old root plus both selected entries |
+| Cover selected, clear-witness write failed | 7, 7 | 7 | Installed cover, original bound still selected |
+| Clear witness persisted, normal write failed | 7, 7 | 8 | Installed cover, original bound still selected |
+
+Both read-only carriers returned exactly 8 KiB, 16 blocks and the selected
+nanosecond mtime and ctime, with exact EOF, seek results and `EROFS` on
+write-open. Each read-only check left the entire member unchanged. The
+separate one-normal case reused a real old normal on a copy of the
+selected-cover image: the live write fault aimed at the second normal
+failed a write covering both sectors, so it did not establish that state.
+Both readers passed the synthetic one-normal case. Native writable retry
+from the staged, covering, clearing and synthetic split copies settled
+three generation-8 choices at receipt 102 without selecting another graph.
+
+Rocq checked that the abstract installed read requires the exact coverage,
+inode incarnation, generation, EOF, timestamp and appended bytes and
+that mismatch cannot fall back to projecting the old tail. The model
+assumes authenticated inputs. This trial did not check rejection for short
+fold credit or a semantically different prepared successor, qualify
+writable FUSE recovery, or retire and reuse the raw row slots. It gives no
+performance result and enables no production writer.
+
+The retained QA check-set manifest SHA-256 is
+`1788498ed96398738e7af97321119d0d17ecf9c1ec6fcf32b9b8e2a8a497328f`.
+The individual native interruption and FUSE cold-read check lists are
+`14a9c42d43a1b2080618b335f0ed830755a84033995cbbdf2170e0ecc62d93d0`
+and `c5696c361ed15a9ce197cdde83597a7884145b48df02b0ab4739255c15bdde8f`.
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
