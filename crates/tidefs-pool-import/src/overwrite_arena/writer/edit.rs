@@ -48,12 +48,35 @@ pub fn change<S: Staging>(
     let mut edit = Edit { staging, previous, replacement, key, spent: 0 };
     let expected = root.expected(dataset, tree);
     let (left, right) = edit.change_page(expected)?;
-    let Some(right) = right else {
-        return Ok(TreeRoot { reference: left.reference, level: left.level });
-    };
-    let root = ExpectedPage { level: expected.level + 1, ..expected };
-    let root = edit.write(root, &[child_slot(left), child_slot(right)].concat())?;
-    Ok(TreeRoot { reference: root.reference, level: root.level })
+    edit.finish_root(expected, left, right)
+}
+
+/// The physical leaf can check a replacement and insertion against the
+/// same predecessor. Any split uses the ordinary leaf packing rules.
+pub fn replace_and_insert_physical_leaf<S: Staging>(
+    staging: &mut S, root: TreeRoot, dataset: DatasetId,
+    previous: &[u8], replacement: &[u8], inserted: &[u8],
+) -> Result<TreeRoot, Error<S::Error>> {
+    if root.level != 0 { return Err(Error::Conflict); }
+    let tree = Tree::PhysicalGrain;
+    let key = tree.row_key(previous).ok_or(Error::Conflict)?;
+    let new_key = tree.row_key(inserted).ok_or(Error::Conflict)?;
+    if tree.row_key(replacement) != Some(key) || key == new_key { return Err(Error::Conflict); }
+    let expected = root.expected(dataset, tree);
+    let mut frame = [0; FRAME_BYTES];
+    staging.read(expected.reference, &mut frame).map_err(Error::Storage)?;
+    let page = expected.verify(&frame).map_err(Error::Page)?;
+    let mut rows: Vec<_> = page.leaves().collect();
+    let find = |row: &&[u8]| tree.row_key(row).expect("verified row width");
+    let old = rows.binary_search_by_key(&key, find).map_err(|_| Error::Conflict)?;
+    if rows[old] != previous { return Err(Error::Conflict); }
+    let new = rows.binary_search_by_key(&new_key, find).err().ok_or(Error::Conflict)?;
+    rows[old] = replacement;
+    rows.insert(new, inserted);
+    staging.replaced(expected.reference);
+    let mut edit = Edit { staging, previous: Some(previous), replacement, key, spent: 0 };
+    let (left, right) = edit.pack_leaf(expected, &rows)?;
+    edit.finish_root(expected, left, right)
 }
 
 /// Remove an exact row, rebalancing at most one sibling per level.
@@ -118,8 +141,7 @@ impl<S: Staging> Edit<'_, S> {
                 (Err(i), None) => rows.insert(i, self.replacement),
                 _ => return Err(Error::Conflict),
             }
-            let split_key = (rows.len() > SLOT_LIMIT).then(|| expected.tree.row_key(rows[SLOT_LIMIT / 2]).expect("verified row width"));
-            return self.pack(expected, rows.concat(), expected.tree.leaf_bytes(), split_key);
+            return self.pack_leaf(expected, &rows);
         }
         let mut children: Vec<_> = page.children().collect();
         let index = children.partition_point(|child| child.lower <= self.key).checked_sub(1).ok_or(Error::Conflict)?;
@@ -188,6 +210,19 @@ impl<S: Staging> Edit<'_, S> {
         if let Some(right) = right { rows.children[left_index + 1] = right; }
         else { rows.children.remove(left_index + 1); }
         Ok(rows)
+    }
+
+    fn finish_root(&mut self, old: ExpectedPage, left: ExpectedPage, right: Option<ExpectedPage>) -> Result<TreeRoot, Error<S::Error>> {
+        let root = match right {
+            None => left,
+            Some(right) => self.write(ExpectedPage { level: old.level + 1, ..old }, &[child_slot(left), child_slot(right)].concat())?,
+        };
+        Ok(TreeRoot { reference: root.reference, level: root.level })
+    }
+
+    fn pack_leaf(&mut self, expected: ExpectedPage, rows: &[&[u8]]) -> Result<(ExpectedPage, Option<ExpectedPage>), Error<S::Error>> {
+        let split = (rows.len() > SLOT_LIMIT).then(|| expected.tree.row_key(rows[SLOT_LIMIT / 2]).expect("verified row width"));
+        self.pack(expected, rows.concat(), expected.tree.leaf_bytes(), split)
     }
 
     fn pack(

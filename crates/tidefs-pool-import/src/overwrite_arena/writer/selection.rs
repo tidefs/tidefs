@@ -200,8 +200,15 @@ impl Overwrite {
         let allocated = Allocation { birth: placed.birth, introduced: generation, death: 0 };
         root.inode = edit::change(plan, root.inode, root.dataset, Tree::Inode, Some(old_inode), &inode_row(mapping.0, inode)).map_err(stage_error)?;
         root.logical = edit::change(plan, root.logical, root.dataset, Tree::LogicalGrain, Some(&logical_row((*mapping, *old))), &logical_row((*mapping, *placed))).map_err(stage_error)?;
-        root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(old.grain, *before)), &range_row(old.grain, after)).map_err(stage_error)?;
-        root.physical = edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, None, &range_row(placed.grain, allocated)).map_err(stage_error)?;
+        let previous = range_row(old.grain, *before);
+        let retired = range_row(old.grain, after);
+        let inserted = range_row(placed.grain, allocated);
+        root.physical = if root.physical.level == 0 {
+            edit::replace_and_insert_physical_leaf(plan, root.physical, root.dataset, &previous, &retired, &inserted)
+        } else {
+            edit::change(plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&previous), &retired)
+                .and_then(|next| edit::change(plan, next, root.dataset, Tree::PhysicalGrain, None, &inserted))
+        }.map_err(stage_error)?;
         root.retirement = edit::change(plan, root.retirement, root.dataset, Tree::Retirement, None, &retirement_row(old.grain, after)).map_err(stage_error)?;
         Ok(())
     }
