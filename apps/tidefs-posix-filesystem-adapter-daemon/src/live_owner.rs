@@ -367,7 +367,10 @@ impl PoolExportCompletion {
         }
     }
 
-    fn request_shutdown(&self, shutdown: &AtomicBool) -> Result<(), String> {
+    /// For local FUSE, return the mountpoint checked by export preflight.
+    /// An empty path means no primary was observed; None keeps the existing
+    /// locator for owners outside the Linux mount registry.
+    fn request_shutdown(&self, shutdown: &AtomicBool) -> Result<Option<String>, String> {
         #[cfg(feature = "block-volume")]
         if let Some(stop) = &self.state.standalone_stop {
             let stop = stop.try_lock().map_err(|error| match error {
@@ -377,7 +380,7 @@ impl PoolExportCompletion {
                 std::sync::TryLockError::Poisoned(_) => "block export request lock poisoned",
             })?;
             if shutdown.load(Ordering::Acquire) {
-                return Ok(());
+                return Ok(None);
             }
             let (response, received) = std::sync::mpsc::channel();
             stop.requests.send(response)
@@ -388,15 +391,18 @@ impl PoolExportCompletion {
             return received
                 .recv()
                 .map_err(|_| "ublk queue stopped before deciding export")?
-                .map_err(|error| error.to_string());
+                .map_err(|error| error.to_string())
+                .map(|()| None);
         }
         #[cfg(target_os = "linux")]
         if let Some(mounts) = &self.state.secondary {
             let mut mounts = mounts.lock().map_err(|_| "filesystem mount lock poisoned")?;
             if shutdown.load(Ordering::Acquire) {
-                return Ok(());
+                return Ok(Some(String::new()));
             }
-            mounts.check_export_mounts()?;
+            let mountpoint = mounts
+                .check_export_mounts()?
+                .map_or_else(String::new, |path| path.display().to_string());
             // Serialize export and attachment even when there is no primary FUSE session.
             let before = mounts.mounts.len();
             let result = mounts.unmount_all(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))
@@ -408,21 +414,24 @@ impl PoolExportCompletion {
                 // Count registry entries retired by this attempt, not clean
                 // closes. A failed close remains part of the diagnostic.
                 let retired = before - mounts.mounts.len();
-                let refusal = combine_completion_results(mounts.close_result(), Err(error));
-                return if retired == 0 {
-                    refusal
+                let error = match mounts.close_result() {
+                    Ok(()) => error,
+                    Err(close) => format!("{close}; additionally {error}"),
+                };
+                return Err(if retired == 0 {
+                    error
                 } else {
                     let noun = if retired == 1 { "mount" } else { "mounts" };
-                    refusal.map_err(|error| format!(
+                    format!(
                         "{error}; this export already removed {retired} filesystem {noun} from the owner's registry; shutdown was not requested",
-                    ))
-                };
+                    )
+                });
             }
             self.accept_shutdown(shutdown);
-            return Ok(());
+            return Ok(Some(mountpoint));
         }
         self.accept_shutdown(shutdown);
-        Ok(())
+        Ok(None)
     }
 
     fn complete(&self, result: Result<(), String>) {
@@ -1299,13 +1308,14 @@ impl SecondaryFilesystemMounts {
         (primary, paths)
     }
 
-    fn check_export_mounts(&self) -> Result<(), String> {
+    fn check_export_mounts(&self) -> Result<Option<&Path>, String> {
         if self.primary_mount.is_none() && self.mounts.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
         let rows: Vec<_> = mountinfo_rows(&table).collect();
         let mut present = std::collections::BTreeSet::new();
+        let mut primary_path = None;
         if let Some(primary) = &self.primary_mount {
             // Unlike managed mounts, the direct primary must be present for
             // admin export. Its session drives shutdown after external detach.
@@ -1313,10 +1323,14 @@ impl SecondaryFilesystemMounts {
                 return Err(format!("{} is not a single visible FUSE mount", primary.path.display()));
             }
             present.insert(primary.identity.id);
+            primary_path = Some(primary.path.as_path());
         }
-        for mount in self.mounts.iter().map(|mount| &mount.unmount) {
-            if mount.check_visible_mount(&rows)? {
-                present.insert(mount.identity.id);
+        for mount in &self.mounts {
+            if mount.unmount.check_visible_mount(&rows)? {
+                present.insert(mount.unmount.identity.id);
+                if mount.primary {
+                    primary_path = Some(mount.unmount.path.as_path());
+                }
             }
         }
         // Check the whole graph before detaching any carrier. A foreign
@@ -1329,7 +1343,7 @@ impl SecondaryFilesystemMounts {
                 String::from_utf8_lossy(row.path)
             ));
         }
-        Ok(())
+        Ok(primary_path)
     }
 
     fn sole_writable_root_is_serving(&self) -> bool {
@@ -3593,10 +3607,10 @@ fn stop_active_block_exports(block_export: &SharedBlockExport) {
 /// Keep attachment admission locked across the kernel's normal-stop
 /// decision. A busy refusal changes neither the admission nor other disks.
 #[cfg(feature = "block-volume")]
-fn shutdown_with_block_admission_closed(
+fn shutdown_with_block_admission_closed<T>(
     block_export: &SharedBlockExport,
-    request_shutdown: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+    request_shutdown: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
     let mut state = block_export
         .state
         .lock()
@@ -3607,9 +3621,9 @@ fn shutdown_with_block_admission_closed(
         ));
     }
     require_original_serving(block_export, &state)?;
-    request_shutdown()?;
+    let result = request_shutdown()?;
     state.closing = true;
-    Ok(())
+    Ok(result)
 }
 
 #[cfg(feature = "block-volume")]
@@ -5625,12 +5639,15 @@ fn pool_export(
     let result = shutdown_with_block_admission_closed(block_export, request_shutdown);
     #[cfg(not(feature = "block-volume"))]
     let result = request_shutdown();
-    if let Err(error) = result {
-        return LivePoolAdminResponse::error(
-            1,
-            format!("pool '{}' export refused: {error}", manifest.pool_name),
-        );
-    }
+    let mountpoint = match result {
+        Ok(mountpoint) => mountpoint,
+        Err(error) => {
+            return LivePoolAdminResponse::error(
+                1,
+                format!("pool '{}' export refused: {error}", manifest.pool_name),
+            );
+        }
+    };
     #[cfg(feature = "block-volume")]
     stop_active_block_exports(block_export);
     if let Err(error) = export_completion.wait() {
@@ -5639,6 +5656,7 @@ fn pool_export(
             format!("pool '{}' export failed: {error}", manifest.pool_name),
         );
     }
+    let mountpoint = mountpoint.as_deref().unwrap_or(&manifest.mountpoint);
     let value = json!({
         "pool_name": manifest.pool_name,
         "pool_uuid": manifest.pool_uuid,
@@ -5646,7 +5664,7 @@ fn pool_export(
         "owner_kind": manifest.owner_kind,
         "pid": manifest.pid,
         "backing_dir": manifest.backing_dir,
-        "mountpoint": manifest.mountpoint,
+        "mountpoint": mountpoint,
         "operation": "export",
         "shutdown_requested": true,
         "shutdown_completed": true,
@@ -5656,7 +5674,7 @@ fn pool_export(
     } else {
         LivePoolAdminResponse::ok_text(format!(
             "pool exported: {}\n  owner:      {} (pid {})\n  mountpoint: {}\n  action:     live owner shutdown and Pool export completed",
-            manifest.pool_name, manifest.owner_kind, manifest.pid, manifest.mountpoint
+            manifest.pool_name, manifest.owner_kind, manifest.pid, mountpoint
         ))
     }
 }
@@ -7112,18 +7130,24 @@ mod tests {
         let first = Arc::new(AtomicBool::new(false));
         let next = Arc::new(AtomicBool::new(false));
         reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first, std::sync::mpsc::channel().0, None).unwrap();
-        let refused = shutdown_with_block_admission_closed(&exports, || panic!("would unmount"));
+
+        let refused =
+            shutdown_with_block_admission_closed::<()>(&exports, || panic!("would unmount"));
+
         assert!(refused.unwrap_err().contains("block attachment 'vol' is busy"));
         assert!(!first.load(Ordering::Acquire));
 
         clear_block_export(&exports, "vol", &first, Some(Ok(())));
         assert_eq!(
-            shutdown_with_block_admission_closed(&exports, || Err("FUSE busy".into())),
+            shutdown_with_block_admission_closed::<()>(&exports, || Err("FUSE busy".into())),
             Err("FUSE busy".into()),
         );
         reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &next, std::sync::mpsc::channel().0, None).unwrap();
         clear_block_export(&exports, "vol", &next, Some(Ok(())));
-        shutdown_with_block_admission_closed(&exports, || Ok(())).unwrap();
+        assert_eq!(
+            shutdown_with_block_admission_closed(&exports, || Ok("checked mountpoint")),
+            Ok("checked mountpoint"),
+        );
         assert!(reserve_block_export(&exports, &owner_shutdown, "tank", "vol", &first, std::sync::mpsc::channel().0, None).is_err());
     }
 
@@ -7142,14 +7166,16 @@ mod tests {
         );
         note_block_export_serving(&exports, "original", &original, 0);
         reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0, None).unwrap();
-        let error = shutdown_with_block_admission_closed(&exports, || panic!("would stop original"))
-            .unwrap_err();
+
+        let error =
+            shutdown_with_block_admission_closed::<()>(&exports, || panic!("would stop original"))
+                .unwrap_err();
         assert!(error.contains("block attachment 'sibling' is busy"));
         assert!(!original.load(Ordering::Acquire));
         assert!(!sibling.load(Ordering::Acquire));
         clear_block_export(&exports, "sibling", &sibling, Some(Ok(())));
         assert_eq!(
-            shutdown_with_block_admission_closed(&exports, || Err("original busy".into())),
+            shutdown_with_block_admission_closed::<()>(&exports, || Err("original busy".into())),
             Err("original busy".into()),
         );
         reserve_block_export(&exports, &original, "tank", "sibling", &sibling, std::sync::mpsc::channel().0, None).unwrap();
