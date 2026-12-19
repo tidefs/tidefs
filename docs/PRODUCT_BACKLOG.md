@@ -26185,12 +26185,12 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, build one allocation leaf per arena overwrite.**
-On the private sparse arena's mounted carrier, apply the old-row update
-and new-row insert together when the physical root is a leaf with room.
-Keep exact predecessor checks, the existing split path, admission funding,
-and both persistence barriers. Measure avoided staging and compare with
-the identical unmodified carrier. No ordinary import or format change.
+**Measured — one fewer in-memory allocation page per leaf edit.**
+The [mounted direct-leaf trial](design/foreground-storage-redesign.md#build-the-final-allocation-leaf-once)
+built the final physical leaf without an intermediate encode through the
+first split. Exact recovery passed. Mixed-pair throughput changes stayed
+within the same-build spread. Keep the runtime experimental; the trial
+saves no member writes or barriers.
 
 **Measured — selected arena allocation rows need not count free space.**
 The [mounted sparse arena](design/foreground-storage-redesign.md#record-occupied-arena-grains-only)

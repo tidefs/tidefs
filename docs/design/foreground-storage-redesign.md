@@ -5305,6 +5305,64 @@ claiming a benefit.
 | Live and cold guest consoles | `bac99a10e2a5783b00e92d28c715b2c837967df47c38a8269b960027088cd3b2` |
 | Rocq compile and kernel check | `b8d2e7bcb319e994e2e9384ae757f3202b70123e2c13e51c2d3342d470b51192` |
 
+##### Build the final allocation leaf once
+
+On the experimental sparse arena, one overwrite called the physical
+point editor twice. The second call verified the staged intermediate
+leaf, then replaced it. The publisher already excluded that intermediate
+page from writes and readback. The trial checks the exact old row and
+requires the new grain to be absent in one authenticated input leaf.
+It packs the final rows using the same split rules. Interior roots use
+both original edits. Slot and sequence reservations, selected retirement
+checks, member readback and the two persistence barriers stay in place.
+
+Each build completed 146 aligned overwrites with `fsync()` on a fresh
+262,144-grain sparse member. The selected allocation maps matched after
+each write. The root used one fewer sequence number on the first 30
+turns and the split turn, and the same number on the 115 interior turns.
+Each publication starts at a reserved sequence interval, so this counts
+staged encodes per turn, not writes or flushes saved. Both builds ended
+with 128 rows on eight pages, reopened with exact live and retained bytes,
+and refused a damaged selected physical root. The separate mounted
+fault suite checked witness and first-normal cuts, same-mount work while
+WRITE or publication stalled, and cross-Pool progress. These are Linux
+process cuts on file-backed media, not power-loss tests.
+
+The uninstrumented comparison used the same compiler, 32-grain members,
+and 256 whole 128 KiB overwrites with `fsync()` per run. Each row gives
+the arms in execution order. All 12 runs reopened with exact live and
+retained bytes. The idle burner was stopped only for this measurement
+window; the controller verified restoration of all 16 workers.
+
+| Run order | Throughput (MiB/s) | Per-write p95 (ms) | Guest CPU steal (%) |
+| --- | ---: | ---: | ---: |
+| Stock, direct | 31.28 / 30.81 | 4.832 / 5.183 | 0.18 / 0.17 |
+| Direct, stock | 30.63 / 31.27 | 4.889 / 5.166 | 0.17 / 0.18 |
+| Stock, stock | 30.41 / 32.73 | 5.485 / 4.972 | 0.34 / 0.00 |
+| Direct, direct | 32.74 / 32.56 | 4.860 / 5.043 | 0.19 / 0.00 |
+| Direct, stock | 32.73 / 32.63 | 4.724 / 4.842 | 0.00 / 0.37 |
+| Stock, direct | 32.58 / 32.18 | 4.943 / 4.808 | 0.00 / 0.18 |
+
+Throughput changed by −2.05% to +0.32% across the mixed pairs. The
+stock-versus-stock pair differed by 7.65%. Tail latency moved in both
+directions. Keep the runtime experimental. This saves an in-memory
+encode, not a member write or persistence wait. It did not repeatably
+improve the mounted workload and does not qualify against OpenZFS.
+
+[ArenaPhysicalLeaf.v](../../proofs/local-root/ArenaPhysicalLeaf.v) checks
+exact row-map equivalence and preservation of unrelated rows after
+authentication; it does not model page packing or durability.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock sparse arena | `470e07d6eab60eef159e4ce18a3ad18253e60e6d` |
+| Runtime on `experiment/arena-direct-physical-leaf` | `90b59a54879ea081eab6cd4d0e95baf86ecddf09` |
+| Exact candidate build and fixture | `8ca46ae62302b135254bd734fa2c4c8a09f92f75` |
+| Mounted allocation census and fault suite | `34aadd053dc355e6714d275b7a88d9f76fe54f6376db749898338afdc06ca1b4` |
+| Paired timing runs | `a464d10227b7b80aa47d700bea13b8e247a73bb3890f4acad60d664f6827eb34` |
+| Focused Linux tests, 24 passed and two ignored | `45600da8e2a70fc40b46d154c9c01b43686d2e28c56c18a3662218a6bbe3d94e` |
+| Rocq compile and kernel check | `14959243dace5a7ac5cbaa869344d9a18acd284c93acfcce7d3a164cb85a1c78` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
