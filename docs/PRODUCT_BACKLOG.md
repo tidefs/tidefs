@@ -46684,10 +46684,12 @@ if a row already failed. A regular report file can still be replaced and
 replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
 no guest was booted.
 
-**Taken — a013: FUSE xfstests host timeout argument refusal.**
-Give a bare `--timeout` the documented argument-error status before
-any VM preflight or report output. Keep explicit and default timeouts
-and guest classification unchanged.
+**FUSE xfstests classifies a missing timeout as an argument error.**
+A bare `--timeout` exited 1 with a Bash error on the rendered Linux
+launcher, the status reserved for product failures. It now exits 2 with
+a specific diagnostic before VM setup and leaves existing results alone.
+The host-report checks passed on Linux and macOS. Explicit and default
+timeouts, guest execution, and report classification are unchanged.
 
 **FUSE xfstests refuses an overflowing host timeout.** On macOS and Linux,
 stock silently kept the 1,200-second default when the automatic row total
