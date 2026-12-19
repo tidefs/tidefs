@@ -799,6 +799,45 @@ reimport. No probes or runtime changes ship.
 | Diagnostic, first | `087c2d5e5cab8e3000249e7fd84c6d2822e25fb4d9741e89898d59e8b7bb6e86` |
 | Diagnostic, repeat | `3ab33d253c4cd4de1eef173421555d767e44efa9006e126d0b841aee89679416` |
 
+#### Repeat the copy on the same mounted buffers
+
+An immediate second 128 KiB copy into the same FUSE scratch took
+8–9 µs, versus 169–188 µs for the first. Both copies used the same
+compiled `memcpy` call, source, destination, and length. The diagnostic
+sent only one reply. The result shows that touching the buffers changes
+the cost of the next copy; it does not distinguish source from destination
+or identify the hardware mechanism.
+
+On Linux `7.0.0-44-generic`, the four release diagnostic runs used one
+copy, two copies, two copies, then one copy, based on
+`tidefs/tidefs@8abdd2bfcf`. The table shows elapsed means in µs
+across 896 hits per width and run, with kernel tracing off:
+
+| Interval | 4 KiB first / repeat run | 128 KiB first / repeat run |
+| --- | ---: | ---: |
+| Copy in one-copy control | 8.52 / 7.53 | 174.93 / 169.06 |
+| First in two-copy build | 10.22 / 7.54 | 187.73 / 168.68 |
+| Second in two-copy build | 0.90 / 0.91 | 8.96 / 8.33 |
+| Empty clock bracket (two-copy build) | 0.75 / 0.77 | 0.79 / 0.71 |
+
+The second 128 KiB copy was faster by both clocks in all 16 untraced
+passes; the diagnostic guest recorded no steal in those arms. Adding
+the second copy did not improve application p95: the one-copy control
+had 489 and 498 µs, versus 601 and 508 µs with two copies. These are
+medians of per-pass values, not measurements of the copy tail.
+
+The fixture checked 14,336 owner hits and 14,336 Linux page hits over
+the four runs. It matched one FUSE reply per traced owner hit, required
+zero FUSE reads for traced page hits, and checked all 112 files after
+each reimport. The second copy stays out of runtime.
+
+| JSONL evidence | SHA-256 |
+| --- | --- |
+| One copy, first | `65bdc91c469cada26c57cf9f0f836e949422312030120af605d45ab0c556b4ad` |
+| One copy, repeat | `081d6d59b5471f4b3e50de7248ae8c7ef9b448f181da8a0d6930f9f0178277bc` |
+| Two copies, first | `5ab8fdb83b67f8f8f035d929c3b256647a7e104af4e35139d57989854b50580c` |
+| Two copies, repeat | `3d0f6685211ccd984f2b3c53e21f99f98c39c0f9b54c30fbb86c5b5baa2f17b9` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`

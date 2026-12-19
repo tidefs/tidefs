@@ -34904,9 +34904,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — repeat the copy on the same live FUSE buffers (`1550dd71`).**
-Compare the first and immediate second copies before the single
-mounted reply. Check bytes and keep the extra copy out of runtime.
+**Repeat the warm reply copy without changing the buffers.**
+On the [live mount](../validation/owner-cache-scan/README.md#repeat-the-copy-on-the-same-mounted-buffers),
+the first 128 KiB copy averaged 169–188 µs and the immediate second
+copy averaged 8–9 µs. Do not copy twice in runtime. Isolate the source
+and destination contributions before attempting to warm either one.
 
 **Compare mounted copy CPU and elapsed time.**
 On [the same 128 KiB replies](../validation/owner-cache-scan/README.md#compare-elapsed-and-cpu-time-for-the-mounted-copy),
