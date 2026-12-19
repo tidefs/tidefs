@@ -18053,7 +18053,7 @@ Native delivered 17.1% of reference throughput at 5.63× p95.
 Build manifest: `75d3422521d91d1966b6b0b28dd36d67c361554e5756bff659d8dbc547bf09b2`.
 Carrier manifest: `d6d5ae44966908ed58985ccdbbd95900d1ac65d91cb48ec08dacb5789dcff2cf`.
 
-**Taken — session b851, M3 native same-directory durable rename cost.**
+**Completed attribution — M3 native same-directory durable rename cost.**
 In a separate three-pair repeat, counters bracketed just the 544 calls.
 Both arms again passed cold verification. These are lower disk counters,
 not exclusive time in the rename syscall or physical-device performance:
@@ -69834,6 +69834,14 @@ this guest; PCIe/DMA isolation and reset containment, timing closure and
 matched host+card performance are not established by this check.
 
 ### M3: report the bounded native VFS writer fence through syncfs
+
+**Taken — session b851, exact installed native fence repeat.** Run the
+existing `validation/fuse-to-native --native-syncfs-fence` profile on the
+same disconnected `837133f1f` package as the native rename handoff. Require
+successful clean sync calls, explicit read/file/mount fence errors, and
+exact FUSE recovery after fixture restoration. This is the bounded native
+file-member carrier, not ordinary FUSE mount-wide forwarding or any shared
+publisher change.
 
 The bounded canonical native VFS now registers a superblock `sync_fs`
 callback. Its blocking pass uses the same held-owner, live-writer and lower
