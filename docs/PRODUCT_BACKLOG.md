@@ -15684,6 +15684,17 @@ installed in two disconnected stores and passed those 44 boots and the
 directory replacement, directory exchange and performance acceptance
 are still open.
 
+**Taken — session b851, ordinary native directory replacement.** Compare
+same-parent and cross-parent `rename` over an empty directory on the
+installed native VFS and pinned ext4. Require the exact moving subtree,
+parent link counts, and a held displaced directory that never follows the
+reused name. A nonempty victim and `RENAME_NOREPLACE` must refuse without
+changing the member. If native VFS refuses the valid operation, use one
+existing namespace publication and verify predecessor visibility, fencing,
+and intact and damaged prepared recovery on the same member in native VFS
+and read-only FUSE. Own native VFS rename and its tests only; leave exchange,
+FUSE-origin writes, shared checkpoint/Pool work and the format unchanged.
+
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
 publishes both parent edits and the source inode metadata in one authenticated
