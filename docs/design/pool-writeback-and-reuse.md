@@ -3230,6 +3230,57 @@ rows visited, unused bound at settlement, peak memory, mixed sync p95 and
 space actually spent before refusal. A quote that refuses most usable space
 is not an acceptable performance fix.
 
+#### Fund named discard on a complete raw erasure roster
+
+On the [real 2+1 carrier](../../validation/named-ublk-geometry/README.md#reproduce-the-complete-21-refusal),
+a discard closes part of the selected volume map but does not restore the
+space needed for the next turn. Admission is short by 4,446 charged bytes
+at the first refused discard. The sum of free bytes is irrelevant: the
+existing Pool price needs a viable append window on each member. The
+observed refusal did not reach a FLUSH or change the file grant.
+
+The runtime already knows how to verify the protected volume graph and
+its held pins. On this roster the mounted retirement path invokes
+`checkpoint_one_raw_member_online_with_retirement` without named history;
+it can fold member-local dead records but cannot nominate obsolete named
+shards. The named projection and omission paths account for one local
+payload and receipt or two replica pairs, not receipt-chosen shard keys
+and copies of the receipt on a complete erasure roster. Do not route 2+1
+through the mirror path or reduce `volume_write_file_floor` to let a few
+more discards through.
+
+Price the first real post-discard turn against two release mechanisms:
+
+- Use the existing exact deletion handoff to measure the cost of retiring
+  a verified, unheld cohort. Its committed decision keeps the deletion
+  visible while shards and receipt copies are removed. A subsequent
+  member-local inventory can fold already-retired records independently.
+  It is a useful recovery control but not automatically a viable foreground
+  mechanism: per-object handoffs and barriers must fit *before* retirement
+  and can consume the whole gain. Unselected prepares are not candidates.
+- If that cannot pay for the next turn, use one Pool decision for the
+  complete omission cohort and its workspace. Keep authenticated history
+  until every predecessor selector that needs those records is no longer
+  admissible. A shard-only inventory cannot authorize release: the receipt
+  covers all exact shards and copies, and recovery must be able to resolve a
+  partial install without reconstructing or serving a retired object.
+  Reuse the current Pool receipt and Store checkpoint code where it can
+  represent this cut; do not make a second namespace of logical roots.
+
+First capture the settled predecessor at the real refusal and bind its
+current root, selected ancestry, live pins, and actual shard placements
+before quoting omissions. Return no-fit before writes if an exact physical
+prefix cannot leave the original grant and recovery reserve intact. A
+fenced, ambiguous outcome requires reopen rather than a second route.
+Check the smallest funded next discard and subsequent refill on the same
+member set, with the old snapshot, original guard, exact volume bytes,
+and the FUSE reservation. Cut before the decision, after the first member
+installs, before the next reply, and after reuse. Require read-only media
+unchanged and no lost or double charge after writable reopen. Then run the
+unchanged three-round 2+1 gate in both profiles and measure matched
+same-durability OpenZFS through drain and export. A larger control area,
+earlier refusal of the fill, or a passing mirror is not a fix for 2+1.
+
 ## Replace the raw allocator's full-inventory turnover
 
 This is the proposed first implementation for an ordinary direct raw

@@ -138,6 +138,39 @@ physical power cuts.
 
 The loop-member tests above cover process recovery, not mapped zeroout.
 
+### Reproduce the complete 2+1 refusal
+
+Use `--erasure` instead of `--mirror` in the three-round command above.
+This creates three 128 MiB loop members and the same 256 MiB logical
+volume. Require at least 240,910,336 bytes on the first fill, success for every
+discard and FLUSH, and three refills to at least that initial
+offset. The mirror keeps its original member sizes and acceptance floor.
+
+On VM104 with Linux `7.0.0-44-generic`, the optimized runtime from
+`45131c7ffc` filled to 240,910,336 in both profiles. After six 256 KiB
+successful discards and FLUSHes, the next `BLKDISCARD` at 1,835,008
+returned `ENOSPC` before a FLUSH. Both runs recovered the full live volume
+(guard, cleared holes and uncleared data), the exact converted FUSE file,
+and a successful retained-snapshot scrub. Read-only import changed none
+of the three members. Both mirror controls refilled to 243,531,776 in
+all three rounds. This is a failing 2+1 acceptance test with successful
+process-loss recovery, not a capacity, parity, or power-loss result.
+
+In a matched instrumented Strict control, the refused discard needed
+34,076 charged bytes, with no pending peer claim. The Pool's 6,005,694
+bytes of raw Data append credit left 29,630 after the 5,976,064-byte
+file floor. Its aggregate available bytes (36,744,663) did not buy that
+claim. The probe logged before returning the existing refusal; neither
+stock nor probe admitted the request. The [Pool design](../../docs/design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
+keeps this distinct from the logic deciding which data may be retired.
+
+| VM104 evidence | SHA-256 |
+| --- | --- |
+| CLI, optimized stock | `9efa6b2e34c3b1517ddea95ba42a282433a749930d91da7a7a77d95c4045abbc` |
+| Stock 2+1 Strict / Writeback | `faa9370dea83b57e40d30b6e489659ce254a585c6d3865c65ce4379f6c809b5b` / `803e88bd2cf9673b38174a8d8b4ecdd139287c421489b0eaebd5f782a614c401` |
+| Stock mirror Strict / Writeback | `fd15c2b83e41a9a4ca5bb277f6cd044de683aabbb0d4206312f42243693cc249` / `83130de5a2538e41a32a9739e8004e829ea98a856b9b3a212290fa477ad88623` |
+| Strict stock/probe pair with the `--erasure` runner | `aa7736ba2a7f0b8c1aabe4a4b877a738dae8886d29ab7397da270827418ccd67` |
+
 ### Cut the guest after acknowledged discard and refill
 
 A separate VM104 run used the same CLI on two 256 MiB virtio-blk members

@@ -49527,15 +49527,16 @@ Strict and Writeback driver logs, SHA-256:
 `43a7416817f32d9f249e6c35c5628f97e2643a7e08b658bb3311c2a6ce19ff13` /
 `5a725b8f1f39ada7bfbad845c43da6d780d446e2cfdebf4e3985ea6190468a46`.
 
-**Taken — session three, release near-full named ublk space on a complete raw 2+1 Pool.**
-On VM104 with three 128 MiB loop members, the Strict mounted owner filled the
-256 MiB named volume through offset 240,910,336, but accepted just 1,572,864
-bytes of discard before `ENOSPC`. Read-only recovery kept the exact volume,
-retained snapshot, and converted FUSE reservation. Find the first reclaim or
-admission refusal through the real ublk path. Keep the recovered snapshot and
-file reservation, require the same first-fill floor for matched 2+1 arms, and
-refill the original range across three discard/reopen rounds. This is separate
-from singleton mounted closure, degraded EC, and ordinary FLUSH latency.
+**Open — session three, release near-full named ublk space on a complete raw 2+1 Pool.**
+The [real mounted discard runner](../validation/named-ublk-geometry/README.md#reproduce-the-complete-21-refusal)
+reproduces the same first refusal in Strict and Writeback. At the refusal,
+only 29,630 bytes of append credit remained above the synced file floor;
+the next discard needed 34,076 bytes. Both mirror controls complete three
+rounds. Every arm verifies the full volume, converted file and retained
+snapshot scrub on read-only reopen without changing the members. The 2+1
+acceptance test must preserve the initial 240,910,336-byte fill, complete
+three rounds and preserve recovery and the reserve; no runtime fix has
+landed. See the [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster).
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)

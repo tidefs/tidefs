@@ -8,6 +8,7 @@ file_grant = '--with-file-grant' in sys.argv[4:]
 retained = '--with-retained-snapshot' in sys.argv[4:]
 rounds = 3 if '--three-rounds' in sys.argv[4:] else 1
 mirror = '--mirror' in sys.argv[4:]
+erasure = '--erasure' in sys.argv[4:]
 grant_bytes = (4 << 20) if file_grant else 0
 coherency = [arg.split('=', 1)[1] for arg in sys.argv[4:] if arg.startswith('--coherency=')]
 coherency_flags = ['--coherency', *coherency] if coherency else []
@@ -19,9 +20,15 @@ snapshot = pool + '/vol@before-discard'
 blkdiscard = 0x1277
 
 def run(*args, **kw): return sp.run(args, check=True, timeout=30, **kw)
-images = [w / 'member', w / 'member-2'] if mirror else [w / 'member']
+images = [w / 'member']
+if mirror or erasure:
+    images.append(w / 'member-2')
+if erasure:
+    images.append(w / 'member-3')
+member_capacity = cap // 2 if erasure else cap
 loops = []
-redundancy = ['--redundancy', 'replicated=2'] if mirror else []
+redundancy = (['--redundancy', 'erasure=2+1'] if erasure else
+              ['--redundancy', 'replicated=2'] if mirror else [])
 owner=client=None
 m=w/'mnt'; m.mkdir()
 grant = m / 'file-grant'
@@ -106,7 +113,7 @@ def fill(fd, buf, tag, ceiling):
 try:
     for img in images:
         img.touch(exist_ok=False)
-        os.truncate(img, cap)
+        os.truncate(img, member_capacity)
         loops.append(run('losetup', '--show', '--find', img, text=True, capture_output=True).stdout.strip())
     run('udevadm','settle','--timeout=10')
     run(cli,'pool','create',pool,'--no-mount','--zero',*redundancy,'--devices',*loops)
@@ -222,7 +229,10 @@ try:
     # Do not let an early space-admission regression pass trivially.
     # The current grant withholds its framed payload backing and one
     # conversion workspace, not just its four logical MiB.
-    assert first >= (232 if file_grant else 240) << 20, first
+    # For 2+1, retain the first-fill offset measured on three 128 MiB
+    # members. The two-member gate below keeps its independent floor.
+    floor = 240_910_336 if erasure else (232 if file_grant else 240) << 20
+    assert first >= floor, (first, floor)
     assert len(outcomes) == rounds and all(cleared == before and after >= first
         for cleared, before, after in outcomes), (first, outcomes)
     print('NAMED-UBLK-DISCARD-REFILL-PASS')
