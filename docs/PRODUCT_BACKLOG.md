@@ -26301,6 +26301,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, account for ordinary mixed `syncfs` spending.**
+Trace the two buffered claims and the actual content, checkpoint and
+reclaim appends for the existing two-overwrite and `mkdir` carrier.
+Separate the quote, the fixed reserve and the records that reached the
+member. This is diagnostic work for the selected-arena design. It does
+not change legacy claim sizing, timestamp handling, or checkpoint policy.
+
 **Measured — timestamp writeback splits ordinary mixed `syncfs`.**
 The [request census](design/foreground-storage-redesign.md#attribute-mixed-syncfs-publications-to-fuse-calls)
 found two selected roots per cached turn, one on each file's timestamp
