@@ -276,6 +276,41 @@ mounted reads and 1,040 checks after read-only reimport matched the
 fixture bytes. This checks accounting, not throughput, latency, or bytes
 read from storage.
 
+### Check short reuse at the small-file slot limit
+
+Run the [short slot turn](short-slot-turn.py) on a private Linux FUSE
+mount with a tmpfs member. Repeat with `--reverse` to reverse the case
+order and start with shuffled rather than linear reads.
+
+```sh
+python3 -B validation/mounted-ram-admission/short-slot-turn.py TIDEFSCTL SCRATCH
+```
+
+Fill the 256 base slots with 4 KiB files, then reread the same 224 files
+twice; leave the last 32 cold. After each of four bursts, reread the 224
+hot files. The repeat and walk cases have the same first burst and hot
+return. The next bursts either repeat the first 48 files or read 48
+different files each time. The fit control always reads the original
+32; the switch-fit control alternates the original 32 and 32 other files.
+Check exact bytes and take cache counter and residency samples between
+bursts and hot returns. Check all 448 files after read-only reimport.
+
+On Linux `7.0.0-44-generic`, the stock owner missed and bypassed all 48
+fills in each repeat and walk burst, in both read orders. The fit control
+had zero misses; the switch-fit control missed 32, 0, 32, and 0 times.
+All 224 hot files hit after each burst. Cache residency stayed at 256
+files and 1,071,632 charged bytes, including tables, out of the 16 MiB
+dataset limit. There were no fills, evictions, slot expansions, or
+sibling grants after priming. All 28,160 mounted reads and 896 checks
+after read-only reimport were byte-exact. The fixture measures admission,
+not latency or storage I/O.
+
+The repeated files never got as far as replacing a resident file. The
+mixed scan guard recognizes immediate repeats, but these bursts revisit
+files only after other requests. Preserve the first-burst and one-pass
+results in any trial; compare the later repeat bursts, hot-file hits,
+charged bytes, and the switch-fit control before changing the default.
+
 ### Count misses after a cold copy returns
 
 Keep the existing second-window refusal at the dataset byte limit.

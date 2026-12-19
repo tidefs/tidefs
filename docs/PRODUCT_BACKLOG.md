@@ -35942,11 +35942,13 @@ The [mounted check](../validation/mounted-ram-admission/README.md#count-the-requ
 verified mixed-width FUSE reads, child unmount, and isolation between
 Pools. The counter measures cache-probe demand, not member I/O.
 
-**Taken — snajpagent, measure mounted small-file slot pressure.**
-Compare a fitting set, a short repeated set just above the base slot
-count, and a one-pass replacement at the same byte budget. Own the
-FUSE working-set fixture and slot-expansion decision, not read dispatch
-or the backing read path.
+**Measure short repeated scans at the mounted file-slot limit.**
+In the [FUSE comparison](../validation/mounted-ram-admission/README.md#check-short-reuse-at-the-small-file-slot-limit),
+48 repeated 4 KiB files missed on every pass beside 224 hot files. The
+mixed scan guard bypassed each fill at 256 slots, with about 15 MiB of
+dataset budget unused. Test any reuse signal against the matching
+one-pass scan and the switch between two sets that each fit. Keep the
+current policy until a candidate passes those controls.
 
 **Live Pool status shows the payload bytes of scan bypasses.**
 `scan_bypassed_fill_bytes` sums the whole-file payloads skipped for scan
