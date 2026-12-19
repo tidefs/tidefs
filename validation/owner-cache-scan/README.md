@@ -1395,6 +1395,56 @@ does not justify a scheduling or cache policy change.
 | First run | `ca0b6cda8b05c65fdbf9a625030046a7501efc201919696d992f981471aeb9b6` |
 | Reverse run | `247ac519d66e5f8e385f8963edfde56d0ac5983b27935cf2439df8359b9fb01f` |
 
+### Compare the cross-Pool scan with tmpfs
+
+In the [private mount namespace](#run-the-workload), use a directory
+on tmpfs for `SCRATCH`. Keep tracing and watches off:
+
+```sh
+python3 -B validation/owner-cache-scan/cross_pool_delay.py TIDEFSCTL SCRATCH --tmpfs-rate 64
+python3 -B validation/owner-cache-scan/cross_pool_delay.py TIDEFSCTL SCRATCH --tmpfs-rate 64 --reverse
+```
+
+Compare a warm reader alone, a separate TideFS scan, a paced tmpfs
+scan, and an unpaced tmpfs scan. Both tmpfs arms read the same 1,143
+files at 128 KiB per file as the TideFS arm, with the same advice and
+exact byte checks. The benchmark mounts the second TideFS owner in
+all four arms but leaves its payload cache empty outside the TideFS
+scan arm. The scanner runs in a thread of the same Python process as
+the warm reader in all three scan arms.
+
+Two four-round runs used the same release CLI and kernel as the
+[FUSE stage comparison](#locate-warm-read-delay-during-a-cross-pool-scan).
+They checked 109,728 warm reads and 27,432 scan reads. The warm owner
+reported an exact hit count and byte total, and kept all 16,657,680
+charged bytes without filling or evicting any copies. Each run also
+verified 1,270 TideFS files after read-only reimport. Guest CPU steal
+was 0.16% and 0.22%.
+
+The p95 columns list medians of four per-round values in µs. The
+ratios compare each arm with idle in the same round before taking
+the median. Cells list first run / reverse run.
+
+| Background | Scan range, MiB/s | Warm `pread` p95, all reads | Warm `pread` p95, during scan window | Paired p95 ratio to idle |
+| --- | ---: | ---: | ---: | ---: |
+| None | N/A | 542 / 664 | N/A | N/A |
+| TideFS | 52–58 / 45–59 | 651 / 727 | 652 / 733 | 1.27 / 1.21 |
+| Paced tmpfs | 64 / 64 | 723 / 987 | 733 / 1,075 | 1.34 / 1.54 |
+| Unpaced tmpfs | 112–161 / 76–159 | 911 / 1,122 | 1,124 / 1,354 | 1.68 / 1.65 |
+
+The paced tmpfs scan raised p95 in every round. A second TideFS owner
+does not have to serve reads to reproduce the slowdown in this
+benchmark. Pacing matches the order of magnitude of the scan rate,
+not the time spent in each read or in the kernel. The warm reader and
+scanner also share the Python interpreter, so the results do not
+separate interpreter contention from contention elsewhere on the
+host. They do not measure an intrinsic tmpfs or TideFS overhead.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `04e1662f5987e109709a223116324933e53b856bbe9998b833ab73aca6928fc5` |
+| Reverse run | `c4e5841e34471e8a449e5be0622fa09f2a6d093eb157158adfc3d4f09fa5e3ac` |
+
 ### Compare foreground reads during a scan
 
 OpenZFS served the warm reader faster than TideFS in both runs, even

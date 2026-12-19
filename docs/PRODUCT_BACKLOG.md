@@ -35326,9 +35326,11 @@ found more time from daemon receive to reply and after FUSE completion,
 with no increase in send-to-receive time. The untraced slowdown was
 smaller. Keep the existing scheduling and cache policy.
 
-**Taken — control cross-Pool scan interference with tmpfs (`1550dd71`).**
-Compare a second TideFS owner with a paced scan of the same files on
-tmpfs while holding the foreground owner and workload fixed.
+**Control cross-Pool scan interference with tmpfs.**
+The [paced tmpfs comparison](../validation/owner-cache-scan/README.md#compare-the-cross-pool-scan-with-tmpfs)
+reproduced the warm-read slowdown without sending reads to the second
+owner. Both readers share a Python process. Use separate processes
+before attributing the slowdown to host resources or owner work.
 
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
