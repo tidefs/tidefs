@@ -28854,6 +28854,14 @@ than the scan. Test deferring just the optional post-sync turn. Preserve
 space admission and publication authority, and count any work shifted
 to the next writer before qualifying the change.
 
+**Taken — snajpagent, test the optional singleton retirement handoff.**
+Limit the trial to the ordinary local Linux FUSE file-sync reply after
+file durability. Use the existing Pool reclaim service. Preserve the
+synced-truncate and admission-pressure paths, geometry, and wire formats.
+Test ordinary read and write progress, exact recovery, and continuous
+writers. This claim does not cover named-volume retirement, detached
+publication, or the inventory selector.
+
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
 In the existing Linux loop-device traces for `tidefs/tidefs@2b9b6cc6c`, the
