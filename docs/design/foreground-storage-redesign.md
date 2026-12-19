@@ -12210,6 +12210,54 @@ funding of both cleanup rounds and the cold fold. The quote equality assumes
 unchanged non-data graph widths and verified selected rows; it does not
 prove the raw encoder, kernel or carrier. See the [mounted results](../../validation/ordinary-native-vfs/README.md#native-one-chunk-overwrite-fold).
 
+#### Replenish overwrite credit before selecting a range
+
+The [matched result](../../validation/ordinary-native-vfs/README.md#matched-openzfs-file-comparison)
+separates two failures. Full sync of every 4 KiB overwrite of one
+128 KiB extent left 58 full-sized chunk bodies, then refused write 58
+with only 25,021 bytes in the initial span, despite almost 120 MiB
+beyond the stop. Batched sync still missed OpenZFS by a wide margin even
+before reaching the initial span limit. Fix the premature capacity wall
+without treating movement to another span as a throughput fix.
+
+A candidate replenishes on an exact byte or record shortfall in the
+owned native range publisher, after any prior bound has folded and
+cleared but before changing any raw intent key. Use the existing raw
+inventory projection, placement, readback and span selector transition.
+Pass a single complete quote: pre-existing unbound head/children, new
+range triple, required cold fold, retirement of the new triple and the
+final zero. Check the named root and absence of an outstanding bound
+under exclusive custody. Keep the same canonical receipt, authenticated
+filesystem, inode data and stale-key obligations when re-entering the
+writer in the new span. Only a settled and rechecked writer with current
+credit may admit the range. If rotation cannot fit both inventories and
+the entire quote, return the original capacity refusal; an uncertain
+transition fences, without issuing any of the new range. Do not retry
+relocation indefinitely, rotate a bound, enlarge the old span, bypass
+the reserve, or drop anonymous records that the existing projection
+cannot prove dead.
+
+On small media, price the projected inventory plus old inventory and
+its still-protected extents while selecting the successor. On larger
+media and low-memory hosts, include the projection's raw walk and
+ancestry/verification bounds, and the admission of the new inventory.
+Measure full sync, drains and the transition itself; a per-sync repeat
+of the entire scan or inventory is not a scalable fix. Reducing the
+structural fold cost needs a separate experiment that prices the fold
+and exact selected-view re-admissions against both the predecessor and
+OpenZFS. Do not change recovery visibility of `fdatasync` metadata or
+remove full-sync work on the strength of the byte-only benchmark.
+
+Reject the capacity candidate if the same 128 MiB fixture cannot complete
+the original 96-write run plus repeated turnover, if either cold carrier
+loses prior data/EOF/timestamps, or if a cut between the existing two
+span selections permits the new range prematurely. Require exact raw
+prefix and mount-level checks before and after the first range in the
+new span, and separately check no successor window, a held bound, and
+independent recovery with old and new valid windows. The earlier failed
+128 KiB row stays in the record. A capacity pass is not the sustained
+throughput/p95 or power-cut pass.
+
 #### Bound the foreground work of a native name edit
 
 The exact-frame recheck left native throughput at 0.209 of OpenZFS. It
