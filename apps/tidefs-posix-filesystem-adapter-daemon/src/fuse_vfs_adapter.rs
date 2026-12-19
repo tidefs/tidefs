@@ -9823,6 +9823,12 @@ impl FuseVfsAdapter {
             .remove(ino, fh, lock_owner)
     }
 
+    fn counts_local_ipc_entry(&self, kind: NodeKind) -> bool {
+        self.local_linux_request_flags
+            && !self.guest_transport
+            && matches!(kind, NodeKind::Fifo | NodeKind::Socket)
+    }
+
     fn reply_lookup_entry(
         &self,
         reply: ReplyEntry,
@@ -10695,12 +10701,14 @@ impl Filesystem for FuseVfsAdapter {
         match self.dispatch_mknod(&ctx, parent, name.as_bytes(), mode, rdev) {
             Ok(attr) => {
                 let fa = file_attr_from_inode_attr(&attr);
-                reply.entry_with_ttls(
-                    &self.dentry_policy.positive_entry_ttl,
-                    &self.dentry_policy.positive_attr_ttl,
-                    &fa,
-                    attr.generation.get(),
-                );
+                let entry_ttl = &self.dentry_policy.positive_entry_ttl;
+                let attr_ttl = &self.dentry_policy.positive_attr_ttl;
+                let generation = attr.generation.get();
+                if self.counts_local_ipc_entry(attr.kind) {
+                    self.reply_lookup_entry(reply, entry_ttl, attr_ttl, &fa, generation);
+                } else {
+                    reply.entry_with_ttls(entry_ttl, attr_ttl, &fa, generation);
+                }
             }
             Err(errno) => reply.reply_errno(errno),
         }
@@ -10867,7 +10875,7 @@ impl Filesystem for FuseVfsAdapter {
                 let entry_ttl = &self.dentry_policy.positive_entry_ttl;
                 let attr_ttl = &self.dentry_policy.positive_attr_ttl;
                 let generation = attr.generation.get();
-                if attr.kind == NodeKind::Symlink {
+                if attr.kind == NodeKind::Symlink || self.counts_local_ipc_entry(attr.kind) {
                     self.reply_lookup_entry(reply, entry_ttl, attr_ttl, &fa, generation);
                 } else {
                     reply.entry_with_ttls(entry_ttl, attr_ttl, &fa, generation);
