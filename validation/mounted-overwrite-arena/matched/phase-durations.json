@@ -1,0 +1,153 @@
+{
+  "phases": {
+    "both_member_flushes": {
+      "mean_ms": 61.65963637890625,
+      "median_ms": 29.5868345
+    },
+    "closure-bodies": {
+      "mean_ms": 2.0373688203125,
+      "median_ms": 0.438639
+    },
+    "closure-verified": {
+      "mean_ms": 0.322863140625,
+      "median_ms": 0.044996
+    },
+    "closure-verify": {
+      "mean_ms": 0.0348493359375,
+      "median_ms": 0.019642
+    },
+    "cycle": {
+      "mean_ms": 157.5117172421875,
+      "median_ms": 109.051879
+    },
+    "host-buffer": {
+      "mean_ms": 2.52366230859375,
+      "median_ms": 0.540976
+    },
+    "host-member": {
+      "mean_ms": 0.7637416171875,
+      "median_ms": 0.092094
+    },
+    "host-queue": {
+      "mean_ms": 8.0440794140625,
+      "median_ms": 3.103872
+    },
+    "host-result": {
+      "mean_ms": 5.0581925546875,
+      "median_ms": 2.417214
+    },
+    "host-ticket": {
+      "mean_ms": 2.2808337265625,
+      "median_ms": 0.3028285
+    },
+    "host-worker": {
+      "mean_ms": 1.2101398359375,
+      "median_ms": 0.2001385
+    },
+    "host-worker-done": {
+      "mean_ms": 8.600278421875,
+      "median_ms": 2.392953
+    },
+    "mkdir_app": {
+      "mean_ms": 18.81411222265625,
+      "median_ms": 11.916111
+    },
+    "normal-flush": {
+      "mean_ms": 14.52502984765625,
+      "median_ms": 7.6662365
+    },
+    "normal-sealed": {
+      "mean_ms": 0.0969588671875,
+      "median_ms": 0.0493765
+    },
+    "normal-write": {
+      "mean_ms": 0.11249772265625,
+      "median_ms": 0.0210285
+    },
+    "owner-installed": {
+      "mean_ms": 0.01890699609375,
+      "median_ms": 0.006969
+    },
+    "owner-publish-send": {
+      "mean_ms": 1.73891118359375,
+      "median_ms": 0.340042
+    },
+    "owner-selected-recv": {
+      "mean_ms": 0.55002686328125,
+      "median_ms": 0.038152
+    },
+    "owner-write-admit": {
+      "mean_ms": 0.7583146796875,
+      "median_ms": 0.1331575
+    },
+    "owner-write-result": {
+      "mean_ms": 0.1774899375,
+      "median_ms": 0.027155
+    },
+    "owner-write-send": {
+      "mean_ms": 11.4220185859375,
+      "median_ms": 6.276503
+    },
+    "plan-prepare": {
+      "mean_ms": 4.6814763671875,
+      "median_ms": 0.7884645
+    },
+    "publisher-enter": {
+      "mean_ms": 0.18581114453125,
+      "median_ms": 0.0431495
+    },
+    "selector-enter": {
+      "mean_ms": 0.54086898046875,
+      "median_ms": 0.0548385
+    },
+    "selector-exit": {
+      "mean_ms": 1.37143394140625,
+      "median_ms": 0.302586
+    },
+    "stage-writes": {
+      "mean_ms": 0.24620636328125,
+      "median_ms": 0.0379805
+    },
+    "sync-ingress": {
+      "mean_ms": 0.26213543359375,
+      "median_ms": 0.051055
+    },
+    "sync-verify": {
+      "mean_ms": 0.112988046875,
+      "median_ms": 0.038266
+    },
+    "sync_after_reply": {
+      "mean_ms": 2.16067327734375,
+      "median_ms": 1.676108
+    },
+    "sync_app": {
+      "mean_ms": 79.02801939453126,
+      "median_ms": 45.597732
+    },
+    "sync_before_owner": {
+      "mean_ms": 2.6864881953125,
+      "median_ms": 0.3336665
+    },
+    "witness-flush": {
+      "mean_ms": 47.13460653125,
+      "median_ms": 17.253439
+    },
+    "witness-sealed": {
+      "mean_ms": 0.07985450390625,
+      "median_ms": 0.0288015
+    },
+    "witness-write": {
+      "mean_ms": 0.12806383203125,
+      "median_ms": 0.008179
+    },
+    "write_app": {
+      "mean_ms": 53.61919753515625,
+      "median_ms": 36.342417
+    },
+    "write_outside_owner": {
+      "mean_ms": 12.780446453125,
+      "median_ms": 5.341296
+    }
+  },
+  "turns": 256
+}

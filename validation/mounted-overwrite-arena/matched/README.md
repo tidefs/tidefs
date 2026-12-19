@@ -35,3 +35,27 @@ settings but not identical filesystem layering. A fresh guest verifies
 exact files, all created names, and the retained seed data in each arm.
 OpenZFS also performs a scrub. The arena arm verifies its retained seed
 bytes, not a production scrub. The experiment is not a power-cut test.
+
+### Buffered phase attribution
+
+On this experiment branch, use `run.py ... --mode smoke --arena-phases`
+for the one-turn check, or `--mode matrix --arena-phases` for four pairs
+of 64 turns with tracing off/on in alternating order. Both arms use the
+same instrumented binaries and file-backed member. Neither changes
+publication order. A fresh guest verifies the resulting names, both
+live bodies, and retained seed bytes after each timed run. The smoke
+also checks the selected generation before clean export can change it.
+
+The guest timestamps WRITE dispatch, actual host WRITE execution,
+publisher work and the `SYNCFS` reply against `CLOCK_MONOTONIC`.
+It saves the trace in initramfs files and prints it to the serial log
+after settling. `phases.py LOG ...` checks the whole phase order against
+application times. It applies only to this serial workload; it does not
+correlate overlapping requests. Run it on `*-phase-on.run` logs only.
+
+`phase-results.jsonl` holds the paired application results.
+`phase-durations.json` attributes 256 traced turns. Tracing increased
+settled time in every pair despite the same bytes and similar flush
+counts. Use the trace to locate waits, not as the performance baseline.
+Intervals include descheduling. They do not measure physical persistence
+or show how much of a flush elapsed in ext4 versus lower layers.

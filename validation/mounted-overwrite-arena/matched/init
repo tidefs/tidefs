@@ -13,8 +13,8 @@ $bb mkdir -m 700 /run/locks /run/sockets
 $bb mkdir -p /dev/disk/by-id
 $bb ln -s /proc/self/mounts /etc/mtab
 umask 022
-phase= arm= turns=
-for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; esac; done
+phase= arm= turns= trace=
+for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; bench_trace=*) trace=${word#*=} ;; esac; done
 [ "$(uname -r)" = 7.3.8 ]
 [ -b /dev/vda1 ] && [ ! -b /dev/vdb ]
 [ "$($bb cat /sys/class/block/vda1/start)" = 2048 ]
@@ -24,6 +24,10 @@ pool=arena-qa-matched
 member=/backing/member
 arena_ids='01010101010101010101010101010101 02020202020202020202020202020202 03030303030303030303030303030303'
 $bb head -c 32 /dev/zero | $bb tr '\000' D > /run/arena-key
+if [ "$trace" = 1 ]; then
+    [ "$phase:$arm" = run:buffered ]
+    export TIDEFS_ARENA_QA_PHASES=1
+fi
 case "$arm" in
 zfs)
     for module in $($bb cat /init.modules); do $bb insmod "$module"; done
@@ -32,7 +36,7 @@ zfs)
 eager|buffered)
     $bb mount -t fusectl fusectl /sys/fs/fuse/connections
     for lane in read write; do
-        tidefs-arena-host "$lane" /run/sockets /run/locks 3 2 &
+        tidefs-arena-host "$lane" /run/sockets /run/locks 3 2 >"/tmp/host-$lane.log" 2>&1 &
         host=$!
         for i in $($bb seq 1 200); do
             [ ! -S "/run/sockets/arena-$lane.sock" ] || break
@@ -115,6 +119,7 @@ run)
         printf 'BENCH-SELECT %s %s\n' "$initial" "$final"
     fi
     $bb cat /tmp/bench.log /tmp/settle.log
+    if [ "$trace" = 1 ]; then $bb cat /tmp/owner.log /tmp/host-write.log; fi
     printf 'BENCH-IO-before '; $bb cat /tmp/io-before
     printf 'BENCH-IO-after '; $bb cat /tmp/io-after
     ;;
