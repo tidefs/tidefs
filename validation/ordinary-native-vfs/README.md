@@ -450,6 +450,52 @@ exact successor evidence; matching coverage with a mismatch never projects;
 projection requires the exact base. Mounted check-list SHA-256
 `69227f263b980632d6c5572f87f6bb8e9eeca52bca3cc7cfea10e58ad2bc8cf7`.
 
+## Writable FUSE handoff of an installed EOF cover
+
+Ordinary Linux FUSE on a retained plain raw singleton can hand a verified
+cover back to the writable Pool before activating its labels. The headless
+Pool import may do this for the selected child; an explicit mount must name
+that filesystem. The probe holds the ordinary import lock and uses the same
+open member as the subsequent writer. It rechecks the selected root, exact
+prefix and current raw stop, then checks space before writing. The order is
+selector clear, head tombstone, child tombstones, then writer-label activation.
+Each phase is synced and read back. There is no producer or format change.
+
+For an interrupted same-receipt clear, two old normals keep the bound; the
+probe settles the old choice, then clears it. One new normal and its new
+witness keep the unbound choice; the probe verifies the old bound only as
+cover evidence and settles the unbound choice without selecting another
+receipt. A later import with all copies already unbound does not replay the
+old rows, even if a retirement write failed. This does not reclaim their
+physical bytes or extend generic read-only or block-probe authority.
+
+On Linux 7.0.0-44 the actual FUSE owner refused the pending prefix, a prepared
+or one-normal receipt change, a wrong installed timestamp and an explicit
+mount of the wrong dataset. The failure paths published no owner or mount,
+issued no member write or sync, and left each member unchanged. The settled
+cover and a retained witness-only clear both admitted the same receipt and
+retired the five old records. On disposable copies, injecting `EIO` into each
+of the three selector writes, the head retirement, and the child retirement
+left writer labels untouched. After each failure, a cold read-only FUSE mount
+returned the exact 8 KiB, block count and timestamps; a fresh writable owner
+mounted it and a new synced file survived a cold read-only mount. Four more
+injections during clear recovery passed the same checks. Native VFS on Linux
+7.3.8 read the same five interrupted states exactly across fresh boots;
+each native read left the whole image unchanged.
+
+`OrdinaryAppendCoverRetire.v` checks the ordered transition and the two
+supported retry choices. The guest b851 offline source build on `af9dc050b`
+plus the handoff change used pinned Rust 1.88. FUSE first-failure check-list
+SHA-256 `c0e4febe2e85f25f7f900b82ba70ac6d3ebf4a508a1e709f2b875c1c07358207`;
+second-failure check-list
+`38b481939d880a3fdfec4dde708c3578ba066515b36100be586ec013af8eac06`.
+The native reader check-list is
+`c16568c86fe91cef724de8811ebb56c46283ba2db39a46b3baef2928e139cf8d`.
+These are write errors before the selected writes, not torn-write or physical
+power-loss tests. Unrecognized selector splits with an active EOF prefix
+still refuse writable FUSE. No sustained throughput or installed release is
+qualified by these checks.
+
 ## Private covering-fold and selector-clear trial
 
 Starting from `5570a8873`, the trial folded two already selected 4 KiB

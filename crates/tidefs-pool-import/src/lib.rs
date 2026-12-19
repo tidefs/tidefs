@@ -438,6 +438,7 @@ pub struct PoolImportOwner {
     labels: OwnedLabels,
     import_record: File,
     persistent_carrier: bool,
+    filesystem_mount: bool,
 }
 
 #[derive(Debug)]
@@ -503,6 +504,13 @@ fn open_retained_pool(
     options: &StoreOptions,
     view: AdmittedPoolOpen,
 ) -> Result<Pool, ImportError> {
+    open_retained_pool_with_eof_claim(config, devices, metadata_dir, options, view, None)
+}
+
+fn open_retained_pool_with_eof_claim(
+    config: &PoolConfig, devices: &[DeviceHandle], metadata_dir: &Path,
+    options: &StoreOptions, view: AdmittedPoolOpen, claim: Option<File>,
+) -> Result<Pool, ImportError> {
     let mut configs = Vec::with_capacity(devices.len());
     let mut members = BTreeMap::new();
     for device in devices {
@@ -536,24 +544,38 @@ fn open_retained_pool(
             compression: None,
         });
     }
-    Pool::open_admitted(
-        StorePoolConfig {
-            name: config.pool_name.clone(),
-            root_path: metadata_dir.to_path_buf(),
-            devices: configs,
-        },
-        PoolProperties {
-            redundancy_policy: PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-            ..PoolProperties::default()
-        },
-        options,
-        view,
-        members,
-    )
-    .map_err(|error| ImportError::Assembly { msg: error.to_string() })
+    let config_for_store = StorePoolConfig {
+        name: config.pool_name.clone(),
+        root_path: metadata_dir.to_path_buf(),
+        devices: configs,
+    };
+    let properties = PoolProperties {
+        redundancy_policy: PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
+        ..PoolProperties::default()
+    };
+    match claim {
+        Some(claim) => Pool::open_admitted_mounted_eof_probe(config_for_store, properties, options, members, claim),
+        None => Pool::open_admitted(config_for_store, properties, options, view, members),
+    }.map_err(|error| ImportError::Assembly { msg: error.to_string() })
 }
 
 impl PoolImportOwner {
+    /// Open a mounted access probe with custody of the ordinary filesystem
+    /// import recorded in the returned Pool, through its terminal operation.
+    /// It cannot activate labels or serve a writer.
+    pub fn open_mounted_eof_probe(&self, metadata_dir: &Path, options: &StoreOptions) -> Result<Pool, ImportError> {
+        let OwnedLabels::PendingActivation { devices, held_writer_generation: None, .. } = &self.labels else {
+            return Err(ImportError::Assembly { msg: "EOF probe requires pending mounted activation".into() });
+        };
+        if !self.filesystem_mount || self.persistent_carrier {
+            return Err(ImportError::Assembly { msg: "EOF probe requires an ordinary filesystem import".into() });
+        }
+        let claim = self.retain_member_io()?;
+        open_retained_pool_with_eof_claim(
+            &self.imported.config, devices, metadata_dir, options, AdmittedPoolOpen::MountAccessProbe, Some(claim),
+        )
+    }
+
     /// Open the mounted view on the same roster used to admit the Pool.
     /// Unlike a standalone volume, a mount can replace members after startup
     /// and must export the resulting topology, not the initial fixed roster.
@@ -1119,6 +1141,7 @@ fn pool_import_owned_inner(
         labels,
         import_record,
         persistent_carrier,
+        filesystem_mount,
     })
 }
 

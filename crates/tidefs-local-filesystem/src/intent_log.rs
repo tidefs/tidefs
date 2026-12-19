@@ -1237,21 +1237,34 @@ impl IntentLog {
                 if !pool.has_single_raw_filesystem_intent_lane() {
                     return Err(invalid_append());
                 }
-                let mut log = Self::with_config_for_dataset(IntentLogConfig::default(), dataset_id);
-                for id in 0..count {
-                    let bytes = if id == 0 { None } else {
-                        Some(raw.get_filesystem_intent_object(*dataset_id.as_bytes(), keyspace.intent_log_entry(id))?
-                            .ok_or_else(invalid_append)?)
-                    };
-                    let row = wire::AppendEntry::decode(bytes.as_deref().unwrap_or(&first)).ok_or_else(invalid_append)?;
-                    if row.entry != id { return Err(invalid_append()); }
-                    log.extending.push(row);
-                }
-                log.next_entry_id = count;
-                return Ok(log);
+                return Self::load_append_prefix(raw, dataset_id, count, Some(first));
             }
         }
         Self::load_for_dataset(raw, dataset_id)
+    }
+
+    // Also used by the handoff checker after verifying the former bound of a
+    // selected clear. No caller makes that former bound replay authority.
+    pub(crate) fn load_append_prefix(
+        raw: &LocalObjectStore, dataset: DatasetId, count: u64, mut first: Option<Vec<u8>>,
+    ) -> Result<Self> {
+        if !(1..=wire::ORDINARY_SYNC_RANGE_ENTRIES as u64).contains(&count) {
+            return Err(invalid_append());
+        }
+        let mut log = Self::with_config_for_dataset(IntentLogConfig::default(), dataset);
+        for id in 0..count {
+            let bytes = if id == 0 { first.take() } else { None };
+            let bytes = match bytes {
+                Some(bytes) => bytes,
+                None => raw.get_filesystem_intent_object(*dataset.as_bytes(), log.keyspace.intent_log_entry(id))?
+                    .ok_or_else(invalid_append)?,
+            };
+            let row = wire::AppendEntry::decode(&bytes).ok_or_else(invalid_append)?;
+            if row.entry != id { return Err(invalid_append()); }
+            log.extending.push(row);
+        }
+        log.next_entry_id = count;
+        Ok(log)
     }
 
     /// Load the intent log from the object store during mount/recovery
@@ -3638,12 +3651,20 @@ fn invalid_append() -> FileSystemError {
 pub(crate) fn read_only_append_projection(
     log: &IntentLog, state: &crate::FileSystemState, pool: &Pool, root: &CommittedRootSummary,
 ) -> Result<Option<ReadOnlyAppend>> {
+    if !log.has_extending_prefix() { return Ok(None); }
+    let authority = pool.raw_primary_store().filesystem_intent_authority(*log.keyspace.dataset_id().as_bytes())
+        .ok_or_else(invalid_append)?;
+    check_append_projection(log, state, pool, root, authority)
+}
+
+pub(crate) fn check_append_projection(
+    log: &IntentLog, state: &crate::FileSystemState, pool: &Pool, root: &CommittedRootSummary,
+    (base_tag, coverage): ([u8; 32], [u8; 32]),
+) -> Result<Option<ReadOnlyAppend>> {
     use crate::content::MountedContentReadAuthority;
     use crate::ContentLayout;
 
-    let Some(first) = log.extending.first() else { return Ok(None); };
-    let (base_tag, coverage) = pool.raw_primary_store().filesystem_intent_authority(*log.keyspace.dataset_id().as_bytes())
-        .ok_or_else(invalid_append)?;
+    let first = log.extending.first().ok_or_else(invalid_append)?;
     let covered = root.intent_coverage.is_some_and(|tag| tag.as_bytes32() == coverage);
     let inode = InodeId::new(first.inode);
     let record = state.inodes.get(&inode).ok_or_else(invalid_append)?;

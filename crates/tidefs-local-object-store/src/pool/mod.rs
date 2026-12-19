@@ -3628,6 +3628,9 @@ pub struct Pool {
     /// Allow strict lifecycle reads of a complete standalone roster without
     /// granting that probe any mutation capability.
     standalone_volume_probe: bool,
+    // Only the retained mounted access view of a plain singleton can hand
+    // back an already installed EOF cover. Its ordinary gate stays closed.
+    mounted_eof_claim: Option<fs::File>,
     offline_rebake: bool,
     ingest_startup_inspection: bool,
     /// Whether one explicit missing-member rebuild may arm raw mutation.
@@ -5770,6 +5773,7 @@ impl Pool {
             named_packs: None,
             degraded_ec_export: None,
             standalone_volume_probe: false,
+            mounted_eof_claim: None,
             offline_rebake: false,
             ingest_startup_inspection: false,
             missing_member_rebuild_only: false,
@@ -5849,7 +5853,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
     ) -> Result<Self> {
-        Self::open_with_mode(config, properties, options, PoolOpenMode::Writable, None)
+        Self::open_with_mode(config, properties, options, PoolOpenMode::Writable, None, None)
     }
 
     /// Open an existing Pool topology for side-effect-free inspection.
@@ -5864,7 +5868,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
     ) -> Result<Self> {
-        Self::open_with_mode(config, properties, options, PoolOpenMode::ReadOnlyExisting, None)
+        Self::open_with_mode(config, properties, options, PoolOpenMode::ReadOnlyExisting, None, None)
     }
 
     /// Inspect the committed access policy before a writable filesystem
@@ -5875,7 +5879,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
     ) -> Result<Self> {
-        Self::open_with_mode(config, properties, options, PoolOpenMode::MountAccessProbe, None)
+        Self::open_with_mode(config, properties, options, PoolOpenMode::MountAccessProbe, None, None)
     }
 
     /// Inspect the exact labelled roster for standalone volume admission.
@@ -5891,6 +5895,7 @@ impl Pool {
             properties,
             options,
             PoolOpenMode::StandaloneVolumeProbe,
+            None,
             None,
         )
     }
@@ -5912,6 +5917,7 @@ impl Pool {
             properties,
             options,
             PoolOpenMode::MissingMemberRebuild,
+            None,
             None,
         )
     }
@@ -5936,7 +5942,18 @@ impl Pool {
             AdmittedPoolOpen::OfflineRebake => PoolOpenMode::OfflineRebake,
             AdmittedPoolOpen::IngestStartupInspection => PoolOpenMode::IngestStartupInspection,
         };
-        Self::open_with_mode(config, properties, options, mode, Some(members))
+        Self::open_with_mode(config, properties, options, mode, Some(members), None)
+    }
+
+    /// Transfer the retained ordinary filesystem import lock with its exact
+    /// admitted members. Only the EOF handoff may write through this probe.
+    /// A caller must supply the live import record with a shared flock held.
+    #[doc(hidden)]
+    pub fn open_admitted_mounted_eof_probe(
+        config: PoolConfig, properties: PoolProperties, options: &StoreOptions,
+        members: BTreeMap<PathBuf, AdmittedPoolMember>, claim: fs::File,
+    ) -> Result<Self> {
+        Self::open_with_mode(config, properties, options, PoolOpenMode::MountAccessProbe, Some(members), Some(claim))
     }
 
     fn open_with_mode(
@@ -5945,6 +5962,7 @@ impl Pool {
         options: &StoreOptions,
         mode: PoolOpenMode,
         admitted: Option<BTreeMap<PathBuf, AdmittedPoolMember>>,
+        mounted_eof_claim: Option<fs::File>,
     ) -> Result<Self> {
         if mode.opens_writable_devices() {
             properties.validate_local_placement_policy()?;
@@ -6731,6 +6749,10 @@ impl Pool {
             named_packs: None,
             degraded_ec_export: None,
             standalone_volume_probe: mode == PoolOpenMode::StandaloneVolumeProbe,
+            mounted_eof_claim: mounted_eof_claim.filter(|_| cfg!(target_os = "linux")
+                && mode == PoolOpenMode::MountAccessProbe && held_plain_singleton
+                && topology_roster_label_count == 1 && saved_features_ro_compat == 0
+                && saved_features_incompat == features::POOL_LABEL_V1),
             offline_rebake: mode == PoolOpenMode::OfflineRebake,
             ingest_startup_inspection: mode == PoolOpenMode::IngestStartupInspection,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
@@ -20644,6 +20666,41 @@ impl Pool {
     #[doc(hidden)]
     pub fn check_writable_filesystem_intents(&self) -> Result<()> {
         self.devices.iter().try_for_each(|device| device.store().check_writable_filesystem_intent())
+    }
+
+    #[doc(hidden)]
+    pub fn selected_mounted_eof_dataset(&self) -> Result<Option<[u8; 16]>> {
+        if self.mounted_eof_claim.is_none() || !self.has_single_raw_filesystem_intent_lane() {
+            return Ok(None);
+        }
+        self.devices[0].store().selected_eof_dataset()
+    }
+
+    #[doc(hidden)]
+    pub fn verify_mounted_eof_cover_prefix(&self, dataset: [u8; 16]) -> Result<(u64, [u8; 32], [u8; 32])> {
+        if self.mounted_eof_claim.is_none() || self.label_lifecycle.is_some()
+            || self.raw_canonical_selection_from(LocalObjectStore::eof_handoff_canonical_locations).is_none()
+        {
+            return Err(StoreError::InvalidOptions { reason: "EOF handoff requires an exact retained mounted Pool" });
+        }
+        self.devices[0].store().verify_eof_cover_prefix(dataset)
+    }
+
+    /// Consume the inspection after checking the exact retained singleton.
+    /// A mounted caller must hold its live import claim and authenticate the
+    /// covering filesystem before asking for this one terminal transition.
+    #[doc(hidden)]
+    pub fn retire_mounted_eof_cover(
+        mut self, dataset: [u8; 16], coverage: [u8; 32], rows: u64,
+    ) -> Result<()> {
+        if self.mounted_eof_claim.is_none() || self.label_lifecycle.is_some()
+            || self.raw_canonical_selection_from(LocalObjectStore::eof_handoff_canonical_locations).is_none()
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "EOF retirement requires an exact retained mounted Pool",
+            });
+        }
+        self.devices[0].store_mut().retire_eof_cover(dataset, coverage, rows)
     }
 
     pub fn any_member_has_raw_history(&self, keys: impl IntoIterator<Item = ObjectKey>) -> bool {

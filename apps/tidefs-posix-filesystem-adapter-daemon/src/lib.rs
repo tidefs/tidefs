@@ -1934,12 +1934,19 @@ fn prepare_mount(
             let property_read_only_mode = effective_mount_mode(config, true);
             let options = store_options_for_mode(property_read_only_mode);
             let probe = if let Some(owner) = import_owner.as_deref_mut().filter(|_| admitted) {
-                let pool = owner.open_mounted_pool(
-                    &config.backing_dir, &options, AdmittedPoolOpen::MountAccessProbe,
-                ).map_err(|e| format!("probe mounted access.readonly: {e}"))?;
-                PoolDatasetOwner::probe_mounted_access_on_pool(
-                    pool, selected_dataset_path, Some(root_auth_key),
-                )
+                let eof_handoff = (mount || managed_root) && !writable_block_sibling;
+                let pool = if eof_handoff {
+                    owner.open_mounted_eof_probe(&config.backing_dir, &options)
+                } else {
+                    owner.open_mounted_pool(&config.backing_dir, &options, AdmittedPoolOpen::MountAccessProbe)
+                }.map_err(|e| format!("probe mounted access.readonly: {e}"))?;
+                if eof_handoff {
+                    PoolDatasetOwner::probe_mounted_access_with_eof_handoff(
+                        pool, selected_dataset_path, root_auth_key, managed_root && !mount && selected_dataset_path == "root",
+                    )
+                } else {
+                    PoolDatasetOwner::probe_mounted_access_on_pool(pool, selected_dataset_path, Some(root_auth_key))
+                }
             } else {
                 PoolDatasetOwner::probe_named_pool_filesystem_dataset_access_readonly(
                     &config.backing_dir,

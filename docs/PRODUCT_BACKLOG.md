@@ -17070,7 +17070,8 @@ retained CLI was the native import and mount harness, not a package built
 from this overlay. Native check-list SHA-256
 `e9133657db569e13830cd1a02d5b1746cc4db27305855307dae0d3690fa52b13`.
 The [shared read-only replay path](../validation/ordinary-native-vfs/README.md#read-only-eof-replay-and-writable-refusal)
-now serves both carriers. Both refuse writable import of a selected EOF prefix. The earlier hashes
+now serves both carriers. At that stage both refused writable import of
+any selected EOF prefix. The earlier hashes
 proved unchanged final bytes, not absence of writes. A retained FUSE trace
 found two label writes before refusal and unwind, even though the final
 hash was identical. The [held-member access probe](../validation/ordinary-native-vfs/README.md#eof-refusal-before-fuse-label-activation)
@@ -17094,14 +17095,19 @@ retirement. Native one-row fold now has a checked first synchronous
 slot reuse, including retry after only the old head is retired. Do not
 infer multi-row or FUSE reuse, or funding from a naturally full member.
 
-Session b851 continues with writable FUSE recovery of an already selected
-cover on one retained raw member. First check a settled cover without
-allowing writes for a prepared graph, a wrong dataset, or an unverified
-stop. Before enabling the path, check cold recovery of its own interrupted
-clear and retirement. Neither a read-only probe nor a writable block open
-may gain generic mutation authority from this work.
-Before adding a producer, qualify the remaining retirement and same-member
-handoff cuts and run the sustained equal-durability append/fold comparison.
+The [writable FUSE handoff](../validation/ordinary-native-vfs/README.md#writable-fuse-handoff-of-an-installed-eof-cover)
+can clear and retire an already installed cover on the retained singleton
+before activating labels. A split same-receipt clear is retried against the
+exact selected cover. The native reader and FUSE both reopen the tested
+failures without rewriting the member. An uncovered append, unselected
+prepared graph, wrong named dataset or wrong installed cover still refuses
+before writes. A settled clear cannot replay any remaining old rows.
+
+Session b851 retains the producer and native writable fold work. Before
+adding a producer, qualify torn writes and remaining same-member handoffs,
+including logical key reuse and natural space pressure, then compare sustained
+append/fold against equal-durability OpenZFS. Nothing here changes the wire or
+lets FUSE finish selecting an uncovered graph.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

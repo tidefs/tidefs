@@ -8872,18 +8872,82 @@ impl LocalObjectStore {
         Ok(location)
     }
 
-    pub(crate) fn check_writable_filesystem_intent(&self) -> Result<()> {
+    fn selected_filesystem_intent_width(&self) -> Result<Option<([u8; 16], u64)>> {
         let Some(bound) = self.raw_receipt_selection.as_ref().and_then(|choice| choice.intent()) else {
-            return Ok(());
+            return Ok(None);
         };
-        // Replay already verified a homogeneous strand. Consult the same
-        // selected location, not a forward-discovered row at the same key.
+        // Use the already verified selected row, never a forward candidate.
         let first = self.selected_filesystem_intent_location(
             bound, ObjectKey::filesystem_intent_entry(bound.dataset, 0),
         )?.ok_or(StoreError::InvalidOptions {
             reason: "selected filesystem intent has no first row",
         })?;
-        require_writable_intent_width(first.payload_len)
+        Ok(Some((bound.dataset, first.payload_len)))
+    }
+
+    fn eof_handoff_bound(&self) -> Option<raw_receipt_wire::IntentBound> {
+        let choice = self.raw_receipt_selection?;
+        choice.intent().copied().or_else(|| {
+            let repair = choice.intent_repair()?;
+            if repair.next.intent.is_some() { return None; }
+            repair.old.intent
+        })
+    }
+
+    pub(crate) fn selected_eof_dataset(&self) -> Result<Option<[u8; 16]>> {
+        let Some(bound) = self.eof_handoff_bound() else { return Ok(None); };
+        let first = self.selected_filesystem_intent_location(
+            &bound, ObjectKey::filesystem_intent_entry(bound.dataset, 0),
+        )?;
+        Ok(first.filter(|at| at.payload_len == raw_receipt_wire::APPEND_INTENT_ENTRY_BYTES)
+            .map(|_| bound.dataset))
+    }
+
+    // On the one-normal clear side the forward index has no selected
+    // prefix. Verify the former bound as evidence, never as replay authority.
+    pub(crate) fn verify_eof_cover_prefix(&self, dataset: [u8; 16]) -> Result<(u64, [u8; 32], [u8; 32])> {
+        let refused = || StoreError::InvalidOptions { reason: "EOF handoff lost the exact append prefix" };
+        let bound = self.eof_handoff_bound().filter(|bound| bound.dataset == dataset).ok_or_else(refused)?;
+        let span = self.raw_span.ok_or_else(refused)?;
+        let selector = span.selector();
+        if !bound.fits_span(selector.generation, &selector.tip.digest, span.start, self.current_offset, 1) {
+            return Err(refused());
+        }
+        let head = self.selected_filesystem_intent_location(&bound, ObjectKey::filesystem_intent_head(dataset))?
+            .filter(|at| at.sequence == bound.head_sequence && at.payload_len == 8
+                && at.record_offset.checked_add(Self::checked_record_total_len_u64(8)) == Some(bound.end))
+            .ok_or_else(refused)?;
+        let head_bytes = self.get_at_location(head)?;
+        let count = u64::from_le_bytes(head_bytes.try_into().map_err(|_| refused())?);
+        if !(1..=raw_receipt_wire::MAX_INTENT_ROWS).contains(&count) {
+            return Err(refused());
+        }
+        let width = Self::verify_raw_intent_prefix(
+            &self.current_file, &self.root, span.start, &bound, count, RawPositionedIo::SingleAttempt,
+            |key| self.selected_filesystem_intent_location(&bound, key).ok().flatten(),
+        )?;
+        if width != raw_receipt_wire::APPEND_INTENT_ENTRY_BYTES { return Err(refused()); }
+        Ok((count, bound.base_root, bound.coverage_digest()))
+    }
+
+    pub(crate) fn eof_handoff_canonical_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
+        let choice = self.raw_receipt_selection?;
+        if !choice.needs_repair() {
+            return self.raw_replacement_predecessor_locations(key);
+        }
+        let repair = choice.intent_repair()?;
+        if repair.next.intent.is_some() || repair.old.intent.is_none()
+            || self.raw_span.is_none_or(|span| span.strict_barrier_has_work(self.current_offset))
+        {
+            return None;
+        }
+        let (payload, receipt) = self.raw_evidence_locations(key, crate::pool::canonical_root_receipt_key())?;
+        (receipt.sequence == choice.receipt()?.sequence && payload.sequence.checked_add(1) == Some(receipt.sequence))
+            .then_some((payload, receipt))
+    }
+
+    pub(crate) fn check_writable_filesystem_intent(&self) -> Result<()> {
+        self.selected_filesystem_intent_width()?.map_or(Ok(()), |(_, width)| require_writable_intent_width(width))
     }
 
     /// Retrieve blob bytes for `key`.
@@ -10232,6 +10296,110 @@ impl LocalObjectStore {
         } else {
             self.raw_intent_shadow.clear();
         }
+        result
+    }
+
+    /// End a settled, verified append cover on the retained member. This
+    /// probe never becomes a writer. Only the exact head and its children
+    /// may be retired, and callers must drop the inspection after effects.
+    pub(crate) fn retire_eof_cover(
+        &mut self, dataset: [u8; 16], coverage: [u8; 32], rows: u64,
+    ) -> Result<()> {
+        let refused = || StoreError::InvalidOptions {
+            reason: "EOF retirement requires the exact settled singleton cover",
+        };
+        let choice = self.raw_receipt_selection.ok_or_else(refused)?;
+        let span = self.raw_span.ok_or_else(refused)?;
+        let bound = self.eof_handoff_bound().ok_or_else(refused)?;
+        let repair = choice.intent_repair();
+        if !self.read_only || self.raw_span_transition_uncertain || self.options.replica_count() != 0
+            || choice.needs_repair() != repair.is_some()
+            || repair.is_some_and(|repair| repair.next.intent.is_some())
+            || self.has_ingest_workspace_hold()
+            || self.contains_key(ObjectKey::from_bytes32(crate::pool_keys_wire::REBAKE_ATTEMPT_KEY))
+            || !(1..=raw_receipt_wire::MAX_INTENT_ROWS).contains(&rows)
+            || bound.dataset != dataset || bound.coverage_digest() != coverage
+        {
+            return Err(refused());
+        }
+        let head = ObjectKey::filesystem_intent_head(dataset);
+        let first = ObjectKey::filesystem_intent_entry(dataset, 0);
+        if self.selected_filesystem_intent_location(&bound, first)?
+            .is_none_or(|at| at.payload_len != raw_receipt_wire::APPEND_INTENT_ENTRY_BYTES)
+            || self.get_filesystem_intent_object(dataset, head)?.as_deref() != Some(rows.to_le_bytes().as_slice())
+        {
+            return Err(refused());
+        }
+        let keys = std::iter::once(head).chain((0..rows).flat_map(|id| {
+            [ObjectKey::filesystem_intent_entry(dataset, id), ObjectKey::filesystem_intent_data(dataset, id)]
+        }));
+        let bytes = (1 + rows * 2) * Self::checked_record_total_len_u64(0);
+        let (capacity, free) = self.pool_member_append_capacity().ok_or_else(refused)?;
+        let end = self.current_offset.checked_add(bytes).ok_or(StoreError::NoSpace)?;
+        if bytes > data_append_credit(capacity, free) || !span.stays_in_append_span(end) {
+            return Err(StoreError::NoSpace);
+        }
+        // Prebuild both bounded phases before touching durable state. The
+        // same record encoder serves ordinary deletion; no index updates or
+        // allocator side effects are allowed in this inspection view.
+        let mut head_frame = Vec::new();
+        let mut children = Vec::new();
+        for (index, key) in keys.enumerate() {
+            let selected = self.selected_filesystem_intent_location(&bound, key)?.ok_or_else(refused)?;
+            // A covering graph follows the held prefix and necessarily
+            // changes unrelated names. Only the exact intent names may not
+            // have acquired a successor binding since the selected head.
+            if self.index_location(&key) != Some(selected) {
+                return Err(refused());
+            }
+            let sequence = self.next_sequence.checked_add(index as u64)
+                .filter(|&n| n < u64::MAX - 1).ok_or(StoreError::NoSpace)?;
+            let header = RecordHeader {
+                format_version: RECORD_FORMAT_VERSION, raw_window_epoch: span.epoch(),
+                raw_receipt_parent: None, raw_receipt_prepared: false,
+                kind: RecordKind::Delete, sequence, key, payload_len: 0,
+                payload_checksum: checksum64(&[]), compression_algorithm: 0,
+            };
+            encode_record_frame(header, &[]).append_to(if index == 0 { &mut head_frame } else { &mut children });
+        }
+        let children_at = self.current_offset + head_frame.len() as u64;
+        head_frame.extend_from_slice(&[0; RECORD_HEADER_LEN]);
+        children.extend_from_slice(&[0; RECORD_HEADER_LEN]);
+        let once = RawPositionedIo::SingleAttempt;
+        if repair.is_none() {
+            choice.verify_checkpoint_predecessor(&self.current_file, &self.root)?;
+        }
+        span.verify_settled_selectors(&self.current_file, &self.root)?;
+        self.verify_block_device_tail_terminator_with_read(self.current_offset, once)?;
+        let result = (|| {
+            let selection = self.raw_receipt_selection.as_mut().expect("checked receipt selection");
+            if repair.is_some() {
+                // The repair method rechecks all three exact role bytes.
+                // A prepared clear goes back to the selected bound; a
+                // selected clear recovers unbound without publishing again.
+                selection.repair_authenticated_intent(
+                    &self.current_file, &self.root, dataset, [0; 32], coverage, None,
+                )?;
+            }
+            if selection.intent().is_some() {
+                selection.clear_folded_intent(&self.current_file, &self.root, dataset, coverage)?;
+            }
+            for (at, expected) in [(self.current_offset, head_frame), (children_at, children)] {
+                once.write_at(&self.current_file, &expected, at)
+                    .map_err(|source| io_error("retire covered EOF rows", &self.root, source))?;
+                once.sync_data(&self.current_file)
+                    .map_err(|source| io_error("sync retired EOF rows", &self.root, source))?;
+                let mut observed = vec![0; expected.len()];
+                once.read_at(&self.current_file, &mut observed, at)
+                    .map_err(|source| io_error("verify retired EOF rows", &self.root, source))?;
+                if observed != expected {
+                    return Err(refused());
+                }
+            }
+            Ok(())
+        })();
+        // The probe's index and append offset are stale after any attempt.
+        self.fence_raw_checkpoint_predecessor();
         result
     }
 

@@ -7896,6 +7896,22 @@ impl PoolDatasetOwner {
         dataset_path: &str,
         pending_removal_recovery_key: Option<RootAuthenticationKey>,
     ) -> Result<MountedAccessReadonlyProbe> {
+        Self::probe_mounted_access(pool, dataset_path, pending_removal_recovery_key, None)
+    }
+
+    /// The caller retains mounted import custody until this probe returns and
+    /// must reopen the Pool before activating a writable filesystem owner.
+    #[doc(hidden)]
+    pub fn probe_mounted_access_with_eof_handoff(
+        pool: Pool, dataset_path: &str, key: RootAuthenticationKey, pool_only: bool,
+    ) -> Result<MountedAccessReadonlyProbe> {
+        Self::probe_mounted_access(pool, dataset_path, Some(key), Some(pool_only))
+    }
+
+    fn probe_mounted_access(
+        pool: Pool, dataset_path: &str, pending_removal_recovery_key: Option<RootAuthenticationKey>,
+        handoff: Option<bool>,
+    ) -> Result<MountedAccessReadonlyProbe> {
         if !pool.is_read_only() {
             return Err(FileSystemError::CorruptState {
                 reason: "mounted access probe requires a read-only Pool",
@@ -7959,9 +7975,47 @@ impl PoolDatasetOwner {
         }
         let read_only = mounted_access_readonly_from_catalog(runtime.dataset_catalog(), dataset_path)?;
         if !read_only {
+            if let Some(pool_only) = handoff.filter(|_| !pending_removal) {
+                if let Some(selected) = runtime.pool().selected_mounted_eof_dataset()? {
+                    let key = pending_removal_recovery_key.expect("mounted handoff requires root authentication");
+                    Self::retire_mounted_eof_cover(runtime, dataset_path, DatasetId::from_bytes(selected), key, pool_only)?;
+                    return Ok(MountedAccessReadonlyProbe::Resolved(false));
+                }
+            }
             runtime.pool().check_writable_filesystem_intents()?;
         }
         Ok(MountedAccessReadonlyProbe::Resolved(read_only))
+    }
+
+    fn retire_mounted_eof_cover(
+        runtime: PoolRuntime, requested: &str, id: DatasetId, key: RootAuthenticationKey, pool_only: bool,
+    ) -> Result<()> {
+        let refused = || FileSystemError::CorruptState {
+            reason: "writable EOF handoff requires the named installed covering root",
+        };
+        let (path, _, kind, _, _, lifecycle) = runtime.dataset_catalog().get_by_id(&id).ok_or_else(refused)?;
+        // Pool import can start without mounting a dataset. It may settle a
+        // selected child, but an explicitly named sibling cannot do so.
+        if (!pool_only && requested != path) || kind != DatasetType::Filesystem
+            || lifecycle.to_u8() != 0 || mounted_filesystem_id(runtime.dataset_catalog(), &path)? != id
+            || mounted_access_readonly_from_catalog(runtime.dataset_catalog(), &path)?
+            || load_filesystem_feature_access(runtime.pool(), id, "mount filesystem")?.1
+        {
+            return Err(refused());
+        }
+        let (state, root) = recovery::load_canonical_committed_state_for_dataset(&runtime, id, key)?;
+        let pool = runtime.pool();
+        let (rows, base, coverage) = pool.verify_mounted_eof_cover_prefix(*id.as_bytes())?;
+        let summary = root.summary();
+        if summary.intent_coverage.is_none_or(|tag| tag.as_bytes32() != coverage) {
+            return Err(refused());
+        }
+        let log = IntentLog::load_append_prefix(pool.raw_primary_store(), id, rows, None)?;
+        if intent_log::check_append_projection(&log, &state, pool, &summary, (base, coverage))?.is_some() {
+            return Err(refused());
+        }
+        runtime.into_pool().retire_mounted_eof_cover(*id.as_bytes(), coverage, rows)?;
+        Ok(())
     }
 
     /// Open the exact filesystem dataset root selected by the canonical Pool
