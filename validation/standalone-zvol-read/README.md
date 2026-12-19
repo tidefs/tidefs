@@ -977,3 +977,17 @@ near-full reuse, or recovery after a process or power cut.
 | Strict run | `6923390ac6706f51c5b52b52356a1f55c5fc6f0f1a5bbd1bde2dd43d00102f07` |
 | Writeback run | `bb711a500adefc48cca24835a677adea2b1ac595ee5a3376383bdda2b2768374` |
 | Fixture manifest | `d0345ab999bb06d405ff791205259542e272d8f5d0869f1c3e32e900a8c2fc0b` |
+
+With `--split` as well, the same control and workload recorded a median
+sync interval of about 24 ms on both profiles; the median `pwrite` was
+about 0.12 ms. Each TideFS batch issued 12,096 backing-member flushes and
+wrote 43,253,760 member bytes, compared with 576 flushes and 3,153,920
+bytes for RAIDZ1. The sync interval subtracts each write interval from its
+paired write-plus-sync sample. The flush count is the sum of Linux loop
+member counters, not a count of physical power barriers. All 16 volumes
+reopened with the same full-volume SHA-256 as above.
+
+| Phase split artifact | SHA-256 |
+| --- | --- |
+| Strict run | `f4bd12083ba3c1822589439e649caf87ddfa58aada58d951bf4910a3d675045b` |
+| Writeback run | `c637805c26c8a9117f907a7859bb69d38f15cf8c5847aa12461ecbef8b07976a` |

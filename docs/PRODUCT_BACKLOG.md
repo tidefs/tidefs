@@ -50930,6 +50930,16 @@ discard. Writeback passed all three rounds; cold data, the FUSE
 file grant, and the snapshot checks passed in both profiles. Price
 page staging, record relocation, and the unchanged retry floor in
 one plan before selecting it. Neither build qualified the format.
+A later private paged build added a bounded search of alternative paid
+interior placements. Early runs passed two repetitions per profile and
+four process cuts. The exact integration build then refused the third
+256 KiB request of the second Writeback discard, after clearing 524,288
+bytes. It converted the file grant and recovered all acknowledged bytes
+and the retained snapshot; read-only reopening left the members unchanged.
+Two subsequent Writeback passes did not erase the failure. A placement
+search over one tail is not a replacement for bounded, funded control
+and Data allocation through consecutive turns. VM104 refusal log SHA-256:
+`5cd60e2af15dd7184efa2936381ffd1932778aa4114676c8fa46e1673e44f9ab`.
 The full 2+1 refill gate remains open. Session three owns the shared raw
 inventory page layout and the matching Store and native checkpoint readers
 and writers (`store/raw_inventory*`, `store/raw_span*`, and
@@ -50948,6 +50958,15 @@ reopened all 16 volumes byte-exact. At 192 direct 4 KiB writes with one
 0.929/0.960 ms. RAIDZ1 crossed the 5% noise threshold, but even its slowest
 trial beat the fastest TideFS trial on both metrics. The performance gate
 remains unmet. This is not a mixed refill or power-cut result.
+
+**Taken — session three, batch immutable named 2+1 dependencies.** Keep
+ordinary receipt selection and verify the whole dependency batch before
+publishing its root. Do not retry after an attempted batch. Compare the
+normal mounted path and the existing near-full failure separately; a
+faster publisher must not make an admitted edit fail to sync. An
+unconditional private batch reached 0.295/0.300 MiB/s and
+14.114/13.944 ms p95 with exact cold reads, but refused the first
+near-full Writeback discard at sync. It is not a release candidate.
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
