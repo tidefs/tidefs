@@ -26206,13 +26206,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, compact sync waiters on one mounted overwrite.**
-On the private compact arena, check concurrent `fsync` and `flush`
-against an in-flight write to the same inode. Bound retained replies and
-complete them from the same existing publication outcome. Test another
-inode's progress and publication refusal or owner loss on disposable
-media. This does not change ordinary append-based FUSE, Pool selector
-formats, worker admission, compact inventory geometry, or refill.
+**Not shipped — bounded close waiters in the compact arena.** The
+[held publication test](design/foreground-storage-redesign.md#bound-close-waiters-on-one-compact-write)
+reproduced `EAGAIN` on the second same-inode close. The experimental
+mount retained eight closes and resolved them from one publication.
+It refused a ninth while an unrelated file progressed. Barrier failure
+and owner loss preserved the old selection. Ordinary FUSE did not change.
 
 **Not shipped — early arena WRITE replies.** The [mounted comparison](design/foreground-storage-redesign.md#accept-ordinary-arena-writes-before-selecting-them)
 found shorter WRITE waits but unchanged publication counts. Dirty-close

@@ -3852,6 +3852,39 @@ mount routing.
 | Complete comparison log SHA-256 | `46b4797033a9274917d7cec3785a354b697a80100cc391bdf7e1478ebbdf5b7a` |
 
 
+#### Bound close waiters on one compact write
+
+The private compact mount retained one sync reply per in-flight write.
+A second valid same-file close returned `EAGAIN` while the first waited
+for the publisher. Give the admitted write eight fixed reply slots. The
+mount checks each handle before retaining its reply and refuses a ninth
+waiter. It sends the retained replies when it collects that exact write's
+publication or reports its failure. It does not submit additional body
+writes, publish another selector, or change either barrier.
+
+The Linux test held the publisher at the first witness barrier. Eight
+separate closes reached FUSE `FLUSH` on the same inode and waited. The
+ninth returned `EAGAIN`. On the same mount, an unrelated inode's read,
+`fsync`, and close completed while the publisher was held. Releasing the
+barrier completed the pending write and all eight closes; read-only
+reopen selected the exact new pair. Failing the barrier returned `EIO`
+to the writer and all eight closes. Killing the owner at the same cut
+produced no success reply. Both cuts recovered the exact old pair and
+unrelated file. The existing twelve grouped-publication cases passed.
+
+The test uses `close` to reach the held same-inode path: the attempted
+same-inode `fsync` did not reach FUSE before the outstanding write
+settled. It does not qualify concurrent same-inode `fsync`, power loss,
+or matched performance. Keep the implementation on the experiment
+branch; ordinary append-based FUSE remains unchanged.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Runtime and `CompactSyncWaiters.v` | `c79ef472fcfea1fd780a12b02d102a5ca3f1e115` |
+| Mounted Linux oracle, `experiment/compact-sync-waiters` | `6ebcaa5ef1526552c55df730f5de0a4d6f60606d` |
+| Mounted results | `01b882f853addea4db95228184a003c47f2c34716ab7c32e51d3a987120ebe20` |
+| Rocq compile and kernel check (five closed results) | `aab0836bb2e8bf6250b3a58fd91dda11c72113124edc4332fcce0db27355b7a1` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
