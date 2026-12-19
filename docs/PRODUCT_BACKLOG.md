@@ -26374,6 +26374,11 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, fund a wider arena publication cut.**
+Try four distinct file grants in the same bounded cut, with no delay to
+fill a lone-writer barrier. Keep the two persistence waits and exact
+recovery. Compare against the two-grant parent on disposable media.
+
 **Measured — raw arena flushes less but runs slower.**
 The [raw comparison](design/foreground-storage-redesign.md#compare-the-same-two-barriers-on-a-raw-member)
 measured 3.12 MiB/s settled on raw, 4.21 on ext4, and 5.69 on OpenZFS.
