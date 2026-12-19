@@ -46601,10 +46601,14 @@ if a row already failed. A regular report file can still be replaced and
 replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
 no guest was booted.
 
-**Taken — a013: FUSE xfstests host timeout arithmetic.** Verify that the
-host launcher's accepted decimal budget cannot wrap during per-row automatic
-expansion or while starting the QEMU deadline. Preserve explicit overrides,
-guest row timeouts and report replay; this is a host-launcher regression.
+**FUSE xfstests refuses an overflowing host timeout.** On macOS and Linux,
+stock silently kept the 1,200-second default when the automatic row total
+wrapped. A maximum explicit timeout also wrapped the absolute deadline into
+the past. The launcher now rejects an unrepresentable automatic total
+before preflight and compares elapsed seconds without adding the timeout
+to the clock. Exact-limit totals, explicit overrides, and report replay
+passed the host checks. The xfstests proof suite and Rocq kernel check
+passed. Guest row timeouts are unchanged; no VM was booted.
 
 **FUSE xfstests preserves decimal launch settings with leading zeros.**
 The old launcher treated `--timeout 0300` as 192 seconds and could publish
