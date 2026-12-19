@@ -5609,6 +5609,29 @@ exchanged names, identities and contents after acknowledgment and repair.
 | Package and first install checks (same directory) | `5e921b3a90a881d8549711eedc7469557836d776ea4fdc82f536c1af935190bf` |
 | Second install and exchange checks (`d66fc1213-installed-exchange-retest.2WnusS`) | `abc9cb999b9d7bf0e4e473e9f989e40f0db15d632bf8336428e96274ef8d2b96` |
 
+The subsequent exact-package regression run passed all 44 directory
+replacement and 44 vacant directory-move boots. It did **not** pass the
+full suite: live indexed cross-directory file replacement with 20 seed
+entries faulted at the task stack boundary. The failed run and its console
+are retained in `d66fc1213-installed-exchange-retest.2WnusS`, ledger
+`c7cc814fcc7e8f57a65c3385ea1398ae4c2235e6bf0cec4b87f645b21aee7900`.
+The exchange-only result above remains valid; this revision does not
+qualify the native rename suite.
+
+The stack-reduction candidate retained the same kernel and CLI and used a
+test-only native module. Its 495-boot trial passed all exchange, directory
+replacement and move, regular-file rename, explicit-times and rmdir cases,
+including 66 boots repeating the faulting indexed replacement and its cut
+recovery. A second 76-boot trial passed indexed alias removal with pending
+write checkpoints. Both cold readers saw the same committed view.
+
+| VM102 candidate evidence | SHA-256 |
+| --- | --- |
+| Offline candidate build (`native-rename-stack-build.ki3jCm`) | `c38582d06341f67f1f7f68b75106ef3e8e13975923b28fa852fbdd3e78649b28` |
+| Mounted regression (`native-rename-stack-mounted.ae90FE`) | `fe67182bfe51cf09ed3f989670cc3aa27e231bdee93e8888d335d244db81c126` |
+| Indexed alias checkpoints (`native-rename-stack-linked.xb1cc9`) | `cfa13e6cdb7593dd155688ac817cf871ed5978dcaa4cfa60a0c6cd1dd4d09019` |
+| Namespace checker (`native-rename-stack-proof-bound.Y69Bim`) | `257434b904cf294b2596da92d10cdc24b264e74461b9c9691844336d68f5cd10` |
+
 This is same-guest QA with an ephemeral signer and abrupt VM stops. It
 is not independent rebuild, release signing, electrical power-cut evidence,
 FUSE-origin exchange, or native performance acceptance.

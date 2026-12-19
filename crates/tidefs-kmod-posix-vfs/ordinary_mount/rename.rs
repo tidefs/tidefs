@@ -53,6 +53,36 @@ pub(super) fn valid(name: &[u8]) -> bool {
         && core::str::from_utf8(name).is_ok()
 }
 
+struct Targets<'a> {
+    cross: bool,
+    from: Option<&'a [u8]>,
+    to: Option<&'a [u8]>,
+    link_delta: i64,
+    kind: u32,
+    victim: Victim,
+    exchanged_kind: Option<u32>,
+    id: [u8; 16],
+    generation: u64,
+    tx: u64,
+    keys: [Key; 7],
+    victim_key: Option<Key>,
+    source_table: Option<Key>,
+    other_table: Option<Key>,
+}
+
+struct Rows {
+    sb: KVVec<u8>,
+    manifest: KVVec<u8>,
+    parent: Option<(usize, KVVec<u8>)>,
+    source: Option<(usize, KVVec<u8>)>,
+    destination: Option<(usize, KVVec<u8>)>,
+    linked_victim: Option<(usize, KVVec<u8>)>,
+    directory: Option<directory_edit::Edit>,
+    new_directory: Option<directory_edit::Edit>,
+    moved_table: Option<(KVVec<u8>, Key)>,
+    swapped_table: Option<(KVVec<u8>, Key)>,
+}
+
 #[inline(never)]
 pub(super) fn plan(
     held: &VerifiedPoolRoot<'_>,
@@ -64,6 +94,44 @@ pub(super) fn plan(
     before: Option<u64>,
     checkpoint: Option<(&write::CheckpointFile<'_>, u64)>,
 ) -> Result<KVVec<NewObject>> {
+    // Do not retain key-selection or graph-assembly temporaries while
+    // reading indexed pages through the kernel's block I/O stack.
+    let targets = targets(held, reference, selected, state, r, before, checkpoint)?;
+    let mut rows = KBox::new(Rows {
+        sb: alloc(&state.superblock)?,
+        manifest: alloc(&state.manifest[..wire::MANIFEST_HEADER])?,
+        parent: None,
+        source: None,
+        destination: None,
+        linked_victim: None,
+        directory: None,
+        new_directory: None,
+        moved_table: None,
+        swapped_table: None,
+    }, GFP_KERNEL)?;
+    read_rows(held, selected, state, r, before, &targets, &mut rows)?;
+    stage(held, selected, r, key, checkpoint, &targets, rows)
+}
+
+fn vacant(held: &VerifiedPoolRoot<'_>, before: Option<u64>, k: Key) -> bool {
+    [k, pool_keys_wire::placement_receipt_key(k)]
+        .into_iter()
+        .all(|key| match before {
+            Some(first) => !held.index.contains_before(key, first),
+            None => !held.index.contains(key),
+        })
+}
+
+#[inline(never)]
+fn targets<'a>(
+    held: &VerifiedPoolRoot<'_>,
+    reference: Dataset,
+    selected: &wire::Commit,
+    state: &envelope::Verified,
+    r: &Rename<'a>,
+    before: Option<u64>,
+    checkpoint: Option<(&write::CheckpointFile<'_>, u64)>,
+) -> Result<KBox<Targets<'a>>> {
     let cross = r.parent != r.destination;
     let exchange = matches!(r.edit, NameEdit::Swap { .. });
     let (from, to, link_delta) = match r.edit {
@@ -132,9 +200,7 @@ pub(super) fn plan(
         return Err(unsupported());
     }
     let id = reference.id;
-    let victim_links = victim.file_links();
-    let keep_victim = exchange || victim_links > 1;
-    let drop_victim_table = matches!(victim, Victim::EmptyDirectory);
+    let keep_victim = exchange || victim.file_links() > 1;
     const SLOTS: u64 = wire::FILESYSTEM_ROOT_SLOT_COUNT;
     if selected.slot != selected.transaction % SLOTS {
         return Err(dirty());
@@ -148,14 +214,7 @@ pub(super) fn plan(
     let mut tx = lower
         .checked_add((slot + SLOTS - lower % SLOTS) % SLOTS)
         .ok_or(code::EOVERFLOW)?;
-    let vacant = |k| {
-        [k, pool_keys_wire::placement_receipt_key(k)]
-            .into_iter()
-            .all(|key| match before {
-                Some(first) => !held.index.contains_before(key, first),
-                None => !held.index.contains(key),
-            })
-    };
+    let vacant = |k| vacant(held, before, k);
     let mut chosen = None;
     for _ in 0..SLOTS {
         let keys = [
@@ -178,23 +237,34 @@ pub(super) fn plan(
         }
         tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
     }
-    let ([pkey, ikey, dkey, skey, mkey, npkey, ndkey], victim_key, source_table, other_table) =
-        chosen.ok_or(code::ENOSPC)?;
+    let (keys, victim_key, source_table, other_table) = chosen.ok_or(code::ENOSPC)?;
+    Ok(KBox::new(Targets {
+        cross, from, to, link_delta, kind, victim, exchanged_kind, id, generation, tx,
+        keys, victim_key, source_table, other_table,
+    }, GFP_KERNEL)?)
+}
+
+#[inline(never)]
+fn read_rows(
+    held: &VerifiedPoolRoot<'_>,
+    selected: &wire::Commit,
+    state: &envelope::Verified,
+    r: &Rename<'_>,
+    before: Option<u64>,
+    t: &Targets<'_>,
+    out: &mut Rows,
+) -> Result<()> {
+    let Targets { cross, from, to, link_delta, kind, victim, exchanged_kind, id,
+        generation, tx, source_table, other_table, .. } = *t;
+    let dkey = &t.keys[2];
+    let ndkey = &t.keys[6];
+    let vacant = |k| vacant(held, before, k);
     let objects = held.objects();
-    let mut sb = alloc(&state.superblock)?;
-    let mut retirement = (victim_links == 1)
+    let drop_victim_table = matches!(victim, Victim::EmptyDirectory);
+    let mut retirement = (victim.file_links() == 1)
         .then(|| Retirement::new(held, id, r.victim, state))
         .transpose()?;
-    let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
     let mut rows = &state.manifest[wire::MANIFEST_HEADER..];
-    let mut parent = None;
-    let mut source = None;
-    let mut destination = None;
-    let mut linked_victim = None;
-    let mut directory = None;
-    let mut new_directory = None;
-    let mut moved_table = None;
-    let mut swapped_table = None;
     let other_table_row = other_table.map(|_| state.namespace.directory_row(r.victim)).transpose()?;
     let source_table_row = source_table.map(|_| state.namespace.directory_row(r.child)).transpose()?;
     let mut sb_index = None;
@@ -210,7 +280,7 @@ pub(super) fn plan(
         let i = (state.manifest.len() - wire::MANIFEST_HEADER - rows.len()) / ROW;
         let (row, rest) = rows.split_at(ROW);
         rows = rest;
-        let at = manifest.len();
+        let at = out.manifest.len();
         if let Some(retirement) = retirement.as_mut() {
             if retirement.drop_edge(&objects, row, id, selected.transaction)? {
                 continue;
@@ -222,12 +292,12 @@ pub(super) fn plan(
                 let bytes = read_edge(&objects, row, 128 * 1024)?;
                 if bytes.starts_with(&wire::INODE_MAGIC) {
                     match u64_at(&bytes, 12)? {
-                        n if n == r.parent => parent = Some((at, bytes)),
-                        n if cross && n == r.destination => destination = Some((at, bytes)),
-                        n if n == r.child => source = Some((at, bytes)),
+                        n if n == r.parent => out.parent = Some((at, bytes)),
+                        n if cross && n == r.destination => out.destination = Some((at, bytes)),
+                        n if n == r.child => out.source = Some((at, bytes)),
                         n if n == r.victim => {
-                            if keep_victim {
-                                linked_victim = Some((at, bytes));
+                            if t.victim_key.is_some() {
+                                out.linked_victim = Some((at, bytes));
                             } else {
                                 if removed || u32_at(&bytes, 28)? != kind {
                                     return Err(dirty());
@@ -248,9 +318,9 @@ pub(super) fn plan(
             }
             3 if source_table_row == Some(i) || other_table_row == Some(i) => {
                 let (owner, key, slot) = if source_table_row == Some(i) {
-                    (r.child, source_table, &mut moved_table)
+                    (r.child, source_table, &mut out.moved_table)
                 } else {
-                    (r.victim, other_table, &mut swapped_table)
+                    (r.victim, other_table, &mut out.swapped_table)
                 };
                 let mut bytes = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 if u64_at(&bytes, 12)? != owner {
@@ -262,7 +332,7 @@ pub(super) fn plan(
                 let key = key.ok_or_else(dirty)?;
                 let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
                 replace_edge(&mut edge, key, &bytes);
-                manifest.extend_from_slice(&edge, GFP_KERNEL)?;
+                out.manifest.extend_from_slice(&edge, GFP_KERNEL)?;
                 *slot = Some((bytes, key));
                 continue;
             }
@@ -273,35 +343,35 @@ pub(super) fn plan(
                     let prior = directory_edit::page_edges(rows);
                     let (slot, key, edit) = if owner != r.parent || link_delta > 0 {
                         let (slot, key) = if link_delta > 0 {
-                            (&mut directory, dkey)
+                            (&mut out.directory, dkey)
                         } else {
-                            (&mut new_directory, ndkey)
+                            (&mut out.new_directory, ndkey)
                         };
                         (slot, key, directory_edit::insert(
                             &old, prior, &objects, id, selected.transaction,
                             tx, generation, to.ok_or_else(dirty)?, r.child, kind, r.victim, vacant,
                         )?)
                     } else if let Some(other_kind) = exchanged_kind.filter(|_| cross) {
-                        (&mut directory, dkey, directory_edit::insert(
+                        (&mut out.directory, dkey, directory_edit::insert(
                             &old, prior, &objects, id, selected.transaction,
                             tx, generation, from.ok_or_else(dirty)?, r.victim, other_kind, r.child, vacant,
                         )?)
                     } else if cross || link_delta < 0 {
-                        (&mut directory, dkey, directory_edit::unlink(
+                        (&mut out.directory, dkey, directory_edit::unlink(
                             &old, prior, &objects, id, selected.transaction,
                             tx, generation, from.ok_or_else(dirty)?, r.child, vacant,
                         )?)
                     } else {
-                        (&mut directory, dkey, directory_edit::rename(
+                        (&mut out.directory, dkey, directory_edit::rename(
                             &old, prior, &objects, id, selected.transaction,
                             tx, generation, from.ok_or_else(dirty)?, to.ok_or_else(dirty)?,
                             r.child, kind, r.victim, exchanged_kind, vacant,
                         )?)
                     };
                     let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
-                    replace_edge(&mut edge, key, &edit.root);
-                    manifest.extend_from_slice(&edge, GFP_KERNEL)?;
-                    manifest.extend_from_slice(&edit.edges, GFP_KERNEL)?;
+                    replace_edge(&mut edge, *key, &edit.root);
+                    out.manifest.extend_from_slice(&edge, GFP_KERNEL)?;
+                    out.manifest.extend_from_slice(&edit.edges, GFP_KERNEL)?;
                     rows = &rows[prior.len()..];
                     if slot.replace(edit).is_some() {
                         return Err(dirty());
@@ -312,19 +382,41 @@ pub(super) fn plan(
             6 => return Err(unsupported()),
             _ => (),
         }
-        manifest.extend_from_slice(row, GFP_KERNEL)?;
+        out.manifest.extend_from_slice(row, GFP_KERNEL)?;
     }
     if removed != victim.retired() || removed_table != drop_victim_table {
         return Err(unsupported()); // a packed victim is outside this lane
     }
     if let Some(retirement) = retirement {
-        retirement.remove_inode(&mut sb, selected.inode_count)?;
+        retirement.remove_inode(&mut out.sb, selected.inode_count)?;
     } else if drop_victim_table {
-        unlink::clear_inode(&mut sb, r.victim, selected.inode_count, 0)?;
+        unlink::clear_inode(&mut out.sb, r.victim, selected.inode_count, 0)?;
     }
-    set64(&mut sb, 20, generation);
+    set64(&mut out.sb, 20, generation);
     let at = sb_index.ok_or_else(dirty)?;
-    replace_edge(&mut manifest[at..at + ROW], skey, &sb);
+    replace_edge(&mut out.manifest[at..at + ROW], t.keys[3], &out.sb);
+    Ok(())
+}
+
+#[inline(never)]
+fn stage(
+    held: &VerifiedPoolRoot<'_>,
+    selected: &wire::Commit,
+    r: &Rename<'_>,
+    key: &[u8; 32],
+    checkpoint: Option<(&write::CheckpointFile<'_>, u64)>,
+    t: &Targets<'_>,
+    out: KBox<Rows>,
+) -> Result<KVVec<NewObject>> {
+    let Targets { cross, link_delta, kind, victim, exchanged_kind, id, generation, tx,
+        keys: [pkey, ikey, dkey, skey, mkey, npkey, ndkey], victim_key, source_table,
+        other_table, .. } = *t;
+    let exchange = exchanged_kind.is_some();
+    let victim_links = victim.file_links();
+    let drop_victim_table = matches!(victim, Victim::EmptyDirectory);
+    let Rows { sb, mut manifest, parent, source, mut destination, linked_victim,
+        directory, new_directory, moved_table, swapped_table } = KBox::into_inner(out);
+    let objects = held.objects();
     let (parent_idx, mut parent) = parent.ok_or_else(unsupported)?;
     let (source_idx, mut source) = source.ok_or_else(unsupported)?;
     let links = u32_at(&source, 44)?;

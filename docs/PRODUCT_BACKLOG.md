@@ -15820,20 +15820,27 @@ passed all 176 exchange boots on `d66fc1213` with no substituted runtime.
 This does not qualify FUSE-origin exchange, physical power cuts, or
 performance.
 
-**Taken — b851: bound the ordinary native rename planner stack.**
-The exact `d66fc1213` install passed exchange, directory replacement and
-vacant directory moves, but hit a kernel double fault on the live indexed
-cross-parent regular-file replacement with 20 seed entries. The console
-shows the stack pointer adjacent to the task guard during a directory
-page read. The planner added 320 bytes of fixed stack over `802936265`;
-the same module passed the earlier test-only run, so a single green boot
-cannot close this. Keep the existing namespace proof and exact successor
-checks. Separate temporary planning work from the active call chain and
-compare compiled frames; test repeated indexed replacement and both
-exchange and rename recovery with the proposed module and exact package.
-Do not change kernel stack configuration, wire format, or barriers.
-VM102 failed runtime ledger (`d66fc1213-installed-exchange-retest.2WnusS`):
-`c7cc814fcc7e8f57a65c3385ea1398ae4c2235e6bf0cec4b87f645b21aee7900`.
+**Ordinary native rename no longer needs one large planning frame.**
+The exact `d66fc1213` install passed exchange and both directory-move
+matrices, then hit a double fault during live indexed cross-parent regular
+replacement with 20 seed entries. Its stack pointer was next to the task
+stack guard during a directory page read. The candidate splits key
+selection, page reads and graph assembly into separate frames, passing
+owned intermediate state on the heap without changing object order, the
+publication boundary, wire format, or kernel stack configuration. On the
+pinned Linux 7.3.8 build, the page-read chain carries 536 + 1,192 bytes of
+planner frames instead of 4,200; graph assembly uses a separate 2,728-byte
+callee. These are compiled frame sizes, not a measured kernel high-water
+mark.
+
+VM102's QA-signed base with the test-only module passed 495 boots (including
+six indexed replacement repeats, the full exchange matrix, all cross-file
+rename cases, directory replacement and move, timestamps and rmdir) and
+76 indexed alias-removal boots with linked-write checkpoint cut and cold
+native/FUSE readback. The namespace checker passed 270 closed theorems.
+The exact install of the repaired revision must still rerun the mounted
+checks without a test-only module. This is not performance or physical
+power-loss qualification.
 
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
