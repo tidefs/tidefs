@@ -240,3 +240,76 @@ impl<S: Staging> Edit<'_, S> {
         Ok((left, Some(right)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Pages(Vec<(ArenaRef, [u8; FRAME_BYTES])>);
+
+    impl Staging for Pages {
+        type Error = ();
+
+        fn read(&mut self, reference: ArenaRef, frame: &mut [u8; FRAME_BYTES]) -> Result<(), ()> {
+            *frame = self.0.get(reference.slot as usize).filter(|(r, _)| *r == reference).ok_or(())?.1;
+            Ok(())
+        }
+
+        fn allocate(&mut self) -> Result<ArenaRef, ()> {
+            let slot = self.0.len() as u64;
+            Ok(ArenaRef { slot, epoch: 1, sequence: slot + 1, digest: [0; 32] })
+        }
+
+        fn stage(&mut self, reference: ArenaRef, frame: &[u8; FRAME_BYTES]) -> Result<(), ()> {
+            assert_eq!(reference.slot as usize, self.0.len());
+            self.0.push((reference, *frame));
+            Ok(())
+        }
+
+        fn replaced(&mut self, _: ArenaRef) {}
+    }
+
+    fn row(grain: usize, state: u8) -> [u8; 48] {
+        let mut row = [0; 48];
+        row[..8].copy_from_slice(&(grain as u64).to_le_bytes());
+        row[8] = state;
+        row
+    }
+
+    fn leaves(pages: &Pages, expect: ExpectedPage) -> Vec<Vec<u8>> {
+        let page = expect.verify(&pages.0[expect.reference.slot as usize].1).unwrap();
+        if expect.level == 0 { return page.leaves().map(<[u8]>::to_vec).collect(); }
+        page.children().flat_map(|child| leaves(pages, child)).collect()
+    }
+
+    #[test]
+    fn direct_physical_edit_preserves_exact_rows_and_split() {
+        let dataset = DatasetId([4; 16]);
+        let tree = Tree::PhysicalGrain;
+        for count in [1, SLOT_LIMIT - 1, SLOT_LIMIT] {
+            let mut original = Pages(Vec::new());
+            let mut root = TreeRoot { reference: original.allocate().unwrap(), level: 0 };
+            let mut frame = [0; FRAME_BYTES];
+            let rows: Vec<_> = (0..count).map(|i| row(2 * i + 2, 1)).collect();
+            root.reference = root.expected(dataset, tree).encode(&rows.concat(), &mut frame).unwrap();
+            original.stage(root.reference, &frame).unwrap();
+            for inserted in [1, count, 2 * count + 1] {
+                if inserted % 2 == 0 { continue; }
+                let mut stock = Pages(original.0.clone());
+                let mut direct = Pages(original.0.clone());
+                let stock_root = change(&mut stock, root, dataset, tree, Some(&row(2, 1)), &row(2, 2)).unwrap();
+                let stock_root = change(&mut stock, stock_root, dataset, tree, None, &row(inserted, 1)).unwrap();
+                let direct_root = replace_and_insert_physical_leaf(&mut direct, root, dataset,
+                    &row(2, 1), &row(2, 2), &row(inserted, 1)).unwrap();
+                assert_eq!(stock_root.level, direct_root.level);
+                assert_eq!(leaves(&stock, stock_root.expected(dataset, tree)), leaves(&direct, direct_root.expected(dataset, tree)));
+                assert_eq!(stock.0.len(), direct.0.len() + 1);
+            }
+            for (prev, new) in [(row(2, 2), row(1, 1)), (row(2, 1), row(2, 1))] {
+                assert!(matches!(replace_and_insert_physical_leaf(&mut original, root, dataset,
+                    &prev, &row(2, 2), &new), Err(Error::Conflict)));
+                assert_eq!(original.0.len(), 1);
+            }
+        }
+    }
+}
