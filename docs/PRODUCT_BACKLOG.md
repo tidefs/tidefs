@@ -654,13 +654,6 @@ changing the member or replacing a file created during staging. An injected
 entries after a kill. Live extraction, send, and power-loss behavior are
 unchanged or untested by this check.
 
-**Taken — a013: remove the completed live extraction spool before stdout.**
-Check Linux `snapshot extract` with no `--output`: after the owner has
-staged the snapshot and the CLI has opened it, a kill during stdout delivery
-must leave no spool path. Keep exact sparse bytes and reject owner/staging
-errors without output. Cuts before the owner confirms staging and explicit
-output files are separate.
-
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
@@ -24879,8 +24872,16 @@ On Linux, the old CLI failed to allocate 256 MiB under a 192 MiB address-space
 limit. With the same limit, the new CLI recovered the exact sparse file from a
 private spool. The mount still served reads while stdout was blocked. A missing
 file or FUSE-backed `TMPDIR` emits no bytes. The spool needs temporary storage
-for its allocated chunks and may remain if the CLI is killed. Exported
-extraction is unchanged.
+for its allocated chunks. Exported extraction is unchanged.
+
+**A killed live extraction leaves no spool once stdout starts.** On Linux
+FUSE, `ed691aca63` left one spool directory after SIGKILL while stdout
+was blocked. With `7483026744`, the CLI removed the completed spool's
+name before writing any bytes and retained only the open sparse file. The
+full 256 MiB stream matched the snapshot under the same 192 MiB address-space
+limit, the live mount still served reads during delivery, and the kill left
+no spool path. A kill before stdout starts can still leave a spool.
+Explicit file output is unchanged.
 
 **Live snapshot extraction to an explicit file preserves holes on Linux.**
 The old owner ran out of space extracting a 128 MiB sparse file into an 8 MiB
