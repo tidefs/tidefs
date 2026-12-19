@@ -262,3 +262,52 @@ sudo unshare --mount --propagation private sh -ec '
 The compressed fixture does not inject codec faults. The separate
 `--damage` mode corrupts uncompressed member bytes and checks that scrub
 reports the damage without writing back.
+
+## Release the owner during a pinned read-only wave
+
+A fresh Linux FUSE open and exact 256 KiB direct read finished while a
+`pool scrub --json` worker was held before its member payload read. The
+old build already shared its read-only member pin but held the Pool lock
+through the worker join. The experiment keeps the mount registry guard
+and the exact one-slot member lease. It releases the Pool lock only for
+the existing bounded worker batch, joins it, then checks the root,
+inode-map identity, and placement epoch before folding ordered results.
+Manifest selection, strict fallback and failure reporting still take the
+owner. No foreground path, repair authority, or on-disk format changes.
+
+Three alternating pairs ran on Linux `7.0.0-44-generic` against disposable
+256 MiB file members. The candidate finished before release in all three
+pairs (5.862–48.826 ms); the stock read-only and candidate writable arms
+waited for the 500 ms gate. All seven scans reported 26 clean blocks and
+no repair. After killing each owner, fresh imports returned both full
+files exactly. The read-only members were unchanged. A separate damage
+case reported chunks 1 and 5 in order, left the damaged image unchanged,
+and passed after restoration. Root scope refused covered, detached, and
+child-only mounts; it still scanned a visible root attached after a
+child. A `data-policy` build also verified Zstd records and returned
+exact content through the existing strict fallback.
+
+The held test isolates one software wait. It does not show service on a
+saturated device. In nine alternating unheld pairs of 8 MiB scrubs, the
+median of the run medians was 58.714 ms stock and 55.106 ms candidate.
+The median paired ratio was 1.027, with the candidate slower in six of
+nine pairs. Pair ratios ranged from 0.461 to 1.637. Keep the runtime and
+fixture on `experiment/detached-read-only-scrub`; this is not a scrub
+speedup or a foreground service guarantee. Before integration, use an
+unheld mixed-load comparison with a stable foreground-only control.
+Retain separate accounting for receipt selection, payload verification,
+foreground completions, and scrub work. A writable path still needs its
+own lifetime and reuse proof.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Stock source | `746c41290141458b259f02e05f237be2edce9d5f` |
+| Experiment with mounted fixture | `b14d6d156c5ad9cdf250a66dd02f61bbcc4e2e07` |
+| Rocq wave model, compiled and checked | `4be2871210aac21ae0879558164e954ed215337b` |
+| Stock CLI | `775633434d59615e9025cff60e7bb78930bd0b35c2095a7f001bd9fdf925ae2b` |
+| Candidate CLI | `8b159f881009c678020e922f9d571f1521f134545edeea02216cd2b55fa6c41d` |
+| Candidate with `data-policy` | `d8f2f6ecdb069872e16619f1831d8abff8bd97c56f202fb8f28f8857aded65ec` |
+| Held and failure controls | `d140f0d2ba550726f8a4bc48e0d39a24e79f3d30dd81f5e4dbdddce84468d57b` |
+| Unheld timing, first block | `01e5298aec87f9aaf33bec87ae053a79c88076bec47679d947e44e0010f847c2` |
+| Unheld timing, second block | `82a14fff22cd424f2c614d789c7f278ba896242b41ef796af8e3e741446fa5a3` |
+| Unheld timing, third block | `c9bd5dc208c5312ca4f23741553f6722ef8feffceeb379c3f614f999256d7439` |

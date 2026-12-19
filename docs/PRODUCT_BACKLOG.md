@@ -32169,12 +32169,6 @@ deadlines, and the shared pin delivered less foreground data in both mixed
 loads. Do not spend more work on pin policy without a stable baseline that
 meets the foreground deadline.
 
-**Taken — snajpagent, detach read-only mounted scrub waves.**
-On an ordinary read-only singleton root mount, test dropping the Pool
-owner while the existing scrub lane reads an exact pinned wave. Preserve
-ordered findings, full selected coverage, and the writable path. Verify
-fresh ordinary file opens and reads, not only preopened reads.
-
 **Read-only singleton scrub shares its member pin.**
 In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-the-pin-in-a-read-only-import),
 an already-open exact read completed during the held worker with the
@@ -32188,6 +32182,14 @@ scrub raised p99 in five of six 5 ms pairs without a deadline miss.
 At 3 ms, reads missed deadlines with and without scrub. All 36 arms
 reopened exactly. Guest block counts show real submissions, not queue
 isolation or a safe rebake budget. No runtime change.
+
+**Dropping the scrub owner lock let a fresh open and read finish.**
+In [three mounted pairs](../validation/mounted-scrub-workers/README.md#release-the-owner-during-a-pinned-read-only-wave),
+all candidate fresh opens and exact 256 KiB direct reads completed before
+release of a held scrub worker. The stock and writable controls waited.
+All cold reopens were exact. Nine unheld scrub pairs varied widely; the
+candidate was slower in six. Keep the implementation experimental until
+an equal-work mixed-service run measures the trade-off without the hold.
 
 **Mounted independent read selection:** Open retains an admitted inode and
 member source, not a byte range or physical locations. Each eligible direct
