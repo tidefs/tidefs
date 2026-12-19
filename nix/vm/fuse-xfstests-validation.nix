@@ -2238,13 +2238,27 @@ PYROWS
 
     echo "Validation JSON: $JSON_FILE"
 
+    publication_failed() {
+      printf 'ERROR: %s\n' "$1" >&2
+      # An incomplete report blocks success but must not hide a failed row.
+      if [ "$FAILC" -gt 0 ]; then exit 1; fi
+      exit 2
+    }
+
+    copy_report_sidecar() {
+      # Treat the destination as a file, even if a directory appeared there
+      # after launch. Do not copy inside it or advertise it in the manifest.
+      ${pkgs.coreutils}/bin/cp -T -- "$1" "$2" || publication_failed "$3: $2"
+    }
+
     if [ -n "$JSON_OUT" ]; then
-      OUT_DIR="$(dirname "$JSON_OUT")"
-      JSON_ARTIFACT=$(json_string "$JSON_OUT")
-      JSON_LOG=$(json_string "$OUT_DIR/qemu-boot.log")
-      JSON_SCOPE=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke tranche")
-      JSON_SUMMARY=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke validation from a pinned stable Linux QEMU guest launched outside the Nix build sandbox.")
-      JSON_COVERAGE=$(json_string "upstream xfstests $TEST_SCOPE requested rows")
+      OUT_DIR="$(dirname -- "$JSON_OUT")" || publication_failed "could not resolve validation output directory: $JSON_OUT"
+      JSON_ARTIFACT=$(json_string "$JSON_OUT") &&
+      JSON_LOG=$(json_string "$OUT_DIR/qemu-boot.log") &&
+      JSON_SCOPE=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke tranche") &&
+      JSON_SUMMARY=$(json_string "FUSE userspace xfstests $TEST_SCOPE smoke validation from a pinned stable Linux QEMU guest launched outside the Nix build sandbox.") &&
+      JSON_COVERAGE=$(json_string "upstream xfstests $TEST_SCOPE requested rows") ||
+        publication_failed "could not encode validation manifest fields"
       # Supply the effective deadline explicitly so auto-expansion happens
       # only on the original launch. Quote the full command as shell words.
       report_command=(env
@@ -2264,10 +2278,10 @@ PYROWS
       if [ "$TRACE_XFSTESTS" -eq 1 ]; then report_command+=(--trace-xfstests); fi
       if [ "$KEEP_TMP" -eq 1 ]; then report_command+=(--keep-tmp); fi
       JSON_COMMAND=$(${pkgs.python3}/bin/python3 -c \
-        'import json, shlex, sys; print(json.dumps(shlex.join(sys.argv[1:])))' "''${report_command[@]}")
-      mkdir -p "$OUT_DIR"
-      # Copy to the exact file path. Do not copy inside a directory that
-      # appeared after launch or advertise it as the primary artifact.
+        'import json, shlex, sys; print(json.dumps(shlex.join(sys.argv[1:])))' "''${report_command[@]}") ||
+        publication_failed "could not encode validation rerun command"
+      mkdir -p -- "$OUT_DIR" || publication_failed "could not create validation output directory: $OUT_DIR"
+      # Keep the primary report's exact-file copy behavior.
       if ! ${pkgs.python3}/bin/python3 - "$JSON_FILE" "$JSON_OUT" <<'PYOUTPUT'
 from shutil import copyfile
 import sys
@@ -2275,18 +2289,16 @@ import sys
 try:
     copyfile(sys.argv[1], sys.argv[2])
 except OSError as error:
-    sys.exit(f"ERROR: could not write primary validation JSON: {error}")
+    sys.exit(str(error))
 PYOUTPUT
       then
-        # Publication failure must not mask a recorded product failure.
-        if [ "$FAILC" -gt 0 ]; then exit 1; fi
-        exit 2
+        publication_failed "could not write primary validation JSON: $JSON_OUT"
       fi
-      cp "$VAL_LOG" "$OUT_DIR/qemu-boot.log"
+      copy_report_sidecar "$VAL_LOG" "$OUT_DIR/qemu-boot.log" "could not write validation boot log"
       if [ "$CRASHDUMP_MODE" = "1" ]; then
         for artifact in "$CRASHDUMP_FILE" "$CRASH_ANALYSIS" "$CRASH_CMDS" "$RUN_DIR"/qmp-dump-*.log; do
           [ -f "$artifact" ] || continue
-          cp "$artifact" "$OUT_DIR/$(basename "$artifact")"
+          copy_report_sidecar "$artifact" "$OUT_DIR/$(basename -- "$artifact")" "could not write validation crash artifact"
         done
       fi
       MANIFEST_VERDICT="go"
@@ -2301,7 +2313,7 @@ PYOUTPUT
         MANIFEST_VERDICT="go"
         MANIFEST_RESULT="passed"
       fi
-      cat > "$OUT_DIR/SUMMARY.md" << SUMMARYEOF
+      if ! cat > "$OUT_DIR/SUMMARY.md" << SUMMARYEOF
 # TideFS FUSE xfstests Smoke Validation
 
 Generated: $TIMESTAMP
@@ -2340,7 +2352,10 @@ This is bounded MountedUserspace Tier 3 validation for the FUSE
 $TEST_SCOPE xfstests smoke tranche. It does not claim exhaustive
 xfstests, fsx, fsstress, mmap, or kernel VFS coverage.
 SUMMARYEOF
-      cat > "$OUT_DIR/validation-manifest.json" << MANIFESTEOF
+      then
+        publication_failed "could not write validation summary: $OUT_DIR/SUMMARY.md"
+      fi
+      if ! cat > "$OUT_DIR/validation-manifest.json" << MANIFESTEOF
 {
   "schema": "tidefs.validation.validation_manifest.v1",
   "worker_slot": "foreground-codex",
@@ -2386,6 +2401,9 @@ SUMMARYEOF
   ]
 }
 MANIFESTEOF
+      then
+        publication_failed "could not write validation manifest: $OUT_DIR/validation-manifest.json"
+      fi
       echo "Validation copied to: $JSON_OUT"
       echo "Validation log copied to: $OUT_DIR/qemu-boot.log"
     fi

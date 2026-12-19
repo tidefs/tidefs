@@ -551,3 +551,20 @@ Proof. reflexivity. Qed.
 
 Print Assumptions fuse_missing_timeout_cannot_reach_preflight.
 Print Assumptions fuse_timeout_consumes_only_its_operand.
+
+(* Publishing the requested report is a separate host outcome. It may
+   block an otherwise passing run, but cannot create or hide a row failure. *)
+Definition fuse_exit_after_publication (failed blocked : nat) publication_ok :=
+  if 0 <? failed then 1
+  else if publication_ok && (blocked =? 0) then 0 else 2.
+
+Theorem fuse_publication_preserves_row_failure failed blocked publication_ok :
+  fuse_exit_after_publication failed blocked publication_ok = 1 <-> failed > 0.
+Proof. destruct failed, blocked, publication_ok; cbn; lia. Qed.
+
+Theorem fuse_incomplete_publication_cannot_pass failed blocked :
+  fuse_exit_after_publication failed blocked false = (if 0 <? failed then 1 else 2).
+Proof. now destruct failed. Qed.
+
+Print Assumptions fuse_publication_preserves_row_failure.
+Print Assumptions fuse_incomplete_publication_cannot_pass.
