@@ -1778,8 +1778,18 @@ and exact cold reopen, including the synced replacement on the first Pool.
 Rocq checked exact removal and the four-frame bound. The model assumes a
 validated native session and unique, and unstarted requests without provider
 custody. With a full FIFO, the receiver still stops reading `/dev/fuse`;
-this trial does not guarantee delivery of an interrupt in that state. It
-changes neither write cancellation nor guest transport. Keep the runtime
+this trial does not guarantee delivery of an interrupt in that state.
+The tested kernel uses the same readable poll event for pending ordinary
+requests and interrupts. It prioritizes interrupts inside the device
+read, where userspace must already have capacity for an ordinary frame.
+This change covers neither write cancellation nor guest transport.
+
+The same candidate binary repeated the active-read cuts. With a
+confirmed worker return, the waiting `fsync()` selected the replacement.
+With no confirmed return, that call and a repeat failed with `EIO` and
+left the selectors unchanged. After owner death, takeover still refused
+until the worker released the member. Both cuts passed scrub and exact
+cold reopen on both Pools. Keep the runtime
 on its experiment branch; this is a causality test, not a latency comparison.
 
 | Item | Revision or SHA-256 |
@@ -1791,6 +1801,8 @@ on its experiment branch; this is a causality test, not a latency comparison.
 | Control | `f639f14a38bca31002ee01830d03173b381beacd066d3b67b346904b0ccf81a7` |
 | Candidate | `e59db137dfa5f194f7e23f74199d485bd70f3a5ac80e28ab61be657ef0da50f0` |
 | Candidate repeat | `1e87fa58012fdcc508a96bdc401e5362ae9e693873e1e7aaf7f77c9c47adda08` |
+| Active READ with terminal worker return | `2049779699b80f7daf0ffe2c95b482c0519e35f620a971f5e44b6a19d2087481` |
+| Active READ with unconfirmed worker on deadline | `f7f218d3dc5485330117587d0042e0847cce4f2be03d5e577a9f7d35a28b806e` |
 
 ## Compare the LZ4 paths with OpenZFS
 
