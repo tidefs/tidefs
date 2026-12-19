@@ -219,6 +219,17 @@ reopen. The fixture runs against ext4 and local TideFS in strict and
 kernel writeback modes. Use `--stock` to require `ENOENT` on the held
 TideFS descriptors while ext4 succeeds.
 
+## Directory attributes after rmdir
+
+Use the same private mount command and ext4 scratch directory as for
+[symlink hard links](#symlink-hard-links), but run `held_rmdir.py`.
+The fixture opens an `O_PATH` descriptor immediately after `mkdir`,
+removes the empty directory, and waits past the writeback attribute TTL.
+The held descriptor must still report the original inode and mode with zero
+links, even after recreating the pathname. The old pathname itself must
+return `ENOENT` before recreation. Use `--stock` to require `ESTALE` on
+stock writeback while strict mode and ext4 retain the old attributes.
+
 ## Filesystem statistics after unlink
 
 Use the same private mount command and ext4 scratch directory as for
