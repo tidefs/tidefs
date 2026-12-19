@@ -215,6 +215,30 @@ dependency first. A forced hold tests progress, not the throughput or
 tail cost of mounting more datasets. Even a positive result needs an
 unheld scan comparison before recommending a layout change.
 
+### Compare an ordinary scan without moving the warm cache
+
+Keep two writable mounts of one Pool in each arm, with equal warmed
+sets and equal but distinct scan files. Warm both to the same
+per-dataset byte limit. Move only the scan: on the foreground reader's
+mount it shares the receive thread; on the other mount it still shares
+the Pool and governor. Do not compare a full cache with an empty
+dataset. Turn around the order of the layouts and the role of the root
+and child mounts, and sample counters outside the timed interval.
+
+Count exact owner hits on the foreground dataset and the same number
+of scan misses and bypasses in both layouts. Reject a comparison that
+changes cache fills, evictions, grants, or retained charges. Judge the
+layout on both phases: measure all warm reads and the subset that
+overlaps a scan `pread`, and measure the sustained scan rate. A lower
+foreground tail alone is not a win if the scan loses throughput.
+Report CPU steal and verify the data after export and read-only reimport.
+
+This compares an existing layout choice, not a scheduler replacement.
+A mount adds a receiver and uses another dataset's bounded cache;
+creating extra mounts per reader would spend threads and RAM without
+removing the Pool's shared data dependencies. Do not change defaults or
+extrapolate across workloads from this test.
+
 ### Keep warm hits moving beside small fixed reads
 
 An aligned buffered 4 KiB miss on a fixed local read-only mount
