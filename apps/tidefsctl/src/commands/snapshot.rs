@@ -3523,13 +3523,13 @@ fn handle_extract(args: SnapshotExtractArgs) {
         return;
     }
 
-    let output = live_snapshot_output_arg(args.output.as_deref())
-        .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
     if let Some(path) = args.output.as_deref() {
         tidefs_local_filesystem::check_new_snapshot_output(path).unwrap_or_else(|error| {
             volume_snapshot_exit("extract", format!("failed to write output {}: {error}", path.display()), false)
         });
     }
+    let output = live_snapshot_output_arg(args.output.as_deref())
+        .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
     super::live_owner::route_unique_reachable_owner_with_format_and_args(
         "snapshot",
         "extract",

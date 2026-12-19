@@ -280,6 +280,26 @@ Proof. reflexivity. Qed.
 Theorem stdout_extract_still_reaches_owner : may_request_extract None = true.
 Proof. reflexivity. Qed.
 
+(* A file request is checked before anchoring, which might otherwise erase
+   a directory-only suffix. The owner still rechecks the resolved name. *)
+Inductive output_leaf := FileName | DirectoryOnly.
+Definition may_route_snapshot_output (leaf : option output_leaf) path :=
+  match leaf with
+  | Some DirectoryOnly => false
+  | _ => may_request_extract path
+  end.
+
+Theorem directory_only_output_is_refused_before_routing path :
+  may_route_snapshot_output (Some DirectoryOnly) path = false.
+Proof. reflexivity. Qed.
+
+Theorem ordinary_file_output_still_checks_occupancy path :
+  may_route_snapshot_output (Some FileName) path = may_request_extract path.
+Proof. reflexivity. Qed.
+
+Print Assumptions directory_only_output_is_refused_before_routing.
+Print Assumptions ordinary_file_output_still_checks_occupancy.
+
 (* Delivery cannot change a confirmed hold count. In particular, a
    confirmed zero is distinct from a refused mutation. *)
 Definition local_hold_receipt (confirmed : option nat) formatted written flushed :=

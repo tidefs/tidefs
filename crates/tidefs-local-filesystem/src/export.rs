@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only snapshot export sessions.
 
+use std::ffi::OsStr;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -35,7 +36,16 @@ fn occupied_snapshot_output() -> std::io::Error {
 
 /// Require a vacant snapshot output name in an existing directory.
 /// Success does not reserve the path; publication must still refuse replacement.
-pub fn check_new_snapshot_output(path: &Path) -> std::io::Result<()> {
+pub fn check_new_snapshot_output(path: &Path) -> io::Result<()> {
+    checked_snapshot_output_name(path).map(|_| ())
+}
+
+fn checked_snapshot_output_name(path: &Path) -> io::Result<&OsStr> {
+    // Path components can hide a final slash or dot. Check the original
+    // spelling before a caller makes the path absolute for the live owner.
+    let last = path.as_os_str().as_encoded_bytes().rsplit(|b| *b == b'/').next();
+    let name = path.file_name().filter(|_| !matches!(last, Some(b"" | b"." | b"..")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output requires a file name"))?;
     match std::fs::symlink_metadata(path) {
         Ok(_) => Err(occupied_snapshot_output()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -48,7 +58,7 @@ pub fn check_new_snapshot_output(path: &Path) -> std::io::Result<()> {
                 return Err(io::Error::new(io::ErrorKind::NotADirectory,
                     format!("output parent {} is not a directory", parent.display())));
             }
-            Ok(())
+            Ok(name)
         }
         Err(error) => Err(error),
     }
@@ -146,19 +156,13 @@ impl StagedSnapshotOutput {
     }
 
     fn new_named(path: &Path, sync_parent: bool) -> io::Result<Self> {
-        check_new_snapshot_output(path)?;
+        let name = checked_snapshot_output_name(path)?;
         let parent = snapshot_output_parent(path);
         #[cfg(target_os = "linux")]
         let pinned = if sync_parent {
             use std::os::fd::AsRawFd as _;
-            use std::os::unix::ffi::OsStrExt as _;
             use rustix::fs::{open, Mode, OFlags};
 
-            let name = path.as_os_str().as_bytes().rsplit(|b| *b == b'/').next().unwrap_or_default();
-            if name.is_empty() || name == b"." || name == b".." {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "output requires a file name"));
-            }
-            let name = std::ffi::OsStr::from_bytes(name);
             let dir = std::fs::File::from(open(
                 parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(),
             )?);
@@ -170,7 +174,7 @@ impl StagedSnapshotOutput {
             None
         };
         #[cfg(not(target_os = "linux"))]
-        let _ = sync_parent;
+        let _ = (name, sync_parent);
         #[cfg(target_os = "linux")]
         let parent = pinned.as_ref().and_then(|(_, path)| path.parent()).unwrap_or(parent);
         // Stage on the destination filesystem, with private directory access
