@@ -2626,6 +2626,26 @@ not establish that the copy helps or hurts performance. It does rule
 out a repeatable gain in these trials. No runtime change landed.
 
 
+### Reject a reply for the wrong cache report
+
+`pool status POOL --cache-activity-only --json` requires the live owner to
+confirm both `cache_only` and `activity_only` with JSON booleans. A reply
+that omits `activity_only` or gives it any value other than `true` is
+refused without cache rows. Ordinary status and `--cache-only` do not
+require that marker.
+
+Run the [socket regression](cache_status_scope.py) as root on a disposable
+Linux host. It checks the CLI's actual reply handling with an isolated
+owner fixture and does not create or alter any Pool:
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o size=32m tmpfs /run
+  mkdir -p /run/tidefs
+  exec python3 "$1" "$2"
+' sh "$PWD/validation/owner-cache-scan/cache_status_scope.py" /path/to/tidefsctl
+```
+
 ### Compare cache-only and full Pool status
 
 Use `tidefsctl pool status POOL --cache-only --json` when you need the
