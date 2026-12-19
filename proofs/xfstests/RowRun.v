@@ -482,3 +482,24 @@ Qed.
 
 Print Assumptions canonical_setting_preserves_decimal_value.
 Print Assumptions canonical_setting_starts_nonzero.
+
+(* Reject directory destinations before launch. The primary write has one
+   exact destination; if it is now a directory, it yields no receipt. *)
+Definition fuse_output_path_admitted has_filename observed_directory :=
+  has_filename && negb observed_directory.
+
+Definition fuse_primary_receipt (requested : nat) (is_directory write_ok : bool) :=
+  if is_directory then None else if write_ok then Some requested else None.
+
+Theorem fuse_directory_output_refused has_filename requested write_ok :
+  fuse_output_path_admitted has_filename true = false /\
+  fuse_primary_receipt requested true write_ok = None.
+Proof. destruct has_filename; split; reflexivity. Qed.
+
+Theorem fuse_primary_receipt_names_exact_file requested is_directory write_ok published :
+  fuse_primary_receipt requested is_directory write_ok = Some published ->
+  published = requested /\ is_directory = false /\ write_ok = true.
+Proof. destruct is_directory, write_ok; cbn; intuition congruence. Qed.
+
+Print Assumptions fuse_directory_output_refused.
+Print Assumptions fuse_primary_receipt_names_exact_file.

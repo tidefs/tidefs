@@ -96,8 +96,8 @@ Options:
   --keep-tmp           Do not remove temp directory on exit
   --tests "T1 T2 ..."  Space-separated test names to run
                        (default: generic/001-generic/013 smoke tranche)
-  --output PATH        Write JSON validation to PATH, alongside its log and manifest
-                       Choose a filename other than a report sidecar name
+  --output FILE        Write JSON validation to FILE, alongside its log and manifest
+                       Choose a file path other than a report sidecar name
   --trace-xfstests     Enable bash xtrace for the guest xfstests check script
   --help, -h           Show this message
 
@@ -138,12 +138,22 @@ EOF
             exit 2
           fi
           TEST_LIST="$2"; FOCUSED_TESTS=1; shift 2 ;;
-        --output) JSON_OUT="$2"; shift 2 ;;
+        --output)
+          if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+            echo "ERROR: --output requires a JSON file path" >&2
+            exit 2
+          fi
+          JSON_OUT="$2"; shift 2 ;;
         --trace-xfstests) TRACE_XFSTESTS=1; shift ;;
         --help|-h) usage; exit 0 ;;
         *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
       esac
     done
+
+    if [[ "$JSON_OUT" == */ || -d "$JSON_OUT" ]]; then
+      printf 'ERROR: --output requires a JSON file path, not a directory: %q\n' "$JSON_OUT" >&2
+      exit 2
+    fi
 
     # Keep the primary report distinct from its sidecars, including on
     # case-insensitive hosts and when crash diagnostics are enabled on rerun.
@@ -2245,7 +2255,22 @@ PYROWS
       JSON_COMMAND=$(${pkgs.python3}/bin/python3 -c \
         'import json, shlex, sys; print(json.dumps(shlex.join(sys.argv[1:])))' "''${report_command[@]}")
       mkdir -p "$OUT_DIR"
-      cp "$JSON_FILE" "$JSON_OUT"
+      # Copy to the exact file path. Do not copy inside a directory that
+      # appeared after launch or advertise it as the primary artifact.
+      if ! ${pkgs.python3}/bin/python3 - "$JSON_FILE" "$JSON_OUT" <<'PYOUTPUT'
+from shutil import copyfile
+import sys
+
+try:
+    copyfile(sys.argv[1], sys.argv[2])
+except OSError as error:
+    sys.exit(f"ERROR: could not write primary validation JSON: {error}")
+PYOUTPUT
+      then
+        # Publication failure must not mask a recorded product failure.
+        if [ "$FAILC" -gt 0 ]; then exit 1; fi
+        exit 2
+      fi
       cp "$VAL_LOG" "$OUT_DIR/qemu-boot.log"
       if [ "$CRASHDUMP_MODE" = "1" ]; then
         for artifact in "$CRASHDUMP_FILE" "$CRASH_ANALYSIS" "$CRASH_CMDS" "$RUN_DIR"/qmp-dump-*.log; do
