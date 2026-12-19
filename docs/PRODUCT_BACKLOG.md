@@ -24522,10 +24522,13 @@ owner's extent counts to stderr. Linux verified the same counts as normal
 output for a no-op and unchanged file contents. Defrag admission and path
 defrag are unchanged.
 
-**Taken — a013: live dataset defrag read-only refusal.** Compare a
-read-only named attachment in a writable Linux FUSE Pool with a read-only
-Pool import. Preserve the selected mount, name checks, and write guards;
-report why an implemented defrag request cannot run.
+**Live dataset defrag reports a read-only named mount.** Stock Linux FUSE
+reported an unsupported command when the named mount was read-only and the
+Pool root was writable. The CLI now exits 1 with a read-only diagnostic
+and no extent counts. Root defrag still succeeds, and the named filesystem's
+bytes match after export and read-only reimport. Defrag admission and the
+read-only import refusal are unchanged. Five focused Linux tests, Clippy,
+and the Rocq kernel check passed.
 
 **Live dataset defrag requires a visible Linux mount.** The old command
 reported success for a root hidden by an ancestor bind mount. Linux tests
