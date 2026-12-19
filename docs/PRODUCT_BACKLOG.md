@@ -46886,14 +46886,17 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
-**Taken — session three, preserve local read-only file sync semantics.**
-VM104 Writeback recovered `MS_SYNC` data after owner loss and propagated
-an injected member barrier failure with either kernel-cache setting.
-Strict refused shared mappings with `ENODEV`. The cold mount then
-reproduced `EROFS` on valid file `fsync` and `fdatasync`, although
-directory sync succeeded. Preserve the engine's read-only handle and
-fence checks without attempting writeback. Do not change Strict opens,
-native mappings, or any writable sync barrier.
+**Delivered — local read-only file sync preserves handle and fence checks.**
+The FUSE adapter now takes the engine's read-only sync path before
+capturing dirty work. On VM104, stock returned `EROFS` on valid file
+`fsync` and `fdatasync`; the fix matched the read-only ext4 control.
+Both FUSE profiles recovered through a fresh read-only import, accepted
+file and directory sync, refused writes, and left member bytes unchanged.
+The [mounted regression](../validation/mounted-mapping-sync/README.md)
+also confirmed Writeback `MS_SYNC` recovery and `EIO` on a failed member
+barrier with kernel writeback either off or on. Strict still refuses a
+writable shared mapping with `ENODEV`. These tests cover owner loss,
+not physical power loss or a native mount.
 
 **Not shipped — verifying fresh EC shards in place did not improve file sync.**
 The [optimized comparison](../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#staged-shard-trial)

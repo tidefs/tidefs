@@ -7985,9 +7985,10 @@ impl FuseVfsAdapter {
         efh: &EngineFileHandle,
         datasync: bool,
     ) -> Result<(), Errno> {
-        // Reject fsync on read-only mounts early (EROFS).
+        // A read-only mount has no dirty file data. Let the engine validate
+        // the handle and session fence, just as it does for directory sync.
         if self.read_only {
-            return Err(Errno::EROFS);
+            return self.engine.lock().unwrap().fsync(efh, datasync, ctx);
         }
         // Serialize the selected dirty boundary and its final cleanup with the
         // same-inode write path that publishes every adapter projection.

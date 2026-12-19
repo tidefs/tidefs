@@ -260,3 +260,29 @@ Theorem selection_with_read_requires_preserved_births id other cancelled root qu
 Proof. destruct append_only, same; cbn; intros H; try discriminate; auto. Qed.
 
 Print Assumptions selection_with_read_requires_preserved_births.
+
+(* FUSE routes sync on an admitted read-only mount straight to the engine.
+   The engine still owns session fencing and file-handle validity. No dirty
+   boundary is captured on this route. Read-write sync is unchanged. *)
+Inductive file_sync_route := CheckReadOnly | CaptureDirtyAndSync.
+Inductive read_only_sync_result := SyncNoop | StaleHandle | FencedOwner.
+
+Definition select_file_sync (read_only : bool) :=
+  if read_only then CheckReadOnly else CaptureDirtyAndSync.
+
+Definition check_read_only_sync (unfenced live_handle : bool) :=
+  if unfenced then (if live_handle then SyncNoop else StaleHandle)
+  else FencedOwner.
+
+Theorem read_only_sync_uses_no_writeback :
+  select_file_sync true = CheckReadOnly /\
+  select_file_sync false = CaptureDirtyAndSync.
+Proof. split; reflexivity. Qed.
+
+Theorem read_only_sync_ack_requires_unfenced_live_handle unfenced live_handle :
+  check_read_only_sync unfenced live_handle = SyncNoop <->
+  unfenced = true /\ live_handle = true.
+Proof. destruct unfenced, live_handle; simpl; intuition discriminate. Qed.
+
+Print Assumptions read_only_sync_uses_no_writeback.
+Print Assumptions read_only_sync_ack_requires_unfenced_live_handle.
