@@ -32006,11 +32006,12 @@ attaching the lease. Do not remove that refusal to qualify a worker cap:
 Fix clustered import and qualify storage fencing separately before claiming
 clustered owner coverage.
 
-**Taken — snajpagent, one mounted arena trim reservation.**
-Use an exact collected free transition to delegate at most one grain from
-a disposable file-backed arena to a separate host TRIM lane. Test progress
-on disjoint data, exact reuse and refusal of takeover during custody. No
-physical trim for the stock mounted layout or raw block members.
+**Measured — a mounted arena can trim one selected free grain.** The
+[held worker trial](design/foreground-storage-redesign.md#trim-one-selected-free-grain-without-waiting-in-foreground)
+released one 128 KiB range on ext4, kept disjoint mounted I/O progressing,
+and refused takeover while the worker held custody. Losing trim status
+kept the grain out of reuse. All three arms reopened byte-exact. No stock
+mounted runtime change, raw discard, or latency qualification.
 
 **Physical trim stays open.** The mounted reclaim path must be competitive
 before it adds physical discard. The logical volume discard and the lower

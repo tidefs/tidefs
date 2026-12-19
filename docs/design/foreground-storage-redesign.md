@@ -4953,6 +4953,51 @@ charged cut as negative controls. The runtime remains experimental.
 | Mounted control, ordering and process cut | `b54e8ff9449bacb4d60d07bc3a499bb5aed4c48b873fe7e0be7c6e11087aaad1` |
 | Rocq `ArenaSuccessorCut`, compiled and checked | `fff22885420b155386de0ada66ac55fea6d0d13ff197423b96ebde5983972407` |
 
+##### Trim one selected free grain without waiting in foreground
+
+A separate host TRIM lane punched a retired 128 KiB grain on a
+preallocated ext4 arena member. The Pool first selected and verified the
+free transition, then withheld the grain from its allocator. It left at
+least one grain available for writes. The worker received the member and
+an exact import claim, with no payload buffer, selector or allocation
+rights. The Pool did not add a persistence barrier or wait for trim in
+`syncfs`. An exact terminal response returned the grain to the allocator;
+a missing response kept it unavailable for the rest of that import.
+
+All three arms used the disposable FUSE arena on Linux 7.3.8. The fixture
+held the trim worker at its first member label read, after it took import
+custody and before hole punch. In each arm, a disjoint mounted `pwrite`
+and `syncfs` finished and reads returned the expected bytes before release.
+The fixture unlinked the listener pathname after the hold to isolate one
+accepted job; the already connected service kept its custody.
+
+| Arm | Observed result |
+| --- | --- |
+| Release with owner alive | Grain read as zero and the backing file released 256 blocks of 512 bytes. Both neighboring grains matched. The next overwrite reused the exact grain. |
+| Kill owner before release | A replacement mount refused while the trim worker held the import record. After the worker released custody, the replacement mounted and reused the same grain. |
+| Kill worker before punch | The owner received no terminal status. The next overwrite synced at a different grain, and the original retired bytes were unchanged. |
+
+All three cold boots verified all four live files and the retained seed
+bytes. The same binaries passed the three held-successor controls with
+trim disabled, including the witness-only process cut. The checked model
+covers the reservation transition, not Linux syscall lifetime or Rust
+refinement. The worker-death arm kills before the syscall; it does not
+establish fencing across a kernel/device crash, physical discard, or a
+power cut. This is a correctness test, not a foreground latency or
+capacity comparison. Leave the runtime experimental. Qualification still
+needs uninstrumented trim, spare-space pressure, cross-Pool trim sharing,
+and a matched foreground comparison with and without maintenance.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Rocq transition model | `ee3c5c6636e5bdd402f689fb6b8fdf7cc6ba2d9e` |
+| Experimental runtime | `e3987a60f70def4bcbbb59863eeb80c5fcad536b` |
+| Mounted fixture, `matched/run.py --mode trim --active 4` | `3587458b38e5f299d29c1fe1c69d44b9fe52d7b8` |
+| Linux mount executable | `eda00100ef15c3eac264ad7c6a1cd7388ec684652a501674122cbca4e89e6c93` |
+| Linux host executable | `33bb5aca4fa009f32d6b569bc323282508e404b160c0d43a517bd8bb05d4abc7` |
+| Trim run summary | `25cfa62e1a4bd1fb49afac21adb931fda677932d5311540e611834d5b8695f54` |
+| Trim-disabled regression summary | `c688e54569d88527bc5592f38a70391aa085ec2197530049006b237582aa048c` |
+
 ##### Offer the successor without holding publication
 
 A separate unheld census found that 32 of 32 later writes reached the
