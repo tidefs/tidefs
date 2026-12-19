@@ -41332,6 +41332,13 @@ This still does not qualify virtiofs or the pinned release package.
 
 ### M3: exact-package native handoff gate
 
+**Taken — session b851, M3 stock `837133f1f` held-inode handoff.**
+Use the already installed stock CLI, kernel and VFS module to recheck the
+FUSE-created filesystem and native held-inode replacement after sync and
+at both descriptor writes. Keep the existing fixture unmodified. This
+run is local and does not change pinned Nix gate wiring, ordinary FUSE
+rename, or the native rename performance work.
+
 **Packaged native mount syscall cutover.** Built `.#default` and both
 kernel modules offline from `tidefs/tidefs@a64cd422d76f8b029b4ff289131d8986f53aea17`. A fresh
 profile resolved the same CLI digest as the clustered filesystem run on
