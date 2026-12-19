@@ -39599,6 +39599,12 @@ verified all 42 paths and refused unsigned and wrong-revision inputs before
 import. This is package evidence for that revision only; it does not carry
 forward the earlier carrier and proof results or cover later FUSE fixes.
 
+**Taken — session b851, exercise the independent builder's commands.**
+The operator procedure evaluates product paths but never builds those outputs.
+Require absence before compilation and obtain the recorded paths from the
+actual local build. Exercise the procedure against real Nix stores; do not
+claim another operator rebuilt the release.
+
 **Independent rebuild comparison procedure rehearsed.** The signed
 `67ddb6080` QA archive produced identical four-root and closure records
 in two isolated stores. A change to the revision, a root path, a NAR
