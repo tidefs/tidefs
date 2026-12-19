@@ -35478,10 +35478,11 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
-**Taken — measure shifted-window reclaim over repeated mixed reads (`1550dd71`).**
-Keep one mount for each run. Interleave changing whole-file arrivals
-with overlapping reads, then revisit both ranges after other reads.
-Compare refill bytes and hits across the three existing builds.
+**Measure shifted-window reclaim over repeated mixed reads.**
+On one mount per build at the same dataset limit, reclaim reduced
+refill bytes by 160 KiB compared with shift alone and 56 KiB compared
+with the pre-shift baseline per 612 reads. It raised fill refusals over
+both. Keep the existing policy; the comparison does not measure latency.
 
 **Reclaim shifted window bytes before a whole-file eviction.**
 Release up to two outer pages from the last unreferenced shift if this

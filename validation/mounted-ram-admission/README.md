@@ -193,6 +193,45 @@ after the 4 KiB trim, but missed after the 8 KiB trim. The preferred
 range hit after either trim. These counts describe the owner cache,
 not latency or physical I/O.
 
+### Repeat mixed reads without remounting
+
+Run the same three builds on a mixed stream. Repeat with `--reverse`
+to reverse the build order without changing the order of the reads.
+
+```sh
+python3 -B validation/mounted-ram-admission/overlap-mixed.py BEFORE SHIFT SCRATCH --reclaim RECLAIM
+```
+
+Each build starts with 127 cached 128 KiB files under the 16 MiB
+dataset limit. It runs two passes of 24 turns on the same mount.
+Each turn reads two windows and an overlapping edge, a 96–112 KiB
+whole file, and two files from the original warm set. One third of
+the window pairs start with a gap. Revisit both ranges and the
+arriving file four turns later. Cache-only Pool status separates
+refill bytes from misses and verifies the charge after each group
+of reads. The fixture checks the bytes of every read and compares
+the entire file set again after read-only reimport.
+
+Each build served the same 612 measured reads per run on Linux
+`7.0.0-44-generic`. The two build orders produced identical counts at
+every step. All 1,050 file checks matched after read-only reimport.
+The table reports owner-cache counts, not elapsed times or device reads.
+
+| Build | Hits | Misses | Whole-file refill KiB | Window refill KiB | Total refill KiB | Evictions | Refused fills |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Before | 244 | 368 | 5,416 | 1,128 | 6,544 | 43 | 3 |
+| Shift | 258 | 354 | 5,544 | 1,104 | 6,648 | 45 | 6 |
+| Reclaim | 261 | 351 | 5,416 | 1,072 | 6,488 | 44 | 9 |
+
+Reclaim trimmed three times, returning 16 KiB in total. Compared with
+shift alone, it cut refills by 160 KiB, gained two preferred-window
+revisit hits on adjacent pairs (16 to 18 of 30), and lost two incoming-edge
+revisit hits on those pairs (29 to 27 of 30). Gapped preferred-window
+revisits missed in all three builds, and all 44 arriving whole-file
+revisits hit in each build. Compared with the pre-shift baseline, reclaim
+cut refills by just 56 KiB while adding one eviction and six fill
+refusals.
+
 ## Verify on Linux FUSE
 
 Use `--initialize-slots` to check refusal on a live unconfigured FUSE
