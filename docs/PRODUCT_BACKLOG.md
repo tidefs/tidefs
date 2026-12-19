@@ -15483,6 +15483,14 @@ released only the selected child on a writable remount. See the
 [installed results](../validation/offline-transfer/README.md#installed-native-alias-replacement-and-snapshot-holds-on-c53ee0998).
 This does not qualify performance, physical loss, or independent provenance.
 
+**Taken — session b851, ordinary native rename of one source alias.**
+Move one name of a clean regular file with at least two links, within a
+parent or across parents, and preserve the other aliases, held inode and
+link count. Compare ext4 and the installed native carrier, then check
+selector failure and exact recovery through native VFS and host FUSE.
+Reuse the current ordinary namespace records and publication protocol;
+exclude FUSE-origin rename, pending writes, swaps and directory moves.
+
 **M3 ordinary native replacement preserves a surviving victim link.**
 The selected namespace drops only the replaced name and decrements the
 victim's link count. The other name and held writer keep the same inode;
