@@ -79,3 +79,69 @@ until a mounted TideFS candidate covers those boundaries.
 | --- | --- |
 | First run | `88d32693a3197bb5ae2443383b0e09696d4fd4c25e67779f7bf46dcfec0cce3b` |
 | Reversed order | `9ae35c77eb1c85e56511c6f2eb69c4898f2bedd1b2323932fc235799f87ca395` |
+
+## Share one userspace ring
+
+One userspace submission and completion ring can service all Linux FUSE
+queue IDs. This control keeps two slots per kernel queue. Stock libfuse
+gives each queue its own pinned thread. The shared arm gives all queues
+one unpinned dispatcher and keeps the separate `/dev/fuse` receiver.
+The diagnostic library supports inline callbacks only. Do not install
+it or use it for production mounts.
+
+1. Keep the stock `ring-control` executable from the previous build.
+   Apply [`libfuse-shared-ring.patch`](libfuse-shared-ring.patch) to a
+   second libfuse checkout at `libfuse/libfuse@0338447480`:
+
+   ```sh
+   git -C "$SHARED_LIBFUSE" apply --unidiff-zero \
+       "$TIDEFS/validation/fuse-ring-control/libfuse-shared-ring.patch"
+   ```
+
+   `SHARED_LIBFUSE` is the second libfuse checkout. `TIDEFS` is the
+   absolute path to this repository. The diagnostic patch retains
+   libfuse's [LGPL terms](LGPL2.txt).
+2. Repeat the build using the patched checkout and a separate build
+   directory. Link the same `ring-control.c` against the patched
+   library and name the executable `ring-control-shared`.
+3. Use the same guest-only setup and cleanup above. Replace the
+   `for` loop in that procedure with the following commands:
+
+   ```sh
+   for order in first repeat; do
+       set -- --per-cpu 512 --rounds 3
+       if [ "$order" = repeat ]; then set -- "$@" --reverse; fi
+       timeout -k 6 55 unshare --mount --propagation private --net \
+           python3 -B validation/fuse-ring-control/shared.py \
+           ./ring-control ./ring-control-shared "$scratch" "$@" >"shared-$order.jsonl"
+   done
+   ```
+
+The serial arm tests 4 KiB and 128 KiB buffered reads, one CPU at a
+time. In the parallel arm, nine client processes read disjoint 4 KiB
+pages and all nine reading intervals must overlap. All arms verify exact
+bytes, request transport, release count, and clean unmount. Throughput
+includes page advice and byte checks; latency covers `pread` only.
+
+Linux `7.0.0-44-generic` served 331,776 exact reads and 486 releases
+across the two rotated runs. The table shows medians across the three
+rotations in each run, first / repeat. Guest steal was 0.18% / 0.06%.
+
+| Transport | Serial 4 KiB p95 (µs) | Serial 128 KiB p95 (µs) | Parallel 4 KiB p95 (µs) | Parallel reads/s | Daemon threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Classic | 92.6 / 90.1 | 170.2 / 165.4 | 227.0 / 214.3 | 45,878 / 53,207 | 1 |
+| Stock ring | 52.5 / 52.6 | 148.4 / 151.6 | 56.9 / 60.8 | 144,139 / 127,281 | 10 |
+| Shared ring | 93.3 / 91.8 | 179.7 / 178.9 | 180.0 / 184.8 | 61,413 / 56,072 | 2 |
+
+The shared ring used 2,636–3,732 KiB RSS after reads, versus
+2,760–4,148 KiB for the stock ring. Peak virtual size dropped from
+104,856 to 39,224 KiB. These process figures exclude kernel charges.
+The shared dispatcher lost stock libfuse's isolated 4 KiB gain. It
+improved overlapping reads relative to classic FUSE, but it does not
+qualify a TideFS runtime change. The test did not cover interruption
+or unmount with outstanding reads.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First shared run | `8aa1e832c9c9280cd51722019ac19c4a1d770359dfe747a0d59fc1d95d402871` |
+| Reversed shared run | `1c72b4ed537894bd9ee71622cacb684eeab2a3d004adc89c083b744fe212cd99` |

@@ -188,19 +188,17 @@ Linux 7.0 waits for a slot on each possible-CPU FUSE queue before it
 switches request delivery. It chooses the queue from the calling CPU.
 That requires registering slots for all supported queues; it does not
 require a separate userspace receiver for each one. The submission and
-commit commands carry the queue identity. Test one userspace ring with
-one dispatcher for all those queue identities before adding per-CPU
-threads to TideFS. Keep the classic receiver for control operations.
+commit commands carry the queue identity. The [shared-ring control](../../validation/fuse-ring-control/README.md#share-one-userspace-ring)
+used one userspace ring to serve every CPU and kept the classic receiver
+for control operations. The isolated 4 KiB tail returned to classic FUSE
+levels. Nine overlapping readers beat classic FUSE but ran at less than
+half stock libfuse throughput. Do not integrate one shared dispatcher as
+the TideFS warm-read fast path.
 
-Compare classic FUSE, stock per-CPU libfuse, and the shared ring on the
-same Linux kernel. In the first control, keep depth two per kernel queue
-and send exact buffered reads from each guest CPU. Verify which transport
-served them and that release and unmount finish. Compare isolated and
-overlapping callers, small-read tail, throughput, daemon threads, and
-memory. Don't count a thread saving as a win if the shared dispatcher
-loses the small-read advantage over classic delivery. The mandatory slot
-buffers can still make a mount too expensive even with one dispatcher;
-setting a tighter payload or depth bound is a separate comparison.
+A future transport test should preserve CPU-local completion where it
+matters without spending one thread for every possible CPU on every mount.
+Account for per-CPU slot buffers separately. A smaller thread count does
+not reduce the kernel's slot registration requirement.
 
 The existing two-worker member lane addresses a different delay. Keep
 at most two outstanding buffered read replies per fixed local import.

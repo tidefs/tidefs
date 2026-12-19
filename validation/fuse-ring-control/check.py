@@ -51,7 +51,7 @@ def resources(pid):
                 peak_virtual_kib=int(fields['VmPeak'].split()[0]))
 
 
-def arm(binary, mode, count, work):
+def arm(binary, mode, count, work, load=reads, expected_releases=1):
     with tempfile.TemporaryDirectory(dir=work, prefix='mount-') as name:
         root = Path(name)
         opts = ['-o', 'ro,default_permissions,noatime']
@@ -66,7 +66,7 @@ def arm(binary, mode, count, work):
                     assert monotonic() < until, root
                     sleep(.02)
                 ticks, steal = cpu()
-                report = reads(root, count)
+                report = load(root, count)
                 after_ticks, after_steal = cpu()
                 report.update(guest_cpu_ticks=after_ticks-ticks, guest_steal_ticks=after_steal-steal,
                               **resources(daemon.pid))
@@ -85,7 +85,7 @@ def arm(binary, mode, count, work):
             assert stats['capable'], (stats, err)
             assert stats['reply_errors'] == 0, (stats, err)
             assert stats['classic_reads'] + stats['ring_reads'] == 2 * count, (stats, err)
-            assert stats['classic_releases'] + stats['ring_releases'] == 1, (stats, err)
+            assert stats['classic_releases'] + stats['ring_releases'] == expected_releases, (stats, err)
             report.update(mode=mode, **stats, stderr=err.decode(errors='replace'))
             print(json.dumps(report), flush=True)
             assert stats['ring_reads'] == (2 * count if mode == 'ring' else 0), (stats, err)

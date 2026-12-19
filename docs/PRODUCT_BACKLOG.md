@@ -35919,10 +35919,11 @@ close, and unmount, but used ten daemon threads instead of one on a
 nine-vCPU guest. This is not a TideFS speedup. A TideFS trial needs
 bounded per-mount resources and control-path qualification.
 
-**Taken — test shared FUSE ring completion (session `1550dd71`).**
-Keep the kernel's per-CPU registrations, but test one userspace submission
-and completion ring against stock libfuse and classic FUSE. Compare exact
-reads on every guest CPU and unmount, after separating thread and buffer costs.
+**Measured — one shared FUSE ring loses the isolated small-read gain.**
+The [three-arm control](../validation/fuse-ring-control/README.md#share-one-userspace-ring)
+served exact reads on all nine vCPUs with two daemon threads instead of ten.
+It beat classic FUSE with overlapping readers but matched its isolated
+4 KiB tail and made 128 KiB reads slower. Keep the TideFS transport unchanged.
 
 **Measured — raw frame verification takes longer than the member call.**
 The [pinned payload trace](../validation/local-read-progress/README.md#attribute-pinned-payload-time)
