@@ -82,7 +82,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-parity-wave-') as scratch:
         if args.host_held is not None:
             limit = ['--active-worker-limit', '4', '--node-parity-workers', '3']
         with log.open('wb') as out:
-            return sp.Popen([ctl, 'pool', 'mount', name, mount, *flags, *limit, '--devices', *members],
+            return sp.Popen([ctl, 'pool', 'import', name, '--foreground', '--exit-on-unmount',
+                            '--mountpoint', mount, *flags, *limit, '--devices', *members],
                             stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
 
     def write_file(filename, data):
