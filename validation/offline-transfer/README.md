@@ -4273,6 +4273,31 @@ The installed worker SHA-256 is
 `00c262349b04733a7587af91489ccc62051c5418779eca33b31cdf9e90958902`.
 This covers local guests, not clustered or physical acceptance.
 
+### Installed local FUSE/native handoff on `837133f1f`
+
+Four archived `validation/fuse-to-native` profiles ran unchanged in a
+private mount and network namespace on December 19, 2026. They used the
+CLI, Linux 7.3.8 kernel and VFS module from the stock QA install
+of `837133f1f9399619a0ba1ac12d70bfb579d8d2a4`. The packaged kernel's
+built-in ublk verified the indexed volume on the same member.
+
+| History | Observed result |
+| --- | --- |
+| FUSE to native VFS | Native read back the FUSE-created file and hard link. It refused a stale digest, an absent dataset, an active writer and corrupt reachable data. |
+| Acknowledged native rename | The mounted test preserved held inode identities across replacement. The VM was killed after `fsync`; cold FUSE recovered the exact names and data. |
+| Cut before backup descriptor | No rename returned. With five staged frames on the member, cold FUSE selected generation 104 and recovered the original source and destination. |
+| Cut before primary descriptor | No rename returned. With five staged frames and the exact successor backup, cold FUSE selected generation 105 and recovered the moved source at its replacement name. |
+
+For both descriptor cuts, the full canonical member compared equal before
+and after read-only reopen. The seven consoles and member images are in
+`exact-837133f1f-native-rename.Nq0L8c`; check-list SHA-256:
+`05977df18108b6686c94de0cd52be9fb6ae18a0d9332c287a5873865c7d43ce8`.
+The installed carrier check-list SHA-256 is
+`142c67b7f25aa4302570a9f896a215bf55102538e8e13044c246f03865301a36`.
+All four profiles exited zero. These are bounded local canonical paths and
+VM cuts, not an ordinary Pool performance result, physical power loss or
+cumulative M3 acceptance.
+
 ### Combined offline host recovery on `a060acde5`
 
 The archived `check.sh` ran twice with disposable QA keys in a disconnected
