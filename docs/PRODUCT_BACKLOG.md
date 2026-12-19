@@ -624,6 +624,12 @@ were refused. This checks a local file-tree backup after clean unmount, not
 stream receive, a whole-Pool backup, or signed release acceptance.
 Procedure and runnable check: `7cf93c0fc5`.
 
+**Taken — a013: check ACLs and user attributes in a local snapshot backup.**
+The file-tree restore procedure checks mode bits but not access/default ACLs
+or user attributes. Verify the retained projection and a cold restore,
+including a named user's access and a new child's ACL inheritance. This is
+not a claim about privileged attributes, whole-Pool settings, or other carriers.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
