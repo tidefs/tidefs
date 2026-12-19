@@ -83,7 +83,7 @@ def make_initrd(opts):
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
         checked('cc', '-static', '-pthread', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
-    if opts.mode in ('cuts', 'successor'):
+    if opts.mode in ('cuts', 'successor', 'trim'):
         checked('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', HERE / 'cut.c',
                 '-o', root / 'bin/arena-cut.so', '-ldl')
     archive = opts.artifacts / 'root.cpio'
@@ -191,7 +191,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor', 'trim'), required=True)
     parser.add_argument('--active', type=int, choices=(1, 4), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
@@ -201,6 +201,20 @@ def main():
     archive = make_initrd(opts)
     print(json.dumps({'initrd_sha256': image_hash(archive), 'modules': str(opts.modules),
                       'userspace': str(opts.userspace)}), flush=True)
+    if opts.mode == 'trim':
+        assert opts.active == 4
+        for arm, markers in [('release', {'PUNCHED', 'REUSED'}),
+                             ('owner', {'PUNCHED', 'REUSED', 'TAKEOVER-REFUSED'}),
+                             ('loss', {'QUARANTINED'})]:
+            disk = opts.artifacts / f'trim-{arm}.member'
+            create_disk(disk, 'four')
+            live = boot(opts, archive, disk, disk.with_suffix('.run'), 'four', f'trim-{arm}', 1, 4)
+            assert {'BENCH-TRIM-' + marker for marker in ('PROGRESS', *markers)}.issubset(live.splitlines())
+            cold = boot(opts, archive, disk, disk.with_suffix('.cold'), 'four', 'trim-cold', 1, 4)
+            assert {'BENCH-EXACT', 'BENCH-RETAINED'}.issubset(cold.splitlines())
+            print(json.dumps(dict(arm=arm, progress=True, exact_cold=True, trim=sorted(markers))), flush=True)
+            disk.unlink()
+        return
     if opts.mode == 'successor':
         assert opts.active == 4
         verify_successor(opts, archive)

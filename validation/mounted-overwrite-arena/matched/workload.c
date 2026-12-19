@@ -115,10 +115,19 @@ static void *writer(void *arg)
 
 int main(int argc, char **argv)
 {
-    check(argc == 5 && (!strcmp(argv[4], "1") || !strcmp(argv[4], "4")),
-          "workload {seed|bench|verify|allocate|selector|retained|copies} PATH TURNS ACTIVE");
-    unsigned active = (unsigned)(argv[4][0] - '0');
+    check(argc == 5, "workload MODE PATH NUMBER ACTIVE_OR_BYTE");
     const char *mode = argv[1], *path = argv[2];
+    int byte_arg = !strcmp(mode, "grain") || !strcmp(mode, "check-fill");
+    unsigned active = 0, byte = 0;
+    if (byte_arg) {
+        char *end;
+        unsigned long parsed = strtoul(argv[4], &end, 16);
+        check(strlen(argv[4]) == 2 && !*end && parsed <= 255, "trim expected byte");
+        byte = (unsigned)parsed;
+    } else {
+        check(!strcmp(argv[4], "1") || !strcmp(argv[4], "4"), "file count");
+        active = (unsigned)(argv[4][0] - '0');
+    }
     char *end;
     unsigned long count = strtoul(argv[3], &end, 10);
     check(end != argv[3] && !*end && count <= TURNS, "turn count");
@@ -137,6 +146,22 @@ int main(int argc, char **argv)
         else check(result < 0 && errno == EAGAIN, "refuse blocked probe");
         check(!close(fd), "close successor probe");
         return 0;
+    }
+    if (!strcmp(mode, "grain")) {
+        int fd = open(path, O_RDONLY | O_NOFOLLOW);
+        struct stat st;
+        off_t offset = (65 << 20) + (off_t)turns * WIDTH;
+        check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && offset + WIDTH < st.st_size, "trim member grain");
+        memset(body, (int)byte, WIDTH);
+        check(pread(fd, got, WIDTH, offset) == WIDTH && !memcmp(got, body, WIDTH), "trim exact grain bytes");
+        printf("BENCH-GRAIN %u %s %jd\n", turns, argv[4], (intmax_t)st.st_blocks);
+        return close(fd) ? 2 : 0;
+    }
+    if (!strcmp(mode, "check-fill")) {
+        int fd = open(path, O_RDONLY);
+        memset(body, (int)byte, WIDTH);
+        check(fd >= 0 && pread(fd, got, WIDTH, 0) == WIDTH && !memcmp(got, body, WIDTH), "trim exact mounted bytes");
+        return close(fd) ? 2 : 0;
     }
     if (!strcmp(mode, "verify-successor")) {
         for (unsigned i = 0; i < FILES; i++) {

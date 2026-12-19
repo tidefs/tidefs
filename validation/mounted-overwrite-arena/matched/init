@@ -56,6 +56,19 @@ two|four|next)
 *) exit 2;;
 esac
 
+case "$phase" in
+trim-release|trim-owner|trim-loss)
+    LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_TRIM_MEMBER="$member" \
+        tidefs-arena-host trim /run/sockets /run/locks 2 1 &
+    trim_host=$!
+    for i in $($bb seq 1 200); do
+        [ ! -S /run/sockets/arena-trim.sock ] || break
+        kill -0 "$trim_host"; $bb sleep .025
+    done
+    [ -S /run/sockets/arena-trim.sock ]
+    ;;
+esac
+
 mount_fs() {
     how=$1
     if [ "$arm" = zfs ]; then
@@ -72,6 +85,7 @@ mount_fs() {
         mode=--buffered-writes
         [ "$arm" = two ] || mode=--buffered-four-writes
         [ "$arm" != next ] || mode=--buffered-one-successor
+        [ "$how" != trim ] || mode="$mode --trim-retired"
         if [ "$how" = cut ]; then
             case "$cut" in witness|one-normal) ;; *) exit 2 ;; esac
             LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_STAGE="$cut" \
@@ -119,7 +133,107 @@ await_held() {
     return 1
 }
 
+wait_trim_custody() {
+    process=$1; expected=$2
+    for i in $($bb seq 1 200); do
+        kill -0 "$process"
+        n=0
+        for f in /proc/"$process"/fd/*; do
+            if [ "$($bb readlink "$f" || :)" = /run/locks/01010101010101010101010101010101 ]; then
+                n=$((n + 1))
+            fi
+        done
+        [ "$n" -ne "$expected" ] || return 0
+        $bb sleep .025
+    done
+    return 1
+}
+
 case "$phase" in
+trim-release|trim-owner|trim-loss)
+    mount_fs seed
+    mount_fs trim
+    : > /run/trim.arm
+    # 12 free grains at start; the ninth one-body cut is the first fold
+    # under the four-grant policy. It retires the first new alpha body.
+    for i in $($bb seq 1 9); do
+        workload put /mnt/alpha "$i" 4
+        workload sync /mnt 0 4
+    done
+    await_held /run/trim.ready "$trim_host"
+    $bb rm /run/sockets/arena-trim.sock # test one request, without replacing the accepted connection
+    workload grain "$member" 4 b1
+    workload put /mnt/beta 10 4
+    workload sync /mnt 0 4
+    workload check-fill /mnt/alpha 0 b9
+    workload check-fill /mnt/beta 0 ba
+    workload check-fill /mnt/delta 0 43
+    [ ! -e /run/trim.release ]; kill -0 "$trim_host"
+    before=$(workload grain "$member" 4 b1); echo "$before"
+    echo BENCH-TRIM-PROGRESS
+    if [ "$phase" = trim-owner ]; then
+        kill -KILL "$owner"; wait "$owner" || :
+        $bb umount /mnt
+        if tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids </run/arena-key >/tmp/takeover 2>&1; then
+            exit 3
+        fi
+        $bb grep -F 'delegated member I/O in flight' /tmp/takeover
+        echo BENCH-TRIM-TAKEOVER-REFUSED
+    fi
+    case "$phase" in
+    trim-loss)
+        kill -KILL "$trim_host"; wait "$trim_host" || :
+        for i in $($bb seq 1 200); do
+            if $bb grep -Fq 'arena trim completion:' /tmp/owner.log; then break; fi
+            kill -0 "$owner"; $bb sleep .025
+        done
+        $bb grep -F 'arena trim completion:' /tmp/owner.log
+        workload put /mnt/beta 11 4
+        workload sync /mnt 0 4
+        workload grain "$member" 4 b1
+        workload check-fill /mnt/beta 0 bb
+        echo BENCH-TRIM-QUARANTINED
+        ;;
+    *)
+        : > /run/trim.release
+        for i in $($bb seq 1 200); do
+            if after=$(workload grain "$member" 4 00 2>/dev/null); then break; fi
+            kill -0 "$trim_host"; $bb sleep .025
+        done
+        echo "$after"
+        [ "$((${before##* } - ${after##* }))" -eq 256 ]
+        workload grain "$member" 3 44
+        workload grain "$member" 5 b2
+        echo BENCH-TRIM-PUNCHED
+        wait_trim_custody "$trim_host" 0
+        if [ "$phase" = trim-owner ]; then
+            # Reopen using the same real mount path, without optional trim.
+            $bb umount /backing
+            mount_fs edit
+        else
+            wait_trim_custody "$owner" 1
+        fi
+        workload put /mnt/beta 11 4
+        workload sync /mnt 0 4
+        workload grain "$member" 4 bb
+        echo BENCH-TRIM-REUSED
+        ;;
+    esac
+    workload check-fill /mnt/alpha 0 b9
+    workload check-fill /mnt/beta 0 bb
+    workload retained "$member" 0 4
+    settle edit
+    ;;
+trim-cold)
+    mount_fs cold
+    workload check-fill /mnt/alpha 0 b9
+    workload check-fill /mnt/beta 0 bb
+    workload check-fill /mnt/delta 0 43
+    workload check-fill /mnt/gamma 0 44
+    workload retained "$member" 0 4
+    echo BENCH-EXACT
+    settle cold
+    ;;
 successor-control|successor-order|successor-cut)
     [ "$active:$turns" = 4:1 ]
     mount_fs seed

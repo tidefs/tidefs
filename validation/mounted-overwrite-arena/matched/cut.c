@@ -51,6 +51,21 @@ static void park(void)
     else park_at(ready);
 }
 
+/* Only the dedicated TRIM service is preloaded for this arm. The label
+ * read uses the exact reopened member; the job already owns the claim. */
+ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
+{
+    ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
+    if (!real) _exit(196);
+    const char *member = getenv("TIDEFS_ARENA_QA_TRIM_MEMBER");
+    if (member && !offset && count == (256u << 10) && selected_member(fd, member)
+        && !access("/run/trim.arm", F_OK)) {
+        if (unlink("/run/trim.arm")) _exit(197);
+        wait_release("/run/trim.ready", "/run/trim.release");
+    }
+    return real(fd, buf, count, offset);
+}
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
