@@ -6,6 +6,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, nullcontext
 import json
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import random
@@ -23,26 +24,46 @@ from warm_timing import capture, fuse_intervals, scheduled_reads, task_ids, trac
 
 ARMS = (('idle', False), ('tidefs', False), ('idle', True), ('tidefs', True))
 CONTROL = (('idle', False), ('tidefs', False), ('tmpfs-paced', False), ('tmpfs-burst', False))
+PROCESSES = (*CONTROL[:3], ('tidefs-process', False), ('tmpfs-paced-process', False))
+
+
+def scan_reads(path, bodies, interval_ns, barrier):
+    barrier.wait()
+    reads = []
+    start = perf_counter_ns()
+    for i, body in enumerate(bodies):
+        if interval_ns:
+            remaining = start + i * interval_ns - perf_counter_ns()
+            if remaining > 0:
+                sleep(remaining / 10**9)
+        with (path / f'cold-{i}').open('rb', buffering=0) as reader:
+            reads.append(checked_pread(advised(reader), body))
+    return reads
+
+
+def scan_process(path, count, interval_ns, barrier, foreground_done, result):
+    bodies = [contents('cold', i) for i in range(count)]
+    reads = scan_reads(path, bodies, interval_ns, barrier)
+    # Keep result serialization and IPC out of the foreground trial.
+    if not foreground_done.wait(timeout=45):
+        raise TimeoutError('warm reader did not finish')
+    result.write_text(json.dumps(reads))
+
+
+def close_process(peer):
+    if peer.is_alive():
+        peer.kill()
+        peer.join(timeout=10)
+    peer.close()
 
 
 def measure(hot_pool, scan_pool, warm, cold, round_no, mode, traced, tmpfs, interval_ns):
     order = list(range(HOT))
     random.Random(420 + round_no).shuffle(order)
-    barrier = Barrier(1 if mode == 'idle' else 2, timeout=10)
-    scan_path = scan_pool.mnt if mode == 'tidefs' else tmpfs
-
-    def scan():
-        barrier.wait()
-        reads = []
-        start = perf_counter_ns()
-        for i, body in enumerate(cold):
-            if mode == 'tmpfs-paced':
-                remaining = start + i * interval_ns - perf_counter_ns()
-                if remaining > 0:
-                    sleep(remaining / 10**9)
-            with (scan_path / f'cold-{i}').open('rb', buffering=0) as reader:
-                reads.append(checked_pread(advised(reader), body))
-        return reads
+    process = mode.endswith('-process')
+    scan_mode = mode.removesuffix('-process')
+    scan_path = scan_pool.mnt if scan_mode == 'tidefs' else tmpfs
+    pace = interval_ns if scan_mode == 'tmpfs-paced' else None
 
     with ExitStack() as stack:
         readers = [advised(stack.enter_context((hot_pool.mnt / f'hot-{i}').open('rb', buffering=0)))
@@ -63,23 +84,41 @@ def measure(hot_pool, scan_pool, warm, cold, round_no, mode, traced, tmpfs, inte
             (trace / 'events/fuse/fuse_request_send/filter').write_text(f'common_pid == {caller} && opcode == 15\n')
             (trace / 'buffer_size_kb').write_text('8192\n')
             trace_tasks(trace, daemon | {caller})
-        tasks = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        if process:
+            ctx = get_context('spawn')
+            barrier = ctx.Barrier(2, timeout=10)
+            foreground_done = ctx.Event()
+            result = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=tmpfs.parent))) / 'reads.json'
+            peer = ctx.Process(target=scan_process, args=(scan_path, len(cold), pace, barrier, foreground_done, result))
+            peer.start()
+            stack.callback(close_process, peer)
+        else:
+            barrier = Barrier(1 if mode == 'idle' else 2, timeout=10)
+            tasks = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         with capture(trace) if traced else nullcontext():
-            peer = tasks.submit(scan) if mode != 'idle' else None
+            if not process:
+                peer = tasks.submit(scan_reads, scan_path, cold, pace, barrier) if mode != 'idle' else None
             barrier.wait()
             foreground = [checked_pread(readers[i], warm[i]) for _ in range(HOT_PASSES) for i in order]
-            background = peer.result() if peer else []
+            if process:
+                foreground_done.set()
+                peer.join(timeout=45)
+                assert peer.exitcode == 0, (mode, peer.exitcode)
+                background = [tuple(read) for read in json.loads(result.read_text())]
+            else:
+                background = peer.result() if peer else []
+        assert len(background) == (0 if mode == 'idle' else len(cold)), (mode, len(background))
         both = overlap(foreground, background)
         if background:
             assert both and len(overlap(background, foreground)) >= HOT, (mode, len(both))
-            if mode == 'tidefs':
+            if scan_mode == 'tidefs':
                 assert len(both) >= HOT
         hot, scanner = map(lambda pool: check_status(status(pool)), (hot_pool, scan_pool))
         assert (hot['hits'] - ready['hits'], hot['hit_bytes'] - ready['hit_bytes']) == (
             len(foreground), len(foreground) * WIDTH), (hot, ready)
         for key in ('retained_bytes', 'whole_files', 'windows', 'fills', 'evictions', 'sibling_grants'):
             assert hot[key] == ready[key], (key, ready, hot)
-        if mode == 'tidefs':
+        if scan_mode == 'tidefs':
             assert (scanner['fills'], scanner['evictions']) == (len(cold), len(cold) - HOT), scanner
         else:
             assert scanner == empty, scanner
@@ -105,7 +144,7 @@ def measure(hot_pool, scan_pool, warm, cold, round_no, mode, traced, tmpfs, inte
         print(json.dumps(row), flush=True)
 
 
-def run(cli, scratch, rounds, reverse, tmpfs_rate):
+def run(cli, scratch, rounds, reverse, tmpfs_rate, compare_processes):
     require_private_runtime()
     if tmpfs_rate:
         assert check_output(['findmnt', '-n', '-o', 'FSTYPE', '-T', scratch], text=True).strip() == 'tmpfs'
@@ -126,7 +165,7 @@ def run(cli, scratch, rounds, reverse, tmpfs_rate):
             for i, body in enumerate(cold):
                 (tmpfs / f'cold-{i}').write_bytes(body)
             interval_ns = WIDTH * 10**9 // (tmpfs_rate * (1 << 20))
-        arms = CONTROL if tmpfs_rate else ARMS
+        arms = PROCESSES if compare_processes else CONTROL if tmpfs_rate else ARMS
         if reverse:
             arms = arms[::-1]
         for round_no in range(rounds):
@@ -157,12 +196,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--rounds', type=int, choices=range(1, 5), default=4)
+    parser.add_argument('--rounds', type=int, choices=range(1, 6))
     parser.add_argument('--reverse', action='store_true')
     parser.add_argument('--tmpfs-rate', type=int, metavar='MIB_PER_SEC',
                         help='compare idle, TideFS scan, paced tmpfs scan, and burst tmpfs scan without tracing')
+    parser.add_argument('--compare-processes', action='store_true',
+                        help='compare threaded and separate-process scanners instead of the burst arm')
     args = parser.parse_args()
     if args.tmpfs_rate is not None and not 1 <= args.tmpfs_rate <= 4096:
         parser.error('--tmpfs-rate must be between 1 and 4096')
+    if args.compare_processes and args.tmpfs_rate is None:
+        parser.error('--compare-processes requires --tmpfs-rate')
     assert __debug__ and os.sysconf('SC_PAGE_SIZE') == 4096
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.rounds, args.reverse, args.tmpfs_rate)
+    rounds = args.rounds or (5 if args.compare_processes else 4)
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), rounds,
+        args.reverse, args.tmpfs_rate, args.compare_processes)

@@ -1445,6 +1445,50 @@ host. They do not measure an intrinsic tmpfs or TideFS overhead.
 | First run | `04e1662f5987e109709a223116324933e53b856bbe9998b833ab73aca6928fc5` |
 | Reverse run | `c4e5841e34471e8a449e5be0622fa09f2a6d093eb157158adfc3d4f09fa5e3ac` |
 
+### Run the cross-Pool scanner in a separate process
+
+Add `--compare-processes` to both [tmpfs comparison commands](#compare-the-cross-pool-scan-with-tmpfs).
+The fixture replaces the burst arm with separate-process TideFS and
+paced tmpfs arms. It rotates all five arms and reverses the order in
+the second run. The separate scanner generates its expected data
+before it reaches the common start barrier, then writes its timings
+after the warm reader finishes. All scanner arms use the same read
+size, file sequence, advice, and byte checks.
+
+Two five-round runs used the same release CLI and kernel as the
+[FUSE stage comparison](#locate-warm-read-delay-during-a-cross-pool-scan).
+The fixture checked 171,450 warm reads and 45,720 scan reads. Every
+warm read hit the owner cache, which retained 16,657,680 charged
+bytes without a fill or eviction during the measured reads. Each run
+verified 1,270 TideFS files after read-only reimport. Guest CPU steal
+was 0.33% and 0.31%.
+
+The p95 values are medians of five per-round p95s in µs. Ratios compare
+with idle in the same round before taking the median. Cells list
+first run / reverse run.
+
+| Background | Scan range, MiB/s | Warm `pread` p95 | Paired p95 ratio to idle |
+| --- | ---: | ---: | ---: |
+| None | N/A | 673 / 790 | N/A |
+| TideFS thread | 45–51 / 36–49 | 778 / 1,001 | 1.24 / 1.08 |
+| TideFS process | 48–52 / 40–53 | 871 / 784 | 1.30 / 0.99 |
+| Paced tmpfs thread | 58–64 / 64 | 1,156 / 1,125 | 1.56 / 1.48 |
+| Paced tmpfs process | 64 / 64 | 796 / 845 | 1.25 / 1.07 |
+
+For paced tmpfs, moving the scanner out of the reader's interpreter
+reduced median paired p95 by 20% and 28% versus the threaded scan.
+The separate-process tmpfs scan still raised p95 versus idle in seven
+of 10 rounds. The separate-process TideFS result ranged from 30% above
+idle in the first run to 1% below in the reverse run. These results
+show that the shared-interpreter fixture magnifies the tmpfs effect,
+but they do not isolate a host resource or establish a repeatable
+separate-process TideFS penalty.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First run | `5935c11acf4fc335d4677097dfb14cae373dc71912460c223601c275eaae6661` |
+| Reverse run | `51b5189b644c4aab8170fbe12a589a79ed780435c5c2dad1154ca8f63524d4be` |
+
 ### Compare foreground reads during a scan
 
 OpenZFS served the warm reader faster than TideFS in both runs, even

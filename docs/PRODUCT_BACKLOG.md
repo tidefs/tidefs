@@ -35345,9 +35345,11 @@ reproduced the warm-read slowdown without sending reads to the second
 owner. Both readers share a Python process. Use separate processes
 before attributing the slowdown to host resources or owner work.
 
-**Taken — isolate the cross-Pool scanner in its own process (`1550dd71`).**
-Pair threaded and separate-process readers on the same TideFS and tmpfs
-scan workloads to remove the shared benchmark interpreter as a variable.
+**Isolate the cross-Pool scanner in its own process.**
+The [separate-process comparison](../validation/owner-cache-scan/README.md#run-the-cross-pool-scanner-in-a-separate-process)
+reduced the paced tmpfs slowdown. The separate TideFS scan did not
+show a consistent p95 change across both runs. Do not tune the owner
+based on the threaded benchmark alone.
 
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
