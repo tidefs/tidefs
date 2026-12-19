@@ -24478,6 +24478,11 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
+**Taken — snajpagent, refuse a stable hosted first chunk before inode install.**
+Exercise a failure between stable prefix and inode publication on the
+private receipt-only carrier. Preserve earlier synced data and qualify
+fresh writable import. Do not change the root selector.
+
 **Verified in a private prototype — staged bytes retire at provider terminal.**
 With one staged-byte credit, B wrote and synced while A's owner remained
 frozen. Both owner cuts reopened at the expected roots. The owner traced
