@@ -6773,6 +6773,56 @@ medians under the tested discard workload. Keep it off `master` and
 measure admission and handoff costs with cache residency observed before
 changing buffered routing again.
 
+#### Keep one allocation for thirty-two small verification units
+
+Test 4 KiB reads inside one full plain 128 KiB file on an ordinary
+Linux FUSE singleton. Keep one exact content record, its receipt, and
+the existing file and Pool publication order. The private
+[one-seal pilot](../../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#one-seal-for-content-and-witness)
+published eight 128 KiB unit digests inside a 1 MiB allocation. Use its
+pinned code as a geometry control, not as evidence for production
+routing. The [small independent chunk comparison](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#price-smaller-chunks-through-export)
+already ruled out making each page a separate allocation and placement.
+
+Reserve 1,056 bytes in the manifest quote: one existing payload digest
+and thirty-two unit digests. Encode the table in the same parent as the
+exact selected receipt generation and content identity. The private
+wire discriminant must differ from the eight-unit pilot. Neither stock
+nor the previous pilot may accept the new mapping. Write, sync, export,
+and reopen ordinary media with the pilot disabled as a separate control.
+The candidate must not add another persisted object or durability wait
+per file. Keep whole-body verification for strict import, full-file
+reads, and scrub. Do not mount new-format media on an older binary or
+admit it into a live Pool.
+
+A small read verifies fresh complete units covering its reply from the
+exact frame and current receipt. An uncovered sibling is outside the
+new unit read's scope; its damage still fails a covered read, strict
+reopen and scrub. No newly returned page may use a prior reply's body.
+A stock mapping retains whole-frame refusal. Reject malformed unit
+geometry or identity, including neighboring unit substitution and a
+stale receipt. Do not fall back on a failed selected data or integrity
+check. Allow no read of freed space after withdrawal of the exact source.
+
+First compare a private 4 KiB-unit build with the same build selecting
+the ordinary 128 KiB format. Measure cold buffered misses at the default
+FUSE settings and separate aligned direct misses, full reads, and
+app-visible writes through `fsync` and export. Count mapping and receipt
+work too; the two-range, 6 KiB ceiling on a verified mapping hit remains
+a delivery gate, not a promise for the first implementation. Require
+exact old/new snapshots through process loss, stale placement refusal,
+complete scrub coverage and no extra durability wait. Stop on a proven
+whole-write or bulk-read regression outside paired control spread, even
+if the small read transfers fewer bytes. Use matched OpenZFS before any
+promotion. This geometry trial has no host-wide-execution claim; a
+production route still needs separate shared READ and WRITE admission,
+real cross-owner progress, and bounded retire and relocation coverage.
+
+| Pin | Revision |
+| --- | --- |
+| Current stock FUSE baseline at intake | `b5b10e58df` |
+| Experimental geometry base | `f9c3ecfe204e44925d8e199d7dd464311d1446bf` |
+
 #### Bound the metadata work for a fixed read window
 
 Use fixed logical leaf spans for the first prototype, not a split by the
