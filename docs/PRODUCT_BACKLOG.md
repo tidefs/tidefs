@@ -79,6 +79,12 @@ missing source still returned `ENOENT`. An unarmed rename survived owner
 kill and fresh read-only import in all six rows. This changes neither
 publication nor cache policy and does not qualify physical power loss.
 
+**Taken — session b851, M2 no-mount physical boot preflight.**
+Use the exact bench kernel/initramfs and the existing NVMe and ext4
+identity gate to check carrier prerequisites before mounting scratch.
+Prove that a matching preflight does not change fresh or interrupted
+images, and retain the four recovery/corruption phases and all guards.
+
 **Fixed — native filesystem mount reports completion when stdout fails.**
 On Linux `7.3.8`, the [native owner regression](../validation/ordinary-native-vfs/README.md)
 reproduced a panic after `filesystem mount --owner kernel --read-only`
