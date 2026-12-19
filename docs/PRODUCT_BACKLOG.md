@@ -32429,13 +32429,15 @@ replacement at the old name survived reopen. Guest and clustered admission,
 the missing-handle fallback, and the whole-file clone implementation are
 unchanged.
 
-**In progress (session three) — whole mounted copies and source `O_NOATIME`.**
-The optimized local Writeback FUSE control on VM104 advanced and persisted
-the source atime on both dense and sparse whole-file copies despite
-`O_NOATIME`. Offset and entirely sparse hole-copy controls preserved it.
-Use the already-validated source timestamp decision in the whole-file
-reflink path; check the same mounted operation and recovery with both
-flags and both coherency profiles.
+**Fixed — whole mounted copies honor source `O_NOATIME` at open.**
+Whole-file reflinks now use the same source timestamp decision as the byte
+and hole copy paths. On VM104 (`7.0.0-44-generic`), matched optimized stock
+advanced atime on all four `O_NOATIME` dense and sparse whole-copy cases;
+the fix preserved it in Strict and Writeback. Ordinary copies still
+advanced atime. All 16 cases recovered exact source timestamps, file
+bytes, and inode identities after sync, owner loss, and read-only import.
+The [mounted regression](../validation/fuse-zero-range-growth/README.md#whole-file-copy-source-atime)
+does not cover physical power loss or source flag changes after open.
 
 **Partial mounted copies honor source `O_NOATIME` at open.**
 On strict-atime Linux FUSE, partial `copy_file_range` previously advanced

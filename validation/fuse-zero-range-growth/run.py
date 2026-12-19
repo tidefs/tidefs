@@ -1214,6 +1214,70 @@ finally:
         assert not failures, failures
         print('partial data and hole copies honored source O_NOATIME; EOF copies left atime unchanged', flush=True)
 
+    def whole_copy_atime():
+        def times(st):
+            return st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns
+
+        anchor = 1_000_000_000
+        failures = []
+        for profile in ('strict', 'writeback'):
+            options = ('--coherency', profile, '--options', 'strictatime')
+            if profile == 'writeback':
+                options += ('--writeback-cache',)
+            start(f'whole-copy-{profile}', options=options)
+            observations = []
+            for label in ('dense', 'sparse', 'offset', 'hole'):
+                prefix = hashlib.shake_256(label.encode()).digest(256 * 1024 if label == 'dense' else PAGE)
+                eof = len(prefix) if label == 'dense' else 3 * MIB
+                data = (b'' if label == 'hole' else prefix).ljust(eof, b'\0')
+                offset = PAGE // 2 if label == 'offset' else 0
+                for noatime in (False, True):
+                    name = f'{profile}-{label}-{noatime}'
+                    source, target = mount / name, mount / f'{name}-target'
+                    with source.open('x+b', buffering=0) as f:
+                        if label != 'hole':
+                            assert f.write(prefix) == len(prefix)
+                        f.truncate(eof)
+                        os.fsync(f.fileno())
+                    os.utime(source, ns=(anchor, 2 * anchor))
+                    with target.open('x+b', buffering=0) as dst:
+                        fd = os.open(source, os.O_RDONLY | (os.O_NOATIME if noatime else 0))
+                        try:
+                            before = os.fstat(fd)
+                            assert before.st_atime_ns == anchor, (name, times(before))
+                            if label in ('sparse', 'hole'):
+                                assert os.lseek(fd, MIB, os.SEEK_HOLE) == MIB
+                            assert os.copy_file_range(fd, dst.fileno(), eof - offset, offset, 0) == eof - offset
+                            after = os.fstat(fd)
+                            assert times(after)[1:] == times(before)[1:], name
+                            assert dst.read() == data[offset:], name
+                            os.fsync(dst.fileno())
+                            os.fsync(fd)
+                            observations.append((source, target, after, os.fstat(dst.fileno()), data, offset))
+                            atime = after.st_atime_ns
+                            print(f'{name}: source atime {anchor} -> {atime}', flush=True)
+                            if (atime != anchor if noatime else atime <= anchor):
+                                failures.append((name, 'source atime', atime))
+                        finally:
+                            os.close(fd)
+            sync_dir()
+            owner.kill()
+            assert owner.wait(timeout=10) == -signal.SIGKILL
+            sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
+            start(f'whole-copy-cold-{profile}', options=('--read-only', '--options', 'noatime'))
+            mount_opts = sp.check_output(['findmnt', '-rn', '-M', mount, '-o', 'OPTIONS'],
+                                         text=True, timeout=5).strip().split(',')
+            assert 'ro' in mount_opts
+            for source, target, live_src, live_dst, data, offset in observations:
+                cold_src, cold_dst = source.stat(), target.stat()
+                assert times(cold_src) == times(live_src), source.name
+                assert cold_src.st_ino == live_src.st_ino and cold_dst.st_ino == live_dst.st_ino
+                assert source.read_bytes() == data and target.read_bytes() == data[offset:], source.name
+            stop()
+            print(f'{profile}: recovered all eight source timestamps, identities, and copied images', flush=True)
+        assert not failures, failures
+        print('FUSE-WHOLE-COPY-ATIME-PASS', flush=True)
+
     def partial_hole_copy():
         arm, hit, preload = tail_fault()
         fault_env = {'LD_PRELOAD': preload['LD_PRELOAD'], 'TIDEFS_TEST_HOLE_COPY_ARM': str(arm),
@@ -1438,6 +1502,7 @@ finally:
              'current-direct-flag': current_direct_flag,
              'current-direct-read-flag': current_direct_read_flag,
              'hole-copy-eio': partial_hole_copy, 'partial-copy-atime': partial_copy_atime,
+             'whole-copy-atime': whole_copy_atime,
              'partial-copy-append': partial_copy_append,
              'relatime-noatime-lifecycle': relatime_noatime_lifecycle,
              'relatime-noatime-read': relatime_noatime_read,
@@ -1577,6 +1642,8 @@ if __name__ == '__main__':
                       help='check a partial hole copy after unlink and destination pathname reuse')
     mode.add_argument('--partial-copy-atime', dest='mode', action='store_const', const='partial-copy-atime',
                       help='check source timestamps on partial copies and EOF')
+    mode.add_argument('--whole-copy-atime', dest='mode', action='store_const', const='whole-copy-atime',
+                      help='check source timestamps on whole-file clones and exact recovery')
     mode.add_argument('--partial-copy-append', dest='mode', action='store_const', const='partial-copy-append',
                       help='check F_SETFL O_APPEND on positioned copies to named and unlinked destinations')
     mode.add_argument('--relatime-noatime-lifecycle', dest='mode', action='store_const',

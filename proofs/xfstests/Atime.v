@@ -75,6 +75,27 @@ Print Assumptions partial_copy_open_noatime_preserves_source.
 Print Assumptions empty_partial_copy_preserves_source.
 Print Assumptions ordinary_partial_copy_uses_read_policy.
 
+(* Whole-file clones and holes represent a successful nonempty copy even
+   when the implementation shares content or does not read payload bytes. *)
+Inductive copy_path := SharedContent | SparseHole | ByteCopy.
+Definition copy_made_progress path :=
+  match path with SharedContent | SparseHole => fun _ : bool => true
+                | ByteCopy => fun read_bytes => read_bytes end.
+Definition copy_source_time path read_bytes open_noatime writable p now t :=
+  partial_copy_source_time (copy_made_progress path read_bytes) open_noatime writable p now t.
+
+Theorem noatime_on_every_copy_path path read_bytes writable p now t :
+  copy_source_time path read_bytes true writable p now t = t.
+Proof. apply partial_copy_open_noatime_preserves_source. Qed.
+
+Theorem ordinary_whole_copy_uses_read_policy read_bytes writable p now t :
+  copy_source_time SharedContent read_bytes false writable p now t =
+  read_time writable false false p now t.
+Proof. reflexivity. Qed.
+
+Print Assumptions noatime_on_every_copy_path.
+Print Assumptions ordinary_whole_copy_uses_read_policy.
+
 (* Suppressing a lifecycle hint must not consume the pending write hint:
    an ordinary descriptor can still use it on a later access. *)
 Definition relatime_handle_hint (local_linux open_noatime pending : bool)

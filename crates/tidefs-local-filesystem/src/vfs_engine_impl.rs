@@ -7394,6 +7394,7 @@ impl VfsLocalFileSystem {
         dest_fh: &EngineFileHandle,
         offset_out: u64,
         requested: u64,
+        update_source_atime: bool,
     ) -> std::result::Result<Option<u32>, Errno> {
         if offset_in != 0 || offset_out != 0 || source_fh.inode_id == dest_fh.inode_id {
             return Ok(None);
@@ -7528,11 +7529,13 @@ impl VfsLocalFileSystem {
         fs.mark_inode_content_dirty(dest_fh.inode_id);
         fs.commit_mutation(dest_record).map_err(|e| map_errno(&e))?;
 
-        let _ = fs.apply_deferred_timestamp_update(
-            source_fh.inode_id,
-            TimestampUpdate::Read,
-            self.timestamp_policy,
-        );
+        if update_source_atime {
+            let _ = fs.apply_deferred_timestamp_update(
+                source_fh.inode_id,
+                TimestampUpdate::Read,
+                self.timestamp_policy,
+            );
+        }
         let _ = fs.apply_deferred_timestamp_update(
             dest_fh.inode_id,
             TimestampUpdate::Write,
@@ -8949,9 +8952,14 @@ impl VfsEngine for VfsLocalFileSystem {
         }
         let dest_path = self.inode_path(dest_fh.inode_id).ok();
         if dest_path.is_some() && self.inode_path(source_fh.inode_id).is_ok() {
-            if let Some(copied) = self
-                .try_reflink_whole_file_copy(source_fh, offset_in, dest_fh, offset_out, requested)?
-            {
+            if let Some(copied) = self.try_reflink_whole_file_copy(
+                source_fh,
+                offset_in,
+                dest_fh,
+                offset_out,
+                requested,
+                update_source_atime,
+            )? {
                 return Ok(copied);
             }
         }

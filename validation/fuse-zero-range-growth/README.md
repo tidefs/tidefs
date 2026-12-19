@@ -168,3 +168,18 @@ exact bytes and block count after clean reopen.
 Use `--unlinked-dest-hole-copy` for an unlinked destination. The open
 destination must retain the expected sparse allocation, and the file that
 reuses its name must remain unchanged after clean reopen.
+
+## Whole-file copy source atime
+
+Run `--whole-copy-atime` on ordinary Linux FUSE, in a private mount
+namespace with a private `/run/tidefs`. The test uses Strict and Writeback
+(with the kernel writeback cache enabled), both mounted with `strictatime`.
+It copies a dense file and a sparse file to empty destinations to exercise
+the whole-file clone. Offset and hole-only copies serve as controls.
+
+Each ordinary source descriptor must advance atime; each source opened
+with `O_NOATIME` must preserve it. Neither case may change the source's
+mtime or ctime. After syncing the files and directory, the test kills the
+owner, opens the Pool read-only, and checks exact source timestamps, inode
+identities, and file bytes. The success marker is `FUSE-WHOLE-COPY-ATIME-PASS`.
+The test does not cover `F_SETFL` changes after open, native mounts, or power loss.
