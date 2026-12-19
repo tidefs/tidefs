@@ -19070,6 +19070,124 @@ fn live_snapshot_destroy_survives_failed_receipt_delivery() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_filesystem_snapshot_edits_report_a_read_only_child() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "snapshot-edit-ro");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    let child_mount = pool.mount.join("child");
+    json(ctl().args(["filesystem", "create", &child]));
+    let payload = child_mount.join("data");
+    fs::write(&payload, b"child contents").unwrap();
+    let root_snapshot = format!("{}@saved", pool.name);
+    let saved = format!("{child}@saved");
+    let fresh = format!("{child}@fresh");
+    let edit = |operation: &str, target: &str, explicit: bool| {
+        let mut command = ctl();
+        command.args(["snapshot", operation, target]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        command.output().unwrap()
+    };
+    for target in [&root_snapshot, &saved] {
+        success(edit("create", target, false));
+    }
+    let list = || {
+        json(
+            ctl()
+                .args(["snapshot", "list", &pool.name, "--devices"])
+                .arg(&pool.member),
+        )
+    };
+    let before = list();
+    let unmount = || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let reply = ctl()
+                .args(["filesystem", "unmount", &child])
+                .output()
+                .unwrap();
+            // This busy refusal occurs before unmount starts, while the
+            // owner is still servicing another request or background work.
+            if reply.status.code() != Some(1)
+                || !String::from_utf8_lossy(&reply.stderr)
+                    .contains("live Pool owner busy; retry filesystem unmount")
+                || Instant::now() >= deadline
+            {
+                success(reply);
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    unmount();
+    json(
+        ctl()
+            .args(["filesystem", "mount", &child])
+            .arg(&child_mount)
+            .arg("--read-only"),
+    );
+    for (path, expected) in [(&pool.mount, "rw"), (&child_mount, "ro")] {
+        let options = success(
+            Command::new("findmnt")
+                .args(["-rn", "-o", "OPTIONS", "--mountpoint"])
+                .arg(path)
+                .output()
+                .unwrap(),
+        );
+        let options = String::from_utf8_lossy(&options);
+        assert!(
+            options.trim().split(',').any(|option| option == expected),
+            "{path:?}: {options}"
+        );
+    }
+    let refusals = [false, true].map(|explicit| {
+        [
+            edit("create", &fresh, explicit),
+            edit("destroy", &saved, explicit),
+        ]
+    });
+    assert_eq!(list(), before);
+    assert_eq!(fs::read(&payload).unwrap(), b"child contents");
+    assert!(
+        refusals.iter().flatten().all(|reply| {
+            reply.status.code() == Some(1)
+                && reply.stdout.is_empty()
+                && String::from_utf8_lossy(&reply.stderr)
+                    .contains("mounted filesystem is read-only")
+        }),
+        "{refusals:?}"
+    );
+    let root_control = format!("{}@root-control", pool.name);
+    success(edit("create", &root_control, false));
+    success(edit("destroy", &root_control, false));
+
+    unmount();
+    json(
+        ctl()
+            .args(["filesystem", "mount", &child])
+            .arg(&child_mount),
+    );
+    success(edit("create", &fresh, false));
+    success(edit("destroy", &saved, true));
+    let after = list();
+    let mut names: Vec<_> = after["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["child@fresh", "saved"]);
+    assert_eq!(fs::read(&payload).unwrap(), b"child contents");
+    pool.export();
+    assert_eq!(list(), after);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_mirror_snapshot_destroy_preserves_a_snapshot_with_an_unreadable_manifest() {
     check_mirror_snapshot_manifest(MirrorSnapshotManifestCase::Destroy);
 }
