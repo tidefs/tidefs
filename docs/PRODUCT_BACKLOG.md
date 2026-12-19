@@ -46405,6 +46405,11 @@ requests and static applicability. The pinned Linux comparison found all
 prior columns unchanged. No row selection or runtime verdict changed. See
 the [whole-suite inventory](../proofs/xfstests/README.md#whole-suite-inventory).
 
+**Taken — a013: FUSE xfstests JSON output names.** Reject a primary
+`--output` filename that the launcher uses for a report sidecar before
+VM startup. Cover ordinary and optional crash diagnostics without changing
+the report schema, row verdicts, or native K7.
+
 **FUSE xfstests manifests preserve the effective rerun settings.**
 The old command replayed a 30-second run with a 1,629-second deadline
 under different ambient settings. Linux and macOS host controls now
