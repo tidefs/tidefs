@@ -553,7 +553,9 @@ impl ReplyCreate {
         fh: u64,
         flags: u32,
     ) {
-        if let Err(err) = self.try_created_with_ttls(entry_ttl, attr_ttl, attr, generation, fh, flags) {
+        if let Err(err) =
+            self.try_created_with_ttls(entry_ttl, attr_ttl, attr, generation, fh, flags)
+        {
             error!("Failed to send FUSE reply: {err}");
         }
     }

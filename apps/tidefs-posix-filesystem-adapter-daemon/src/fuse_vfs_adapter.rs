@@ -21568,11 +21568,19 @@ mod tests {
         let fixture = adapter_fixture();
         let mut adapter = fixture.adapter.with_local_linux_request_flags();
         let ctx = root_ctx();
-        let parent = adapter.engine.lock().unwrap().get_root_inode(&ctx).unwrap().get();
+        let parent = adapter
+            .engine
+            .lock()
+            .unwrap()
+            .get_root_inode(&ctx)
+            .unwrap()
+            .get();
 
-        for (unique, delivered, guest, held) in
-            [(1, true, false, true), (2, false, false, false), (3, true, true, false)]
-        {
+        for (unique, delivered, guest, held) in [
+            (1, true, false, true),
+            (2, false, false, false),
+            (3, true, true, false),
+        ] {
             adapter.guest_transport = guest;
             let created = adapter
                 .dispatch_create(&ctx, parent, b"create-reply", 0o640, libc::O_RDWR as u32)
@@ -21582,13 +21590,18 @@ mod tests {
             adapter.reply_named_create(fuser::Reply::new(unique, Sender(delivered)), created);
             assert_eq!(adapter.has_forget_refcount(ino), held);
             adapter.dispatch_release(ino, fh, 0, None, false).unwrap();
-            adapter.dispatch_unlink(&ctx, parent, b"create-reply").unwrap();
+            adapter
+                .dispatch_unlink(&ctx, parent, b"create-reply")
+                .unwrap();
             if held {
                 let attr = adapter.dispatch_getattr(&ctx, ino, 42, None).unwrap().attr;
                 assert_eq!((attr.ino, attr.nlink), (ino, 0));
                 assert!(adapter.dispatch_forget(ino, 1));
             }
-            assert_eq!(adapter.dispatch_getattr(&ctx, ino, 43, None), Err(Errno::ESTALE));
+            assert_eq!(
+                adapter.dispatch_getattr(&ctx, ino, 43, None),
+                Err(Errno::ESTALE)
+            );
         }
     }
 
