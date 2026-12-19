@@ -37563,6 +37563,11 @@ only mount. Linux tests verified that `hold`, `holds`, and `release` refuse
 when the root is absent or covered and work when it is visible. Qualified
 targets, unfiltered inventory, and exported behavior are unchanged.
 
+**Taken — a013: mounted qualified snapshot hold refusals.** Pin the exact
+mount state in the existing Linux FUSE lifecycle regression and fix the
+live “unsupported” refusal if it hides an implemented hold or release
+operation. Preserve mount identity, write guards, and the offline path.
+
 **Qualified live snapshot holds select the mounted filesystem.** Linux
 placed, inspected, and released a hold on `POOL/FILESYSTEM@SNAP` without
 changing a same-named root snapshot. The hold survived remount. A read-only
