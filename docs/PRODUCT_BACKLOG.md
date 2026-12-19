@@ -46385,6 +46385,11 @@ Host controls exercised the report, manifest and exit status using simulated
 VM outcomes; they did not boot a guest. Rocq checked the report model in
 [`RowRun.v`](../proofs/xfstests/RowRun.v).
 
+**Taken — a013: FUSE xfstests timeout row attribution.** On host timeout,
+only an exact start line for a requested row can turn its missing verdict
+into a row failure. Scope: the FUSE validation host report, its serial-log
+controls, and `RowRun.v`. Guest execution, K7, and scoreboard are separate.
+
 **A zero QEMU exit alone does not complete FUSE xfstests validation.**
 The old host report passed when the log ended after a verified row. The
 wrapper now blocks that run unless the guest emits its completion marker
