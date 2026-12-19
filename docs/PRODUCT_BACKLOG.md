@@ -35356,6 +35356,10 @@ matched cache charges and eviction counts when the planner remembered
 the first eligible warm victim. The mounted latency gain did not repeat
 in the reversed run.
 
+**Taken — show closed-mount read activity in the cache watch (`1550dd71`).**
+Expose the existing retired contribution alongside total activity, even
+when a busy live mount prevents a complete total.
+
 **Pin the cache-watch import before the first poll.**
 The serving owner publishes the cache import ID in its runtime manifest.
 In the [mounted startup-gap check](../validation/owner-cache-scan/README.md#watch-one-live-cache-import),
