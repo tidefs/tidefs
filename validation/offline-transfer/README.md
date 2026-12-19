@@ -5483,3 +5483,34 @@ for the original installed refusal and the module-only controls.
 This is local QA with an ephemeral signer. It does not test physical
 power loss, matched performance, an independently rebuilt closure, or
 a release signature.
+
+### Installed native append on `2280cfd4a`
+
+On December 19, 2026, b851 packaged exact master revision
+`2280cfd4ace5d264c3e9c51b08006984555715fd`, tree
+`6fd85a4b9369d8dfc97aae142b4a69b264b75cfb`. Two disconnected receivers
+verified the same 42-path closure from empty Nix stores. The first
+refused unsigned and wrong-revision bundles before import. The second
+verified the installed runtime and remounted its store read-only. Its
+native module matched the module in the [original append comparison](../ordinary-native-vfs/README.md#native-append-chooses-eof-across-hard-links)
+byte for byte.
+
+The 14 live and cold boots (including ext4 controls) exercised
+concurrent appends through hard links, open-time and `F_SETFL` append,
+positional flags, and a short write at the file-size limit. After abrupt
+VM stops, native VFS and read-only FUSE found the exact bytes under both
+aliases. The unmodified `--sync-growth-only` runner passed all 22 boots.
+Its linked arm checked the exact 128 KiB accepted prefix, a selector I/O
+error without advancing the description, predecessor readback, and
+intact repair with the expected bytes and timestamps.
+
+| Guest b851 evidence | SHA-256 |
+| --- | --- |
+| Exact source archive | `957d9c93caea267bdf01ca76ce76599c381f0d3795afde29fe19c40d15f66279` |
+| QA bundle manifest (`exact-2280cfd4a-stock.AFEmKF`) | `00e521480b39d98802c72016c9793c641e5e82c7ada3cab034083090b19d3e35` |
+| Package and first install checks (same directory) | `49ba353194f141cd7ed3669f0d00733f445189bc6015f849847acee4f69cd408` |
+| Second install and runtime checks (`2280cfd4a-installed-append.Rt0QX8`) | `89d24299fb517387f3c44d78c3646c0ba412ff062f8df39e6fd3a02f6055753e` |
+
+This used an ephemeral QA signer, a same-guest rebuild of the workspace
+and modules, and the unchanged pinned Linux `7.3.8` kernel. It is not an
+independent rebuild, release signature, or performance result.
