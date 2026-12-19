@@ -132,12 +132,13 @@ static int check_unlink(int fd, const char *phase, int fill)
         CHECK(parent.st_size == 1 + fill);
         int writer = openat(fd, name, O_WRONLY);
         CHECK(writer >= 0);
-        CHECK(unlinkat(fd, name, 0) == -1 && errno == EOPNOTSUPP);
-        CHECK(close(writer) == 0 && attr(fd, name).st_ino == before.st_ino);
         if (fault) {
+            // A failed selector write fences the mount; it never installs
+            // a writable detached pin for either held descriptor.
             CHECK(unlinkat(fd, name, 0) == -1 && errno == EIO);
             CHECK(fstat(pin, &s) == -1 && errno == EIO);
-            CHECK(close(pin) == 0);
+            CHECK(fstat(writer, &s) == -1 && errno == EIO);
+            CHECK(close(writer) == 0 && close(pin) == 0);
             return 0;
         }
         CHECK(unlinkat(fd, name, 0) == 0);
@@ -146,6 +147,8 @@ static int check_unlink(int fd, const char *phase, int fill)
         CHECK(s.st_size == before.st_size && !later(s.st_mtim, before.st_mtim));
         CHECK(later(s.st_ctim, before.st_ctim));
         read_moved(pin);
+        CHECK(fstat(writer, &s) == 0 && s.st_nlink == 0 && s.st_ino == before.st_ino);
+        CHECK(fsync(writer) == 0 && close(writer) == 0);
         CHECK(fsync(pin) == 0 && close(pin) == 0);
         s = attr(fd, "subdir");
         CHECK(s.st_size == fill && s.st_nlink == parent.st_nlink);

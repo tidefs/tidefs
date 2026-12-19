@@ -66,6 +66,17 @@ impl Attr {
         self == *expected
     }
 
+    pub(super) fn permit_detached_write(&self) -> Result<()> {
+        if self.mode & 0o6000 != 0 {
+            return Err(unsupported());
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_detached_size(&mut self, eof: u64, stamp: u64) {
+        self.set_append(eof, stamp.max(self.times[1].max(self.times[2]).max(0) as u64));
+    }
+
     pub(super) fn set_append(&mut self, eof: u64, timestamp: u64) {
         self.size = eof;
         self.blocks = eof.div_ceil(512); // dense file, chunk size is a multiple of 512

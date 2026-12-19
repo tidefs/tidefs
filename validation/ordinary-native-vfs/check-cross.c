@@ -114,13 +114,43 @@ static int appended(int fd)
     return n == sizeof(expected) - 1 && memcmp(buf, expected, n) == 0;
 }
 
+static int check_clean_last_unlink(int dir)
+{
+    const char name[] = "orphan";
+    struct stat old, replacement;
+    const char want[] = {'W', 'r', 0, 0, 0, 0, 0, 0, 'X'};
+    char buf[16];
+    int writer = openat(dir, name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    expect(writer >= 0 && write(writer, "original", 8) == 8 && fsync(writer) == 0);
+    int reader = openat(dir, name, O_RDONLY);
+    expect(reader >= 0 && fstat(reader, &old) == 0 && old.st_nlink == 1);
+    expect(unlinkat(dir, name, 0) == 0);
+    int fresh = openat(dir, name, O_CREAT | O_EXCL | O_RDWR, 0600);
+    expect(fresh >= 0 && write(fresh, "new", 3) == 3 && fsync(fresh) == 0);
+    expect(fstat(fresh, &replacement) == 0 && replacement.st_nlink == 1);
+    expect(replacement.st_dev == old.st_dev && replacement.st_ino != old.st_ino);
+    expect(pwrite(writer, "W", 1, 0) == 1 && ftruncate(writer, 2) == 0);
+    expect(ftruncate(writer, 6) == 0 && pwrite(writer, "X", 1, 8) == 1);
+    expect(ftruncate(writer, 64 << 20) == -1 && errno == EFBIG);
+    expect(linkat(writer, "", dir, "resurrect", AT_EMPTY_PATH) == -1 && errno == ENOENT);
+    expect(fdatasync(writer) == 0 && fsync(writer) == 0);
+    expect(pread(reader, buf, sizeof(buf), 0) == sizeof(want) && !memcmp(buf, want, sizeof(want)));
+    expect(fstat(writer, &replacement) == 0 && replacement.st_ino == old.st_ino);
+    expect(replacement.st_nlink == 0 && replacement.st_size == sizeof(want));
+    expect(pread(fresh, buf, sizeof(buf), 0) == 3 && !memcmp(buf, "new", 3));
+    expect(close(fresh) == 0 && close(reader) == 0 && close(writer) == 0);
+    expect(unlinkat(dir, name, 0) == 0 && fsync(dir) == 0);
+    puts("M3:clean-last-writer-unlink-verified");
+    return 0;
+}
+
 static int check_writer(int da, int db, int held, struct stat initial,
                         int pending, int after)
 {
     const char addition[] = "after alias unlink\n";
     struct stat alias, current, survivor;
     if (!after) {
-        int writer = openat(db, "destination", O_RDWR | (pending ? O_DSYNC : 0));
+        int writer = openat(db, "destination", O_RDWR | O_DSYNC);
         expect(writer >= 0 && payload(writer) && fstat(writer, &alias) == 0);
         expect(alias.st_dev == initial.st_dev && alias.st_ino == initial.st_ino && alias.st_nlink == 2);
         if (pending) {
@@ -140,11 +170,16 @@ static int check_writer(int da, int db, int held, struct stat initial,
         expect(current.st_dev == initial.st_dev && current.st_nlink == 1 && payload(writer));
         expect(pwrite(writer, addition, sizeof(addition) - 1, initial.st_size) == sizeof(addition) - 1);
         expect(fsync(writer) == 0 && appended(writer));
+        /* An acknowledged but unfolded range still bars the last unlink.
+         * Preserve the payload the cold comparison expects. */
+        expect(pwrite(writer, "c", 1, 0) == 1 && fdatasync(writer) == 0);
         expect(system("/bin/busybox sha256sum /dev/vda > /before-unlink") == 0);
         expect(unlinkat(da, "source", 0) == -1 && errno == EOPNOTSUPP);
         expect(system("/bin/busybox sha256sum -c /before-unlink") == 0);
-        puts("M3:last-writer-unlink-refused-member-unchanged");
-        expect(close(writer) == 0);
+        puts("M3:pending-last-writer-unlink-refused-member-unchanged");
+        expect(fsync(writer) == 0 && close(writer) == 0);
+        if (check_clean_last_unlink(da))
+            return 1;
     }
     expect(fstatat(db, "destination", &alias, 0) == -1 && errno == ENOENT);
     expect(fstat(held, &current) == 0 && current.st_ino == initial.st_ino && current.st_nlink == 1);

@@ -15426,15 +15426,16 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, ordinary native last unlink with a clean held writer.**
-The [installed comparison](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)
-reproduces `EOPNOTSUPP` while ext4 permits last unlink and keeps the old
-inode writable. Reuse the ordinary mount's retained pin under its existing
-I/O mutex. For the first change require no unapplied range head at removal;
-permit bounded descriptor writes and size changes without publishing the
-unreachable inode. Test same-name recreation and read-only handback after
-cut. Keep pending append/overwrite, writable replacement, FUSE `RELEASE`,
-raw retirement, and layout outside this change.
+**M3 ordinary native last unlink keeps a clean held writer.**
+The [installed baseline and candidate checks](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)
+reproduce the old refusal and verify the new lifetime. A confirmed last
+unlink keeps the old inode writable through existing descriptors without
+publishing their later edits. After same-name recreation and a VM cut,
+cold native and FUSE both see only the replacement. The write and size
+change use a bounded per-mount memory budget. An unapplied range head
+still refuses removal without changing the member; replacing a name
+with a held writer, detached `O_APPEND`, writable mappings, exact-package
+validation and performance remain open.
 
 **M3 native VFS removes the last link to a regular file.** The bounded
 writer removes the directory edge, inode, allocation bit and selected

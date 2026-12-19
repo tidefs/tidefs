@@ -25,6 +25,8 @@ bool tidefs_ordinary_clean_readonly(const void *mount);
 bool tidefs_ordinary_selected_extent(const void *mount, u64 ino, u64 at,
                                     u64 *begin, u64 *end);
 
+int tidefs_ordinary_edit_detached(const void *mount, u64 ino, u64 at, const u8 *bytes,
+                                  size_t len, u64 timestamp, struct tidefs_ordinary_attr *attr);
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			  u64 timestamp, bool full_sync);
 int tidefs_ordinary_grow(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
@@ -397,7 +399,7 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	u8 *bytes;
 	u64 now;
 	ssize_t rc;
-	bool grow, full_sync = iocb->ki_flags & IOCB_SYNC;
+	bool grow, detached, full_sync = iocb->ki_flags & IOCB_SYNC;
 
 	if (sb_rdonly(sb))
 		return -EROFS;
@@ -410,13 +412,15 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	rc = generic_write_checks(iocb, from);
 	if (rc <= 0)
 		goto unlock;
+	/* VFS unlink serializes with inode_lock; only a published pin sets this. */
+	detached = inode->i_private != NULL;
 	grow = iocb->ki_pos == i_size_read(inode);
-	if (!grow && (rc != len || len > 4096 ||
+	if (!grow && !detached && (rc != len || len > 4096 ||
 		      !(iocb->ki_flags & (IOCB_DSYNC | IOCB_SYNC)))) {
 		rc = -EOPNOTSUPP;
 		goto unlock;
 	}
-	len = grow ? min_t(size_t, rc, TIDEFS_ORDINARY_GROW_MAX) : len;
+	len = (grow || detached) ? min_t(size_t, rc, TIDEFS_ORDINARY_GROW_MAX) : len;
 	bytes = kvmalloc(len, GFP_KERNEL);
 	if (!bytes) {
 		rc = -ENOMEM;
@@ -428,7 +432,15 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	}
 	mutex_lock(&view->io);
 	now = ktime_get_real_ns();
-	if (grow) {
+	if (detached) {
+		rc = tidefs_ordinary_edit_detached(view->state, inode->i_ino,
+						  iocb->ki_pos, bytes, len, now, &attr);
+		if (!rc) {
+			i_size_write(inode, attr.size);
+			inode->i_blocks = attr.blocks;
+			now = attr.times[1];
+		}
+	} else if (grow) {
 		/* This path already selects and re-admits the full root,
 		 * including inode size and times, for every successful write.
 		 */
@@ -501,6 +513,34 @@ static bool tidefs_ordinary_ns(struct timespec64 ts, s64 *ns)
 	       !check_add_overflow(base, remainder, ns);
 }
 
+static int tidefs_ordinary_resize_detached(struct mnt_idmap *idmap,
+                                           struct dentry *dentry, struct iattr *attrs)
+{
+	const unsigned int allowed = ATTR_SIZE | ATTR_MTIME | ATTR_CTIME | ATTR_FILE;
+	struct inode *inode = d_inode(dentry);
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(inode->i_sb);
+	struct tidefs_ordinary_attr applied;
+	int rc;
+
+	if (!inode->i_private || (attrs->ia_valid & ~allowed) ||
+	    !(attrs->ia_valid & ATTR_FILE) || !(attrs->ia_file->f_mode & FMODE_WRITE))
+		return -EOPNOTSUPP;
+	rc = setattr_prepare(idmap, dentry, attrs);
+	if (rc)
+		return rc;
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_edit_detached(view->state, inode->i_ino, attrs->ia_size,
+					   NULL, 0, ktime_get_real_ns(), &applied);
+	if (!rc) {
+		i_size_write(inode, applied.size);
+		inode->i_blocks = applied.blocks;
+		inode_set_mtime_to_ts(inode, ns_to_timespec64(applied.times[1]));
+		inode_set_ctime_to_ts(inode, ns_to_timespec64(applied.times[2]));
+	}
+	mutex_unlock(&view->io);
+	return rc;
+}
+
 static int tidefs_ordinary_set_file_times(struct mnt_idmap *idmap,
                                            struct dentry *dentry, struct iattr *attrs)
 {
@@ -515,6 +555,8 @@ static int tidefs_ordinary_set_file_times(struct mnt_idmap *idmap,
 
 	if (sb_rdonly(inode->i_sb))
 		return -EROFS;
+	if (attrs->ia_valid & ATTR_SIZE)
+		return tidefs_ordinary_resize_detached(idmap, dentry, attrs);
 	if ((attrs->ia_valid & ~allowed) || !(attrs->ia_valid & ATTR_CTIME) ||
 	    !(attrs->ia_valid & (ATTR_ATIME | ATTR_MTIME)) ||
 	    !(attrs->ia_valid & (ATTR_TOUCH | ATTR_TIMES_SET)))

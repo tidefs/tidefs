@@ -704,7 +704,8 @@ struct Mount {
 /// Read-only mounts use only the immutable initial namespace.
 enum DetachedData {
     Directory,
-    File(Arc<content::File>),
+    File(Arc<content::File>, bool),
+    Private(KVVec<u8>),
     Symlink(KVVec<u8>),
 }
 
@@ -753,6 +754,7 @@ impl Live {
         child: u64,
         stamp: i64,
         directory: bool,
+        writable: bool,
     ) -> Result<(RBTreeNode<u64, Detached>, usize, namespace::Attr)> {
         let (mut attr, data, charge) = if directory {
             (namespace.remove_empty_dir(child)?, DetachedData::Directory, 256)
@@ -768,7 +770,10 @@ impl Live {
                 n.checked_add(e.charge())
                     .ok_or(code::EOVERFLOW)
             })?;
-            (attr, DetachedData::File(file.clone()), charge)
+            if writable {
+                attr.permit_detached_write()?;
+            }
+            (attr, DetachedData::File(file.clone(), writable), charge)
         };
         attr.detach(stamp);
         let total = self
@@ -783,6 +788,72 @@ impl Live {
         // verified extent vector; a symlink owns only a small target copy.
         let pin = RBTreeNode::new(child, Detached { attr, data, charge }, GFP_KERNEL)?;
         Ok((pin, total, attr))
+    }
+
+    // Called with the inode's VFS lock and the mount I/O mutex held. The
+    // immutable pin remains readable until allocation and copying succeed.
+    fn edit_detached(
+        &mut self, inode: u64, offset: u64, write: Option<&[u8]>, stamp: u64,
+    ) -> Result<namespace::Attr> {
+        if self.writer.is_fenced() {
+            return Err(code::EIO);
+        }
+        let pin = self.detached.get_mut(&inode).ok_or_else(ordinary::unsupported)?;
+        let size = pin.attr.size();
+        let eof = match write {
+            Some(bytes) => size.max(offset.checked_add(bytes.len() as u64).ok_or(code::EFBIG)?),
+            None => offset,
+        };
+        let length = usize::try_from(eof).map_err(|_| code::EFBIG)?;
+        if length > content::RESIDENT_BUDGET - 256 {
+            return Err(code::EFBIG);
+        }
+        let keep = size.min(eof) as usize;
+        match &mut pin.data {
+            DetachedData::Private(bytes) if length <= bytes.len() => {
+                // Bytes after EOF are not observable, and are cleared if
+                // this range becomes visible again on a later extension.
+                bytes[keep..length].fill(0);
+            },
+            DetachedData::Private(_) | DetachedData::File(_, true) => {
+                let available = content::RESIDENT_BUDGET - self.detached_bytes;
+                if length + 256 > available {
+                    return Err(code::ENOMEM);
+                }
+                let mut next = KVVec::from_elem(0u8, length, GFP_KERNEL)?;
+                let charge = next.capacity() + 256;
+                if charge > available {
+                    return Err(code::ENOMEM);
+                }
+                match &pin.data {
+                    DetachedData::Private(bytes) => next[..keep].copy_from_slice(&bytes[..keep]),
+                    DetachedData::File(file, true) => {
+                        let mut at = 0;
+                        while at < keep {
+                            let (data, n) = namespace::file_segment(file, size, at as u64, keep - at)?;
+                            if n == 0 {
+                                return Err(ordinary::dirty());
+                            }
+                            if let Some(data) = data {
+                                next[at..at + n].copy_from_slice(data);
+                            }
+                            at += n;
+                        }
+                    },
+                    _ => return Err(ordinary::dirty()),
+                }
+                self.detached_bytes = self.detached_bytes - pin.charge + charge;
+                pin.charge = charge;
+                pin.data = DetachedData::Private(next);
+            },
+            _ => return Err(ordinary::unsupported()),
+        }
+        if let (Some(data), DetachedData::Private(bytes)) = (write, &mut pin.data) {
+            let at = offset as usize;
+            bytes[at..at + data.len()].copy_from_slice(data);
+        }
+        pin.attr.set_detached_size(eof, stamp);
+        Ok(pin.attr)
     }
 
     // Admit the actual native fold shape once per selected root and inode,
@@ -1192,6 +1263,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                         victim,
                         stamp,
                         false,
+                        false,
                     )
                 })
                 .transpose()?;
@@ -1310,11 +1382,8 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
             let resident = live.current.as_ref().unwrap_or(&state.namespace);
             let old_links = resident.attr(child)?.links();
             let keep = !directory && old_links > 1;
-            if write_access && !keep {
-                return Err(ordinary::unsupported());
-            }
             let detached = (!keep)
-                .then(|| live.prepare_detach(resident, child, stamp, directory))
+                .then(|| live.prepare_detach(resident, child, stamp, directory, write_access))
                 .transpose()?;
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
@@ -1588,7 +1657,12 @@ unsafe extern "C" fn tidefs_ordinary_segment(
             Some(live) => {
                 let (data, len) = match live.detached.get(&n) {
                     Some(pin) => match &pin.data {
-                        DetachedData::File(file) => namespace::file_segment(file, pin.attr.size(), offset, len),
+                        DetachedData::File(file, _) => namespace::file_segment(file, pin.attr.size(), offset, len),
+                        DetachedData::Private(bytes) => {
+                            let at = offset.min(pin.attr.size()) as usize;
+                            let count = len.min(pin.attr.size() as usize - at);
+                            Ok((Some(&bytes[at..at + count]), count))
+                        },
                         DetachedData::Directory => return Err(code::EISDIR),
                         DetachedData::Symlink(_) => return Err(code::EINVAL),
                     },
@@ -1615,6 +1689,32 @@ unsafe extern "C" fn tidefs_ordinary_segment(
 
 unsafe extern "C" {
     fn tidefs_ordinary_copy_segment(iter: *mut c_void, data: *const u8, len: usize) -> usize;
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_edit_detached(
+    mount: *const c_void,
+    inode: u64,
+    offset: u64,
+    bytes: *const u8,
+    len: usize,
+    timestamp: u64,
+    attr: *mut namespace::Attr,
+) -> i32 {
+    if timestamp > i64::MAX as u64 {
+        return code::EOVERFLOW.to_errno();
+    }
+    // SAFETY: the C caller pins the inode and buffer under both locks.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            let write = (!bytes.is_null()).then(|| slice::from_raw_parts(bytes, len));
+            *attr = live.edit_detached(inode, offset, write, timestamp)?;
+            Ok(())
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
 }
 
 #[no_mangle]

@@ -70,3 +70,56 @@ Proof. reflexivity. Qed.
 Theorem retained_reference_blocks_eviction s : evict s true = s.
 Proof. reflexivity. Qed.
 End Lifetime.
+
+(* The ordinary mount can only pin the checkpointed bytes on its first
+   last-link transition. A pending range requires a separate transition.
+   Publication result below includes both normal selector readbacks and the
+   installed-state verification. A selected-but-unverified publication can
+   leave the cold root changed; the live caller must never install the pin. *)
+Inductive outcome := Unchanged | Confirmed | Uncertain.
+Record last_unlink := removal {
+  predecessor : nat;
+  successor : nat;
+  detached_birth : nat;
+  held_charge : nat;
+  pin_charge : nat;
+}.
+Definition room (existing extra budget : nat) := Nat.leb (existing + extra) budget.
+Definition install_pin (r : last_unlink) (pending : bool) (budget : nat)
+    (confirmed : outcome) : option (nat * nat) :=
+  if pending || negb (room (held_charge r) (pin_charge r) budget) then None
+  else match confirmed with
+       | Confirmed => Some (successor r, detached_birth r)
+       | _ => None
+       end.
+
+Theorem ordinary_pending_does_not_detach r budget status :
+  install_pin r true budget status = None.
+Proof. reflexivity. Qed.
+
+Theorem ordinary_pin_requires_confirmed_clean_removal r pending budget status selected birth :
+  install_pin r pending budget status = Some (selected, birth) ->
+  pending = false /\ status = Confirmed /\ selected = successor r /\
+  birth = detached_birth r /\ held_charge r + pin_charge r <= budget.
+Proof.
+  unfold install_pin, room.
+  destruct pending, (held_charge r + pin_charge r <=? budget) eqn:B, status;
+    cbn; try discriminate.
+  intros H; inversion H; subst. apply Nat.leb_le in B. repeat split; assumption || reflexivity.
+Qed.
+
+(* The first editable backing can coexist with the immutable pin while it
+   is filled. A later reallocation also reserves its temporary full charge.
+   Truncating within capacity changes logical EOF but keeps that charge. *)
+Definition edit_charge (all old new budget : nat) : option nat :=
+  if Nat.leb old all && room all new budget then Some (all - old + new) else None.
+
+Theorem ordinary_edit_charges_peak all old new budget total :
+  edit_charge all old new budget = Some total ->
+  all + new <= budget /\ total + old = all + new.
+Proof.
+  unfold edit_charge, room. destruct (old <=? all) eqn:A, (all + new <=? budget) eqn:B;
+    cbn; try discriminate.
+  intros H; inversion H; subst. apply Nat.leb_le in A, B.
+  split; [exact B|]. rewrite <- Nat.add_assoc, (Nat.add_comm new old), Nat.add_assoc. now rewrite Nat.sub_add.
+Qed.

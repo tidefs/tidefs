@@ -1399,6 +1399,41 @@ check-list SHA-256:
 The failed initial runner parsed no test and booted no guest; the final
 runner produced the checked results above. This is not a physical cut.
 
+With the rebuilt ordinary VFS module, a clean last unlink publishes the
+removal before marking the inode detached. Only the already-held writers
+can change its bytes. The first edit materializes the pinned bytes;
+replacement allocation counts both old and new backing against the
+32 MiB detached budget. Edits and descriptor sync do not publish a root.
+Last inode eviction drops the pin. No on-disk format changes.
+
+The matched candidate fixture checks `pwrite`, shrink, zero extension,
+a write after a gap, oversized resize refusal, relink refusal, and both
+file sync calls. A second held descriptor sees the edited bytes and the
+replacement retains a different inode and its own bytes. Between the
+namespace sync and the VM cut, all detached edits and syncs leave the
+128 MiB member byte-for-byte unchanged. Cold native and FUSE see only
+the replacement. The alias regression adds four clean-writer cases and
+four pending-head refusal cases (same/cross-parent, inline/indexed);
+the latter check the whole member before and after the refused syscall.
+The final-link regression keeps both descriptors open across the selector
+write fault and verifies both see the live fence. It also checks cold
+predecessor/repair, damaged prepare refusal and native/FUSE handback.
+The first regression invocation finished its four alias groups but
+stopped at the old final-link fixture's refusal assertion; the corrected
+final-link cases were run separately.
+
+| VM102 evidence (rebuilt module, installed CLI and kernel) | SHA-256 |
+| --- | --- |
+| `ordinary-held-writer-build.IkSZZy` inputs and build outputs | `5553fd6939d80fd2560818032ec2c07ee8b823a0ad3a757535c642ea0a204c5c` |
+| Rebuilt VFS module | `39d52b03d889c70dff4978dfecfb724c12b0107d7fd02e0d40415daf637a6162` |
+| `ordinary-held-writer-live.6JoFXi` matched history, 10 boots | `fabadd2133ed79967891f6949e66ca4d5f076aac6d5626fb158938e231d4ceac` |
+| `ordinary-held-writer-regressions.ehKP5W` alias groups, 152 boots | `7143b7e041f5e8245c08fd24a1639b72981e9dfce47adb3eac8504838a3a1977` |
+| `ordinary-held-writer-final-link.PpDe5S` corrected final-link groups, 20 boots | `4fd721d765ef5381518ddd8864b9795e12b56d328a78608e7c69116dff34bb46` |
+| Local namespace proof suite, 236 closed theorems | `54614dbbc390b633431c1f885979cf6abbaf62a11048cbb68177353b97ed1a68` |
+
+This covers the rebuilt module, not a fully rebuilt installed package,
+physical power loss, or performance.
+
 #### Inject a member-read error after selection
 
 A private VFS module used the exact `837133f1f` source and stock Linux
