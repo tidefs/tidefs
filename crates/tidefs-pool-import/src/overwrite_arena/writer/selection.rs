@@ -403,6 +403,10 @@ impl Writer {
             return Err(refusal("arena cut exceeds the write window"));
         }
         let mut writes: [Option<Overwrite>; MAX_WRITES] = std::array::from_fn(|_| None);
+        // A wide, mostly free member can fill its retirement tree before
+        // running low on free grains. Leave a full window of row credit.
+        let aim_to_fold = self.free.len() < self.window.limit() as u64
+            || self.state.retired.len() >= RETIREMENT_LIMIT - self.window.limit();
         let mut folds = self.eligible_retirements();
         let mut pages = if mkdir.is_some() { MKDIR_PAGES } else { 1 };
         for (index, item) in ready.iter().copied().enumerate() {
@@ -411,7 +415,7 @@ impl Writer {
                 return Err(refusal("duplicate inode in arena write cut"));
             }
             // Return selected retirement credit only after collection.
-            let fold = if self.free.len() < self.window.limit() as u64 { folds.next() } else { None };
+            let fold = if aim_to_fold { folds.next() } else { None };
             let write = self.overwrite_edit(mapping, placed, changed_ns, fold)?;
             pages += write.edit_pages();
             writes[index] = Some(write);

@@ -9,7 +9,7 @@ const DATASET: DatasetId = DatasetId([0x77; 16]);
 const KEY: [u8; 32] = [0x44; 32];
 
 #[derive(Clone, Copy)]
-enum Graph { Healthy, MissingRetirement, StaleRetained, AliasedBirth }
+enum Graph { Healthy, MissingRetirement, MissingLiveGrain, MissingRetiredGrain, OutOfBounds, StaleRetained, AliasedBirth }
 
 fn reference(slot: u64) -> ArenaRef {
     ArenaRef { slot, epoch: 1, sequence: 64 + slot, digest: [0; 32] }
@@ -68,13 +68,19 @@ fn install(file: &File, graph: Graph) -> (Choice, Root, [u8; FRAME_BYTES]) {
     store(file, snapshot, &frame);
     let mut snapshot_row = row::<72>(&[1, 1, snapshot.slot, snapshot.epoch, snapshot.sequence]);
     snapshot_row[40..].copy_from_slice(&snapshot.digest);
+    let mut physical = Vec::new();
+    if !matches!(graph, Graph::MissingRetiredGrain) {
+        physical.push(row::<48>(&[0, 2, 1, 41, 1, 2]));
+    }
+    if !matches!(graph, Graph::MissingLiveGrain) {
+        let grain = if matches!(graph, Graph::OutOfBounds) { geometry.grains() } else { 1 };
+        physical.push(row(&[grain, 1, 1, replacement, 2, 0]));
+    }
     let retirement_row = row::<32>(&[2, 0, 1, 41]);
     let root = Root {
         dataset: DATASET, namespace, inode,
         logical: logical_at(5, 1, replacement, 0x5a),
-        physical: leaf(file, 6, Tree::PhysicalGrain, &[
-            row::<48>(&[0, 2, 1, 41, 1, 2]), row(&[1, 1, 1, replacement, 2, 0]),
-        ].concat()),
+        physical: leaf(file, 6, Tree::PhysicalGrain, &physical.concat()),
         retirement: leaf(file, 7, Tree::Retirement, if matches!(graph, Graph::MissingRetirement) { &[] } else { &retirement_row }),
         retained: leaf(file, 8, Tree::Retained, &snapshot_row),
     };
@@ -192,6 +198,9 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
 fn graph_failure_does_not_repair_or_advance_the_selector() {
     for (graph, reason) in [
         (Graph::MissingRetirement, "missing its live or retirement record"),
+        (Graph::MissingLiveGrain, "exact physical birth"),
+        (Graph::MissingRetiredGrain, "retirement record differs"),
+        (Graph::OutOfBounds, "out of geometry or order"),
         (Graph::StaleRetained, "exact physical birth"),
         (Graph::AliasedBirth, "share an allocation birth"),
         (Graph::Healthy, "selected arena tree page failed verification"),
