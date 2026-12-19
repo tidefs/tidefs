@@ -27,7 +27,16 @@ const FOLD_PAGES: usize = 2 * edit::POINT_PAGES;
 const WRITE_PAGES: usize = OVERWRITE_PAGES + FOLD_PAGES;
 const CONTROL_FLOOR: usize = 20;
 const RETIREMENT_LIMIT: usize = 128;
-const OUTSTANDING: usize = 2;
+pub const MAX_WRITES: usize = 4;
+
+#[derive(Clone, Copy)]
+pub enum WriteWindow { Two, Four }
+
+impl WriteWindow {
+    pub const fn limit(self) -> usize {
+        match self { Self::Two => 2, Self::Four => MAX_WRITES }
+    }
+}
 
 pub struct Writer {
     member: AdmittedMember,
@@ -38,7 +47,8 @@ pub struct Writer {
     next_sequence: u64,
     mkdir_in_flight: bool,
     pending_mkdir: Option<Arc<selection::Mkdir>>,
-    pending: [Option<Reservation>; OUTSTANDING],
+    window: WriteWindow,
+    pending: [Option<Reservation>; MAX_WRITES],
     reads: [Option<read::Pin>; read::READ_LIMIT],
     read_credits: read::ReadCredits,
     next_read: u64,
@@ -108,6 +118,10 @@ impl Writer {
     /// Enter a new epoch on an already admitted descriptor. In case of
     /// failure the caller still owns the claim and must tear down admission.
     pub fn start(member: &mut Option<AdmittedMember>, key: &[u8; 32]) -> Result<Self> {
+        Self::start_with_window(member, key, WriteWindow::Two)
+    }
+
+    pub fn start_with_window(member: &mut Option<AdmittedMember>, key: &[u8; 32], window: WriteWindow) -> Result<Self> {
         let admitted = member.as_mut().ok_or_else(|| refusal("no arena import claim"))?;
         let epoch = admitted.begin_writable_epoch(key)?;
         let free = (0..admitted.geometry().grains())
@@ -115,7 +129,7 @@ impl Writer {
         Ok(Self {
             member: member.take().expect("writable epoch has its import claim"),
             choice: epoch.choice, state: epoch.state, free, owner: Arc::new(AtomicBool::new(false)),
-            next_sequence: 1, mkdir_in_flight: false, pending_mkdir: None, pending: [None, None],
+            next_sequence: 1, mkdir_in_flight: false, pending_mkdir: None, window, pending: std::array::from_fn(|_| None),
             reads: [None; read::READ_LIMIT], read_credits: Arc::default(), next_read: 1,
         })
     }
@@ -162,7 +176,7 @@ impl Writer {
         }
         let predecessor = *self.state.live.mappings.get(&mapping)
             .ok_or_else(|| refusal("arena overwrite requires an allocated file grain"))?;
-        let Some(index) = self.pending.iter().position(Option::is_none) else { return Ok(None); };
+        let Some(index) = self.pending[..self.window.limit()].iter().position(Option::is_none) else { return Ok(None); };
         let pending = self.pending.iter().flatten();
         if pending.clone().any(|entry| entry.grant.mapping.0 == mapping.0) { return Ok(None); }
         let reserved = pending.count();

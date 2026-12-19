@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select one completed overwrite or one eligible retirement under the Pool owner.
 
-use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, FOLD_PAGES, OUTSTANDING, OVERWRITE_PAGES};
+use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, FOLD_PAGES, MAX_WRITES, OVERWRITE_PAGES};
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result, ROOT_INODE};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt, sync::Arc};
 use tidefs_canonical_frame::{
@@ -143,7 +143,7 @@ impl Drop for Permit {
 }
 
 enum Mutation {
-    Cut { mkdir: Option<Arc<Mkdir>>, writes: [Option<Overwrite>; OUTSTANDING] },
+    Cut { mkdir: Option<Arc<Mkdir>>, writes: [Option<Overwrite>; MAX_WRITES] },
     Retire { grain: u64, allocation: Allocation },
 }
 
@@ -229,7 +229,7 @@ impl Publication {
         let mut plan = Plan { member, epoch, sequence: &mut self.sequence,
             slots: std::mem::take(&mut self.slots).into_iter(), staged: BTreeMap::new(), replaced: BTreeSet::new() };
         let stage_error = |error| refusal(format!("stage arena publication: {error}"));
-        let mut bodies = [None; OUTSTANDING];
+        let mut bodies = [None; MAX_WRITES];
         match &self.edit {
             Mutation::Cut { mkdir, writes } => {
                 if let Some(edit) = mkdir {
@@ -318,7 +318,7 @@ impl Writer {
 
     /// Select one empty root child and only the exact, already collected writes.
     pub fn begin_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64,
-        ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING])
+        ready: &[Option<(MappingKey, Locator, i64)>])
         -> std::result::Result<(InodeKey, Publication), MkdirError> {
         let edit = self.make_mkdir(name, mode, uid, gid, now)?;
         let key = edit.key;
@@ -376,26 +376,29 @@ impl Writer {
 
     /// Transfer the single publisher with a bounded exact overwrite edit.
     pub fn begin_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<Publication> {
-        self.begin_overwrites([Some((mapping, placed, changed_ns)), None])
+        self.begin_overwrites(&[Some((mapping, placed, changed_ns))])
     }
 
     /// Transfer one finite cut of exact placed grants and any reserved mkdir.
-    pub fn begin_overwrites(&mut self, ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING]) -> Result<Publication> {
+    pub fn begin_overwrites(&mut self, ready: &[Option<(MappingKey, Locator, i64)>]) -> Result<Publication> {
         self.begin_cut(self.pending_mkdir.clone(), ready)
     }
 
     fn begin_cut(&mut self, mkdir: Option<Arc<Mkdir>>,
-        ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING]) -> Result<Publication> {
-        let mut writes: [Option<Overwrite>; OUTSTANDING] = [None, None];
+        ready: &[Option<(MappingKey, Locator, i64)>]) -> Result<Publication> {
+        if ready.len() > MAX_WRITES || ready.iter().flatten().count() > self.window.limit() {
+            return Err(refusal("arena cut exceeds the write window"));
+        }
+        let mut writes: [Option<Overwrite>; MAX_WRITES] = std::array::from_fn(|_| None);
         let mut folds = self.eligible_retirements();
         let mut pages = if mkdir.is_some() { MKDIR_PAGES } else { 1 };
-        for (index, item) in ready.into_iter().enumerate() {
+        for (index, item) in ready.iter().copied().enumerate() {
             let Some((mapping, placed, changed_ns)) = item else { continue; };
             if writes.iter().flatten().any(|write| write.mapping.0 == mapping.0) {
                 return Err(refusal("duplicate inode in arena write cut"));
             }
             // Return selected retirement credit only after collection.
-            let fold = if self.free.len() < OUTSTANDING { folds.next() } else { None };
+            let fold = if self.free.len() < self.window.limit() { folds.next() } else { None };
             let write = self.overwrite_edit(mapping, placed, changed_ns, fold)?;
             pages += write.edit_pages();
             writes[index] = Some(write);
@@ -596,7 +599,7 @@ mod tests {
             for i in 0..12 {
                 let mut name = [b'a'; 255];
                 name[253] = b'A' + i;
-                let (_, work) = writer.begin_mkdir(&name, 0o750, 42, 43, 456, [None; OUTSTANDING]).unwrap();
+                let (_, work) = writer.begin_mkdir(&name, 0o750, 42, 43, 456, &[]).unwrap();
                 writer.finish_publication(work.run()).unwrap();
             }
             let before = writer.choice;
@@ -613,9 +616,9 @@ mod tests {
                 vec![mapping.0.0 as u8; GRAIN_BYTES as usize].into()).unwrap().unwrap());
             assert!(writer.free.is_empty());
             let placed = writes.map(|write| writer.collect(write.run()).unwrap().unwrap());
-            let ready = std::array::from_fn(|i| Some((mappings[i], placed[i], 789)));
+            let ready = std::array::from_fn::<_, 2, _>(|i| Some((mappings[i], placed[i], 789)));
             let dir_name = [b'z'; 255];
-            let edit = writer.begin_mkdir(&dir_name, 0o750, 42, 43, 789, ready);
+            let edit = writer.begin_mkdir(&dir_name, 0o750, 42, 43, 789, &ready);
             assert_eq!(writer.choice, before);
             assert_eq!(writer.state.live.mappings, preferred);
             if extra == 0 {
@@ -682,7 +685,7 @@ mod tests {
         });
         assert_eq!(writer.choice, before);
         assert!(writer.preserves_held_writes(0));
-        let work = writer.begin_overwrites(ready).unwrap();
+        let work = writer.begin_overwrites(&ready).unwrap();
         assert!(work.slots.iter().all(|slot| !pages.contains_key(slot)));
         assert_eq!(writer.visible_mkdir().unwrap().0, key);
         writer.finish_publication(work.run()).unwrap();
@@ -716,13 +719,13 @@ mod tests {
             }
             writer.state.pages.entry(slot).or_insert(initial.root);
         }
-        assert!(matches!(writer.begin_mkdir(b"child", 0o750, 42, 43, 456, [None; OUTSTANDING]), Err(MkdirError::NoSpace)));
+        assert!(matches!(writer.begin_mkdir(b"child", 0o750, 42, 43, 456, &[]), Err(MkdirError::NoSpace)));
         assert_eq!(writer.choice, initial);
         assert_eq!(writer.publisher_head().unwrap().choice(), initial);
         assert!(writer.state.live.inodes.values().all(|inode| inode.name != b"child"));
         let slot = *writer.state.pages.keys().find(|slot| !pages.contains_key(slot)).unwrap();
         writer.state.pages.remove(&slot);
-        let (key, work) = writer.begin_mkdir(b"child", 0o750, 42, 43, 456, [None; OUTSTANDING]).unwrap();
+        let (key, work) = writer.begin_mkdir(b"child", 0o750, 42, 43, 456, &[]).unwrap();
         assert_eq!(work.slots.len(), MKDIR_PAGES);
         assert!(work.slots.iter().all(|slot| !writer.state.pages.contains_key(slot)));
         assert_eq!(ARENA_SLOTS as usize - writer.state.pages.len() - work.slots.len(), CONTROL_FLOOR);

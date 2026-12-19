@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, VecDeque}, ffi::OsStr, io, os::{fd::BorrowedFd
     path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tidefs_canonical_frame::{overwrite_arena::{view::InodeKey, Identity, GRAIN_BYTES}, DatasetId};
 use tidefs_pool_import::overwrite_arena::{admit, Locator, MappingKey, writer::{Dispatch, HostOutcome, MkdirError,
-    PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, Writer}, ROOT_INODE};
+    PendingPlacement, PendingRead, Published, ReadAdmission, ReadReply, ReadView, Writer, WriteWindow, MAX_WRITES}, ROOT_INODE};
 
 pub struct Mount {
     pub member: PathBuf,
@@ -21,11 +21,11 @@ pub struct Mount {
     pub dataset: DatasetId,
     pub key: [u8; 32],
     pub buffered: bool,
+    pub write_window: WriteWindow,
 }
 
 const ROOT: u64 = ROOT_INODE.0;
 const MAX_HANDLES: usize = 64;
-const WRITE_LIMIT: usize = 2;
 const TTL: Duration = Duration::ZERO;
 
 #[derive(Clone, Copy)]
@@ -40,7 +40,7 @@ struct Write {
 }
 struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, synchronous: bool, reply: ReplyWrite }
 struct Sync { ino: Option<u64>, reply: ReplyEmpty }
-enum Selecting { Writes([bool; WRITE_LIMIT]), Retire, Mkdir(InodeKey, ReplyEntry, [bool; WRITE_LIMIT]) }
+enum Selecting { Writes([bool; MAX_WRITES]), Retire, Mkdir(InodeKey, ReplyEntry, [bool; MAX_WRITES]) }
 
 struct Arena {
     writer: Option<Writer>,
@@ -48,9 +48,10 @@ struct Arena {
     handles: BTreeMap<u64, Handle>,
     last_handle: u64,
     reads: [Option<Read>; 2],
-    writes: [Option<Write>; WRITE_LIMIT],
+    writes: [Option<Write>; MAX_WRITES],
     broken: bool,
     buffered: bool,
+    write_window: WriteWindow,
     sealing: bool,
     control: Control,
     selecting: Option<Selecting>,
@@ -183,7 +184,7 @@ impl Arena {
         }
     }
 
-    fn placed_cut(&self) -> [Option<(MappingKey, Locator, i64)>; WRITE_LIMIT] {
+    fn placed_cut(&self) -> [Option<(MappingKey, Locator, i64)>; MAX_WRITES] {
         std::array::from_fn(|i| {
             let write = self.writes[i].as_ref()?;
             let (placed, changed) = write.placed?;
@@ -208,7 +209,7 @@ impl Arena {
             return Ok(());
         }
         if self.buffered && self.selecting.is_some() { return Ok(()); }
-        // Waiting and posted requests share the same two-slot byte budget.
+        // Waiting and posted requests share the same finite byte budget.
         // Credit is spent only after the owner collects the exact retirement.
         while self.owner().has_free_grain() {
             let Some(write) = self.waiting.pop_front() else { break; };
@@ -228,7 +229,7 @@ impl Arena {
             ready[1] = None;
         }
         if self.owner().visible_mkdir().is_some() || ready.iter().any(Option::is_some) {
-            let work = self.owner_mut().begin_overwrites(ready).map_err(|e| io::Error::other(e.to_string()))?;
+            let work = self.owner_mut().begin_overwrites(&ready).map_err(|e| io::Error::other(e.to_string()))?;
             self.control.submit(work)?;
             self.selecting = Some(Selecting::Writes(ready.map(|write| write.is_some())));
             return Ok(());
@@ -346,7 +347,7 @@ impl Arena {
     fn wait(&mut self, kernel: BorrowedFd<'_>) -> io::Result<()> {
         loop {
             let (kernel_ready, control_ready) = {
-                let mut events = Vec::with_capacity(6);
+                let mut events = Vec::with_capacity(4 + self.write_window.limit());
                 events.push(PollFd::new(&kernel, PollFlags::IN));
                 events.push(PollFd::new(&self.control.ready, PollFlags::IN));
                 events.extend(self.reads.iter().flatten().filter_map(|job| job.pending.as_ref())
@@ -394,7 +395,7 @@ impl Filesystem for Arena {
             let ready = self.placed_cut();
             if self.owner().visible_mkdir().is_some() || ready.iter().any(Option::is_some) {
                 let writer = self.owner_mut();
-                if let Err(error) = writer.begin_overwrites(ready).and_then(|work| writer.finish_publication(work.run())) {
+                if let Err(error) = writer.begin_overwrites(&ready).and_then(|work| writer.finish_publication(work.run())) {
                     eprintln!("arena export selection: {error}");
                     self.broken = true;
                 }
@@ -466,7 +467,7 @@ impl Filesystem for Arena {
         let ready = self.placed_cut();
         // DefaultPermissions enforces root write/search permission. This
         // carrier has no setgid parent or ACL inheritance.
-        let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode, uid, gid, now, ready) {
+        let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode, uid, gid, now, &ready) {
             Ok(issued) => issued,
             Err(error) => { self.refuse_mkdir(error, reply); return; }
         };
@@ -576,7 +577,7 @@ impl Filesystem for Arena {
             reply.error(libc::EAGAIN);
             return;
         }
-        if charged >= WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.ino == Some(ino)) {
+        if charged >= self.write_window.limit() || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.ino == Some(ino)) {
             if self.buffered {
                 self.sealing = true;
                 self.drive_or_fence();
@@ -608,6 +609,9 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
     if !config.pool_name.starts_with("arena-qa-") || !config.mountpoint.is_absolute() || !config.mountpoint.is_dir()
         || !std::fs::symlink_metadata(&config.member).is_ok_and(|m| m.is_file())
     { return Err("arena mount requires a disposable regular member and existing absolute mountpoint".into()); }
+    if matches!(config.write_window, WriteWindow::Four) && !config.buffered {
+        return Err("four arena write grants require buffered writes".into());
+    }
     let control = Control::start().map_err(|e| e.to_string())?;
     let mut admitted = Some(admit(&config.member, &config.locks, config.identity, false).map_err(|e| e.to_string())?);
     let claim = admitted.as_ref().expect("admitted claim");
@@ -618,7 +622,7 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
         admitted.take().expect("admitted claim").export().map_err(|e| e.to_string())?;
         return Err(verified.err().unwrap_or_else(|| "arena mount identity differs from selected Pool and dataset".into()));
     }
-    let writer = match Writer::start(&mut admitted, &config.key) {
+    let writer = match Writer::start_with_window(&mut admitted, &config.key, config.write_window) {
         Ok(writer) => writer,
         Err(error) => {
             admitted.take().expect("remaining claim").export().map_err(|e| format!("{error}; arena export: {e}"))?;
@@ -626,8 +630,9 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
         }
     };
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
-        reads: [None, None], writes: [None, None], broken: false, buffered: config.buffered, sealing: false, control,
-        selecting: None, waiting: VecDeque::with_capacity(WRITE_LIMIT), syncs: [None, None] };
+        reads: [None, None], writes: std::array::from_fn(|_| None), broken: false, buffered: config.buffered,
+        write_window: config.write_window, sealing: false, control,
+        selecting: None, waiting: VecDeque::with_capacity(config.write_window.limit()), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];
     let mut session = Session::new(arena, &config.mountpoint, &options).map_err(|e| e.to_string())?;
