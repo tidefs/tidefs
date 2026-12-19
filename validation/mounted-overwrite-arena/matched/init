@@ -4,7 +4,7 @@
 set -eu
 export PATH=/bin LC_ALL=C
 bb=/bin/busybox
-trap 'rc=$?; echo "BENCH-FAIL $rc"; [ ! -f /tmp/owner.log ] || $bb tail -30 /tmp/owner.log; $bb cat /proc/mounts; $bb poweroff -f' EXIT
+trap 'rc=$?; echo "BENCH-FAIL $rc"; [ ! -f /tmp/owner.log ] || $bb tail -30 /tmp/owner.log; [ ! -f /tmp/bench.log ] || $bb tail -8 /tmp/bench.log; $bb cat /proc/mounts; $bb poweroff -f' EXIT
 $bb mount -t devtmpfs dev /dev
 exec </dev/console >/dev/console 2>&1
 $bb mount -t proc proc /proc
@@ -13,15 +13,26 @@ $bb mkdir -m 700 /run/locks /run/sockets
 $bb mkdir -p /dev/disk/by-id
 $bb ln -s /proc/self/mounts /etc/mtab
 umask 022
-phase= arm= turns=
-for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; esac; done
+phase= arm= turns= cut=
+for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_turns=*) turns=${word#*=} ;; bench_cut=*) cut=${word#*=} ;; esac; done
 [ "$(uname -r)" = 7.3.8 ]
 [ -b /dev/vda1 ] && [ ! -b /dev/vdb ]
 [ "$($bb cat /sys/class/block/vda1/start)" = 2048 ]
-[ "$($bb cat /sys/class/block/vda1/size)" = 4190208 ]
+if [ "$arm" = raw ]; then
+    [ "$($bb cat /sys/class/block/vda1/size)" = 135680 ] || { echo 'wrong raw partition size'; exit 2; }
+    [ "$($bb ls /sys/block | $bb grep -E '^(vd|sd|nvme|hd)')" = vda ] || { echo 'unexpected guest disk'; exit 2; }
+    # The kernel can provide virtual tunnel interfaces with -nic none.
+    # Refuse any hardware-backed interface in this scratch guest.
+    for link in /sys/class/net/*; do
+        [ ! -e "$link/device" ] || { echo "unexpected guest network device: $link"; exit 2; }
+    done
+else
+    [ "$($bb cat /sys/class/block/vda1/size)" = 4190208 ]
+fi
 zpool_name=benchsync
 pool=arena-qa-matched
 member=/backing/member
+[ "$arm" != raw ] || member=/dev/vda1
 arena_ids='01010101010101010101010101010101 02020202020202020202020202020202 03030303030303030303030303030303'
 $bb head -c 32 /dev/zero | $bb tr '\000' D > /run/arena-key
 case "$arm" in
@@ -29,7 +40,7 @@ zfs)
     for module in $($bb cat /init.modules); do $bb insmod "$module"; done
     [ -c /dev/zfs ]; zfs version; export ZPOOL_IMPORT_PATH=/dev
     ;;
-eager|buffered)
+eager|buffered|raw)
     $bb mount -t fusectl fusectl /sys/fs/fuse/connections
     for lane in read write; do
         tidefs-arena-host "$lane" /run/sockets /run/locks 3 2 &
@@ -50,16 +61,32 @@ mount_fs() {
         if [ "$how" = cold ]; then zpool import -d /dev/vda1 -o readonly=on -N "$zpool_name"; zfs mount -o ro "$zpool_name"
         else zpool import -d /dev/vda1 -N "$zpool_name"; zfs mount "$zpool_name"; fi
     else
-        $bb mount -t ext4 -o noatime /dev/vda1 /backing
+        if [ "$arm" != raw ]; then $bb mount -t ext4 -o noatime /dev/vda1 /backing; fi
         if [ "$how" = seed ]; then
-            tidefs-arena-seed "$member" "$pool" $arena_ids 8 </run/arena-key
-            workload allocate "$member" 0
-            $bb umount /backing
+            if [ "$arm" = raw ]; then
+                seed=/backing/seed
+                tidefs-arena-seed "$seed" "$pool" $arena_ids 8 </run/arena-key
+                [ "$($bb stat -c %s "$seed")" = 69468160 ]
+                $bb dd if="$seed" of="$member" bs=4096 conv=fsync
+                $bb cmp "$seed" "$member"
+                $bb rm "$seed"
+            else
+                tidefs-arena-seed "$member" "$pool" $arena_ids 8 </run/arena-key
+                workload allocate "$member" 0
+                $bb umount /backing
+            fi
             return
         fi
         mode=
         [ "$arm" = eager ] || mode=--buffered-writes
-        tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        if [ "$how" = cut ]; then
+            case "$cut" in witness|one-normal) ;; *) exit 2 ;; esac
+            LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_MEMBER="$member" TIDEFS_ARENA_QA_STAGE="$cut" \
+                TIDEFS_ARENA_QA_ARM=/run/cut.arm TIDEFS_ARENA_QA_READY=/run/cut.ready \
+                tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        else
+            tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids $mode </run/arena-key >/tmp/owner.log 2>&1 &
+        fi
         owner=$!
         for i in $($bb seq 1 200); do
             if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then break; fi
@@ -77,7 +104,7 @@ settle() {
     else
         $bb umount /mnt
         wait "$owner"
-        $bb umount /backing
+        [ "$arm" = raw ] || $bb umount /backing
     fi
 }
 
@@ -100,7 +127,7 @@ run)
     workload bench /mnt "$turns" > /tmp/bench.log
     # Outside the one-turn timing sample, verify the barrier rather than
     # allowing teardown to select the pending cut on behalf of syncfs.
-    if [ "$arm" = buffered ] && [ "$turns" = 1 ]; then
+    if [ "$arm" != eager ] && [ "$arm" != zfs ] && [ "$turns" = 1 ]; then
         [ "$(workload selector "$member" 0)" = "$((initial + 1))" ]
         echo 'BENCH-BARRIER'
     fi
@@ -109,14 +136,56 @@ run)
     stamp end >> /tmp/bench.log
     $bb cat /sys/block/vda/stat > /tmp/io-after
     if [ "$arm" != zfs ]; then
-        $bb mount -t ext4 -o ro,noload,noatime /dev/vda1 /backing
+        [ "$arm" = raw ] || $bb mount -t ext4 -o ro,noload,noatime /dev/vda1 /backing
         final=$(workload selector "$member" 0)
-        $bb umount /backing
+        [ "$arm" = raw ] || $bb umount /backing
         printf 'BENCH-SELECT %s %s\n' "$initial" "$final"
     fi
     $bb cat /tmp/bench.log /tmp/settle.log
     printf 'BENCH-IO-before '; $bb cat /tmp/io-before
     printf 'BENCH-IO-after '; $bb cat /tmp/io-after
+    ;;
+cut)
+    [ "$arm:$turns" = raw:1 ]
+    mount_fs seed
+    mount_fs cut
+    initial=$(workload selector "$member" 0)
+    : > /run/cut.arm
+    workload bench /mnt 1 >/tmp/bench.log 2>&1 &
+    client=$!
+    for i in $($bb seq 1 400); do
+        [ ! -e /run/cut.ready ] || break
+        kill -0 "$client"
+        kill -0 "$owner"
+        $bb sleep .025
+    done
+    [ -e /run/cut.ready ]
+    printf 'BENCH-CUT %s %s\n' "$cut" "$initial"
+    workload copies "$member" 0
+    kill -KILL "$owner"
+    if wait "$owner"; then exit 2; else [ "$?" -eq 137 ]; fi
+    if wait "$client"; then exit 2; fi
+    $bb grep 'syncfs turn' /tmp/bench.log
+    $bb umount /mnt
+    workload copies "$member" 0
+    # Persist this observed process-cut image. This is not a power cut.
+    $bb sync
+    ;;
+default-refuse)
+    [ "$arm" = raw ]
+    if default-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids --buffered-writes \
+            </run/arena-key >/tmp/owner.log 2>&1; then exit 2; fi
+    $bb grep 'requires an admitted disposable member' /tmp/owner.log
+    if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then exit 2; fi
+    echo 'BENCH-DEFAULT-REFUSED'
+    ;;
+refuse)
+    [ "$arm" = raw ]
+    if tidefs-arena-mount "$member" /mnt /run/locks /run/sockets "$pool" $arena_ids --buffered-writes \
+            </run/arena-key >/tmp/owner.log 2>&1; then exit 2; fi
+    $bb grep 'verify selected overwrite arena root: UnverifiedClosure' /tmp/owner.log
+    if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then exit 2; fi
+    echo 'BENCH-REFUSED'
     ;;
 cold)
     mount_fs cold

@@ -15,9 +15,10 @@ from pathlib import Path
 from elf import elf_runtime_paths
 
 HERE = Path(__file__).resolve().parent
-ROUNDS = [('eager', 'buffered', 'zfs'), ('buffered', 'zfs', 'eager'), ('zfs', 'eager', 'buffered')]
+ROUNDS = [('buffered', 'raw', 'zfs'), ('raw', 'zfs', 'buffered'), ('zfs', 'buffered', 'raw')]
 START_SECTOR = 2048
 SECTORS = 4190208
+RAW_SECTORS = 135680
 
 
 def checked(*argv, **kw):
@@ -52,6 +53,7 @@ def make_initrd(opts):
         (root / 'bin' / applet).symlink_to('busybox')
     for name in ('seed', 'host', 'mount'):
         binary(opts.binaries / ('tidefs-arena-' + name), 'tidefs-arena-' + name)
+    binary(opts.binaries / 'default-arena-mount', 'default-arena-mount')
     for name in ('zpool', 'zfs'):
         matches = [opts.userspace / sub / name for sub in ('bin', 'sbin')
                    if (opts.userspace / sub / name).is_file()]
@@ -83,6 +85,8 @@ def make_initrd(opts):
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
         checked('cc', '-static', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
+    checked('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', HERE / 'cut.c',
+            '-o', root / 'bin/arena-cut.so', '-ldl')
     archive = opts.artifacts / 'root.cpio'
     with archive.open('xb') as out:
         checked('cpio', '--null', '--quiet', '-o', '-H', 'newc', cwd=root, stdout=out,
@@ -91,11 +95,11 @@ def make_initrd(opts):
     return archive.with_suffix('.cpio.gz')
 
 
-def boot(opts, archive, disk, log, arm, phase, turns):
+def boot(opts, archive, disk, log, arm, phase, turns, cut="none"):
     args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '2048',
             '-nodefaults', '-no-user-config', '-no-reboot', '-display', 'none', '-nic', 'none', '-monitor', 'none',
             '-serial', 'stdio', '-kernel', opts.kernel, '-initrd', archive, '-append',
-            f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 bench_arm={arm} bench_phase={phase} bench_turns={turns}',
+            f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 bench_arm={arm} bench_phase={phase} bench_turns={turns} bench_cut={cut}',
             '-drive', f'if=none,id=member,file={disk},format=raw,cache=none,werror=report,discard=ignore', '-device', 'virtio-blk-pci,drive=member']
     with log.open('xb') as out:
         checked(*args, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, timeout=165)
@@ -131,37 +135,87 @@ def timed_row(text, arm, turns):
     return result
 
 
+def create_disk(disk, arm):
+    sectors = RAW_SECTORS if arm == 'raw' else SECTORS
+    with disk.open('xb') as f:
+        os.posix_fallocate(f.fileno(), 0, 2 << 30)
+        part = struct.pack('<B3sB3sII', 0, b'\0'*3, 0x83, b'\0'*3, START_SECTOR, sectors)
+        f.write(bytes(446) + part + bytes(48) + b'\x55\xaa')
+        f.flush()
+        os.fsync(f.fileno())
+    assert disk.is_file() and not disk.is_symlink() and disk.stat().st_nlink == 1
+    if arm == 'buffered':
+        checked('/usr/sbin/mkfs.ext4', '-qF', '-b', '4096', '-E',
+                f'offset={START_SECTOR * 512},lazy_itable_init=0,lazy_journal_init=0', disk, str(sectors // 8))
+    assert disk.stat().st_size == 2 << 30
+
+
+def verify_raw_cuts(opts, archive):
+    for cut in ('witness', 'one-normal'):
+        disk = opts.artifacts / f'{cut}.member'
+        create_disk(disk, 'raw')
+        cut_log = boot(opts, archive, disk, disk.with_suffix('.run'), 'raw', 'cut', 1, cut)
+        initial, = map(int, re.findall(rf'^BENCH-CUT {cut} (\d+)$', cut_log, re.M))
+        observed = [tuple(map(int, row)) for row in re.findall(r'^BENCH-COPIES (\d+) (\d+) (\d+)$', cut_log, re.M)]
+        expected = 0 if cut == 'witness' else 1
+        normals = (initial, initial) if not expected else (
+            (initial, initial + 1) if (initial + 1) & 1 else (initial + 1, initial))
+        assert observed == [(*normals, initial + 1)] * 2, (cut, observed)
+        cold = boot(opts, archive, disk, disk.with_suffix('.cold'), 'raw', 'cold', expected)
+        assert {'BENCH-EXACT', 'BENCH-RETAINED'}.issubset(cold.splitlines()), cold[-8000:]
+        if not expected:
+            before = image_hash(disk)
+            refuse = boot(opts, archive, disk, opts.artifacts / 'default-raw.cold', 'raw', 'default-refuse', 0)
+            assert 'BENCH-DEFAULT-REFUSED' in refuse.splitlines() and image_hash(disk) == before
+            print(json.dumps({'default_raw': 'refused', 'unchanged_image': True}), flush=True)
+        if expected:
+            # After cold verification the writable recovery has converged.
+            # Damage one byte in the selected root on this exact scratch image.
+            with disk.open('r+b') as f:
+                assert f.seek(START_SECTOR * 512 + 282624) and f.read(8) == b'TIDERNG1'
+                f.seek(START_SECTOR * 512 + 282624 + 48)
+                slot, = struct.unpack('<Q', f.read(8))
+                assert slot < 16384
+                offset = START_SECTOR * 512 + (1 << 20) + slot * 4096 + 64
+                f.seek(offset)
+                old, = f.read(1)
+                f.seek(offset)
+                assert f.write(bytes([old ^ 1])) == 1
+                f.flush()
+                os.fsync(f.fileno())
+            before = image_hash(disk)
+            refuse = boot(opts, archive, disk, opts.artifacts / 'damaged-root.cold', 'raw', 'refuse', 0)
+            assert 'BENCH-REFUSED' in refuse.splitlines() and image_hash(disk) == before
+            print(json.dumps({'damaged_selected_root': 'refused', 'unchanged_image': True}), flush=True)
+        print(json.dumps({'cut': cut, 'exact_turn': expected, 'copies': observed[0], 'retained': True}), flush=True)
+        disk.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--mode', choices=('smoke', 'matrix'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts'), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
     opts.artifacts.mkdir(mode=0o700)
     print(json.dumps({path.name: image_hash(path) for path in
-                      (*sorted(opts.binaries.glob('tidefs-arena-*')), opts.kernel, opts.busybox)}), flush=True)
+                      (*sorted(opts.binaries.glob('tidefs-arena-*')), opts.binaries / 'default-arena-mount',
+                       opts.kernel, opts.busybox)}), flush=True)
     archive = make_initrd(opts)
     print(json.dumps({'initrd_sha256': image_hash(archive), 'modules': str(opts.modules),
                       'userspace': str(opts.userspace)}), flush=True)
+    if opts.mode == 'cuts':
+        verify_raw_cuts(opts, archive)
+        return
     turns = 1 if opts.mode == 'smoke' else 64
     for r, arms in enumerate(ROUNDS[:1] if opts.mode == 'smoke' else ROUNDS):
         for arm in arms:
             disk = opts.artifacts / f'{r}-{arm}.member'
-            with disk.open('xb') as f:
-                os.posix_fallocate(f.fileno(), 0, 2 << 30)
-                part = struct.pack('<B3sB3sII', 0, b'\0'*3, 0x83, b'\0'*3, START_SECTOR, SECTORS)
-                f.write(bytes(446) + part + bytes(48) + b'\x55\xaa')
-                f.flush()
-                os.fsync(f.fileno())
-            if arm != 'zfs':
-                assert disk.is_file() and not disk.is_symlink() and disk.stat().st_nlink == 1
-                checked('/usr/sbin/mkfs.ext4', '-qF', '-b', '4096', '-E',
-                        f'offset={START_SECTOR * 512},lazy_itable_init=0,lazy_journal_init=0', disk, str(SECTORS // 8))
-                assert disk.stat().st_size == 2 << 30
+            create_disk(disk, arm)
             live = boot(opts, archive, disk, disk.with_suffix('.run'), arm, 'run', turns)
             row = timed_row(live, arm, turns)
-            if turns == 1 and arm == 'buffered':
+            if turns == 1 and arm != 'zfs':
                 assert 'BENCH-BARRIER' in live.splitlines()
             cold = boot(opts, archive, disk, disk.with_suffix('.cold'), arm, 'cold', turns)
             if arm == 'zfs':
