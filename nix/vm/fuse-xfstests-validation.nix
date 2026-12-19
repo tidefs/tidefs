@@ -2111,11 +2111,20 @@ CRASHCMDS
     if [ "$QEMU_TIMED_OUT" -eq 1 ]; then
       # An earlier row result does not establish that the VM completed.
       printf '\nTIDEFS-ROW BLOCKED: qemu_timeout -- QEMU did not complete within %ss\n' "$TIMEOUT_SEC" >> "$VAL_LOG"
+      # Allow the guest's serial CRLF, but not a start banner quoted inside
+      # a diagnostic or a row outside this run's request.
       ACTIVE_XFSTEST=$(
-        grep -aEo '=== Running [^[:space:]]+ ===' "$VAL_LOG" 2>/dev/null \
-          | tail -1 \
-          | sed 's/^=== Running //; s/ ===$//' \
-          | tr -d '\r' || true
+        LC_ALL=C ${pkgs.gawk}/bin/awk -v tests="$TEST_LIST" '
+          BEGIN {
+            count = split(tests, names, " ")
+            for (i = 1; i <= count; i++) requested[names[i]] = 1
+          }
+          /^=== Running / {
+            sub(/\r$/, "")
+            if ($3 in requested && $0 == "=== Running " $3 " ===") active = $3
+          }
+          END { if (active != "") print active }
+        ' "$VAL_LOG"
       )
       if [ -n "$ACTIVE_XFSTEST" ]; then
         active_op="xfstests_$ACTIVE_XFSTEST"

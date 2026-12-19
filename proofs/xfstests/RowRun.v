@@ -372,3 +372,60 @@ Theorem fuse_report_replays_effective_deadline explicit configured minimum ambie
 Proof. reflexivity. Qed.
 
 Print Assumptions fuse_report_replays_effective_deadline.
+
+(* The serial parser supplies a row only for an exact start line. Ignore
+   other lines and starts outside this run's request. The input is in
+   reverse serial order so the first accepted start is the latest one. *)
+Fixpoint timeout_start requested (newest_first : list (option nat)) : option nat :=
+  match newest_first with
+  | [] => None
+  | Some row :: rest =>
+      if existsb (Nat.eqb row) requested then Some row else timeout_start requested rest
+  | None :: rest => timeout_start requested rest
+  end.
+
+Lemma timeout_start_is_requested requested lines row :
+  timeout_start requested lines = Some row ->
+  In row requested /\ In (Some row) lines.
+Proof.
+  induction lines as [|[started|] rest IH]; simpl; [discriminate| |].
+  - destruct (existsb (Nat.eqb started) requested) eqn:E.
+    + intros [= <-]. split; [|now left].
+      apply existsb_exists in E as [other [Hin Eq]]. apply Nat.eqb_eq in Eq. now subst.
+    + intro H. apply IH in H. intuition.
+  - intro H. apply IH in H. intuition.
+Qed.
+
+Definition timeout_failure requested lines rows : option nat :=
+  match timeout_start requested lines with
+  | Some row => match reported row rows with None => Some row | Some _ => None end
+  | None => None
+  end.
+
+Theorem timeout_failure_needs_latest_requested_start requested lines rows row :
+  timeout_failure requested lines rows = Some row <->
+  timeout_start requested lines = Some row /\ reported row rows = None.
+Proof.
+  unfold timeout_failure. destruct (timeout_start requested lines) as [started|]; [|intuition discriminate].
+  destruct (reported started rows) eqn:R.
+  - split; [discriminate|]. intros [[= <-] H]. congruence.
+  - split; intros H; [injection H as <-; auto | destruct H as [[= ->] _]; reflexivity].
+Qed.
+
+Theorem timeout_ignores_newest_ordinary_line requested lines rows :
+  timeout_failure requested (None :: lines) rows = timeout_failure requested lines rows.
+Proof. reflexivity. Qed.
+
+Theorem timeout_ignores_newest_unrequested_start requested lines rows started :
+  ~ In started requested ->
+  timeout_failure requested (Some started :: lines) rows = timeout_failure requested lines rows.
+Proof.
+  intros H. unfold timeout_failure. cbn [timeout_start].
+  destruct (existsb (Nat.eqb started) requested) eqn:E; [|reflexivity].
+  apply existsb_exists in E as [other [Hin Eq]]. apply Nat.eqb_eq in Eq. now subst.
+Qed.
+
+Print Assumptions timeout_start_is_requested.
+Print Assumptions timeout_failure_needs_latest_requested_start.
+Print Assumptions timeout_ignores_newest_ordinary_line.
+Print Assumptions timeout_ignores_newest_unrequested_start.
