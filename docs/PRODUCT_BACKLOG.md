@@ -12471,6 +12471,13 @@ acknowledged FUSE and ublk bytes on reimport before a clean export. See the
 [installed shutdown gate](../validation/mounted-volume-preparation/README.md#fuse-connection-abort).
 This does not qualify older kernels' abort reporting or physical power loss.
 
+**Taken — snajpagent a013, stop the owner after a failed explicit FUSE root close.**
+An explicit `filesystem unmount` can retire the managed root while
+returning a carrier error. Check that the owner stops and withholds clean
+label export, with exact recovery on reimport. A refusal before retirement,
+a healthy root unmount, and a failed child close must keep their existing
+lifetime behavior. External unmount and ublk behavior are unchanged.
+
 **FUSE teardown returns its original sync error.** On `0a7303ef7`, a
 failed member sync during normal teardown appeared in the owner log, but
 `pool export` reported only the later reopen requirement. Installed
