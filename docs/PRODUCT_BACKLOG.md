@@ -46823,12 +46823,16 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
-**Taken — session three, exact read-only import of raw 2+1 with one absent member.**
-Exercise FUSE import after removing one member from a cleanly exported Pool.
-Verify that the durable roster identifies the absent index, the two present
-stripes agree with selected receipt authority, and selected filesystem bytes
-are exact, or refuse before mounting. Keep writable admission, explicit
-rebuild, missing-plus-corrupt survivors, and full-protection scrub separate.
+**Verified on VM104 — clean mounted export, exact cold read-only raw 2+1 with one absent member.**
+The [mounted fixture](../validation/mounted-ec-body-read/README.md#clean-mounted-export-with-one-member-absent)
+passed all six Strict/Writeback omissions and preserved all member bytes.
+Scrub correctly refused to claim full protection. A later full-roster write
+from the previous CLI left the old witness bytes present but invalid; the
+subset refused and the full roster recovered the successor. This does not
+qualify arbitrary interrupted publication, physical power loss, degraded
+writable admission or rebuild. Healthy export and reopen measured 121.69 ms
+vs 120.77 ms on the control and 108.61 ms on OpenZFS; the write and first-read
+performance targets remain open.
 
 | Origin | Carry-forward work |
 | --- | --- |

@@ -7208,6 +7208,14 @@ impl PoolDatasetOwner {
         self.close_selected_filesystem(self.idle_reclaim)
     }
 
+    /// Complete a named local export after the owner has joined all carriers.
+    /// Startup unwind and ordinary close do not mint degraded admission.
+    pub fn close_mounted_for_export(&mut self) -> Result<()> {
+        self.close_mounted()?;
+        self.store.pool_mut().seal_drained_ec_export()?;
+        Ok(())
+    }
+
     fn close_selected_filesystem(&mut self, drain_idle_reclaim: bool) -> Result<()> {
         let _released_locks = self.release_all_locks_for_mount();
         self.stop_background_scheduler();

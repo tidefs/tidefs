@@ -487,7 +487,7 @@ impl RawMutationGate {
         self.0.load(Ordering::Acquire) & Self::TRANSITION_FENCED != 0
     }
 
-    fn fence_transition(&self) {
+    pub(crate) fn fence_transition(&self) {
         self.0.fetch_or(Self::TRANSITION_FENCED, Ordering::Release);
     }
 }
@@ -9528,6 +9528,76 @@ impl LocalObjectStore {
             .ok_or(StoreError::InvalidOptions { reason: "raw canonical receipt birth absent or retired" })?;
         let (decoded, birth) = Self::raw_receipt_birth(&self.current_file, &self.root, self.capacity_bytes(), location)?;
         Ok((location, decoded, birth))
+    }
+
+    // One closed-export witness, in Store-header padding. It is not a
+    // selector. The digest covers this exact member, roster, root and raw tip.
+    const EC_EXPORT_OFFSET: u64 = DESTROY_INTENT_OFFSET - 512;
+    const EC_EXPORT_LEN: usize = 96;
+    const EC_EXPORT_FITS_HEADER: () = assert!(
+        Self::EC_EXPORT_OFFSET >= BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE
+            && Self::EC_EXPORT_OFFSET + Self::EC_EXPORT_LEN as u64 <= DESTROY_INTENT_OFFSET
+    );
+
+    fn ec_export_wire(&self, evidence: &[u8; 80]) -> Result<[u8; Self::EC_EXPORT_LEN]> {
+        let () = Self::EC_EXPORT_FITS_HEADER;
+        let invalid = || StoreError::InvalidOptions {
+            reason: "degraded erasure import requires a settled export frontier",
+        };
+        let span = self.raw_span.filter(|span| !span.needs_repair()).ok_or_else(invalid)?;
+        let choice = self.raw_receipt_selection.filter(|choice| {
+            choice.receipt().is_some() && choice.intent().is_none()
+        }).ok_or_else(invalid)?;
+        if span.held_workspace().is_some() || self.raw_span_transition_uncertain
+            || self.current_offset.checked_add(RECORD_HEADER_LEN_U64)
+                .is_none_or(|end| end > span.end.min(self.capacity_bytes()))
+        {
+            return Err(invalid());
+        }
+        self.verify_raw_receipt_selector()?;
+        let mut stop = [0xff; RECORD_HEADER_LEN];
+        self.current_file.read_exact_at(&mut stop, self.current_offset)
+            .map_err(|source| io_error("read erasure export stop", &self.root, source))?;
+        if stop != [0; RECORD_HEADER_LEN] {
+            return Err(invalid());
+        }
+        let tip = span.selector().encode(span.identity());
+        let birth = choice.receipt().expect("checked receipt birth");
+        let mut bytes = [0; Self::EC_EXPORT_LEN];
+        bytes[..8].copy_from_slice(b"TFSECEX1");
+        bytes[8..16].copy_from_slice(&self.next_sequence.to_le_bytes());
+        bytes[16..24].copy_from_slice(&self.current_offset.to_le_bytes());
+        bytes[24..32].copy_from_slice(&birth.sequence.to_le_bytes());
+        bytes[32..64].copy_from_slice(&birth.digest);
+        let mut hash = blake3::Hasher::new_derive_key("tidefs:raw-member:closed-erasure-export:v1");
+        hash.update(evidence);
+        hash.update(&tip);
+        hash.update(&bytes[..64]);
+        bytes[64..].copy_from_slice(hash.finalize().as_bytes());
+        Ok(bytes)
+    }
+
+    pub(crate) fn verify_ec_export(&self, evidence: &[u8; 80]) -> Result<()> {
+        let expected = self.ec_export_wire(evidence)?;
+        let mut found = [0; Self::EC_EXPORT_LEN];
+        self.current_file.read_exact_at(&mut found, Self::EC_EXPORT_OFFSET)
+            .map_err(|source| io_error("read erasure export witness", &self.root, source))?;
+        if found != expected {
+            return Err(StoreError::InvalidOptions {
+                reason: "degraded erasure import lacks an exact current clean-export witness",
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn seal_ec_export(&self, evidence: &[u8; 80]) -> Result<()> {
+        self.ensure_writable("seal erasure export")?;
+        let bytes = self.ec_export_wire(evidence)?;
+        self.current_file.write_all_at(&bytes, Self::EC_EXPORT_OFFSET)
+            .map_err(|source| io_error("write erasure export witness", &self.root, source))?;
+        self.current_file.sync_data()
+            .map_err(|source| io_error("sync erasure export witness", &self.root, source))?;
+        self.verify_ec_export(evidence)
     }
 
     /// Exact current bytes and their selected parent. A zero parent is

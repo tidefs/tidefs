@@ -786,6 +786,12 @@ impl PoolRuntime {
         {
             return Err(PoolRuntimeError::InvalidFilesystem("ingest startup requires a settled local composition"));
         }
+        if pool.is_degraded_ec_export() && (root.generation == 0
+            || root.pack_directory.is_some() || root.replicated_volume.is_some()
+            || root.dataset_roots.values().any(|reference| reference.kind == DatasetRootKind::Volume))
+        {
+            return Err(PoolRuntimeError::InvalidFilesystem("degraded erasure export requires a filesystem composition without volumes or packs"));
+        }
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         replicated_volume::verify_head(&pool, &root)?;

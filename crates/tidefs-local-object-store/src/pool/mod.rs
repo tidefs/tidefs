@@ -1401,6 +1401,7 @@ struct ReconstructedErasureRead {
 
 #[derive(Clone, Copy)]
 enum ErasureReadMode {
+    ExportSurvivors,
     MountedBody,
     Ordinary,
     Strict,
@@ -2309,6 +2310,7 @@ enum PoolOpenMode {
     IngestStartupInspection,
     OfflineRebake,
     ReadOnlyExisting,
+    MountedReadOnly,
     OfflineInspection,
     MountAccessProbe,
     StandaloneVolumeProbe,
@@ -2324,6 +2326,8 @@ pub enum AdmittedPoolOpen {
     MountAccessProbe,
     /// Serve a read-only Pool without repair.
     ReadOnly,
+    /// Serve an explicitly read-only mounted filesystem on admitted members.
+    MountedReadOnly,
     /// Inspect an exported Pool without the serving carrier's split-receipt view.
     OfflineInspection,
     /// Recover and serve an admitted writable Pool.
@@ -3619,6 +3623,8 @@ pub struct Pool {
     properties: PoolProperties,
     /// Whether this Pool was imported for side-effect-free inspection.
     read_only: bool,
+    /// Exact canonical receipt and missing index proved at read-only import.
+    degraded_ec_export: Option<([u8; 32], u32)>,
     /// Allow strict lifecycle reads of a complete standalone roster without
     /// granting that probe any mutation capability.
     standalone_volume_probe: bool,
@@ -5762,6 +5768,7 @@ impl Pool {
             read_only: false,
             #[cfg(target_os = "linux")]
             named_packs: None,
+            degraded_ec_export: None,
             standalone_volume_probe: false,
             offline_rebake: false,
             ingest_startup_inspection: false,
@@ -5923,6 +5930,7 @@ impl Pool {
             AdmittedPoolOpen::MountAccessProbe => PoolOpenMode::MountAccessProbe,
             AdmittedPoolOpen::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
             AdmittedPoolOpen::ReadOnly => PoolOpenMode::ReadOnlyExisting,
+            AdmittedPoolOpen::MountedReadOnly => PoolOpenMode::MountedReadOnly,
             AdmittedPoolOpen::OfflineInspection => PoolOpenMode::OfflineInspection,
             AdmittedPoolOpen::Writable => PoolOpenMode::Writable,
             AdmittedPoolOpen::OfflineRebake => PoolOpenMode::OfflineRebake,
@@ -6467,7 +6475,8 @@ impl Pool {
             }
         } else if matches!(
             mode,
-            PoolOpenMode::ReadOnlyExisting | PoolOpenMode::OfflineInspection | PoolOpenMode::MountAccessProbe
+            PoolOpenMode::ReadOnlyExisting | PoolOpenMode::MountedReadOnly
+                | PoolOpenMode::OfflineInspection | PoolOpenMode::MountAccessProbe
         ) {
             validate_read_only_lifecycle_state(
                 &durable_device_guids,
@@ -6529,7 +6538,7 @@ impl Pool {
         // lower limit; only the writable serving view may repair the split.
         let allow_split = admitted_roster
             && matches!(mode, PoolOpenMode::StandaloneVolumeProbe | PoolOpenMode::MountAccessProbe
-                | PoolOpenMode::ReadOnlyExisting | PoolOpenMode::Writable)
+                | PoolOpenMode::ReadOnlyExisting | PoolOpenMode::MountedReadOnly | PoolOpenMode::Writable)
             && !label_is_encrypted
             && selected_lifecycle.is_none()
             && expected_device_count == 2
@@ -6604,6 +6613,7 @@ impl Pool {
                 open_devices_existing(&config, options, &identities, &mut held)?
             }
             PoolOpenMode::ReadOnlyExisting
+            | PoolOpenMode::MountedReadOnly
             | PoolOpenMode::IngestStartupInspection
             | PoolOpenMode::OfflineInspection
             | PoolOpenMode::MountAccessProbe
@@ -6656,6 +6666,7 @@ impl Pool {
             | PoolOpenMode::OfflineRebake
             | PoolOpenMode::IngestStartupInspection
             | PoolOpenMode::ReadOnlyExisting
+            | PoolOpenMode::MountedReadOnly
             | PoolOpenMode::OfflineInspection
             | PoolOpenMode::MountAccessProbe
             | PoolOpenMode::StandaloneVolumeProbe
@@ -6718,6 +6729,7 @@ impl Pool {
             read_only: mode.has_read_only_namespace(),
             #[cfg(target_os = "linux")]
             named_packs: None,
+            degraded_ec_export: None,
             standalone_volume_probe: mode == PoolOpenMode::StandaloneVolumeProbe,
             offline_rebake: mode == PoolOpenMode::OfflineRebake,
             ingest_startup_inspection: mode == PoolOpenMode::IngestStartupInspection,
@@ -6796,6 +6808,14 @@ impl Pool {
             )?;
         }
 
+        if admitted_roster && mode == PoolOpenMode::MountedReadOnly
+            && read_only_pool_state == Some(PoolState::Exported)
+            && topology_roster_label_count == 2 && pool.devices.len() == 2
+            && pool.has_export_ec_roster()
+        {
+            pool.admit_degraded_ec_export()?;
+        }
+
         if pool.offline_rebake && (!pool.pending_deletions.is_empty() || pool.raw_canonical_selection().is_none()) {
             return Err(StoreError::InvalidOptions {
                 reason: "offline rebake requires an existing settled root and no pending deletion recovery",
@@ -6835,6 +6855,98 @@ impl Pool {
     #[must_use]
     pub fn is_offline_rebake(&self) -> bool {
         self.offline_rebake
+    }
+
+    fn has_export_ec_roster(&self) -> bool {
+        cfg!(feature = "distributed-repair")
+            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1)
+            && self.expected_device_count == 3 && self.durable_device_guids.len() == 3
+            && self.durable_device_guids.iter().copied().collect::<BTreeSet<_>>().len() == 3
+            && self.device_guids.iter().zip(&self.device_label_indices).all(|(guid, &index)| {
+                self.durable_device_guids.get(index as usize) == Some(guid)
+            })
+            && self.devices.iter().zip(&self.classes).all(|(member, class)| {
+                *class == DeviceClass::Data && member.is_online_direct_member()
+                    && member.has_single_raw_receipt_slot()
+            })
+            && self.label_lifecycle.is_none() && !self.locked
+            && self.persistent_label_incompat == features::POOL_LABEL_V1
+            && self.pending_deletions.is_empty() && !self.mutation_requires_reopen()
+    }
+
+    // The Pool is named by the retained Store identity; this adds the
+    // ordered roster, placement epoch, reserved generation and exact root.
+    fn ec_export_evidence(&self, receipt_digest: [u8; 32]) -> [u8; 80] {
+        let mut hash = blake3::Hasher::new_derive_key("tidefs:closed-erasure-export:roster:v1");
+        for guid in &self.durable_device_guids { hash.update(guid); }
+        let mut evidence = [0; 80];
+        evidence[..32].copy_from_slice(hash.finalize().as_bytes());
+        evidence[32..64].copy_from_slice(&receipt_digest);
+        evidence[64..72].copy_from_slice(&self.placement_epoch.to_le_bytes());
+        evidence[72..80].copy_from_slice(&self.reserved_placement_receipt_generation_through.to_le_bytes());
+        evidence
+    }
+
+    /// Called only after the mounted writer drains; no ordinary checkpoint
+    /// writes a witness. On a subsequent writer lifetime all members must
+    /// advance the durable reservation before issuing a canonical decision.
+    pub fn seal_drained_ec_export(&mut self) -> Result<()> {
+        let key = Self::canonical_root_key();
+        if self.read_only || !self.has_export_ec_roster()
+            || !self.has_complete_raw_canonical_roster(IoClass::Data, key, self.class_map.get(IoClass::Data))
+        {
+            return Ok(());
+        }
+        self.validate_receipt_generation_high_water()?;
+        let Some((_, receipt)) = self.get_with_current_receipt(IoClass::Data, key)? else { return Ok(()); };
+        let evidence = self.ec_export_evidence(digest32(&receipt.encode()?));
+        // Terminal cut: even a stale same-process owner cannot spend unused
+        // generations in this reservation after the first witness is issued.
+        self.raw_store_mutation_allowed.fence_transition();
+        for member in &self.devices {
+            member.store().seal_ec_export(&evidence)?;
+        }
+        Ok(())
+    }
+
+    fn admit_degraded_ec_export(&mut self) -> Result<()> {
+        let invalid = || StoreError::InvalidOptions {
+            reason: "degraded erasure import lacks an exact current clean-export root",
+        };
+        let key = Self::canonical_root_key();
+        let receipt = self.load_current_placement_receipt_strict(&[0, 1], key)?.ok_or_else(invalid)?;
+        let digest = digest32(&receipt.encode()?);
+        let evidence = self.ec_export_evidence(digest);
+        for member in &self.devices {
+            member.store().verify_ec_export(&evidence)?;
+        }
+        let missing = (0..3).find(|index| !self.device_label_indices.contains(index)).ok_or_else(invalid)?;
+        self.degraded_ec_export = Some((digest, missing));
+        Ok(())
+    }
+
+    /// The mounted composition was recovered from a sealed export without all members.
+    pub fn is_degraded_ec_export(&self) -> bool {
+        self.degraded_ec_export.is_some()
+    }
+
+    fn ec_export_missing_shard(&self, receipt: &PlacementReceipt) -> Result<Option<u16>> {
+        let Some((root, missing)) = self.degraded_ec_export else { return Ok(None); };
+        if receipt.policy != PoolRedundancyPolicy::erasure(2, 1)
+            || receipt.epoch != self.placement_epoch
+            || receipt.targets.iter().any(|target| {
+                self.durable_device_guids.get(target.device_index as usize) != Some(&target.device_guid)
+            })
+            || (receipt.object_key == Self::canonical_root_key() && digest32(&receipt.encode()?) != root)
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "strict read found a receipt outside the degraded erasure export",
+            });
+        }
+        receipt.targets.iter().find(|target| target.device_index == missing)
+            .map(|target| Some(target.shard_index)).ok_or(StoreError::InvalidOptions {
+                reason: "strict read could not name the missing erasure export target",
+            })
     }
 
     /// Export the pool: write PoolLabelV1 labels to every device root
@@ -13547,6 +13659,10 @@ impl Pool {
                 reason: "pool is locked: encryption key required for I/O",
             });
         }
+        if self.degraded_ec_export.is_some() {
+            return Ok(self.read_current_checked_payload(class, key)?
+                .map(|((payload, _), receipt)| (payload, Some(receipt.payload_digest))));
+        }
         let indices: Vec<usize> = self.class_map.get(class).to_vec();
         if indices.is_empty() {
             return Err(StoreError::InvalidOptions {
@@ -13642,7 +13758,7 @@ impl Pool {
     }
 
     fn verify_strict_receipt_target_copies(&self, receipt: &PlacementReceipt) -> Result<()> {
-        self.verify_observed_receipt_target_copies(receipt, 0)
+        self.verify_receipt_target_copies(receipt, 0, None)
     }
 
     fn verify_observed_receipt_target_copies(
@@ -13650,20 +13766,21 @@ impl Pool {
         receipt: &PlacementReceipt,
         exact_targets: u64,
     ) -> Result<()> {
+        self.verify_receipt_target_copies(receipt, exact_targets, None)
+    }
+
+    fn verify_receipt_target_copies(
+        &self, receipt: &PlacementReceipt, exact_targets: u64, missing_shard: Option<u16>,
+    ) -> Result<()> {
         let receipt_key = placement_receipt_object_key(receipt.object_key);
         let mut missing_indices = BTreeSet::new();
         let mut present_targets = 0usize;
         for target in &receipt.targets {
             let Some(idx) = self.resolve_receipt_target(target) else {
-                if self.admit_read_only_missing_receipt_target(
-                    receipt,
-                    target,
-                    &mut missing_indices,
-                ) || self.admit_replacement_resume_missing_receipt_target(
-                    receipt,
-                    target,
-                    &mut missing_indices,
-                ) {
+                if missing_shard == Some(target.shard_index)
+                    || self.admit_read_only_missing_receipt_target(receipt, target, &mut missing_indices)
+                    || self.admit_replacement_resume_missing_receipt_target(receipt, target, &mut missing_indices)
+                {
                     continue;
                 }
                 return Err(StoreError::InvalidOptions {
@@ -14169,8 +14286,9 @@ impl Pool {
     /// exact payload or shard named by it. A read-only import whose labels
     /// prove a larger replicated member set may omit no more unresolved
     /// targets than the label-declared missing-member count; at least one
-    /// present replica must still verify. Writable and erasure-coded opens
-    /// keep requiring every target. The selected receipt is scanned again
+    /// present replica must still verify. A mounted read-only raw 2+1 export
+    /// can omit its witnessed absent member, not an unreadable survivor.
+    /// Writable and scrub reads keep requiring every target. The selected receipt is scanned again
     /// after the exact-receipt read so callers never receive bytes under
     /// authority that changed in flight.
     pub fn get_with_current_receipt(
@@ -14209,9 +14327,9 @@ impl Pool {
         class: IoClass,
         key: ObjectKey,
     ) -> Result<Option<(Vec<u8>, PlacementReceipt)>> {
-        if self.allocation_fenced_device_guid.is_some() {
+        if self.allocation_fenced_device_guid.is_some() || self.degraded_ec_export.is_some() {
             return Err(StoreError::InvalidOptions {
-                reason: "erasure scrub requires a settled placement",
+                reason: "erasure scrub requires a settled placement and every member",
             });
         }
         let result = self.get_with_current_receipt_from_indices(class, key, self.class_map.get(class))?;
@@ -15086,8 +15204,13 @@ impl Pool {
             return Ok(None);
         }
 
-        self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
-        let payload = if let Some((generation, max_frame_len)) = mounted_chunk {
+        let missing = self.ec_export_missing_shard(&receipt)?;
+        self.verify_receipt_target_copies(&receipt, exact_targets, missing)?;
+        let payload = if let Some(index) = missing {
+            self.reconstruct_erasure_with_receipt(&receipt, ErasureReadMode::ExportSurvivors)?
+                .filter(|read| read.rebuilt_shard_indices == [index])
+                .map(|read| (read.payload, None))
+        } else if let Some((generation, max_frame_len)) = mounted_chunk {
             if receipt.generation != generation
                 || receipt.policy != PoolRedundancyPolicy::erasure(2, 1)
                 || receipt.payload_len == 0 || receipt.payload_len > max_frame_len
@@ -15129,7 +15252,7 @@ impl Pool {
                 }
                 exact_targets
             };
-        self.verify_observed_receipt_target_copies(&receipt, exact_targets)?;
+        self.verify_receipt_target_copies(&receipt, exact_targets, missing)?;
 
         Ok(Some((payload, receipt)))
     }
@@ -15516,7 +15639,7 @@ impl Pool {
             // footer or trailer accompanying the payload still refuses.
             record.verify_rebuilt(store, &rebuilt.bytes)?;
         }
-        if matches!(mode, ErasureReadMode::Repair) {
+        if matches!(mode, ErasureReadMode::Repair | ErasureReadMode::ExportSurvivors) {
             // The logical digest excludes parity and padding. Do not write
             // a replacement from a reconstruction that contradicts the
             // predecessor's digest for that shard index.

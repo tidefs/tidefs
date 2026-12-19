@@ -969,6 +969,12 @@ pub(crate) fn scrub_inodes_on_worker_lane(
     keyspace: FilesystemObjectKeyspace,
     workers: Option<&ContentVerificationWorkers>,
 ) -> Result<ScrubReport> {
+    if pool.is_degraded_ec_export() {
+        return Err(crate::error::FileSystemError::Unsupported {
+            operation: "scrub mounted content",
+            reason: "full protection requires the missing erasure Pool member",
+        });
+    }
     scrub_inodes_inner(pool.raw_primary_store(), inodes, Some(pool), keyspace, workers)
 }
 

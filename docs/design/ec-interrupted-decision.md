@@ -95,3 +95,35 @@ for selector reads, writes and barriers as well as root availability. If
 the existing append and selector barriers cannot establish the same
 choice for both readers, retain refusal rather than add a healthy-path
 barrier by default.
+
+
+## Clean mounted export with one member absent
+
+This is a narrower read path, not interrupted-decision recovery. After all
+carriers drain and the mounted filesystem closes, the Pool checks the strict
+current canonical receipt on the original raw 2+1 roster, fences that live
+Pool against further mutations, and seals the same root on each retained
+member. Each witness binds the ordered roster, placement epoch, exact root
+receipt, current receipt-generation ceiling, and that member's settled raw
+span and receipt selection, next birth, and zero stop. Export labels alone
+cannot create a witness. One write and durability barrier per member occur
+at close, not on ordinary commits.
+
+An explicit mounted read-only open checks that both survivors name the same
+exported cut. Each survivor must still have its settled exact selectors and
+raw frontier. It may reconstruct only the shard named by the absent roster
+slot, verifies both present shards and both receipt copies, then checks the
+logical payload and reconstructed shard against the receipt. This does not
+open a writable, rebuild, pack, or volume path. Mounted scrub reports the
+omission instead of treating reconstruction as full protection.
+
+`EcInterruptedDecision.DrainedExport.no_hidden_successor` models why stale
+witnesses cannot authorize a root if a later decision required a larger
+ceiling on every member. A later writable Pool open starts above the durable
+reservation and must publish and verify that larger ceiling before allocating
+a new canonical receipt. The model assumes an exact observation cannot roll
+back a durable advance to an earlier one. The concrete reader requires exact
+selectors, receipt, marker, span and append stop; it does not certify
+arbitrary media rollback, missing writes reported durable, or a foreign
+writer that bypasses TideFS receipt authority. Loop tests check the carrier,
+not physical media power loss.

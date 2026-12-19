@@ -241,6 +241,14 @@ filesystem. The pool stays imported, answers `pool status`, and can be
 exported without a mount. Repeating an import does not change existing mounts
 or the owner's access mode. If the pool already has a writable owner,
 `pool import --read-only` refuses. Export it before importing read-only.
+For a local raw `erasure=2+1` filesystem pool, a clean export from its
+mounted userspace owner can also support `pool import --read-only` with the
+two surviving devices explicitly listed. The survivors must still prove the
+same exported root. Scrub reports incomplete protection until all members are
+back. An offline label-only export does not create this evidence. This does
+not allow a degraded writable import, rebuild, or import after an arbitrary
+interrupted write. If the read-only import refuses, restore the complete
+roster rather than trying to force it.
 If the pool has a mounted filesystem, `pool import --no-mount` refuses
 without unmounting it. Use `filesystem umount` to detach the mounts first.
 A failed automatic startup leaves an explicit `--mountpoint` directory in place.

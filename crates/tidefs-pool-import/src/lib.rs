@@ -574,7 +574,8 @@ impl PoolImportOwner {
             }
             (OwnedLabels::PendingActivation { devices, held_writer_generation: None, .. },
                 AdmittedPoolOpen::MountAccessProbe | AdmittedPoolOpen::ReadOnly) => devices,
-            (OwnedLabels::Unchanged { devices }, AdmittedPoolOpen::ReadOnly) => devices,
+            (OwnedLabels::Unchanged { devices },
+                AdmittedPoolOpen::ReadOnly | AdmittedPoolOpen::MountedReadOnly) => devices,
             _ => return Err(ImportError::Assembly {
                 msg: "mounted Pool view does not match import custody".into(),
             }),

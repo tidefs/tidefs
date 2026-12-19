@@ -1981,7 +1981,11 @@ fn prepare_mount(
         let mut lfs = if let Some(owner) = import_owner.as_deref_mut().filter(|_| admitted) {
             let options = store_options_for_mode(effective_mode);
             let view = if effective_mode.read_only && !writable_block_sibling {
-                AdmittedPoolOpen::ReadOnly
+                if config.read_only {
+                    AdmittedPoolOpen::MountedReadOnly
+                } else {
+                    AdmittedPoolOpen::ReadOnly
+                }
             } else {
                 AdmittedPoolOpen::Writable
             };
@@ -2912,7 +2916,15 @@ fn run_existing_mount(
     let session_result = session.map_or(Ok(()), |session| {
         session.join().map_err(|error| format!("FUSE carrier: {error}"))
     });
-    let mounted_close_result = close_mounted_filesystem(&shared_pool_owner);
+    let mounted_close_result = if import_owner.is_some() && !snapshot_export && !config.rebuild_only
+        && !config.mount_authority.is_cluster_authorized()
+        && carrier_drain_result.is_ok() && session_result.is_ok() && cluster_vfs_rpc_owner_result.is_ok()
+    {
+        shared_pool_owner.borrow_mut().close_mounted_for_export()
+            .map_err(|error| format!("close mounted Pool/filesystem owner before label export: {error}"))
+    } else {
+        close_mounted_filesystem(&shared_pool_owner)
+    };
     let artifact_result = match config.runtime.queue_depth_artifact.as_deref() {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),

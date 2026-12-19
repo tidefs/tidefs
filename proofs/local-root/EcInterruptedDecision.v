@@ -213,3 +213,66 @@ Print Assumptions interrupted_partial_decision_cannot_serve_the_wrong_root.
 Print Assumptions complete_old_cut_requires_no_durable_decision.
 Print Assumptions full_and_partial_results_cannot_disagree.
 Print Assumptions verified_ack_floor_survives_two_unavailable_copies.
+
+Module DrainedExport.
+(* Separate from the interrupted-decision rule. A witness is minted only
+   after complete strict selection and drain. A later writable lifetime
+   starts above the durable reservation. Every new canonical decision must
+   first advance the receipt ceiling on the entire pinned roster. Failed
+   reservation may remove availability, never authorize new selection. *)
+Record witness := { selected : nat; ceiling : nat }.
+Record survivor := {
+  sealed : option witness;
+  observed_root : nat;
+  observed_ceiling : nat;
+  exact : bool;
+}.
+Definition agrees w s :=
+  exact s && (observed_root s =? selected w) && (observed_ceiling s =? ceiling w).
+Definition admit a b :=
+  match sealed a, sealed b with
+  | Some w, Some v =>
+      if (selected w =? selected v) && (ceiling w =? ceiling v)
+         && agrees w a && agrees w b then Some (selected w) else None
+  | _, _ => None
+  end.
+
+(* If any new selection is durable, the previously sealed ceiling is
+   strictly below the observable reservation on every original member.
+   Incorrect reads are represented by inexact evidence, not an earlier
+   readable ceiling. Authenticated media rollback is not modeled. *)
+Definition later_decision (w : witness) (a b : survivor) :=
+  (exact a = true -> ceiling w < observed_ceiling a) /\
+  (exact b = true -> ceiling w < observed_ceiling b).
+
+Theorem no_hidden_successor w a b :
+  sealed a = Some w -> later_decision w a b -> admit a b = None.
+Proof.
+  intros A [L _]. unfold admit. rewrite A.
+  destruct (sealed b) as [v|]; [|reflexivity].
+  destruct (_ && _ && _ && _) eqn:E; [|reflexivity].
+  apply andb_true_iff in E as [E _].
+  apply andb_true_iff in E as [_ A0].
+  unfold agrees in A0.
+  apply andb_true_iff in A0 as [A0 C].
+  apply andb_true_iff in A0 as [X _].
+  apply Nat.eqb_eq in C. specialize (L X). lia.
+Qed.
+
+Theorem admit_exact_drained_export w a b :
+  sealed a = Some w -> sealed b = Some w ->
+  agrees w a = true -> agrees w b = true -> admit a b = Some (selected w).
+Proof. intros A B C D. unfold admit. now rewrite A, B, C, D, !Nat.eqb_refl. Qed.
+
+Theorem torn_or_missing_export_refuses a b :
+  sealed a = None \/ sealed b = None \/ exact a = false \/ exact b = false ->
+  admit a b = None.
+Proof.
+  unfold admit, agrees. intros [E|[E|[E|E]]]; rewrite E;
+    destruct (sealed a), (sealed b); cbn; now rewrite ?andb_false_r.
+Qed.
+
+Print Assumptions no_hidden_successor.
+Print Assumptions admit_exact_drained_export.
+Print Assumptions torn_or_missing_export_refuses.
+End DrainedExport.
