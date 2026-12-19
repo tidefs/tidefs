@@ -10847,6 +10847,75 @@ keep this prototype private.
 | Guest driver | `dc31d8ee259ea9581c721583fe02b56a353ffb4aa89c0e8f7f2f7c2c9e7251ec` |
 | Two mounted request traces | `410630830e5a53cb52c9d3b0a32d1692c74631d3ef53e8f00d1c57b567b84ad5` |
 
+#### Require a reclaim turn under sustained foreground demand
+
+**Keep the credit-only deferral probe off `master`.** A disposable Linux
+FUSE run returned the file's sync reply without installing the first
+inventory, but the probe did not bound how long the retirement could wait.
+The existing mounted reclaim service uses `tick_if_idle`, which skips the
+cycle while the FUSE session's dispatch demand flag is set. Its idle poll
+is not an admission guarantee. A wake alone would still leave the service
+behind the same demand check. Reclaim and foreground operations also share
+the Pool owner; dispatching reclaim elsewhere does not remove that lock.
+
+The private probe skipped only the optional post-sync hook for the mounted
+root on a raw singleton. It did so while the Pool's ordinary append-credit
+estimate was at least 512 KiB. That threshold was a probe, not a reservation
+or a space grant. No write-admission, reserve, synced-truncate, selector, or
+wire-format code changed. A test gate held the existing mounted reclaim
+service before owner acquisition; it did not hold an in-flight install.
+
+On fresh 64 MiB direct-file members, both fixed-work arms made 226 synced
+128 KiB overwrites at the same offset. With the optional hook active, the
+first inventory was selected on overwrite 212. With deferral active,
+`fsync()` returned at overwrite 212 while the member still selected serial
+generation 4. An independent guard read and 14 more synced overwrites
+completed with the service held. A fourth serial seal was selected, but no
+inventory until the service was released. The guard read was an application
+observation after a cache-eviction hint, not a traced FUSE request or proof
+of read progress during a mutating install.
+
+| Fixed-work observation | Inline hook | Deferred, service held |
+| --- | ---: | ---: |
+| Synced overwrites | 226 | 226 |
+| Writes plus syncs | 29.66 s | 42.48 s |
+| Additional first-inventory wait | None | 0.83 s |
+| Selected inventory size | 36,041 B | 44,021 B |
+| Cold exact overwrite and guard; scrub | Pass | Pass |
+
+Both arms reopened read-only after owner kill. A separate cut killed the
+owner after the first deferred reply and before release. It recovered the
+exact acknowledged overwrite and guard with no inventory selected. A
+longer held-service run reached 260 overwrites and installed the inventory
+only after release. Neither held-service run hit the low-credit fallback.
+The sample shows that debt can grow despite a valid credit floor. It does
+not show natural scheduler starvation, pressure admission, or a performance
+regression at equal scheduling; there was one fixed-work sample per arm,
+about 34% guest steal, intentional holding, and no new OpenZFS run.
+
+For the next probe, coalesce demand into one Pool-local pending turn with
+a finite foreground allowance. At a clean owner boundary, eligibility
+must depend on that allowance or exact admission pressure, not on a lull
+in FUSE traffic. Ordinary writes still need exact admission from settled
+credit; the allowance controls scheduling and cannot grant bytes. When
+exhausted, the next mutation must wait for the existing reclaim authority
+or receive its existing error before mutation. Keep the existing selector,
+read pins, fences, and synced-truncate handoff. Revalidate under the owner
+when starting the turn rather than carrying an omission plan across replies.
+Test the turn under a continuously ready native writer without an artificial
+idle period. Then re-run the held-service and cold cuts, measure the
+pressure path and final drain, and compare the fixed application workload
+with OpenZFS before changing the default path.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Private same-binary probe | `2f9da6647a9aaebd85ec51a3546b3b4bfa2b216f` |
+| Linux CLI | `984081c6c906053f3f9840050ca4e81bd1be57ec10354a8fad318cd5a5ceba18` |
+| Fixed-work driver | `296f098b72dade09bc5595b077bdc425f18e1e1397fb7bb58b939ead68b2aa6d` |
+| Inline, 226 overwrites | `8784c9055d24e9e6a622032d2189a3e4f4d2a145971421f1f79a70d869bf85c8` |
+| Deferred, 226 overwrites | `f9c8875ead3d8ed28c27dcbfd6613aaf8754a4230c40da02f619d78b18104318` |
+| Cut before first inventory | `8166441bf8b7120ce4978e562c7b1fd7dd8d375146b0c198ed34104cd01fda5c` |
+
 #### Reuse exact verification within a native namespace transaction
 
 The native same-directory durable rename pays for an authenticated

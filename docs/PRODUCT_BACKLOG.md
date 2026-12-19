@@ -28863,13 +28863,15 @@ than the scan. Test deferring just the optional post-sync turn. Preserve
 space admission and publication authority, and count any work shifted
 to the next writer before qualifying the change.
 
-**Taken — snajpagent, test the optional singleton retirement handoff.**
-Limit the trial to the ordinary local Linux FUSE file-sync reply after
-file durability. Use the existing Pool reclaim service. Preserve the
-synced-truncate and admission-pressure paths, geometry, and wire formats.
-Test ordinary read and write progress, exact recovery, and continuous
-writers. This claim does not cover named-volume retirement, detached
-publication, or the inventory selector.
+**Taken — snajpagent, bound the optional singleton retirement handoff.**
+The [held-service probe](design/foreground-storage-redesign.md#require-a-reclaim-turn-under-sustained-foreground-demand)
+let `fsync()` and later writes finish before the first inventory, with an
+exact cold reopen and clean scrub. Credit-only deferral let the retirement
+wait through the workload and drain afterward; it stays off `master`.
+Test a finite foreground allowance that gives the existing Pool reclaim
+service a turn under sustained FUSE demand. Keep synced-truncate, space
+admission, geometry, and the selector unchanged. This claim excludes
+named-volume retirement, detached publication, and inventory formats.
 
 The [raw inventory publication budget](design/foreground-storage-redesign.md#budget-publication-from-the-encoded-inventory)
 uses the encoded inventory length and fixed descriptor and selector sizes.
