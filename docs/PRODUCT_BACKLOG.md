@@ -45195,11 +45195,16 @@ Linux release daemon suite reported 2,583 passed, 24 failed, and 8 ignored;
 only the old readdir and missing-xattr tests are absent from the previous
 failure list. No runtime or mounted cursor behavior changed.
 
-**Taken — snajpagent a013, preserve non-pass outcomes across repeated local xfstests rows.**
-Use the local scoreboard CLI to verify that another completed attempt cannot
-turn an earlier failure, mismatch or skip into a passing row. Keep the
-current single-attempt rules and leave guest verdicts, row selection and
-mount policy unchanged.
+**Repeated local xfstests attempts cannot erase a non-pass verdict.**
+The local scoreboard keeps one verdict per row: failure takes precedence over
+mismatch, then skip, then pass. On Linux, a controlled two-iteration checker
+made the stock CLI count four passes where only one row passed both times. The
+fixed CLI kept the earlier non-pass outcomes and their reasons, without
+carrying a successful attempt's duration into a non-pass result. The existing
+single-attempt CLI controls and Rocq suite passed. This checks reporting of
+observed verdicts, not that every requested attempt ran or that an upstream
+row passed on a mounted filesystem. Guest verdicts, selection and mount policy
+are unchanged.
 
 **The local xfstests scoreboard preserves output mismatches.**
 The checker can print a previous duration before reporting a golden-output
