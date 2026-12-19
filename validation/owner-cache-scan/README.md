@@ -2682,6 +2682,22 @@ read-only and writable replacements under the same Pool owner. It runs once
 with a custom `--fs-name` and once with the default. Named attachments must
 still report `tidefs`. `--reference` checks for the old reset on `bceee1c7b8`.
 
+### Check the live FUSE export mountpoint
+
+Run this check in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/export_mountpoint.py TIDEFSCTL SCRATCH
+```
+
+A successful receipt reports the primary path checked before unmount.
+The fixture covers a supervised root at its initial path, a replacement
+path after remount under the same owner, and a detached root with a named
+filesystem still mounted. An unmanaged mount under the replacement must
+refuse export without a completion receipt. The fixture reopens each Pool
+read-only and checks its data. `--reference` reproduces the empty path
+on `ad35fe6524` with a mounted root.
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`

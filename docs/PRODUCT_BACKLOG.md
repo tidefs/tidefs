@@ -5540,10 +5540,13 @@ owner's catalog. Both now refuse without changing the catalog, import claim,
 or replacement file. Exact members still work for live requests and exported
 inventory. Name-only routing is unchanged.
 
-**Taken — snajpagent a013, report the mount path checked during live Pool export.**
-Check the completion receipt after a supervised Linux FUSE root moves or
-is detached while the owner stays live. Keep the existing export preflight
-and completion rules, and leave the standalone block locator unchanged.
+**Live Linux FUSE export reports the primary path it checked.**
+The old receipt left the path empty even when a supervised root was mounted.
+The [Linux fixture](../validation/owner-cache-scan/README.md#check-the-live-fuse-export-mountpoint)
+checks the initial path in JSON, the replacement path in text, and an
+empty path when only a named filesystem remains mounted. An unmanaged
+child still blocks export without a completion receipt. Read-only reopen
+preserves the data. The path describes preflight, not a surviving mount.
 
 **Live Pool export verifies the owner's completion receipt.**
 The old CLI accepted an export receipt with the wrong Pool name. It now
