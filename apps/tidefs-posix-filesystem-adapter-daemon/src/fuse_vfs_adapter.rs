@@ -10533,6 +10533,11 @@ impl crate::fuse_posix_lock::FusePosixLockDispatch for FuseVfsAdapter {
 
 impl Filesystem for FuseVfsAdapter {
     #[cfg(target_os = "linux")]
+    fn interrupts_deferred_native_read(&self) -> bool {
+        self.overlap_native_reads && !self.guest_transport
+    }
+
+    #[cfg(target_os = "linux")]
     fn holds_native_owner_turn(&self) -> bool {
         self.native_sync.is_some() || self.native_clean_reads.iter().any(Option::is_some)
             || self.native_successor.as_ref().is_some_and(|body| body.request.is_some())

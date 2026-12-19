@@ -386,7 +386,7 @@ impl<FS: Filesystem> Session<FS> {
         #[cfg(target_os = "linux")]
         const FOLLOWERS: usize = 4;
         #[cfg(target_os = "linux")]
-        let mut deferred: std::collections::VecDeque<(bool, Box<[u8]>)> = Default::default();
+        let mut deferred: std::collections::VecDeque<(Option<u64>, Box<[u8]>)> = Default::default();
         #[cfg(target_os = "linux")]
         let mut read_trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").map(|_| [0usize; 3]);
         loop {
@@ -424,7 +424,7 @@ impl<FS: Filesystem> Session<FS> {
                             prefer_kernel = true;
                             let _demand = demand.as_deref().map(DispatchDemand::enter);
                             if self.dispatch.filesystem.complete_ready(ready)? {
-                                if let Some((true, frame)) = deferred.front() {
+                                if let Some((Some(_), frame)) = deferred.front() {
                                     // Use the aligned receive buffer for the typed decoder.
                                     // Retry only the existing head, never a younger frame.
                                     buf[..frame.len()].copy_from_slice(frame);
@@ -469,6 +469,18 @@ impl<FS: Filesystem> Session<FS> {
                         if let Some(counts) = read_trace.as_mut().filter(|_| is_read) {
                             counts[if deferred.is_empty() { 1 } else { 2 }] += 1;
                         }
+                        if !deferred.is_empty() {
+                            if let Some(target) = req.deferred_read_interrupt_target(&self.dispatch) {
+                                if let Some(index) = deferred.iter().position(|(read, _)| *read == Some(target)) {
+                                    // This READ was received but never started. Remove only its
+                                    // frame and reply to the original unique, not the interrupt.
+                                    deferred.remove(index);
+                                    use crate::reply::{Reply as _, ReplyEmpty};
+                                    ReplyEmpty::new(target, self.ch.sender()).error(EINTR);
+                                    continue;
+                                }
+                            }
+                        }
                         if !req.bypasses_native_owner_turn() {
                             if deferred.is_empty() {
                                 let _demand = demand.as_deref().map(DispatchDemand::enter);
@@ -477,7 +489,7 @@ impl<FS: Filesystem> Session<FS> {
                                 }
                             }
                             debug_assert!(deferred.len() < FOLLOWERS);
-                            deferred.push_back((is_read, buf[..size].into()));
+                            deferred.push_back((is_read.then(|| req.unique()), buf[..size].into()));
                             continue;
                         }
                     }

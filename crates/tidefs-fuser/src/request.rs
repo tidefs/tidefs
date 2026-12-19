@@ -375,6 +375,29 @@ impl<'a> Request<'a> {
         matches!(self.request.operation(), Ok(ll::Operation::Read(_)))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn deferred_read_interrupt_target<FS: Filesystem>(&self, se: &DispatchState<FS>) -> Option<u64> {
+        if !matches!(&self.ch, RequestSender::Host(_)) || se.guest.is_some()
+            || !se.initialized || se.destroy_result.is_some()
+            || !self.uid_passes_session_acl(se) || !se.filesystem.interrupts_deferred_native_read()
+        {
+            return None;
+        }
+        match self.request.operation() {
+            Ok(ll::Operation::Interrupt(interrupt)) => Some(interrupt.unique().into()),
+            _ => None,
+        }
+    }
+
+    fn uid_passes_session_acl<FS: Filesystem>(&self, se: &DispatchState<FS>) -> bool {
+        let uid = self.uid();
+        match se.allowed {
+            SessionACL::Owner => uid == se.session_owner,
+            SessionACL::RootAndOwner => uid == se.session_owner || uid == 0,
+            SessionACL::All => true,
+        }
+    }
+
     // READ and WRITE originate in the kernel and are allowed by the native
     // SessionACL. The callback still validates the exact live file handle.
     #[cfg(target_os = "linux")]
@@ -387,13 +410,7 @@ impl<'a> Request<'a> {
         match self.request.operation() {
             Ok(ll::Operation::GetAttr(_)) => {
                 // GETATTR does not get the SessionACL exceptions for READ/WRITE.
-                let uid = self.uid();
-                let allowed = match se.allowed {
-                    SessionACL::Owner => uid == se.session_owner,
-                    SessionACL::RootAndOwner => uid == se.session_owner || uid == 0,
-                    SessionACL::All => true,
-                };
-                allowed && se.filesystem.try_getattr_during_native_turn(self, self.request.nodeid().into(), &|| self.reply())
+                self.uid_passes_session_acl(se) && se.filesystem.try_getattr_during_native_turn(self, self.request.nodeid().into(), &|| self.reply())
             }
             Ok(ll::Operation::Read(x)) => se.filesystem.try_read_during_native_turn(self, self.request.nodeid().into(),
                 x.file_handle().into(), x.offset(), x.size(), x.flags(), x.lock_owner().map(Into::into),
@@ -493,11 +510,7 @@ impl<'a> Request<'a> {
             }
         }
         // Implement allow_root & access check for auto_unmount
-        if (se.allowed == SessionACL::RootAndOwner
-            && self.request.uid() != se.session_owner
-            && self.request.uid() != 0)
-            || (se.allowed == SessionACL::Owner && self.request.uid() != se.session_owner)
-        {
+        if !self.uid_passes_session_acl(se) {
             #[cfg(feature = "abi-7-21")]
             {
                 match op {

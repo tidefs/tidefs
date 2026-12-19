@@ -462,6 +462,13 @@ pub trait Filesystem {
         None
     }
 
+    /// Whether this native carrier can return `EINTR` to an exact READ
+    /// that the session received but has not dispatched.
+    #[cfg(target_os = "linux")]
+    fn interrupts_deferred_native_read(&self) -> bool {
+        false
+    }
+
     /// Return the native session's completion sources, if requests are parked.
     /// The receiver borrows the descriptors; custody stays with the filesystem.
     #[cfg(target_os = "linux")]
