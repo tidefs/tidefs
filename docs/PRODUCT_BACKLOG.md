@@ -32016,11 +32016,12 @@ alternating 8 MiB Linux trials took 3.27 vs. 3.22 s at the median for the
 write and both syncs (`b2a4bfd23` vs. `cd6e8dae6`). The runs varied too
 widely to claim a speedup or OpenZFS parity.
 
-**Taken — snajpagent, use a narrower parity batch under contention.**
-Try smaller exact reservations when a mounted erasure batch cannot obtain
-its full width. Verify inline fallback with fewer than two slots, exact
-cold reopen, and durable timing with spare capacity. Keep the existing
-stripe format, failure handling and Pool publisher.
+**Not landed — use spare parity slots under contention.** In the
+[ordinary 3+2 mounted trial](design/local-fuse-concurrency.md#use-spare-parity-slots-under-contention),
+the candidate used two slots where stock ran inline. All ten cold reopens
+returned exact bytes, including one after killing the owner after both
+syncs. CPU steal exceeded the timing gate in all three pairs. Keep stock
+admission until a valid comparison justifies the narrower path.
 
 `pool mount --active-worker-limit N` caps concurrent extra read, write,
 scrub/repair, checksum readback, and parity workers under one mounted Pool

@@ -482,6 +482,54 @@ committed cap. Neither limit changes affinity, shard geometry, placement,
 or receipt publication. The node option limits this owner, not the sum
 across several Pools, and is not a cluster-wide reservation.
 
+### Use spare parity slots under contention
+
+The mounted erasure writer calculates independent parity windows before
+writing shard bodies and publishing placement receipts. Stock requests a
+full worker grant and computes inline if it cannot get one. The candidate
+tries smaller exact grants down to two and changes the executor's width
+only after the old threads join. It leaves shard geometry, durability,
+and the Pool publisher unchanged. `ParityWorkerLimit.v` and
+`NodeWorkerSlots.v` passed Rocq checking for the grant bounds. The model
+assumes refused probes return their slots; it does not prove the Linux
+implementation or the correctness of shard bytes.
+
+The Linux 7.0.0-44-generic fixture used disposable ordinary FUSE Pools
+with five 128 MiB regular-file members (`erasure=3+2`). Each run created a
+fresh Pool, set a three-worker mount cap and a four-slot host roster,
+wrote 8 MiB, and synced the file and its directory. The fixture held
+kernel file locks in a private mount namespace to leave two slots free.
+It compared release builds in baseline/candidate, candidate/baseline,
+and baseline/candidate order.
+
+| Build | Workers with two slots free | Write plus both syncs, ms | Median, ms |
+| --- | ---: | --- | ---: |
+| `2b53f2e0d7966c075e95fe8ad360632cb486113c` | 0 | 3804.317, 1437.940, 1977.297 | 1977.297 |
+| `12bc0781ff94049c019c01bc435e8b80caccec82` | 2 | 2253.792, 2096.160, 1930.891 | 2096.160 |
+
+With one slot free, the candidate ran inline. With no slots held, both
+builds used three workers. All ten runs reopened read-only and compared
+every byte with direct reads. One candidate run killed the owner after
+both syncs and before export. After each case the fixture acquired all
+slots it had not kept locked. The locks simulate slot occupancy, not a
+second mounted writer.
+
+Keep the change off `master`. CPU steal ranged from 23.47% to 33.63%
+across the six paired samples, beyond the 5% gate fixed before the run.
+The comparison does not establish a speedup or a regression. Both release
+builds completed, but the focused unit test did not run because its
+`anes` dev dependency was absent from the offline cache. The test did not
+qualify degraded repair, a power cut during a barrier, or performance
+against OpenZFS. Re-run with low steal and compare worker turnover and
+end-to-end durable time before considering admission changes.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Mounted fixture on `experiment/mounted-parity-spare` | `b7c601f55c56e3183b69529927f5609b0442a451` |
+| Baseline release binary | `84aa92dc8c0bafad255d3c4adc67222e51eba8b604dd82cf58cb2dbcc255ecb3` |
+| Candidate release binary | `0caf33326a5590dda5dda9f7594e5dfd1968f4d9a457e89a701b9b6fa02529a3` |
+| Full matrix transcript | `45c62b5eebcb12ea0792d85b2fe7e1aba099c49cce8685436522238e82b9b226` |
+
 ## Shared node worker budget
 
 `--active-worker-limit` limits one mounted owner. On Linux, ordinary local
