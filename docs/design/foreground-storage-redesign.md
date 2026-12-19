@@ -3936,9 +3936,30 @@ grains. It had the same logical live content and a checked retained
 snapshot, but different physical headroom and cache paths. This is a
 workload comparison, not OpenZFS parity, a near-full refill result, or
 an improvement to ordinary TideFS. An application that syncs every edit
-cannot discard these intermediate writes. Test that as the next latency
-control, and carry the accounting into the ordinary funded-turn design
-only after it includes all mapped placement, reclaim and recovery work.
+cannot discard these intermediate writes. Carry the accounting into the
+ordinary funded-turn design only after it includes all mapped placement,
+reclaim and recovery work.
+
+**Sync after each write.** The same two compact arms ran the same bytes
+with `pwrite` and `fsync` on `alpha`, then `pwrite` and `fsync` on `beta`,
+instead of eight writes per covering sync. Both selected 256 times in
+all six runs and had identical end grain counts. The table reports
+three rotated rounds at each size: median settled time and the median
+of each run's p95 for the complete `pwrite` plus `fsync` pair.
+
+| Compact grains | Settled, control → funded | Joined p95, control → funded | Settled, OpenZFS |
+| --- | ---: | ---: | ---: |
+| 32 | 6.933 → 6.663 s | 85.2 → 101.8 ms | 13.123 s |
+| 256 | 5.332 → 5.124 s | 61.3 → 67.5 ms | 15.720 s |
+
+The settled medians differ by about 4%, but the funded arm was slower
+in one pair and effectively tied in another. The p95 regression at
+both sizes rules out claiming a latency win. The gain in the burst
+case comes from avoiding intermediate placements and publications.
+Prioritize reducing the cost of each complete turn for sync-heavy
+loads instead of paying that cost in a different syscall. All arms
+verified exact current bytes after reopen. OpenZFS also verified its
+retained snapshot. The same headroom caveat applies.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -3947,6 +3968,8 @@ only after it includes all mapped placement, reclaim and recovery work.
 | Candidate mount | `1d46db1d72f219d6032d0a9d1be17c965ab520a6e88ed61719613fd7b2286876` |
 | Mounted cuts and 24 regressions | `d3552922cfa6ef56d2785246805b63cf259012746141683fea9c25b3bd1baf69` |
 | Untraced comparison | `694bcd6167da75791b99dbf5f5a1ffaa7d44c081675627aa95c956716c7a3f62` |
+| Immediate-sync comparison runner | `43e5d0a89a61786b9aec75132bee573ab8e71374` |
+| Immediate-sync results | `030ac0e10dac4366046038b7db4b86b5aa356e38eb791e6aaf25c64fab419233` |
 | Rocq source, four closed results and kernel check | `5c778de9fda3005f0ebbdde9601da03c8d0ce22962574ac190c015bf64bbe035` |
 
 #### Replace a pending same-range overwrite before placing it

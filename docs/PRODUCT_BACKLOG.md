@@ -26212,19 +26212,15 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, measure the covering-sync cost of funded compact writes.**
-Use the same private mount, byte sequence, and carrier as the funded
-burst control. Sync each file immediately after each overwrite, keep
-publication counts and exact cold content, and include final settlement.
-Do not change the ordinary writer.
-
 **Not shipped — two funded compact buffered overwrites.** The
 [private mounted test](design/foreground-storage-redesign.md#fund-two-buffered-overwrites-before-replying)
 held distinct charges for two files and selected each at its own sync or
 close. Replacing the same ranges between syncs reduced publications from
 256 to 32 and cut settled time on two fixture sizes. Covering sync took
-longer, and the OpenZFS arm had different usable headroom. Keep the
-prototype off `master`. The ordinary allocator still needs to fund a
+longer. With an immediate `fsync` after each WRITE, both compact arms
+selected 256 times. Settled time did not improve consistently, and the
+median run's combined p95 rose at both sizes. The OpenZFS arm had
+different usable headroom. Keep the prototype off `master`. The ordinary allocator still needs to fund a
 complete drain including metadata, reclaim and recovery.
 
 **Not shipped — bounded close waiters in the compact arena.** The
