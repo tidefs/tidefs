@@ -5692,11 +5692,16 @@ roster and lists `first@saved` and `second@saved`. A wrong key prints no
 inventory, and neither read changes the member. The root and volume-only
 checks still pass; live and raw-member listing are unchanged.
 
-**Taken — a013: connected live snapshot list deadline.** Give the
-Pool-scoped `snapshot list` CLI readout a single connected reply deadline.
-Verify Pool-name and explicit-member routes, text and JSON, and recovery
-with a real Linux FUSE owner. Leave owner work, offline listing, and snapshot
-mutations unchanged.
+**Live `snapshot list` stops waiting after five seconds.** Pool-name and
+explicit-member requests share the existing connected reply budget. With a
+stopped Linux FUSE owner, stock returned inventory only after the owner
+resumed, more than 6.5 seconds later. The fixed CLI returned status 1 before
+resume, identified the selected Pool UUID, and emitted no inventory rows
+in either text or JSON. After resume and after export, listing returned the
+same filesystem and volume snapshot inventory. The deadline does not cancel
+owner work or change discovery, offline listing, or mutations. All 71
+owner-socket tests and three snapshot-list lifecycle tests passed, along
+with Clippy and the Rocq kernel check.
 
 **Live `snapshot holds` stops waiting after five seconds.** Pool-wide,
 bare-name, and qualified inspection now share the existing connected
@@ -8459,8 +8464,8 @@ budget for the connected owner exchange. A timeout reports the selected Pool
 and exits 1 without inventory rows. On Linux, the former CLI accepted a valid
 reply after the deadline; the fixed CLI refused it for all three commands.
 A real FUSE owner and an exported Pool returned the same dataset paths and
-types in text and JSON. Snapshot lists and mutating commands keep their
-existing reply behavior. The deadline does not cancel work in the owner.
+types in text and JSON. This change did not alter snapshot lists or
+mutating commands. The deadline does not cancel work in the owner.
 
 **Aggregate inventory stops waiting for a stalled connected owner.**
 The old `pool list` stalled on a partial reply and never queried a later
