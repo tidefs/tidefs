@@ -26367,6 +26367,11 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, compare raw and ext4-backed arena members.**
+Use an isolated scratch guest and keep both persistence barriers. Check
+old and new recovery cuts on the raw member before measuring the same
+mixed turn through export. Keep the experiment off the product path.
+
 **Measured — member flushes dominate the traced buffered barrier.**
 The [phase trial](design/foreground-storage-redesign.md#attribute-the-mixed-arena-barrier)
 placed 78% of traced `syncfs` time in two `fdatasync` calls. Exact cold
