@@ -15443,6 +15443,13 @@ local FUSE regular-file lookup and final-release attributes in Strict
 and Writeback. This is not a full POSIX or performance pass, an
 independent rebuild, or a release signature.
 
+**Taken — session b851, exact offline install of native replacement.**
+Use an empty disconnected receiver for `a67641d92`. Exercise the installed
+native replacement with a displaced writer, fault and cold FUSE handback.
+Check the changed scoped inventory deadline on a real stalled FUSE owner
+and verify the recovered owner lists the same named datasets. Do not duplicate
+the FUSE xfstests report or timeout work, cluster validation, or signing policy.
+
 **M3 ordinary native replacement keeps a clean displaced writer.**
 The [native replacement tests](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-native-replacement-rename)
 cover regular files with one link in the existing same- and cross-directory
