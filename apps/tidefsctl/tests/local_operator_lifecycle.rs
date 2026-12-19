@@ -22133,30 +22133,36 @@ fn live_snapshot_stdout_stages_sparse_file_before_copying() {
         command.args(["snapshot", "extract", &target, path]).env("TMPDIR", temp);
         command
     };
-    let mut command = extract(&spool, "file");
-    // SAFETY: this changes only the child's address-space limit before exec.
-    unsafe {
-        command.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 192 << 20, rlim_max: 192 << 20 };
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut pipe = child.stdout.take().unwrap();
-    let mut ready = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    // SAFETY: ready is an initialized pollfd referring to the open child pipe.
-    if unsafe { libc::poll(&mut ready, 1, 15_000) } != 1 || ready.revents & libc::POLLIN == 0 {
-        let _ = child.kill();
-        panic!("bounded live stdout did not deliver bytes: {:?}", child.wait_with_output().unwrap());
-    }
-    let stages: Vec<_> = fs::read_dir(&spool).unwrap().collect::<Result<_, _>>().unwrap();
-    assert_eq!(stages.len(), 1);
-    let staged = fs::metadata(stages[0].path().join("file")).unwrap();
-    assert_eq!(staged.len(), SIZE);
-    assert!(staged.blocks() * 512 < SIZE / 16);
+    let open_stdout = || {
+        let mut command = extract(&spool, "file");
+        // SAFETY: this changes only the child's address-space limit before exec.
+        unsafe {
+            command.pre_exec(|| {
+                let limit = libc::rlimit { rlim_cur: 192 << 20, rlim_max: 192 << 20 };
+                if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let pipe = child.stdout.take().unwrap();
+        let mut ready = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: ready is an initialized pollfd referring to the open child pipe.
+        if unsafe { libc::poll(&mut ready, 1, 15_000) } != 1 || ready.revents & libc::POLLIN == 0 {
+            let _ = child.kill();
+            panic!("bounded live stdout did not deliver bytes: {:?}", child.wait_with_output().unwrap());
+        }
+        (child, pipe)
+    };
+    let (child, mut pipe) = open_stdout();
+    // The spool is also sparse before copy. Inspect the open file, not its
+    // former path: stdout is blocked, but the file should be unlinked.
+    let stages: Vec<_> = fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|fd| fs::read_link(fd).is_ok_and(|path| path.starts_with(&spool)))
+        .filter_map(|fd| fs::metadata(fd).ok().filter(|info| info.is_file()))
+        .collect();
     let mut current = [0; 13];
     File::open(&source).unwrap().read_exact_at(&mut current, 0).unwrap();
     assert_eq!(&current, b"changed live!"); // The owner still serves reads with stdout blocked.
@@ -22179,7 +22185,24 @@ fn live_snapshot_stdout_stages_sparse_file_before_copying() {
     assert_eq!(wrong.status.code(), Some(1), "{wrong:?}");
     assert!(wrong.stdout.is_empty());
     assert!(String::from_utf8_lossy(&wrong.stderr).contains("non-FUSE temporary directory"));
+
+    let (mut child, mut pipe) = open_stdout();
+    let mut prefix = [0; HEAD.len()];
+    pipe.read_exact(&mut prefix).unwrap();
+    let entries_during_stdout = fs::read_dir(&spool).unwrap().count();
+    child.kill().unwrap();
+    let killed = child.wait_with_output().unwrap();
+    let entries_after_kill = fs::read_dir(&spool).unwrap().count();
     pool.export();
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(killed.status.signal(), Some(libc::SIGKILL), "{killed:?}");
+    assert_eq!(&prefix, HEAD);
+    assert_eq!((entries_during_stdout, entries_after_kill), (0, 0),
+        "stdout must leave no named spool during delivery or after SIGKILL");
+    let [staged] = stages.as_slice() else { panic!("expected one open spool file: {stages:?}") };
+    assert_eq!(staged.len(), SIZE);
+    assert!(staged.blocks() * 512 < SIZE / 16);
+    assert_eq!(staged.nlink(), 0, "stdout must hold only the detached file");
 }
 
 #[test]
