@@ -9212,6 +9212,14 @@ combined fix. Sustained performance and an official distribution
 signature are still unqualified. The table includes
 earlier evidence; it does not combine partial passes into release acceptance.
 
+**Taken — session three: named ublk read of a damaged indexed record header.**
+Check an ordinary named volume whose selected data was valid at attach but
+whose backing record's version or kind is subsequently unreadable as a
+supported header. A valid in-bounds request must report storage `EIO`,
+not request `EINVAL` or a partial read. Verify a separate synced guard,
+unchanged read-only media, and exact reopen after restoring the header.
+This does not claim teardown, transport, or recovery of an absent member.
+
 **Taken — session four: local ublk corrupt-read teardown and reattach.**
 Reproduce the installed shutdown timeout with the original verify-to-corrupt
 boot order. The original guest copied the read-only log after `wait`
