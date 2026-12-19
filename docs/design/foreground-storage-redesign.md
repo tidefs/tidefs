@@ -15057,6 +15057,46 @@ torn-sector, or multi-member evidence. No selector or replay policy changed.
 | Before first / before second | `3edf1eb685d66b9fc8bd2254457fa939e4d35a7200bb210d27f32ec8430b146e` / `b2ecd6789dadde2fcf21c828593c8cb00d7a5bdc79730af7bf7f5b70b7e5e444` |
 | After second / acknowledged control | `42c733bb9e97d3420e0b70a037e49054156d3d22f7223f04dd615aac15f782b3` / `1e47e13ced60726184921228b458680aae98c68fa338b9bb33db79ee91066fb0` |
 
+#### Require repeated hosted WRITE admission before timing
+
+The receipt-only completion trial does not qualify as a sustained write
+path. In the mounted benchmark preflight, both modes returned `EIO` for
+marked WRITEs that never reached the provider. Retiring staged bytes at
+provider completion did not resolve this refusal.
+
+Each Pool started with four synced empty files and a synced guard. The
+guard and the matched untimed priming write finished before measurement. Each
+writer issued one 64 KiB `pwrite` at offset zero, then `fsync`, per file,
+without retries. The one-Pool arms refused the first WRITE. In the
+two-Pool arms, A completed and synced its first file, then refused the
+second. B refused its first file. A provider-side syscall probe saw only
+A's first body. Read-only reopen recovered the guard and each synced file
+exactly; refused and unattempted targets remained empty. With the provider
+disabled, the same binary completed all four and all eight writes,
+respectively, and recovered each file on read-only reopen.
+
+The prototype maps `qa_begin_body` returning `None` after native request
+admission to `EIO`. No successful provider body write was recorded for a refused request.
+The trace did not identify the exact return site. The hosted append requires an available reserved receipt
+generation and a reusable raw frontier, among other checks. Do not relax
+those predicates or treat a pre-post decline as an unknown outcome after
+posting. First distinguish a clean decline from an uncertain write, then
+require all eligible requests to finish on one and two Pools, including
+through frontier turnover, before timing the complete workload. A
+fallback-only pass would not demonstrate repeated hosted routing.
+
+Do not compare throughput or tail latency for partial batches. OpenZFS
+returned an error creating this regular-file reference, so it did not run
+the workload. The debug runs tested correctness, not performance.
+Keep the runtime private and preserve the previously verified single-WRITE
+and selector-cut results within their scopes.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Mounted CLI and provider | `9271a88818aa40bcfd5f69a5ed295ab1ac6e0043ace85f6b30bd10e3d1ba2746`, `e15692ca39d5f2d6534e1aa602b6f3f3ad118bf66e12ed19c130a1f37395d053` |
+| Hosted check, one and two Pools | `a259a61d8d4d19f3a1114c495550345f3e65ae522aa12c5e943bd8c12b6d8efd` |
+| Local control, one and two Pools | `d6a3c1586f4ae92cc048bb3201550898dda37b855bb8e7f1a9494f797f47ecf5` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk

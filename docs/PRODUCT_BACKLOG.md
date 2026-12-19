@@ -24496,11 +24496,12 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, price hosted receipt-only first writes through `fsync`.**
-Compare the same binary with receipt-only completion off and on, then
-matched OpenZFS on equivalent disposable member files. Rotate run order
-and check throughput, tail latency, and exact cold data. This does not
-cover general extraction or prove independent same-mount control progress.
+**Failed preflight — repeated hosted first writes.**
+Both hosted modes returned `EIO` before a successful provider body write
+on a batch of new empty files. The local path completed the same batch.
+Cold import recovered all earlier synced data. Isolate refusal before
+posting and qualify repeated hosted admission before comparing performance.
+See [repeated hosted admission](design/foreground-storage-redesign.md#require-repeated-hosted-write-admission-before-timing).
 
 **Verified in a private prototype — hosted first-chunk selector cuts.**
 Owner loss before either selector changed recovered the predecessor. One
