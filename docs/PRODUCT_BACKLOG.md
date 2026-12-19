@@ -46706,6 +46706,12 @@ if a row already failed. A regular report file can still be replaced and
 replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
 no guest was booted.
 
+**Taken — a013: FUSE xfstests host report publication.**
+Write the boot log and optional crash files only to their exact requested
+paths. If publishing a report fails, preserve any recorded product
+failure and otherwise return the documented blocked status. This covers
+host output publication, not guest execution or row classification.
+
 **FUSE xfstests classifies a missing timeout as an argument error.**
 A bare `--timeout` exited 1 with a Bash error on the rendered Linux
 launcher, the status reserved for product failures. It now exits 2 with
