@@ -41536,13 +41536,11 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
-**Taken — session b851, M2 correspondence input audit for `837133f1f`.**
-Compare the locked Cargo graphs and local source identities actually
-consumed by the clocked frame and file-backed receipt check with the
-passing `a060acde5` run. Reuse scoped proof evidence only if the reached
-inputs match. Record separate evidence for changed mounted writer code;
-this is not a new correspondence execution, board validation, or the
-clustered frame-source scope owned by session nine.
+**Checked — M2 correspondence inputs for `837133f1f`.** The three
+locked Cargo graphs, 23 reached source objects, and complete pinned vendor
+closure match the earlier passing run. Reuse applies to the frame, receipt,
+and publication checker only. See the [input comparison and limits](../validation/offline-transfer/README.md#frame-and-receipt-input-match-on-837133f1f).
+The VM cut rehearsal and physical bench status remain separate below.
 
 **Rehearsed — guarded M2 boot pair on the exact `837133f1f` QA install.**
 The [stock rehearsal](../validation/power-cut/PHYSICAL.md#guarded-rehearsal-on-the-stock-837133f1f-qa-install)

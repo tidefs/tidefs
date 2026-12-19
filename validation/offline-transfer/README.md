@@ -4180,6 +4180,36 @@ The omission was in the import roster, not a physical disconnection.
 This does not qualify interrupted publication, physical durability,
 degraded writable service, rebuild, or performance.
 
+### Frame and receipt input match on `837133f1f`
+
+On December 19, 2026, the QA Linux guest compared the complete archived
+source of `837133f1f9399619a0ba1ac12d70bfb579d8d2a4` (tree
+`d470440465f4053e53ccf795b9069146fe0c6af8`) with the package archive for
+the passing `a060acde5` check below. Both archive digests matched their
+package records. A private mount and loopback-only network namespace
+verified the same locked 331-path vendor closure without using a TideFS
+binary from either package.
+
+Offline Cargo 1.88.0 resolved the normal, build and dev dependency edges
+for the canonical frame, local member and RTL replay packages on
+`x86_64-unknown-linux-gnu`. After normalizing only the archive roots,
+all three graphs and feature lists matched byte for byte. All 12 local
+packages matched by Git tree, as did the lockfile, workspace configuration,
+clocked gateware, file receipt proofs, signed-transfer proofs and exact
+rotation guard checker. The audit compared 23 Git objects in total.
+
+| Record | SHA-256 |
+| --- | --- |
+| Source and dependency comparison checklist | `bbe6b5bb050430f8131b4f095fd6e19679b5b7ddc68ad1659bf92e5c7206b351` |
+| Earlier correspondence run checklist | `cc8a798276aae012877d4d7c06f824a5f02a6d82657c81d0a7193a20bbcb8170` |
+
+Retained comparison: `837133f1f-correspondence-resolved.Nrzzz2` in the
+QA evidence store. The comparison exited zero. Earlier attempts stopped
+on namespace access or Cargo output parsing and provide no pass evidence.
+The comparison supports reusing the scoped software/RTL correspondence
+result below. It is not a new proof run, evidence for the changed mounted
+writer, a physical power cut, or validation on the FPGA board.
+
 ### Frame and receipt correspondence on `a060acde5`
 
 The disconnected check matched the source archive used to build the host
