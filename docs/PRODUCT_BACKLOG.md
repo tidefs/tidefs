@@ -17195,8 +17195,9 @@ full sync reopened exact through both readers. A second I/O failure
 fenced the owner; fresh admission retried and completed. A missing mate
 and damaged selected inventory still refuse writable admission. Scope
 excludes native block, userspace and the private replenishment caller.
-Both native modules built against stock 7.3.8; exact packaged rerun and
-replenishment integration remain open.
+The exact `5ca602b8b` QA package installed offline and repeated the
+26-boot matrix with its installed binaries. Replenishment integration,
+physical cuts and signed release acceptance remain open.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

@@ -893,6 +893,25 @@ The native block module built, but this repair mode is not granted to it.
 | Linux 7.3.8 native block module | `7c214c5f10e9806ca6291d5c11030d25f360ac69ea72c16a73d4c4ff067439ef` |
 | Mounted repair, refusal and cut check-list | `a3000b71a70ddecd56649263e396085bddf9e23afec7038dc3098eb3f4727be4` |
 
+The exact `5ca602b8b36292a8ae83d5428d706fb35182b282` package subsequently
+installed all 42 paths into an empty, disconnected QA store and repeated
+all 26 mounted cases from a second empty receiver. The installed native
+VFS and block modules matched the candidate modules above byte for byte.
+The installed CLI and kernel, rather than the earlier `96fdbadbc` CLI,
+served the repeat. Source tree, declared outputs and the separately
+resolved derivation paths matched; the same guest rebuilt the workspace
+and both modules and Nix compared those outputs. The prebuilt pinned
+kernel was verified, not separately rebuilt in this run. Unsigned and
+wrong-revision transfers were refused before import. This used a local
+QA key and one guest, not the release signer or an independent second
+operator. It remains virtual-cut evidence.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| QA bundle manifest | `c5ba408176ad4442f5ade1c9e5e71c5d26e6d11762d51acb9d46ea0517335690` |
+| Exact package and offline install check-list | `6670078563ddc2310526a6a10d6bfb9a17453b4a6adaa4c8fb2c510763409208` |
+| Installed mounted repair and refusal check-list | `88e12017d003f029aaf6a07fc6415125324eeb025d831b26ad43312f4a795c82` |
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
