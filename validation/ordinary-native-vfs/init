@@ -13,7 +13,7 @@ signal() {
     case "$1" in
         M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
         M3:ordinary-overwrite-repair-fenced|\
-        M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
+        M3:ordinary-dirmovefault-cut|M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
         M3:ordinary-fuse-overwrite-repair-fenced|\
@@ -200,6 +200,44 @@ timewrite|timefault|timeold|timerepair|timenative|timenow|timefuse|timedamage)
         fi
         tidefsctl pool export "$p" --owner kernel
     fi
+    echo "M3:ordinary-named-$phase-verified";;
+dirmoveseed|dirmovelive|dirmovefault|dirmoveold|dirmoverepair|dirmovenew|dirmovefuse|dirmoverefuse)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    across=$($bb sed -n 's/.* tidefs_dir_move_across=\([01]\).*/\1/p' /proc/cmdline)
+    case "$phase" in
+        dirmoveseed)
+            tidefsctl pool create --zero "$p" --no-mount --devices "$f"
+            tidefsctl filesystem create "$target" --no-mount --devices "$f"
+            import
+            /bin/check-dir-move "$phase" /child "$across" "$shape"
+            export_pool;;
+        dirmovefuse)
+            import --read-only
+            $bb awk '$5 == "/child" && / - fuse[. ]/ && $6 ~ /^ro(,|$)/ { ro=1 } END { exit !ro }' /proc/self/mountinfo
+            /bin/check-dir-move "$phase" /child "$across" "$shape"
+            export_pool;;
+        *)
+            $bb insmod /vfs.ko
+            access=range-writes
+            case "$phase" in dirmoveold|dirmovenew) access=read-only;; esac
+            tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+            if [ "$phase" = dirmoverefuse ]; then
+                $bb sha256sum "$f" >/before
+                if tidefsctl filesystem mount "$target" /native --owner kernel "--$access"; then exit 49; fi
+                $bb sha256sum -c /before
+            else
+                tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+                $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
+                /bin/check-dir-move "$phase" /native "$across" "$shape"
+                case "$phase" in
+                    dirmovelive|dirmovefault)
+                        signal "M3:ordinary-$phase-cut"
+                        while :; do $bb sleep 1; done;;
+                esac
+                $bb umount /native
+            fi
+            tidefsctl pool export "$p" --owner kernel;;
+    esac
     echo "M3:ordinary-named-$phase-verified";;
 crossseed)
     tidefsctl pool create --zero "$p" --no-mount --devices "$f"

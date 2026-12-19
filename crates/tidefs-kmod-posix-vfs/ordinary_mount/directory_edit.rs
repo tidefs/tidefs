@@ -552,6 +552,7 @@ pub(super) fn rename(
     from: &[u8],
     to: &[u8],
     child: u64,
+    kind: u32,
     victim: u64,
     vacant: impl Fn(Key) -> bool,
 ) -> Result<Edit> {
@@ -563,7 +564,7 @@ pub(super) fn rename(
     let mut added = alloc(&(to.len() as u32).to_le_bytes())?;
     added.extend_from_slice(to, GFP_KERNEL)?;
     added.extend_from_slice(
-        &wire::directory_entry_fields(child, generation, 2),
+        &wire::directory_entry_fields(child, generation, kind),
         GFP_KERNEL,
     )?;
     let mut edit = Edit {

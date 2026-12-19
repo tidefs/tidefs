@@ -681,15 +681,16 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 	struct inode *source = d_inode(from);
 	struct inode *victim = d_inode(to);
 	struct tidefs_ordinary_attr child, parent, destination, displaced;
+	bool directory = S_ISDIR(source->i_mode);
 	int rc;
 
 	if (sb_rdonly(old_dir->i_sb))
 		return -EROFS;
-	if (flags & ~RENAME_NOREPLACE || !S_ISREG(source->i_mode))
+	if (flags & ~RENAME_NOREPLACE || !(S_ISREG(source->i_mode) || directory))
 		return -EOPNOTSUPP;
 	if (victim && flags & RENAME_NOREPLACE)
 		return -EEXIST;
-	if (victim && !S_ISREG(victim->i_mode))
+	if (victim && (directory || !S_ISREG(victim->i_mode)))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
 	rc = tidefs_ordinary_rename(view->state, old_dir->i_ino, new_dir->i_ino,
@@ -711,6 +712,10 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 		}
 		i_size_write(old_dir, parent.size);
 		if (old_dir != new_dir) {
+			if (directory) {
+				set_nlink(old_dir, parent.links);
+				set_nlink(new_dir, destination.links);
+			}
 			i_size_write(new_dir, destination.size);
 			inode_set_mtime_to_ts(new_dir, ns_to_timespec64(destination.times[1]));
 			inode_set_ctime_to_ts(new_dir, ns_to_timespec64(destination.times[2]));

@@ -22,6 +22,7 @@ admission_only = sys.argv[-1] == '--read-only-admission-only'
 owner_output_only = sys.argv[-1] == '--owner-output-only'
 live_read_only = sys.argv[-1] == '--live-read-damage-only'
 cross_only = sys.argv[-1] == '--cross-rename-only'
+dir_move_only = sys.argv[-1] == '--directory-move-only'
 link_only = sys.argv[-1] == '--hard-link-only'
 unlink_only = sys.argv[-1] == '--alias-unlink-only'
 sync_growth_only = sys.argv[-1] == '--sync-growth-only'
@@ -33,10 +34,10 @@ read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 overwrite_faults_only = sys.argv[-1] == '--overwrite-faults-only'
 refill_frontier_only = sys.argv[-1] == '--refill-frontier-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
+if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or dir_move_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only|--owner-output-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only|--owner-output-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -50,7 +51,7 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
 if block is not None:
     shutil.copyfile(block, tree / 'block.ko')
 (tree / 'bin/sh').symlink_to('busybox')
-for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross', 'check-symlink', 'check-times'):
+for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross', 'check-dir-move', 'check-symlink', 'check-times'):
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
@@ -104,6 +105,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'timefault': 'M3:ordinary-times-fenced',
               'crosslive': 'M3:ordinary-crosslive-cut',
               'crossfault': 'M3:ordinary-crossfault-cut',
+              'dirmovelive': 'M3:ordinary-dirmovelive-cut',
+              'dirmovefault': 'M3:ordinary-dirmovefault-cut',
               'crossrepair': 'M3:ordinary-crossrepair-cut',
         'crosswrite': 'M3:ordinary-crosswrite-cut',
         'crosspending': 'M3:ordinary-crosspending-cut',
@@ -165,11 +168,14 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
                     vm.wait(timeout=10)
     output = console.read_text(errors='replace')
     signals = signal.read_text().splitlines()
+    if phase.startswith('dirmove') and phase not in ('dirmoveseed', 'dirmoverefuse'):
+        assert re.fullmatch(r'M3:dir-move source=\d+ guard=\d+', signals[0]), (signals, output[-6000:])
+        output += '\n' + signals.pop(0) + '\n'
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
         faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'fuseoverwritefault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
-                  'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
+                  'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'dirmovefault', 'crosssyncfault', 'crosssyncpendingfault'}
         if writer_fence:
             assert phase == 'crossfault' and signals[:1] == [f'M3:cross-{writer_fence}-writer-fenced'], (
                 signals, output[-6000:])
@@ -2504,6 +2510,90 @@ if live_read_only:
         else:
             damage_mounted_chunk(disk, 'later-batch', shape)
         boot(disk, shape, 'native')
+    raise SystemExit(0)
+
+
+def native_directory_move(shape, across):
+    slots = (282624, 286720, 290816)
+    tag = f'dir-move-{across}'
+    seed = work / f'{shape}-{tag}-seed.raw'
+
+    def run(disk, phase, label, fault=None):
+        log = boot(disk, shape, 'dirmove' + phase, f'{tag}-{label}', fault,
+                   extra=f'tidefs_dir_move_across={across}')
+        return re.findall(r'^M3:dir-move source=(\d+) guard=(\d+)$', log, flags=re.MULTILINE)
+
+    def selectors(disk):
+        with disk.open('rb') as f:
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, off) for off in slots]
+
+    def digest(disk):
+        with disk.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').digest()
+
+    with seed.open('xb') as f:
+        f.truncate(128 << 20)
+    run(seed, 'seed', 'seed')
+    identity = run(seed, 'old', 'before')
+    assert len(identity) == 1 and identity[0][0] != identity[0][1]
+    old = selectors(seed)
+    generation, birth = struct.unpack_from('<QQ', old[0])
+    assert old == [old[0]] * 3
+    for armed in (False, True):
+        label = 'prepared' if armed else 'acknowledged'
+        disk = work / f'{shape}-{tag}-{label}.raw'
+        sp.run(['cp', '--sparse=always', seed, disk], check=True)
+        fault = None
+        if armed:
+            cfg = evidence / f'{shape}-{tag}-selector-fault.conf'
+            cfg.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                           f'sector = "{slots[(generation + 1) & 1] // 512}"\n')
+            fault = f'blkdebug:{cfg}:{disk}'
+        assert run(disk, 'fault' if armed else 'live', label, fault) == identity
+        staged = selectors(disk)
+        witness = staged[2]
+        assert u64(witness, 0) == generation + 1 and u64(witness, 8) > birth
+        if armed:
+            assert staged[:2] == old[:2]
+            unchanged = digest(disk)
+            assert run(disk, 'old', 'prepared-old') == identity
+            assert selectors(disk) == staged and digest(disk) == unchanged
+            broken = work / f'{shape}-{tag}-damaged.raw'
+            sp.run(['cp', '--sparse=always', disk, broken], check=True)
+            with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0) as image:
+                # Damage the moved directory's newly written header, not a
+                # shared child page. Leave all receipts and selectors alone.
+                cursor, candidates = 294912, []
+                while image[cursor:cursor + 8] == b'VLOSREC1':
+                    seq, length = struct.unpack_from('<QQ', image, cursor + 16)
+                    body = cursor + 96
+                    if (birth < seq <= u64(witness, 8) and image[body:body + 8] == b'VFSDIRS1'
+                            and u64(image, body + 12) == int(identity[0][0])):
+                        candidates.append(body + 20)
+                    cursor += 224 + length
+                assert len(candidates) == 1, candidates
+                image[candidates[0]] ^= 0x80
+                image.flush()
+                os.fsync(f.fileno())
+            unchanged = digest(broken)
+            assert not run(broken, 'refuse', 'prepared-damaged')
+            assert selectors(broken) == staged and digest(broken) == unchanged
+            broken.unlink()
+            assert run(disk, 'repair', 'prepared-repaired') == identity
+        assert selectors(disk) == [witness] * 3
+        unchanged = digest(disk)
+        assert run(disk, 'new', f'{label}-native') == identity
+        assert run(disk, 'fuse', f'{label}-fuse') == identity
+        assert digest(disk) == unchanged
+        disk.unlink()
+    seed.unlink()
+
+
+if dir_move_only:
+    for shape in ('inline', 'indexed'):
+        for across in (0, 1):
+            native_directory_move(shape, across)
+            print(f'PASS native vacant directory move across={across} shape={shape}')
     raise SystemExit(0)
 
 

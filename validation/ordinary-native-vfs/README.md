@@ -1479,6 +1479,48 @@ persisted by a device.
 | Recovery checks (`native-replace-alias-regression.tEqBl8`) | `21915b42d1367f40871407675e9698d0fffd3b00679f7e24152a0a96ac52dfed` |
 | Namespace checker log (`native-replace-alias-proof.aYyL0x`) | `f671968524d81609e3ed76e290f983de3c0af470abef1a6463d552f447a44461` |
 
+#### Move a directory to a vacant name
+
+The exact installed `2280cfd4a` control returned `EOPNOTSUPP` for a move
+within one parent and for a move to a different parent, without changing
+the member. Ext4 completed both moves and reopened the same directory
+and files after the VM was killed. A move into the subtree returned
+`EINVAL` in both carriers.
+
+`run.py --directory-move-only` tests both moves with inline and indexed
+parent and subtree tables. It checks a held directory FD, both `..`
+relationships, inode numbers, exact file bytes, unchanged neighbors and
+parent link counts. `RENAME_NOREPLACE` on an occupied name gives `EEXIST`.
+The moved inode and its directory header advance together; unchanged
+subtree rows and indexed pages retain their identities. The old and new
+parents and the moved inode publish through the existing root and witness.
+
+After acknowledgment, abrupt QEMU stop preserves the move for cold
+native VFS and read-only FUSE. Failing the first normal selector write
+returns `EIO` and fences subsequent lookup, stat and both parent directory
+syncs. Cold native read-only admission sees the old tree without writing.
+Writable repair rejects a damaged staged subtree header with `EUCLEAN`,
+without altering the member; it seals the intact plan, and both cold
+carriers then see the exact moved tree. Neither cold carrier writes to the
+sealed member. The selector-fault move uses `RENAME_NOREPLACE` with a
+vacant destination.
+
+| VM102 evidence | SHA-256 of check manifest |
+| --- | --- |
+| Installed TideFS and ext4 initial controls, 14 boots | `9cbec820c7e63519e86015ad23c3677c18e645971955d61aa22a7a98216a3b4e` |
+| Patched module and ext4 controls, 14 boots | `f5aba26c5c394aae68fd57cbdcbde5fb6e7f9843a5b544c55195d3b2b6504e93` |
+| Checked-in directory move matrix, 44 boots | `a07fe52d9f2ef760e67169f7e3a8cf6ea7c4ca2051e252db3385374d8ed88f18` |
+| Existing regular-file rename and alias matrix, 132 boots | `e30ec94c0478c1ecaecbbbec38140681e2c9ceadd91c68d5a81f8178c80558d8` |
+| Native module build and staging | `551d9b47b93af74bc097125a5fbc52512999e4b34c2736c8b352ae3c07a4dc44` |
+
+The `NativeDirectoryMove.v` model checks ancestry exclusion, link-count
+transfer and subtree identity (five closed theorems before the carrier
+change; 255 in the full namespace check). The tests above use the
+`2280cfd4a` packaged kernel and CLI with the changed VFS module. They do
+not qualify directory replacement, exchange, electrical power cuts, or
+performance parity. The native `generic/001` and matched OpenZFS misses
+remain open; the move still verifies and publishes the ordinary root.
+
 #### Move one source hard link in native VFS
 
 On the exact installed `c53ee0998` build, moving one of three names to a

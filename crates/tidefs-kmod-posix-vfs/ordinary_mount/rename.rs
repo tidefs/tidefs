@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Durable regular-file moves, replacement, and live alias edits.
+//! Durable namespace moves, regular-file replacement, and live alias edits.
 use super::{
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u64_at},
     fold::{alloc, push, replace_edge, set64, successor, verify_prepared_graph},
-    namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
+    namespace::{read_edge, u32_at, CTIME_OFFSET, DIR, FILE, MTIME_OFFSET},
     unlink::{self, Retirement},
     wire, write,
 };
@@ -93,6 +93,12 @@ pub(super) fn plan(
             return Err(if r.victim == 0 { code::EEXIST } else { dirty() });
         }
     }
+    let kind = state.namespace.inode_kind(r.child)?;
+    if kind == DIR && link_delta == 0 && r.victim == 0 {
+        state.namespace.check_directory_move(r.child, r.parent, r.destination)?;
+    } else if kind != FILE || (r.victim != 0 && state.namespace.inode_kind(r.victim)? != FILE) {
+        return Err(unsupported());
+    }
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
     if !state.inline
@@ -138,15 +144,17 @@ pub(super) fn plan(
             metadata_key(id, &wire::directory_name(tx, r.destination)),
         ];
         let victim_key = keep_victim.then(|| metadata_key(id, &wire::inode_name(tx, r.victim)));
+        let source_table = (kind == DIR).then(|| metadata_key(id, &wire::directory_name(tx, r.child)));
         if keys[..if cross { 7 } else { 5 }].iter().copied().all(vacant)
-            && victim_key.is_none_or(vacant)
+            && victim_key.is_none_or(vacant) && source_table.is_none_or(vacant)
         {
-            chosen = Some((keys, victim_key));
+            chosen = Some((keys, victim_key, source_table));
             break;
         }
         tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
     }
-    let ([pkey, ikey, dkey, skey, mkey, npkey, ndkey], victim_key) = chosen.ok_or(code::ENOSPC)?;
+    let ([pkey, ikey, dkey, skey, mkey, npkey, ndkey], victim_key, source_table) =
+        chosen.ok_or(code::ENOSPC)?;
     let objects = held.objects();
     let mut sb = alloc(&state.superblock)?;
     let mut retirement = (victim_links == 1)
@@ -160,6 +168,8 @@ pub(super) fn plan(
     let mut victim = None;
     let mut directory = None;
     let mut new_directory = None;
+    let mut moved_table = None;
+    let source_table_row = source_table.map(|_| state.namespace.directory_row(r.child)).transpose()?;
     let mut sb_index = None;
     let mut removed = false;
     let inode_rows = [Some(state.namespace.inode_row(r.parent)?), Some(state.namespace.inode_row(r.child)?),
@@ -198,6 +208,21 @@ pub(super) fn plan(
                     }
                 }
             }
+            3 if source_table_row == Some(i) => {
+                let mut bytes = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
+                if u64_at(&bytes, 12)? != r.child {
+                    return Err(dirty());
+                }
+                // The inode and directory header share one metadata version.
+                // Retain every child entry and every indexed page unchanged.
+                set64(&mut bytes, 20, generation);
+                let key = source_table.ok_or_else(dirty)?;
+                let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
+                replace_edge(&mut edge, key, &bytes);
+                manifest.extend_from_slice(&edge, GFP_KERNEL)?;
+                moved_table = Some((bytes, key));
+                continue;
+            }
             3 if directory_rows.contains(&Some(i)) => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 let owner = u64_at(&old, 12)?;
@@ -211,7 +236,7 @@ pub(super) fn plan(
                         };
                         (slot, key, directory_edit::insert(
                             &old, prior, &objects, id, selected.transaction,
-                            tx, generation, to.ok_or_else(dirty)?, r.child, 2, r.victim, vacant,
+                            tx, generation, to.ok_or_else(dirty)?, r.child, kind, r.victim, vacant,
                         )?)
                     } else if cross || link_delta < 0 {
                         (&mut directory, dkey, directory_edit::unlink(
@@ -222,7 +247,7 @@ pub(super) fn plan(
                         (&mut directory, dkey, directory_edit::rename(
                             &old, prior, &objects, id, selected.transaction,
                             tx, generation, from.ok_or_else(dirty)?, to.ok_or_else(dirty)?,
-                            r.child, r.victim, vacant,
+                            r.child, kind, r.victim, vacant,
                         )?)
                     };
                     let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
@@ -253,7 +278,9 @@ pub(super) fn plan(
     let (parent_idx, mut parent) = parent.ok_or_else(unsupported)?;
     let (source_idx, mut source) = source.ok_or_else(unsupported)?;
     let links = u32_at(&source, 44)?;
-    if u32_at(&parent, 28)? != 1 || u32_at(&source, 28)? != 2 || links == 0 {
+    if u32_at(&parent, 28)? != DIR || u32_at(&source, 28)? != kind || links == 0
+        || source_table.is_some() != moved_table.is_some()
+    {
         return Err(unsupported());
     }
     if link_delta != 0 {
@@ -274,7 +301,7 @@ pub(super) fn plan(
         .max((u64_at(&source, CTIME_OFFSET)? as i64).saturating_add(1));
     if cross {
         let (_, target) = destination.as_ref().ok_or_else(unsupported)?;
-        if u32_at(target, 28)? != 1 {
+        if u32_at(target, 28)? != DIR {
             return Err(unsupported());
         }
         changed = changed
@@ -307,6 +334,13 @@ pub(super) fn plan(
         replace_edge(&mut manifest[at..at + ROW], k, bytes);
         Ok(())
     };
+    if cross && kind == DIR {
+        let (_, target) = destination.as_mut().ok_or_else(dirty)?;
+        let left = u32_at(&parent, 44)?.checked_sub(1).filter(|&n| n >= 2).ok_or_else(dirty)?;
+        let right = u32_at(target, 44)?.checked_add(1).ok_or(code::EMLINK)?;
+        parent[44..48].copy_from_slice(&left.to_le_bytes());
+        target[44..48].copy_from_slice(&right.to_le_bytes());
+    }
     let entries = if cross || r.victim != 0 { -1 } else { link_delta };
     update(parent_idx, &mut parent, pkey, Some(entries))?;
     update(source_idx, &mut source, ikey, None)?;
@@ -350,6 +384,9 @@ pub(super) fn plan(
     };
     // Keep the existing parent/source/table suffix so recovery can locate
     // the move before it knows whether the victim is still linked.
+    if let Some((bytes, key)) = moved_table {
+        push(&mut graph, bytes, key)?;
+    }
     if let Some((bytes, key)) = linked_victim {
         push(&mut graph, bytes, key)?;
     }
@@ -486,7 +523,8 @@ fn recover_cross(
         held, &state.namespace, id, new.transaction, &a,
         directory_edit::page_edges(&rows[a_at..]), child, None,
     )?;
-    let prefix = a_pages + b_pages + retained;
+    let table = usize::from(state.namespace.inode_kind(child)? == DIR);
+    let prefix = a_pages + b_pages + retained + table;
     let first = suffix.checked_sub(2 * prefix as u64).ok_or_else(dirty)?;
     let r = Rename {
         parent,
@@ -606,7 +644,8 @@ pub(super) fn recover(
         };
         (edit, victim, pages + retained)
     };
-    let prefix = prefix + if checkpoint.is_some() { 3 } else { 0 };
+    let child_table = usize::from(state.namespace.inode_kind(child)? == DIR);
+    let prefix = prefix + child_table + if checkpoint.is_some() { 3 } else { 0 };
     let first = suffix.checked_sub(2 * prefix as u64).ok_or_else(dirty)?;
     let checkpoint = checkpoint.map(|file| {
         let birth = prepared.placement.checked_sub((FIXED + prefix) as u64)

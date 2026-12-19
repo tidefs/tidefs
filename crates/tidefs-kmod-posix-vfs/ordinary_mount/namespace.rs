@@ -17,8 +17,8 @@ use kernel::{
 };
 
 const ROOT: u64 = 1;
-const DIR: u32 = 1;
-const FILE: u32 = 2;
+pub(super) const DIR: u32 = 1;
+pub(super) const FILE: u32 = 2;
 pub(super) const SYMLINK: u32 = 3;
 pub(super) const SYMLINK_MAX: u64 = 4095;
 pub(super) const MAX_INODES: u64 = 65536;
@@ -100,6 +100,7 @@ struct Inode {
     version: u64,
     links: u32,
     incoming: u64,
+    dir_parent: u64,
     edges: Option<KVVec<Edge>>,
     seen: bool,
     inode_row: Option<usize>,
@@ -197,6 +198,7 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
             version: u64_at(bytes, 68)?,
             links,
             incoming: 0,
+            dir_parent: 0,
             edges: None,
             seen: false,
             inode_row: None,
@@ -305,6 +307,7 @@ fn load_directory(
             if child.incoming != 1 {
                 return Err(dirty());
             }
+            child.dir_parent = owner;
             child_dirs += 1;
         }
     }
@@ -653,6 +656,25 @@ impl Namespace {
         Ok(edges
             .get(index)
             .map(|edge| (edge.target, edge.kind, edge.name())))
+    }
+
+    /// The checked namespace gives each non-root directory one parent.
+    pub(super) fn check_directory_move(&self, child: u64, parent: u64, mut target: u64) -> Result<()> {
+        let source = self.0.get(&child).ok_or_else(dirty)?;
+        if source.kind != DIR || child == ROOT || source.dir_parent != parent {
+            return Err(dirty());
+        }
+        for _ in 0..MAX_INODES {
+            if target == child {
+                return Err(code::EINVAL);
+            }
+            let dir = self.0.get(&target).filter(|dir| dir.kind == DIR).ok_or_else(dirty)?;
+            if target == ROOT {
+                return Ok(());
+            }
+            target = dir.dir_parent;
+        }
+        Err(dirty())
     }
 
     pub(super) fn remove_empty_dir(&self, n: u64) -> Result<Attr> {
