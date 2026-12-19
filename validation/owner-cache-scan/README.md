@@ -756,6 +756,49 @@ predict mounted latency. Neither candidate went to a mounted trial.
 | Guest vCPU 4 | `0a9770449c5158802e3c670c34db8d42f77d0f7a9a3b882d83f67ff8d22c0f85` |
 | Guest vCPU 6 | `e121a5a7f20e6b704dee68b9c5ceaaca1a6933da763fcdc308db7843b01206e2` |
 
+#### Compare elapsed and CPU time for the mounted copy
+
+In two release diagnostic runs, the CPU time charged to the FUSE
+thread accounted for nearly all the elapsed time around the 128 KiB
+reply copy. Time waiting to run does not explain the gap between the
+mounted interval and the standalone control.
+
+The diagnostic build brackets the unchanged `Request::copy_for_reply`
+call with both clocks, then repeats the clock reads without a copy.
+The CPU bracket encloses the elapsed bracket. The following values
+are means in µs over 896 hits per width and run, with kernel tracing
+off. The measured replies all borrow existing receive scratch.
+
+| Interval | 4 KiB first / repeat | 128 KiB first / repeat |
+| --- | ---: | ---: |
+| Copy elapsed | 7.87 / 7.19 | 182.13 / 168.88 |
+| Copy thread CPU | 9.99 / 9.43 | 185.12 / 171.98 |
+| Empty elapsed | 0.69 / 0.73 | 0.72 / 0.74 |
+| Empty thread CPU | 2.28 / 2.42 | 2.53 / 2.46 |
+
+The 128 KiB means differ by less than 1% after subtracting their
+respective empty means. They are separate clocks; the small residual
+does not estimate wait time or show how much copy time goes to memory
+stalls. The trial does not identify the cause of the slower mounted
+copy or establish a per-request tail result.
+
+On Linux `7.0.0-44-generic`, four runs alternated control, diagnostic,
+diagnostic, control, using release builds based on
+`tidefs/tidefs@8abdd2bfcf`. The untraced 128 KiB application p95
+(median of per-pass values) was 461 and 513 µs in the control and
+493 and 530 µs in the diagnostic build. Guest steal peaked at 1.6%
+in the untraced controls and was zero in the untraced diagnostic
+owner arms. Across the four runs, the fixture verified 14,336 owner
+hits, 14,336 Linux page hits, and all 112 files on each read-only
+reimport. No probes or runtime changes ship.
+
+| JSONL evidence | SHA-256 |
+| --- | --- |
+| Control, first | `973b8c739dc7441e5d6df22b5a7f84f8724004132b1582c08bf6e99209c162f7` |
+| Control, repeat | `0cac52924505edfe278127f83130132931ae4517989b257739c042004b94127f` |
+| Diagnostic, first | `087c2d5e5cab8e3000249e7fd84c6d2822e25fb4d9741e89898d59e8b7bb6e86` |
+| Diagnostic, repeat | `3ab33d253c4cd4de1eef173421555d767e44efa9006e126d0b841aee89679416` |
+
 ### Distinguish scheduler delay from blocked time
 
 Add `--schedule` to the warm timing command to trace `sched_switch`

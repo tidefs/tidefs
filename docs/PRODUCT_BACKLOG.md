@@ -34901,9 +34901,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
-**Taken — measure mounted copy CPU and elapsed time (`1550dd71`).**
-Use the same real warm FUSE replies for both clocks. Include a clock
-overhead check and a matched release control. Keep the probes private.
+**Compare mounted copy CPU and elapsed time.**
+On [the same 128 KiB replies](../validation/owner-cache-scan/README.md#compare-elapsed-and-cpu-time-for-the-mounted-copy),
+mean reply-copy CPU and elapsed time differed by less than 1% after
+subtracting the empty means. Investigate the buffers or FUSE path
+before changing scheduling or `memcpy`.
 
 **Keep the stock warm reply scratch copy.**
 Neither candidate beat stock `memcpy` across both
