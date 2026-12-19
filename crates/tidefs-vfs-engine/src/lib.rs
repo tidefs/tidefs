@@ -841,6 +841,13 @@ pub trait VfsEngine {
     /// Corresponds to §5.12.
     fn readlink(&self, inode: InodeId, ctx: &RequestCtx) -> Result<Vec<u8>, Errno>;
 
+    /// Capture verified symlink bytes without updating atime for a held
+    /// kernel lookup that may outlive unlink. Capture failure does not
+    /// prevent removal. Engines without this projection return `None`.
+    fn capture_unlink_symlink(&self, _inode: InodeId) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Create a special file (device node, FIFO, socket) named `name` in
     /// `parent`.
     ///

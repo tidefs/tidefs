@@ -760,6 +760,8 @@ impl DentryInvalidationState {
     }
 }
 
+type RemovedSymlinkTargets = Arc<Mutex<BTreeMap<u64, Vec<u8>>>>;
+
 /// Cloneable live-owner entry point for operations that replace the mounted
 /// dataset generation.  It owns the adapter projections that the engine alone
 /// cannot invalidate after snapshot rollback.
@@ -782,6 +784,7 @@ pub struct DatasetReplacementHandle {
     negative_cache: Arc<Mutex<NegativeLookupCache>>,
     dentry_invalidations: Arc<Mutex<DentryInvalidationState>>,
     forget_refcounts: Arc<Mutex<BTreeMap<u64, u64>>>,
+    removed_symlink_targets: RemovedSymlinkTargets,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
     kernel_cache_invalidator: Arc<Mutex<Option<Arc<dyn KernelCacheInvalidator>>>>,
 }
@@ -1114,6 +1117,7 @@ impl DatasetReplacementHandle {
         let response = engine.live_pool_admin_request(request);
         if response.as_ref().is_ok_and(|response| response.exit_code == 0) {
             observations.clear_observations();
+            self.removed_symlink_targets.lock().unwrap().clear();
         }
         drop(observations);
         // Drop clean cache pages again after the attempted state replacement.
@@ -3323,6 +3327,9 @@ pub struct FuseVfsAdapter {
     /// lookup references. Entries are served only while `forget_refcounts`
     /// has a live projected reference for the same inode.
     removed_lookup_attrs: Mutex<BTreeMap<u64, InodeAttr>>,
+    // Last-unlinked local symlinks keep bounded target bytes until FORGET.
+    // Like removed_lookup_attrs, this does not retain an on-disk inode.
+    removed_symlink_targets: RemovedSymlinkTargets,
     block_volume: Mutex<Option<Box<dyn BlockVolumeWriteTarget + Send>>>,
     /// Non-authoritative file and window cache with a byte limit.
     /// Checked before VFS engine reads; filled on miss.
@@ -3461,6 +3468,7 @@ impl FuseVfsAdapter {
             forget_refcounts: Arc::new(Mutex::new(BTreeMap::new())),
             lookup_counts: None,
             removed_lookup_attrs: Mutex::new(BTreeMap::new()),
+            removed_symlink_targets: Arc::new(Mutex::new(BTreeMap::new())),
             block_volume: Mutex::new(None),
             page_cache: Arc::new(Mutex::new(ReadCache::mounted())),
             retain_payload: true,
@@ -3538,6 +3546,7 @@ impl FuseVfsAdapter {
             negative_cache: Arc::clone(&self.negative_cache),
             dentry_invalidations: Arc::clone(&self.dentry_invalidations),
             forget_refcounts: Arc::clone(&self.forget_refcounts),
+            removed_symlink_targets: Arc::clone(&self.removed_symlink_targets),
             file_handles: Arc::clone(&self.file_handles),
             kernel_cache_invalidator: Arc::clone(&self.kernel_cache_invalidator),
         }
@@ -4567,7 +4576,21 @@ impl FuseVfsAdapter {
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, op = "readlink"))]
     pub fn dispatch_readlink(&self, ctx: &RequestCtx, ino: u64) -> Result<Vec<u8>, Errno> {
         let e = self.engine.lock().unwrap();
-        let target = e.readlink(InodeId::new(ino), ctx)?;
+        let target = match e.readlink(InodeId::new(ino), ctx) {
+            Err(Errno::ENOENT) => {
+                let refs = self.forget_refcounts.lock().unwrap();
+                if !refs.contains_key(&ino) {
+                    return Err(Errno::ENOENT);
+                }
+                self.removed_symlink_targets
+                    .lock()
+                    .unwrap()
+                    .get(&ino)
+                    .cloned()
+                    .ok_or(Errno::ENOENT)?
+            }
+            result => result?,
+        };
         if target.len() > PATH_MAX_BYTES {
             return Err(Errno::ENAMETOOLONG);
         }
@@ -5161,6 +5184,18 @@ impl FuseVfsAdapter {
         // Capacity tracking for freed space is handled by the engine's
         // CapacityAuthority during unlink dispatch.
         let child_inode_for_delete = child_attr.inode_id;
+        let ino = child_inode_for_delete.get();
+        let target = if self.local_linux_request_flags
+            && !self.guest_transport
+            && child_attr.kind == NodeKind::Symlink
+            && child_attr.posix.nlink == 1
+            && self.has_forget_refcount(ino)
+        {
+            e.capture_unlink_symlink(child_inode_for_delete)
+                .filter(|target| target.len() <= PATH_MAX_BYTES)
+        } else {
+            None
+        };
         let result = dispatch_unlink_batch(
             &**e as &dyn tidefs_vfs_engine::VfsEngine,
             &[UnlinkBatchRequest {
@@ -5174,6 +5209,14 @@ impl FuseVfsAdapter {
         .unwrap();
 
         result?;
+        if let Some(target) = target {
+            // Commit the lookup projection under the same lock as its
+            // expiry. The actual unlink remains owned by the engine.
+            let refs = self.forget_refcounts.lock().unwrap();
+            if refs.contains_key(&ino) {
+                self.removed_symlink_targets.lock().unwrap().insert(ino, target);
+            }
+        }
         let unreachable = child_attr.posix.nlink <= 1
             && !self.file_handles.lock().unwrap().defer_unlink(child_inode_for_delete.get());
         drop(e);
@@ -9794,6 +9837,7 @@ impl FuseVfsAdapter {
                 *count = count.saturating_sub(nlookup);
                 if *count == 0 {
                     refs.remove(&ino);
+                    self.removed_symlink_targets.lock().unwrap().remove(&ino);
                     true
                 } else {
                     false
@@ -9822,6 +9866,7 @@ impl FuseVfsAdapter {
         }
         let zero_inos: Vec<u64> = refs.keys().copied().collect();
         refs.clear();
+        self.removed_symlink_targets.lock().unwrap().clear();
         drop(refs);
         let mut wb = self.writeback_cache.lock().unwrap();
         for ino in zero_inos {

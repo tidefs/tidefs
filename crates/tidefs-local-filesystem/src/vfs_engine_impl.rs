@@ -424,6 +424,22 @@ impl VfsLocalFileSystem {
         fuse_setattr::engine_setattr(&mut self.fs.borrow_mut(), ino, set).map_err(|e| e.to_errno())
     }
 
+    fn read_symlink_target(&self, inode: InodeId) -> Result<Vec<u8>, Errno> {
+        // A subtree engine must not resolve an inode outside its mounted view.
+        if self.dataset_root_path.is_some() {
+            self.inode_path(inode)?;
+        }
+        let fs = self.fs.borrow();
+        if !fs.inode_id_is_allocated(inode) {
+            return Err(Errno::ENOENT);
+        }
+        let record = fs.inode(inode).map_err(|e| map_errno(&e))?;
+        if record.kind() != NodeKind::Symlink {
+            return Err(Errno::EINVAL);
+        }
+        fs.read_content(inode, &record).map_err(|e| map_errno(&e))
+    }
+
     fn allocate_dir_handle_id(&self) -> std::result::Result<DirHandleId, Errno> {
         let mut next = self.next_dir_handle_id.borrow_mut();
         let id = *next;
@@ -8490,25 +8506,15 @@ impl VfsEngine for VfsLocalFileSystem {
     }
 
     fn readlink(&self, inode: InodeId, ctx: &RequestCtx) -> std::result::Result<Vec<u8>, Errno> {
-        // A subtree engine must not resolve an inode outside its mounted view.
-        if self.dataset_root_path.is_some() {
-            self.inode_path(inode)?;
-        }
-        let target = {
-            let fs = self.fs.borrow();
-            if !fs.inode_id_is_allocated(inode) {
-                return Err(Errno::ENOENT);
-            }
-            let record = fs.inode(inode).map_err(|e| map_errno(&e))?;
-            if record.kind() != NodeKind::Symlink {
-                return Err(Errno::EINVAL);
-            }
-            fs.read_content(inode, &record).map_err(|e| map_errno(&e))?
-        };
+        let target = self.read_symlink_target(inode)?;
         if self.timestamp_policy != TimestampPolicy::Noatime {
             let _ = self.record_read_access(inode, ctx);
         }
         Ok(target)
+    }
+
+    fn capture_unlink_symlink(&self, inode: InodeId) -> Option<Vec<u8>> {
+        self.read_symlink_target(inode).ok()
     }
 
     fn mknod(
