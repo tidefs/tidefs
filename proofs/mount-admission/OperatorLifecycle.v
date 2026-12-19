@@ -1294,6 +1294,24 @@ Proof. reflexivity. Qed.
 Print Assumptions canonical_occupied_mountpoint_never_starts_fuse.
 Print Assumptions vacant_valid_mountpoint_can_start_fuse.
 
+(* Only fresh startup can create a mount directory. Compare the original
+   parent before preparing that directory; reuse keeps its own alias check. *)
+Inductive background_mount_route := ReuseOwner | RefuseParent | PrepareDirectory.
+Definition choose_background_mount_route (live_owner plain_parent : bool) :=
+  if live_owner then ReuseOwner
+  else if plain_parent then PrepareDirectory else RefuseParent.
+
+Theorem fresh_startup_does_not_prepare_through_a_parent_alias :
+  choose_background_mount_route false false = RefuseParent.
+Proof. reflexivity. Qed.
+
+Theorem existing_owner_reuse_does_not_prepare_a_mount_directory plain_parent :
+  choose_background_mount_route true plain_parent = ReuseOwner.
+Proof. reflexivity. Qed.
+
+Print Assumptions fresh_startup_does_not_prepare_through_a_parent_alias.
+Print Assumptions existing_owner_reuse_does_not_prepare_a_mount_directory.
+
 (* Rename first validates the selected source. A valid source on a read-only
    live Pool cannot reach the catalog publication path. *)
 Inductive live_rename_route := RejectSource | RefuseReadOnlyPool | CheckAndPublishRename.

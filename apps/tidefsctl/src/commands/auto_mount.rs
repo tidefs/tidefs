@@ -92,9 +92,19 @@ impl AutoMount {
             let leaf = mountpoint
                 .file_name()
                 .ok_or_else(|| format!("invalid mountpoint {}", mountpoint.display()))?;
-            let path = fs::canonicalize(parent)
-                .map_err(|err| format!("resolve mountpoint parent {}: {err}", parent.display()))?
-                .join(leaf);
+            let canonical_parent = fs::canonicalize(parent)
+                .map_err(|err| format!("resolve mountpoint parent {}: {err}", parent.display()))?;
+            #[cfg(target_os = "linux")]
+            {
+                // Match foreground import: do not prepare a directory through
+                // a symlinked parent that the mount preflight would refuse.
+                let requested_parent = std::path::absolute(parent)
+                    .map_err(|err| format!("resolve mountpoint parent {}: {err}", parent.display()))?;
+                if canonical_parent != requested_parent {
+                    return Err(format!("mount path is not a plain directory: {}", mountpoint.display()));
+                }
+            }
+            let path = canonical_parent.join(leaf);
             path.to_str()
                 .ok_or_else(|| format!("mountpoint {} is not valid UTF-8", path.display()))?;
             match fs::create_dir(&path) {
