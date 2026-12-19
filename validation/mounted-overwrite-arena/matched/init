@@ -57,9 +57,16 @@ two|four|next)
 esac
 
 case "$phase" in
-trim-release|trim-owner|trim-loss)
+trim-release|trim-owner|trim-loss|trim-sharing)
+    width=2
+    second= observe=
+    if [ "$phase" = trim-sharing ]; then
+        [ "$turns" = 2 ] || [ "$turns" = 3 ]
+        width=$turns; second=/backing/b; observe=/backing/c
+    fi
     LD_PRELOAD=/bin/arena-cut.so TIDEFS_ARENA_QA_TRIM_MEMBER="$member" \
-        tidefs-arena-host trim /run/sockets /run/locks 2 1 &
+        TIDEFS_ARENA_QA_TRIM_SECOND="$second" TIDEFS_ARENA_QA_TRIM_OBSERVE="$observe" \
+        tidefs-arena-host trim /run/sockets /run/locks "$width" 1 &
     trim_host=$!
     for i in $($bb seq 1 200); do
         [ ! -S /run/sockets/arena-trim.sock ] || break
@@ -133,13 +140,13 @@ await_held() {
     return 1
 }
 
-wait_trim_custody() {
-    process=$1; expected=$2
+wait_trim_custody() (
+    process=$1; expected=$2; identity=${3:-01010101010101010101010101010101}
     for i in $($bb seq 1 200); do
         kill -0 "$process"
         n=0
         for f in /proc/"$process"/fd/*; do
-            if [ "$($bb readlink "$f" || :)" = /run/locks/01010101010101010101010101010101 ]; then
+            if [ "$($bb readlink "$f" || :)" = "/run/locks/$identity" ]; then
                 n=$((n + 1))
             fi
         done
@@ -147,9 +154,127 @@ wait_trim_custody() {
         $bb sleep .025
     done
     return 1
+)
+
+trim_instance() {
+    name=$1
+    case "$name" in
+        member) ids=$arena_ids; trim_guid=01010101010101010101010101010101; write_byte=ba; write_turn=10 ;;
+        b) ids='11111111111111111111111111111111 12121212121212121212121212121212 13131313131313131313131313131313'
+           trim_guid=11111111111111111111111111111111; write_byte=bb; write_turn=11 ;;
+        c) ids='21212121212121212121212121212121 22222222222222222222222222222222 23232323232323232323232323232323'
+           trim_guid=21212121212121212121212121212121; write_byte=bc; write_turn=12 ;;
+        *) exit 2 ;;
+    esac
+    trim_member=/backing/$name; trim_mount=/mnt/$name
+}
+
+mount_trim_instance() {
+    trim_instance "$1"
+    $bb mkdir "$trim_mount"
+    if [ "$phase" = trim-sharing ]; then
+        tidefs-arena-seed "$trim_member" "arena-qa-$name" $ids 16 --four-files </run/arena-key
+        workload allocate "$trim_member" 0 4
+        set -- --trim-retired
+    else
+        set --
+    fi
+    tidefs-arena-mount "$trim_member" "$trim_mount" /run/locks /run/sockets "arena-qa-$name" \
+        $ids --buffered-four-writes "$@" </run/arena-key >"/tmp/$name.log" 2>&1 &
+    owner=$!
+    echo "$owner" >"/run/$name.pid"
+    for i in $($bb seq 1 200); do
+        if $bb grep -q " $trim_mount .* - fuse " /proc/self/mountinfo; then break; fi
+        kill -0 "$owner"; $bb sleep .025
+    done
+    $bb grep -q " $trim_mount .* - fuse " /proc/self/mountinfo
+    [ -f "$trim_mount/delta" ] && [ -f "$trim_mount/gamma" ]
+}
+
+trim_write() {
+    workload put "$trim_mount/$1" "$2" 4
+    workload sync "$trim_mount" 0 4
+}
+
+check_trim_instance() {
+    workload check-fill "$trim_mount/alpha" 0 b9
+    workload check-fill "$trim_mount/beta" 0 "$write_byte"
+    workload check-fill "$trim_mount/delta" 0 43
+    workload check-fill "$trim_mount/gamma" 0 44
+    workload retained "$trim_member" 0 4
+}
+
+wait_punched() {
+    for i in $($bb seq 1 200); do
+        if workload grain "$trim_member" 4 00 2>/dev/null; then return; fi
+        kill -0 "$trim_host"; $bb sleep .025
+    done
+    return 1
 }
 
 case "$phase" in
+trim-sharing|trim-sharing-cold)
+    [ "$active" = 4 ]
+    $bb mount -t ext4 -o noatime /dev/vda1 /backing
+    for n in member b c; do mount_trim_instance "$n"; done
+    if [ "$phase" = trim-sharing ]; then
+        for n in member b c; do
+            trim_instance "$n"
+            for i in $($bb seq 1 8); do trim_write alpha "$i"; done
+            workload grain "$trim_member" 4 b1
+        done
+        : > /run/trim.arm
+        trim_instance member; trim_write alpha 9
+        await_held /run/trim.ready "$trim_host"
+        trim_instance b; trim_write alpha 9
+        await_held /run/trim.second "$trim_host"
+        wait_trim_custody "$trim_host" 1 01010101010101010101010101010101
+        wait_trim_custody "$trim_host" 1 11111111111111111111111111111111
+        echo BENCH-TRIM-TWO-HELD
+        trim_instance c; trim_write alpha 9
+        owner_c=$($bb cat /run/c.pid)
+        # The third Pool either completes a physical trim or receives a
+        # saturated refusal; it must not wait for either held worker.
+        if [ "$turns" = 3 ]; then
+            wait_punched
+            [ -e /run/trim.peer ]
+        fi
+        wait_trim_custody "$owner_c" 1 "$trim_guid"
+        [ "$turns" != 2 ] || workload grain "$trim_member" 4 b1
+        [ "$turns" != 2 ] || [ ! -e /run/trim.peer ]
+        # Stop any new trim offers after the one measured from each Pool.
+        # Existing connected jobs keep their own descriptors and custody.
+        $bb rm /run/sockets/arena-trim.sock
+        for n in member b c; do
+            trim_instance "$n"
+            trim_write beta "$write_turn"
+            check_trim_instance
+        done
+        for n in member b; do
+            trim_instance "$n"; workload grain "$trim_member" 4 b1
+        done
+        trim_instance c; workload grain "$trim_member" 4 "$write_byte"
+        [ ! -e /run/trim.release ]
+        if [ "$turns" = 3 ]; then echo BENCH-TRIM-SPARE; else echo BENCH-TRIM-FULL; fi
+        : > /run/trim.release
+        for n in member b; do
+            trim_instance "$n"; wait_punched
+            wait_trim_custody "$trim_host" 0 "$trim_guid"
+            wait_trim_custody "$($bb cat "/run/$n.pid")" 1 "$trim_guid"
+        done
+    else
+        for n in member b c; do
+            trim_instance "$n"; check_trim_instance
+            if [ "$n" = c ]; then workload grain "$trim_member" 4 "$write_byte"; else workload grain "$trim_member" 4 00; fi
+            echo "BENCH-TRIM-COLD $n"
+        done
+    fi
+    for n in c b member; do
+        $bb umount "/mnt/$n"
+        wait "$($bb cat "/run/$n.pid")"
+    done
+    $bb umount /backing
+    ;;
 trim-release|trim-owner|trim-loss)
     mount_fs seed
     mount_fs trim

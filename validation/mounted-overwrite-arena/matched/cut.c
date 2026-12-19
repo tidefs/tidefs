@@ -57,11 +57,19 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 {
     ssize_t (*real)(int, void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pread64");
     if (!real) _exit(196);
-    const char *member = getenv("TIDEFS_ARENA_QA_TRIM_MEMBER");
-    if (member && !offset && count == (256u << 10) && selected_member(fd, member)
-        && !access("/run/trim.arm", F_OK)) {
-        if (unlink("/run/trim.arm")) _exit(197);
-        wait_release("/run/trim.ready", "/run/trim.release");
+    if (!offset && count == (256u << 10)) {
+        const char *member = getenv("TIDEFS_ARENA_QA_TRIM_MEMBER");
+        const char *peer = getenv("TIDEFS_ARENA_QA_TRIM_SECOND");
+        const char *observe = getenv("TIDEFS_ARENA_QA_TRIM_OBSERVE");
+        if (member && selected_member(fd, member) && !access("/run/trim.arm", F_OK)) {
+            if (unlink("/run/trim.arm")) _exit(197);
+            wait_release("/run/trim.ready", "/run/trim.release");
+        } else if (peer && selected_member(fd, peer)) {
+            wait_release("/run/trim.second", "/run/trim.release");
+        } else if (observe && selected_member(fd, observe)) {
+            int marker = open("/run/trim.peer", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+            if (marker < 0 || close(marker)) _exit(198);
+        }
     }
     return real(fd, buf, count, offset);
 }

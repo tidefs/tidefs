@@ -83,7 +83,7 @@ def make_initrd(opts):
     (root / 'init.modules').write_text(''.join(f'/modules/{n}.ko\n' for n in ordered))
     for name in ('workload', 'stamp'):
         checked('cc', '-static', '-pthread', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', HERE / f'{name}.c', '-o', root / 'bin' / name)
-    if opts.mode in ('cuts', 'successor', 'trim'):
+    if opts.mode in ('cuts', 'successor', 'trim', 'trim-sharing'):
         checked('cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', HERE / 'cut.c',
                 '-o', root / 'bin/arena-cut.so', '-ldl')
     archive = opts.artifacts / 'root.cpio'
@@ -191,7 +191,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('binaries', 'kernel', 'busybox', 'userspace', 'modules', 'artifacts'):
         parser.add_argument(key, type=Path)
-    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor', 'trim'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'matrix', 'cuts', 'successor', 'trim', 'trim-sharing'), required=True)
     parser.add_argument('--active', type=int, choices=(1, 4), required=True)
     opts = parser.parse_args()
     assert os.geteuid() == 0 and Path('/dev/kvm').is_char_device()
@@ -201,6 +201,18 @@ def main():
     archive = make_initrd(opts)
     print(json.dumps({'initrd_sha256': image_hash(archive), 'modules': str(opts.modules),
                       'userspace': str(opts.userspace)}), flush=True)
+    if opts.mode == 'trim-sharing':
+        assert opts.active == 4
+        for workers, mark in [(2, 'FULL'), (3, 'SPARE')]:
+            disk = opts.artifacts / f'trim-{workers}.member'
+            create_disk(disk, 'four')
+            live = boot(opts, archive, disk, disk.with_suffix('.run'), 'four', 'trim-sharing', workers, 4)
+            assert {'BENCH-TRIM-TWO-HELD', 'BENCH-TRIM-' + mark}.issubset(live.splitlines())
+            cold = boot(opts, archive, disk, disk.with_suffix('.cold'), 'four', 'trim-sharing-cold', workers, 4)
+            assert {f'BENCH-TRIM-COLD {name}' for name in ('member', 'b', 'c')}.issubset(cold.splitlines())
+            print(json.dumps(dict(workers=workers, held=2, peer_trim=mark == 'SPARE', cold_exact=3)), flush=True)
+            disk.unlink()
+        return
     if opts.mode == 'trim':
         assert opts.active == 4
         for arm, markers in [('release', {'PUNCHED', 'REUSED'}),
