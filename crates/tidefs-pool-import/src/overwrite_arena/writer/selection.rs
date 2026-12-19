@@ -22,6 +22,11 @@ pub struct FreedGrain {
     pub(super) generation: u64,
 }
 
+#[cfg(test)]
+impl FreedGrain {
+    pub(in crate::overwrite_arena) fn grain(&self) -> u64 { self.grain }
+}
+
 const DRAIN_PAGES: usize = FOLD_PAGES + 1;
 // Reserve the possible split without reading a namespace page on the
 // owner turn. The edit uses two name pages, or three if it splits.

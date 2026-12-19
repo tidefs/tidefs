@@ -574,7 +574,7 @@ fn combined_publication_respects_pins_and_releases_only_after_collection() {
     let done = writer.begin_overwrite(b, third, 3).unwrap().run();
     assert!(!writer.has_free_grain());
     assert_eq!(writer.state().ranges[&first.grain].birth, first.birth);
-    assert_eq!(writer.finish_publication(done).unwrap().map(|freed| freed.grain), Some(first.grain));
+    assert_eq!(writer.finish_publication(done).unwrap().map(|freed| freed.grain()), Some(first.grain));
     assert!(writer.has_free_grain());
     assert!(!writer.state().ranges.contains_key(&first.grain));
     assert_eq!(writer.state().live.mappings[&b], third);

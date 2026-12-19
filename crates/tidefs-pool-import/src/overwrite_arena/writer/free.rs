@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 /// The complement of verified selected rows, minus grants in this import.
 /// Store maximal half-open intervals rather than one entry per free grain.
+#[cfg_attr(test, derive(Clone, Debug, Eq, PartialEq))]
 pub(super) struct FreeGrains {
     limit: u64,
     count: u64,
