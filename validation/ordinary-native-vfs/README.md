@@ -102,6 +102,52 @@ it cuts the VM after an acknowledged timestamp update and separately
 faults the first normal selector. It verifies exact writable recovery and
 refusal of a damaged staged inode without changing the member.
 
+## Zero-length native truncation
+
+On December 19, 2026, the exact `24b0c6360` package and pinned Linux 7.3.8
+ran a 32-boot comparison with ext4. Native VFS refused `open(O_TRUNC)`,
+`ftruncate` to zero, unaligned shrink, extension, shrink then extension, and
+pathname shrink with `EOPNOTSUPP`. The member was byte-for-byte unchanged;
+cold native VFS and read-only FUSE saw the old 8,192 bytes. Ext4 completed
+all six and reopened after an abrupt VM stop following file and directory
+sync. The held inode and unrelated data were checked on both filesystems.
+VM102 retained `native-file-length-24b0c6360-baseline.rdn59h`, ledger
+`323f309b13cc772b1b06091c668f7f63dd74d55544b428dd295ea758f067294d`.
+
+Pass `--truncate-zero-only` to run the correction test on the clean native
+writer. It truncates the same inode through `open(O_TRUNC)` with read-write
+and read-only access modes, `ftruncate`, and pathname `truncate`. It
+checks a held descriptor and second name, inode identity and birth, file
+position, ownership, permissions, timestamps and unrelated file bytes.
+After an acknowledged truncation, both cold readers must see EOF. After
+failure of the first normal selector, the live writer must fence, cold
+native VFS must see the old bytes without writing, and writable recovery
+must select the exact staged empty file. After a repeat truncate on an
+empty file and a short refill, native VFS and read-only FUSE must see
+only the new bytes. The cut is an abrupt VM stop before unmount, not an
+electrical power cut.
+
+This path removes the selected content layout, chunk and allocation-map
+edges without freeing their raw records or reallocating the inode. It
+currently requires an inline manifest, admitted exclusive content
+accounting and no pending write range. It does not qualify nonzero size
+changes, resize with snapshots, or performance.
+
+
+The test-only module on the `24b0c6360` QA installation passed 143 boots
+with the repository runner: 37 truncation, 12 explicit-times, 22 sync-growth,
+10 full-sync and 62 overwrite-fault. VM102 retained
+`native-file-truncate-regression.Dz6cg5`, ledger
+`b6830062eb3057fa10b3d35cb5fb29fcc1ad4d88162c44771f1e88a2ca04fb8d`.
+The local namespace checker audited 278 closed theorems, including eight
+new resize model theorems, and matched the generated namespace expressions
+(`native-file-length-source-proof.dljPYd`, ledger
+`c42214ab36ede422f6ac6080703b0a40d0886ebe028272e4996b3580cb4e647a`).
+The model assumes admitted range writes already projected; it does not
+establish product support for resizing over pending writes.
+
+## Native creation and growth
+
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
 absent names on the live named inline mount. It checks the applied umask,
 parent link count and timestamps, duplicate and non-UTF-8 name refusal, and

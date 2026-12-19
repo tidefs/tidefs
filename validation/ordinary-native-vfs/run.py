@@ -17,6 +17,7 @@ FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
 
 symlink_unlink_only = sys.argv[-1] == '--symlink-unlink-only'
 times_only = sys.argv[-1] == '--explicit-times-only'
+truncate_only = sys.argv[-1] == '--truncate-zero-only'
 symlink_only = sys.argv[-1] == '--symlink-only'
 admission_only = sys.argv[-1] == '--read-only-admission-only'
 owner_output_only = sys.argv[-1] == '--owner-output-only'
@@ -36,10 +37,10 @@ read_only_refusal_only = sys.argv[-1] == '--read-only-prefix-refusal-only'
 overwrite_faults_only = sys.argv[-1] == '--overwrite-faults-only'
 refill_frontier_only = sys.argv[-1] == '--refill-frontier-only'
 read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-prefix-only'
-if symlink_only or symlink_unlink_only or times_only or live_read_only or admission_only or cross_only or dir_move_only or exchange_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
+if symlink_only or symlink_unlink_only or times_only or truncate_only or live_read_only or admission_only or cross_only or dir_move_only or exchange_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--exchange-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--ingest-reclaim-refusal-only|--owner-output-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--exchange-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--truncate-zero-only|--ingest-reclaim-refusal-only|--owner-output-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -56,6 +57,8 @@ if block is not None:
 helpers = ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth', 'check-cross', 'check-dir-move', 'check-symlink', 'check-times')
 if exchange_only:
     helpers += ('check-exchange',)
+if truncate_only:
+    helpers += ('check-truncate',)
 for helper in helpers:
     sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
             init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
@@ -106,6 +109,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'linkupdate': 'M3:ordinary-symlink-update-ack',
               'linkunlink': 'M3:ordinary-symlink-unlink-ack',
               'linkunlinkfault': 'M3:ordinary-symlink-unlink-fenced',
+              **{name: f'M3:ordinary-{name}-cut' for name in
+                 ('truncateack', 'truncatefault', 'truncateempty', 'truncaterefill')},
               'timewrite': 'M3:ordinary-times-ack',
               'timefault': 'M3:ordinary-times-fenced',
               'crosslive': 'M3:ordinary-crosslive-cut',
@@ -203,6 +208,12 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
     if phase.startswith('dirmove') and phase not in ('dirmoveseed', 'dirmoverefuse'):
         assert re.fullmatch(r'M3:dir-move source=\d+ guard=\d+ victim=\d+', signals[0]), (signals, output[-6000:])
         output += '\n' + signals.pop(0) + '\n'
+    if phase.startswith('truncate') and phase != 'truncateseed':
+        name = phase.removeprefix('truncate').replace('fuse', 'cold')
+        err = 5 if name == 'fault' else 0
+        assert signals and re.fullmatch(rf'LENGTH:{name} errno={err} inode=\d+ guard=\d+', signals[0]), (
+            signals, output[-6000:])
+        output += '\n' + signals.pop(0) + '\n'
     if phase == 'native':
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if exchange_digest is not None:
@@ -211,7 +222,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
         assert signals[3] == f'QA:{mode}-done' and 'M3:exit=' not in output, (signals, output[-6000:])
         output += '\n' + signals[2] + '\n'
     elif marker is not None:
-        faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'fuseoverwritefault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault',
+        faults = {'publishfault', 'fault', 'partial', 'overwriterepairfault', 'fuseoverwritefault', 'dirfault', 'growfault', 'linkunlinkfault', 'timefault', 'truncatefault',
                   'metasyncfault', 'fullsyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'dirmovefault', 'crosssyncfault', 'crosssyncpendingfault'}
         if writer_fence:
             assert phase == 'crossfault' and signals[:1] == [f'M3:cross-{writer_fence}-writer-fenced'], (
@@ -2354,6 +2365,71 @@ if symlink_unlink_only:
 
 if times_only:
     explicit_file_times()
+    raise SystemExit(0)
+
+
+def named_truncate_zero():
+    seed = work / 'truncate-seed.raw'
+    with seed.open('xb') as f:
+        f.truncate(128 << 20)
+    boot(seed, 'inline', 'truncateseed')
+    slots = (282624, 286720, 290816)
+
+    def selectors(path):
+        with path.open('rb') as f:
+            return [os.pread(f.fileno(), RAW_CHOICE_BYTES, off) for off in slots]
+
+    def run(path, phase, tag, operation, fault=None):
+        out = boot(path, 'inline', 'truncate' + phase, f'{tag}-{phase}',
+                   fault=fault, extra=f'tidefs_length_op={operation}')
+        pairs = re.findall(r'^LENGTH:[a-z]+ errno=\d+ inode=(\d+) guard=(\d+)$', out, re.M)
+        assert len(pairs) == 1 and pairs[0][0] != pairs[0][1], pairs
+        return pairs[0]
+
+    def cold(path, phase, tag, operation, identity):
+        with path.open('rb') as f:
+            before = hashlib.file_digest(f, 'sha256').digest()
+        assert run(path, phase, tag, operation) == identity
+        with path.open('rb') as f:
+            assert hashlib.file_digest(f, 'sha256').digest() == before
+
+    old = selectors(seed)
+    assert old == [old[0]] * 3 and old[0] != bytes(RAW_CHOICE_BYTES)
+    seq = u64(old[0], 0) + 1
+    conf = evidence / 'truncate-first-normal.conf'
+    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                    f'sector = "{slots[seq & 1] // 512}"\n')
+    for operation in ('otrunc', 'readtrunc', 'fzero', 'pathzero'):
+        for fault in (False, True):
+            tag = f'truncate-{operation}-{"prepared" if fault else "ack"}'
+            path = work / f'{tag}.raw'
+            sp.run(['cp', '--sparse=always', seed, path], check=True)
+            ident = run(path, 'fault' if fault else 'ack', tag, operation,
+                        f'blkdebug:{conf}:{path}' if fault else None)
+            selected = selectors(path)
+            new = selected[2]
+            assert u64(new, 0) == seq
+            if fault:
+                assert selected[:2] == old[:2]
+                cold(path, 'coldold', tag, operation, ident)
+                assert run(path, 'repair', tag, operation) == ident
+            assert selectors(path) == [new] * 3
+            for phase in ('coldnew', 'fusenew'):
+                cold(path, phase, tag, operation, ident)
+            if operation == 'fzero' and not fault:
+                assert run(path, 'empty', tag, operation) == ident
+                assert u64(selectors(path)[2], 0) == seq + 1
+                assert run(path, 'refill', tag, operation) == ident
+                assert u64(selectors(path)[2], 0) == seq + 2
+                for phase in ('coldrefill', 'fuserefill'):
+                    cold(path, phase, tag, operation, ident)
+            path.unlink()
+            print(f'PASS named zero-length {operation} {"prepared" if fault else "ack"}')
+    seed.unlink()
+
+
+if truncate_only:
+    named_truncate_zero()
     raise SystemExit(0)
 
 

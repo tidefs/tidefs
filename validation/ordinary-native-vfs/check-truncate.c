@@ -1,0 +1,148 @@
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CK(v) do { if (!(v)) { fprintf(stderr, "truncate:%d: %s (%s)\n", __LINE__, #v, strerror(errno)); exit(1); } } while (0)
+enum { PREV = 8192, NEXT = 233 };
+static unsigned char old[PREV], next[NEXT], buf[PREV];
+static const unsigned char guard_bytes[] = "unrelated owner data\n";
+
+static int getfd(const char *p, int flags)
+{
+    int fd = open(p, flags | O_CLOEXEC, 0640);
+    CK(fd >= 0);
+    return fd;
+}
+
+static ino_t file(int fd, const unsigned char *data, size_t n, unsigned int links)
+{
+    struct stat s;
+    CK(fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size == (off_t)n);
+    CK(s.st_nlink == links && (s.st_mode & 0777) == 0640);
+    CK(pread(fd, buf, n, 0) == (ssize_t)n && memcmp(buf, data, n) == 0);
+    CK(pread(fd, buf, 1, n) == 0);
+    return s.st_ino;
+}
+
+static int compare(struct timespec a, struct timespec b)
+{
+    if (a.tv_sec != b.tv_sec) return a.tv_sec < b.tv_sec ? -1 : 1;
+    return (a.tv_nsec > b.tv_nsec) - (a.tv_nsec < b.tv_nsec);
+}
+
+static void refused_operations(int alias)
+{
+    CK(ftruncate(alias, 0) < 0 && errno == EINVAL);
+    pid_t pid = fork();
+    CK(pid >= 0);
+    if (!pid) {
+        CK(setgid(65534) == 0 && setuid(65534) == 0);
+        CK(open("alias", O_RDONLY | O_TRUNC | O_CLOEXEC) < 0 && errno == EACCES);
+        _exit(0);
+    }
+    int status;
+    CK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void marker(const char *mode, int err, ino_t ino, ino_t guard)
+{
+    int log = getfd("/dev/ttyS1", O_WRONLY | O_NOCTTY);
+    CK(dprintf(log, "LENGTH:%s errno=%d inode=%ju guard=%ju\n", mode, err,
+               (uintmax_t)ino, (uintmax_t)guard) > 0);
+    CK(close(log) == 0);
+}
+
+int main(int argc, char **argv)
+{
+    const char *op = getenv("LENGTH_OP");
+    CK(argc == 2 && op && chdir("/child") == 0);
+    const char *mode = argv[1];
+    for (size_t i = 0; i < PREV; i++) old[i] = 1 + (i*37 + i/521) % 251;
+    for (size_t i = 0; i < NEXT; i++) next[i] = (i*19) % 181;
+    if (!strcmp(mode, "seed")) {
+        int a = getfd("target", O_WRONLY | O_CREAT | O_EXCL);
+        int g = getfd("guard", O_WRONLY | O_CREAT | O_EXCL);
+        CK(write(a, old, PREV) == PREV && close(a) == 0);
+        CK(write(g, guard_bytes, sizeof guard_bytes) == sizeof guard_bytes && close(g) == 0);
+        CK(link("target", "alias") == 0);
+        return 0;
+    }
+    const int fault = !strcmp(mode, "fault"), ack = !strcmp(mode, "ack");
+    const int refill = !strcmp(mode, "refill"), empty = !strcmp(mode, "empty");
+    int a = getfd("target", ack || fault || refill || empty ? O_RDWR : O_RDONLY);
+    int g = getfd("guard", O_RDONLY), alias = getfd("alias", O_RDONLY);
+    ino_t guard = file(g, guard_bytes, sizeof guard_bytes, 1), ino;
+    if (ack || fault || refill || empty) {
+        struct stat pre, post;
+        CK(fstat(a, &pre) == 0);
+        ino = file(a, old, ack || fault ? PREV : 0, 2);
+        CK(file(alias, old, ack || fault ? PREV : 0, 2) == ino);
+        CK(lseek(a, 7111, SEEK_SET) == 7111);
+        struct timespec start, finish;
+        struct statx birth_pre, birth_post;
+        CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &birth_pre) == 0);
+        CK(birth_pre.stx_mask & STATX_BTIME);
+        if (ack) {
+            refused_operations(alias);
+            CK(file(a, old, PREV, 2) == ino);
+        }
+        CK(clock_gettime(CLOCK_REALTIME_COARSE, &start) == 0);
+        int rc = 0;
+        if (refill) {
+            CK(pwrite(a, next, NEXT, 0) == NEXT);
+        } else if (empty || !strcmp(op, "fzero")) {
+            rc = ftruncate(a, 0);
+        } else if (!strcmp(op, "pathzero")) {
+            rc = truncate("alias", 0);
+        } else {
+            CK(!strcmp(op, "otrunc") || !strcmp(op, "readtrunc"));
+            rc = open("alias", (!strcmp(op, "otrunc") ? O_RDWR : O_RDONLY) | O_TRUNC | O_CLOEXEC);
+            if (rc >= 0) { CK(file(rc, old, 0, 2) == ino); CK(close(rc) == 0); }
+        }
+        if (fault) {
+            CK(rc < 0 && errno == EIO);
+            CK(fstat(a, &post) < 0 && errno == EIO);
+            CK(pread(alias, buf, 1, 0) < 0 && errno == EIO);
+            marker(mode, EIO, ino, guard);
+        } else {
+            CK(rc >= 0);
+            CK(file(a, next, refill ? NEXT : 0, 2) == ino);
+            CK(file(alias, next, refill ? NEXT : 0, 2) == ino);
+            CK(fstat(a, &post) == 0 && pre.st_uid == post.st_uid && pre.st_gid == post.st_gid);
+            CK(post.st_size != 0 || post.st_blocks == 0);
+            CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &birth_post) == 0);
+            CK((birth_post.stx_mask & STATX_BTIME) &&
+               birth_pre.stx_btime.tv_sec == birth_post.stx_btime.tv_sec &&
+               birth_pre.stx_btime.tv_nsec == birth_post.stx_btime.tv_nsec);
+            if (!refill) {
+                CK(clock_gettime(CLOCK_REALTIME, &finish) == 0);
+                CK(compare(pre.st_atim, post.st_atim) == 0);
+                CK(compare(start, post.st_mtim) <= 0 && compare(post.st_mtim, finish) <= 0);
+                CK(compare(post.st_mtim, post.st_ctim) == 0);
+            }
+            CK(lseek(a, 0, SEEK_CUR) == 7111 && file(g, guard_bytes, sizeof guard_bytes, 1) == guard);
+            marker(mode, 0, ino, guard);
+        }
+        return 0; /* Init signals the host and waits without syncing or unmounting. */
+    }
+    CK(!strcmp(mode, "coldold") || !strcmp(mode, "coldnew") || !strcmp(mode, "coldrefill") || !strcmp(mode, "repair"));
+    const int before = !strcmp(mode, "coldold"), after_refill = !strcmp(mode, "coldrefill");
+    size_t size = before ? PREV : after_refill ? NEXT : 0;
+    const unsigned char *bytes = after_refill ? next : old;
+    ino = file(a, bytes, size, 2);
+    CK(file(alias, bytes, size, 2) == ino && ino != guard);
+    if (strcmp(mode, "repair"))
+        CK(truncate("alias", 0) < 0 && errno == EROFS);
+    CK(close(a) == 0 && close(g) == 0 && close(alias) == 0);
+    marker(mode, 0, ino, guard);
+    return 0;
+}

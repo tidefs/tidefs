@@ -15811,15 +15811,20 @@ plus 21 focused `rmdir` boots without a binary substitution. Exchange and
 native performance parity remain open.
 
 **Taken — b851: ordinary native VFS named-file length changes.**
-The named-file `ATTR_SIZE` path currently admits only detached inodes. Check
-`open(O_TRUNC)` and `ftruncate` (zero, unaligned shrink, extension, and
-shrink then re-extension) on the installed native carrier against pinned
-ext4, with a retained descriptor and cold reopen. Ordinary-looking copies
-and updates must not have to replace the inode to truncate. Plan against
-the existing regular-file representation and publication authority; require
-native and read-only FUSE to agree on the committed length and bytes. This
-claim does not cover FUSE-origin truncate funding, shared raw admission or
-manifest design, detached lifetime, or optional fallocate operations.
+The [installed baseline](../validation/ordinary-native-vfs/README.md#zero-length-native-truncation)
+showed that `24b0c6360` refused six valid named-file length changes without
+writing the member. Pinned ext4 completed all six. This includes
+`open(O_TRUNC)`, `ftruncate` to zero, unaligned shrink, extension, shrink
+then re-extension, and pathname shrink.
+
+The first correction targets truncation to zero on the clean native
+writer. It publishes the new EOF with removal of selected data ownership
+and preserves the inode, aliases and retained descriptors. The test-only
+module regression passed; exact package confirmation is still required.
+Nonzero shrink, sparse extension and resize over pending writes remain
+open. The claim does not cover FUSE-origin resize funding, shared raw
+admission or manifest design, detached lifetime, or optional fallocate
+operations.
 
 **Ordinary native exchange fails the installed baseline.** The
 [matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)

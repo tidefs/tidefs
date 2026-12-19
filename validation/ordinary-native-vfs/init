@@ -13,7 +13,7 @@ signal() {
     case "$1" in
         M3:ordinary-block-publication-fenced|M3:ordinary-native-write-fenced|\
         M3:ordinary-overwrite-repair-fenced|\
-        M3:ordinary-dirmovefault-cut|M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
+        M3:ordinary-truncatefault-cut|M3:ordinary-dirmovefault-cut|M3:ordinary-dirfault-cut|M3:ordinary-symlink-unlink-fenced|M3:ordinary-times-fenced|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-fullsyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
         M3:ordinary-fuse-overwrite-repair-fenced|\
@@ -162,6 +162,41 @@ linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeaf
             $bb umount /child;;
         esac
         tidefsctl pool export "$p" --owner kernel;;
+    esac
+    echo "M3:ordinary-named-$phase-verified";;
+truncateseed|truncateack|truncatefault|truncatecoldold|truncaterepair|truncatecoldnew|truncatefusenew|truncateempty|truncaterefill|truncatecoldrefill|truncatefuserefill)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    export LENGTH_OP=$($bb sed -n 's/.* tidefs_length_op=\([a-z]*\).*/\1/p' /proc/cmdline)
+    [ "$($bb cat /sys/block/vda/size)" = 262144 ]
+    case "$phase" in
+        truncatefusenew|truncatefuserefill)
+            import --read-only
+            case "$phase" in
+                truncatefusenew) /bin/check-truncate coldnew;;
+                truncatefuserefill) /bin/check-truncate coldrefill;;
+            esac
+            export_pool;;
+        *)
+            $bb insmod /vfs.ko
+            access=range-writes
+            case "$phase" in
+                truncateseed)
+                    tidefsctl pool create --zero "$p" --no-mount --devices "$f"
+                    tidefsctl filesystem create "$target" --no-mount --devices "$f"
+                    import
+                    export_pool;;
+                truncatecold*) access=read-only;;
+            esac
+            tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+            tidefsctl filesystem mount "$target" /child --owner kernel "--$access"
+            $bb grep -Eq ' /child .* - tidefs ' /proc/self/mountinfo
+            /bin/check-truncate "${phase#truncate}"
+            case "$phase" in
+                truncateack|truncatefault|truncateempty|truncaterefill)
+                    signal "M3:ordinary-$phase-cut"; while :; do $bb sleep 1; done;;
+            esac
+            $bb umount /child
+            tidefsctl pool export "$p" --owner kernel;;
     esac
     echo "M3:ordinary-named-$phase-verified";;
 timewrite|timefault|timeold|timerepair|timenative|timenow|timefuse|timedamage)
