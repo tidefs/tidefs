@@ -204,3 +204,14 @@ referent. After unlinking the original name and syncing both directories,
 it kills the FUSE owner and checks the surviving inode, link count, and
 target on reimport. A final unlink survives clean read-only reopen. Use
 `--reference` to require the old `EOPNOTSUPP` on TideFS while ext4 succeeds.
+
+## FIFO and Unix socket hard links
+
+Use the same ext4 scratch directory and private `/run` as above, replacing
+`symlink_hard_link.py` with `ipc_hard_link.py`. The fixture sends bytes
+through both names of a FIFO and connects to a bound Unix socket after
+removing the original name. It syncs the directories and kills the owner,
+then verifies the surviving types, inode identities, permissions, and link
+counts. A closed socket has no listener after reimport. A final unlink of
+each alias survives read-only reopen. Use `--reference` to require both
+old TideFS refusals while the same IPC transfers succeed on ext4.

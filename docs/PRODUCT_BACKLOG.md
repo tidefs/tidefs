@@ -11407,11 +11407,14 @@ in strict and writeback modes. Regular links and directory refusal were
 unchanged. This does not qualify native mounts, special-file hard links,
 or physical power loss.
 
-**Taken — snajpagent a013, hard-link FIFOs and Unix sockets on local Linux FUSE.**
-Compare the aliases with ext4 and use both names to reach the same pipe or
-bound socket. Check that the surviving name's inode and metadata reopen
-correctly. Do not change device or whiteout admission, native mounts, or
-on-disk formats.
+**Local Linux FUSE can hard-link FIFOs and pathname Unix sockets.**
+The [mounted fixture](../validation/fuse-zero-range-growth/README.md#fifo-and-unix-socket-hard-links)
+matched ext4: two FIFO names shared one pipe, and a socket alias still
+reached the listener after unlinking its original name. After directory
+sync and owner loss, the remaining inode numbers, types, permissions,
+owners, and link counts matched in strict and writeback modes. A closed
+listener did not survive. Directory and device-link refusal and symlink
+hard links were unchanged. Native mounts and power loss were not tested.
 
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
