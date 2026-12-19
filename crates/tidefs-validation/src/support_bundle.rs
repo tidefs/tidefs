@@ -577,9 +577,70 @@ pub fn write_bundle_json(
     let publish_dir = pinned_path.as_path();
     #[cfg(not(target_os = "linux"))]
     let publish_dir = directory;
-    let mut staged = tempfile::NamedTempFile::new_in(publish_dir)?;
+
+    #[cfg(target_os = "linux")]
+    let filename = if let Some(mut file) = unnamed_bundle_stage(&parent)? {
+        use rustix::fs::{linkat, AtFlags, CWD};
+        use std::os::fd::AsRawFd;
+
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        let source = format!("/proc/self/fd/{}", file.as_raw_fd());
+        publish_bundle_name(&stem, |name| {
+            linkat(CWD, &source, &parent, name, AtFlags::SYMLINK_FOLLOW).map_err(Into::into)
+        })?
+    } else {
+        write_named_bundle(&stem, &json, publish_dir)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let filename = write_named_bundle(&stem, &json, publish_dir)?;
+
+    let path = directory.join(filename);
+    #[cfg(target_os = "linux")]
+    parent.sync_all().map_err(|error| io::Error::new(error.kind(), format!(
+        "support bundle was named but directory sync failed; inspect {path:?} before retrying: {error}",
+    )))?;
+    Ok(path)
+}
+
+#[cfg(target_os = "linux")]
+fn unnamed_bundle_stage(parent: &std::fs::File) -> std::io::Result<Option<std::fs::File>> {
+    use rustix::fs::{openat, Mode, OFlags};
+    use rustix::io::Errno;
+
+    match openat(parent, ".", OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600)) {
+        Ok(file) => Ok(Some(file.into())),
+        // Older kernels and unsupported filesystems keep the named path.
+        Err(Errno::OPNOTSUPP | Errno::INVAL | Errno::ISDIR | Errno::NOENT | Errno::NOSYS) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_named_bundle(stem: &str, json: &str, directory: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Write;
+
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     staged.write_all(json.as_bytes())?;
     staged.as_file().sync_all()?;
+    let mut staged = Some(staged);
+    publish_bundle_name(stem, |name| {
+        match staged.take().expect("publication retries only after collision")
+            .persist_noclobber(directory.join(name)) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                staged = Some(error.file);
+                Err(error.error)
+            }
+        }
+    })
+}
+
+fn publish_bundle_name(
+    stem: &str,
+    mut link: impl FnMut(&str) -> std::io::Result<()>,
+) -> std::io::Result<String> {
+    use std::io;
 
     for suffix in 0..=u64::MAX {
         let filename = if suffix == 0 {
@@ -587,25 +648,13 @@ pub fn write_bundle_json(
         } else {
             format!("{stem}-{suffix}.json")
         };
-        match staged.persist_noclobber(publish_dir.join(&filename)) {
-            Ok(_) => {
-                let path = directory.join(filename);
-                #[cfg(target_os = "linux")]
-                parent.sync_all().map_err(|error| io::Error::new(error.kind(), format!(
-                    "support bundle was named but directory sync failed; inspect {path:?} before retrying: {error}",
-                )))?;
-                return Ok(path);
-            }
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                staged = error.file;
-            }
-            Err(error) => return Err(error.error),
+        match link(&filename) {
+            Ok(()) => return Ok(filename),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "no unused support bundle filename",
-    ))
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no unused support bundle filename"))
 }
 
 // ---------------------------------------------------------------------------

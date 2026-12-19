@@ -133,6 +133,34 @@ Qed.
 Print Assumptions bundle_collision_preserves_earlier_output.
 Print Assumptions incomplete_bundle_preserves_all_candidates.
 
+(* The unnamed branch has no staging entry. A completed link changes
+   only the first available candidate; a directory-sync failure changes
+   the verdict but not the already complete bundle. *)
+Definition unnamed_bundle_result (written synced linked directory_synced : bool)
+    (candidates : list destination) :=
+  (if linked then publish_bundle written synced candidates else candidates,
+   false, written && synced && linked && directory_synced).
+
+Theorem unnamed_bundle_cut_before_link_leaves_no_entries
+    written synced directory_synced candidates :
+  unnamed_bundle_result written synced false directory_synced candidates =
+  (candidates, false, false).
+Proof. destruct written, synced; reflexivity. Qed.
+
+Theorem unnamed_bundle_failed_directory_sync_leaves_complete_bundle :
+  unnamed_bundle_result true true true false (Previous :: Vacant :: nil) =
+  (Previous :: Complete :: nil, false, false).
+Proof. reflexivity. Qed.
+
+Theorem unnamed_bundle_success_requires_sync written synced linked directory_synced candidates :
+  snd (unnamed_bundle_result written synced linked directory_synced candidates) = true ->
+  written = true /\ synced = true /\ linked = true /\ directory_synced = true.
+Proof. destruct written, synced, linked, directory_synced; simpl; intuition discriminate. Qed.
+
+Print Assumptions unnamed_bundle_cut_before_link_leaves_no_entries.
+Print Assumptions unnamed_bundle_failed_directory_sync_leaves_complete_bundle.
+Print Assumptions unnamed_bundle_success_requires_sync.
+
 (* Stdout is a stream, not an atomic file publication. A failing sink can
    retain a prefix, but the command must not report successful completion. *)
 Definition stdout_report_succeeded formatted written flushed :=

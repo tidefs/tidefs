@@ -4326,6 +4326,7 @@ dependencies = [
  "fuser",
  "libc",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

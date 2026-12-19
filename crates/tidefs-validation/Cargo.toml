@@ -179,6 +179,9 @@ tidefs-send-stream = { workspace = true, optional = true }
 [lib]
 path = "src/lib.rs"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 
 tokio = { workspace = true, features = ["sync", "rt"] }
