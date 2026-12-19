@@ -3755,6 +3755,63 @@ agreed across 12 mounts and 3,432 checked reads. Fresh read-only imports
 checked another 1,572 files. The counters measure owner cache activity,
 not disk traffic or a latency lead over another filesystem.
 
+### Replay a formerly hot set once
+
+At a 16 MiB dataset limit, read disjoint sets A and B until each has
+been fully hot, then make A hot again. Replay B once, in reverse order
+or a fresh shuffle. In one arm, resume A for two passes. In the other,
+repeat B for two passes. Keep the requests and their order identical
+through the end of B's first replay. The 63-file sets fit together;
+the 127-file sets do not. Each file is 128 KiB.
+
+Run as root in a disposable Linux guest with a private `/run` and
+the mount and network namespaces unshared:
+
+```sh
+unshare --mount --propagation private --net bash -ec '
+    umask 022
+    mount -t tmpfs -o mode=0755,size=16m tmpfs /run
+    mkdir /run/tidefs
+    exec python3 -B validation/mounted-ram-admission/known-set-replay.py "$@"
+' sh TIDEFSCTL SCRATCH --backing ext4-cold
+```
+
+Use `--backing ext4-warm` on an ext4 scratch directory or
+`--backing tmpfs` on tmpfs. With `--reverse`, the test reverses the
+order of the sizes and swaps which continuation runs first for each
+read order. It drops Linux client pages before reads, then checks the
+bytes returned and samples the live Pool cache. In the ext4 arms, it
+checks residency of the private member file before the replay and each
+continuation pass. It does not drop the guest's other caches.
+
+On December 19, 2026, we ran both orders on `tidefs/tidefs@9ad6aa0168`
+with the live miss-byte counter from `tidefs/tidefs@c9b6aa3be8`.
+Across the three backing modes, 48 mounted arms checked 63,840 reads
+and 2,280 files after read-only reimport. The owner counters and
+residency matched for the shared prefix in each pair.
+
+| Files per set | After first replay of B | Misses on first replay | Misses on next two passes | Evictions on next two passes |
+| ---: | --- | ---: | ---: | ---: |
+| 63 | Resume A or repeat B | 0 | 0, 0 | 0, 0 |
+| 127 | Resume A | 127 | 0, 0 | 0, 0 |
+| 127 | Repeat B | 127 | 127, 0 | 127, 0 |
+
+At 127 files per set, the owner bypassed all 127 fills on the first
+replay, so A stayed resident. With cold ext4 backing, each first
+replay transferred 16.57–19.65 MiB from the guest partition.
+Repeating B transferred another 16.57–19.59 MiB on the next pass.
+Returning to A cost at most 1.07 MiB on either pass despite recording
+zero payload misses. Owner `read_bytes` confirmed that difference;
+the test does not attribute the remaining reads to a specific owner
+operation. With the member warm, both counters stayed at zero. These
+are guest transfers, not physical-device reads or latency results.
+
+| Evidence | Forward SHA-256 | Reverse SHA-256 |
+| --- | --- | --- |
+| tmpfs | `4b8c5db9b06f83bb994788c128fb8402d7d8901e03a10c2bbd9bb08ffcc4b013` | `59e2dbc623f69c627c3823f51faf1d81bbc12323864565c115ddc796e4664f9d` |
+| Warm ext4 | `e58c2d4ce17393d3143b2c3065eafef054c384e9e6fb13edd8b614645df964fc` | `7bf4f64bc90267843d6fbe8d3e8f4d26b7285f35fb0588d0fb140b5795a45050` |
+| Cold ext4 | `824404f65aece2f7147ab3250016e921cd8678917aec79f44c6bd327bdeb051c` | `b3a3b2d3c0a1ad5f6b7e8602f17ffd5c38a0d96c03fd3d09c853a681da2bb51f` |
+
 ### Measure the shared page's competition for headroom
 
 Add `--cases higher compete --backing ext4-cold` to the same command.

@@ -34,6 +34,33 @@ check for repeat misses under mixed pressure before changing the
 one-pass scan policy. The guest trace does not measure storage wait on
 a physical member or CPU time lost to host preemption.
 
+### Keep scan protection for a formerly hot set
+
+At `tidefs/tidefs@c9b6aa3be8`, the mounted owner checks the current byte
+charge first. If the dataset is full and the clock is entirely hot,
+`HotScan::Full` remembers the skipped inode, generation, and width. A
+repeat can enter the normal refill path. The current clock and byte
+accounting still decide which payload to evict. The prior heat of an
+evicted copy does not authorize a new fill.
+
+The [one-pass replay fixture](../../validation/mounted-ram-admission/README.md#replay-a-formerly-hot-set-once)
+uses the same history and requests until the end of B's first replay.
+Only then does the reader resume A or repeat B. Remembering that B
+used to be hot cannot distinguish these two cases in time to admit B
+on that pass. Holding both full payloads requires more memory; giving B
+space in the existing budget removes some of A. Keep the current policy
+rather than giving historical heat authority to evict A.
+
+To improve under the same byte limit, test changes that reduce the work
+of a returning miss without consuming more resident payload. Compare
+against the current owner at the same offered rate and use both replay
+continuations. Reject a change that raises owner misses or backing reads
+on either return-to-A pass, exceeds the current charge or adds sibling
+grants. A lower fill count alone does not qualify: require faster
+scheduled completion on repeat B with exact mounted and reimported
+bytes, and track any work done before the repeat. Keep owner telemetry,
+normal miss recovery and the on-disk contract unchanged.
+
 ### Keep the second-window refusal at the byte limit
 
 An [equal-byte exchange](../../validation/mounted-ram-admission/README.md#count-misses-after-a-cold-copy-returns)
