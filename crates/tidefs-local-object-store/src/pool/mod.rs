@@ -9131,7 +9131,7 @@ impl Pool {
                 // Both prepares were read back by the owner before here.
                 // Each Store still orders and checks both local selector copies.
                 // Only the owner accepts the roster after both calls finish.
-                Self::run_direct_mirror_member_pair(
+                Self::run_direct_member_pair(
                     &self.worker_budget,
                     left,
                     right,
@@ -11162,18 +11162,47 @@ impl Pool {
         self.verify_strict_receipt_target_copies(expected_receipt)
     }
 
-    fn sync_prepublication_batch(&mut self, authority_indices: &[usize]) -> Result<()> {
-        for &idx in authority_indices {
-            if let Err(error) = self.devices[idx].sync_prepublication_batch() {
-                // A failed barrier can leave apparently current receipts in the
-                // in-memory index. An exact retry cannot certify them durable.
-                self.set_receipt_generation_authority_state(
-                    ReceiptGenerationAuthorityState::RecoveryRequired,
-                );
-                return Err(error);
-            }
+    fn sync_prepublication_batch(
+        &mut self,
+        authority_indices: &[usize],
+        protected_checkpoint: bool,
+    ) -> Result<()> {
+        let overlap = protected_checkpoint
+            && authority_indices == [0, 1, 2]
+            && self.has_complete_raw_retirement_erasure()
+            && self.devices.iter().all(|member| member.store().can_overlap_prepublication_barrier());
+        let result = if overlap {
+            let [first, second, third] = self.devices.as_mut_slice() else { unreachable!("complete roster") };
+            let budget = &self.worker_budget;
+            // Nest the same two-lane join so zero permits runs entirely
+            // inline and one permit runs members 0 and 1 inline beside 2.
+            Self::run_direct_member_pair(
+                budget,
+                &mut (first, second),
+                third,
+                |(first, second)| {
+                    Self::run_direct_member_pair(
+                        budget,
+                        &mut **first,
+                        &mut **second,
+                        Device::sync_prepublication_batch,
+                        Device::sync_prepublication_batch,
+                    )
+                },
+                Device::sync_prepublication_batch,
+            )
+        } else {
+            authority_indices.iter().try_for_each(|&idx| self.devices[idx].sync_prepublication_batch())
+        };
+        if result.is_err() {
+            // Every started worker has joined. A failed barrier can leave
+            // apparently current receipts, so no readback or exact retry can
+            // certify this batch until recovery resolves receipt authority.
+            self.set_receipt_generation_authority_state(
+                ReceiptGenerationAuthorityState::RecoveryRequired,
+            );
         }
-        Ok(())
+        result
     }
 
     fn placement_receipt_record_bytes(&self) -> Result<u64> {
@@ -11505,6 +11534,9 @@ impl Pool {
             _ => (None, None, None, None, None),
         };
         let publishing_root = checkpoint.is_some();
+        let protected_checkpoint = checkpoint.as_ref()
+            .is_some_and(|plan| plan.protected_data.is_some())
+            && secure_external.is_none();
         let mut shared_root = None;
         let mut direct_member_frontier = None;
         if !absent.is_empty() || publishing_root || shared.is_some() {
@@ -11707,7 +11739,7 @@ impl Pool {
                             // changed the member. Recover instead of retrying it.
                             return Err(error);
                         }
-                        return match self.sync_prepublication_batch(&authority_indices) {
+                        return match self.sync_prepublication_batch(&authority_indices, false) {
                             Ok(()) => Err(error),
                             Err(sync_error) => Err(sync_error),
                         };
@@ -11717,7 +11749,7 @@ impl Pool {
         }
 
         if !newly_staged.is_empty() && shared_root.is_none() {
-            self.sync_prepublication_batch(&authority_indices)?;
+            self.sync_prepublication_batch(&authority_indices, protected_checkpoint)?;
             if authority_indices == [0] {
                 direct_member_frontier = self.direct_raw_dependency_frontier();
             }
@@ -11973,7 +12005,7 @@ impl Pool {
                     device.store_mut().verify_raw_checkpoint_prefix_before_reclaim(first, end)
                 }
             };
-            Self::run_direct_mirror_member_pair(
+            Self::run_direct_member_pair(
                 &self.worker_budget,
                 left,
                 right,
@@ -11988,26 +12020,26 @@ impl Pool {
         })
     }
 
-    /// The caller holds the complete Pool owner and has verified both members.
-    /// A step may affect only its Store and the shared monotonic fence.
-    fn run_direct_mirror_member_pair(
+    /// The Pool owns both disjoint parts of the roster. A worker may use
+    /// only its members and the shared monotonic fence, never select a Pool root.
+    fn run_direct_member_pair<L, R: Send>(
         budget: &crate::worker_budget::WorkerBudget,
-        left: &mut Device,
-        right: &mut Device,
-        run_left: impl Fn(&mut Device) -> Result<()>,
-        run_right: impl Fn(&mut Device) -> Result<()> + Sync,
+        left: &mut L,
+        right: &mut R,
+        run_left: impl Fn(&mut L) -> Result<()>,
+        run_right: impl Fn(&mut R) -> Result<()> + Sync,
     ) -> Result<()> {
         let concurrent = budget.try_reserve(1).and_then(|_permit| {
             std::thread::scope(|scope| {
                 let worker = std::thread::Builder::new()
-                    .name("tidefs-mirror-member".into())
+                    .name("tidefs-raw-member".into())
                     .spawn_scoped(scope, || run_right(right))
                     .ok()?;
                 let left_result = run_left(left);
                 // Join even after a left failure, retaining left-first error
                 // priority. Never leave a worker holding the right member.
                 let right_result = worker.join().unwrap_or(Err(StoreError::InvalidOptions {
-                    reason: "shared mirror member worker did not finish",
+                    reason: "shared raw member worker did not finish",
                 }));
                 Some(left_result.and(right_result))
             })
@@ -31959,7 +31991,7 @@ mod tests {
         .unwrap();
         let [left, right] = pool.devices.as_mut_slice() else { unreachable!() };
         let no_worker = crate::worker_budget::WorkerBudget::new(Some(0));
-        let result = Pool::run_direct_mirror_member_pair(
+        let result = Pool::run_direct_member_pair(
             &no_worker, left, right, |_| Err(StoreError::InvalidOptions { reason: "left test failure" }),
             |_| panic!("serial execution must stop after the left failure"),
         );
@@ -31970,7 +32002,7 @@ mod tests {
         let fail_left = std::sync::atomic::AtomicBool::new(false);
         let finished = std::sync::atomic::AtomicBool::new(false);
         use std::sync::atomic::Ordering::{Acquire, Release};
-        let result = Pool::run_direct_mirror_member_pair(
+        let result = Pool::run_direct_member_pair(
             &budget, left, right,
             |_| {
                 wait.recv_timeout(std::time::Duration::from_secs(2)).unwrap();

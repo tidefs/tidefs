@@ -11223,6 +11223,16 @@ impl LocalObjectStore {
     /// without committing unrelated reclaim, checkpoint, scrub or transaction
     /// state. Directory-backed compatibility stores retain the full existing
     /// barrier because their record and sidecar metadata share that authority.
+    /// A staged dependency batch can overlap only the member's ordinary
+    /// data barrier, not a selector repair or a raw span transition.
+    pub(crate) fn can_overlap_prepublication_barrier(&self) -> bool {
+        !self.prepublication_tail_verification_deferred
+            && self.prepublication_append_bytes.is_empty()
+            && self.pending_filesystem_intent_repair_dataset().is_none()
+            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair())
+            && self.raw_span.is_some_and(|span| !span.strict_barrier_has_work(self.current_offset))
+    }
+
     pub(crate) fn sync_prepublication_batch(&mut self) -> Result<()> {
         if !self.block_device_mode {
             return self.sync_all();

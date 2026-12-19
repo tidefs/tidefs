@@ -51119,14 +51119,16 @@ recovered exact bytes. RAIDZ1 was still faster, and both near-full profiles
 stopped after seven synced discards without restoring the next fill.
 The allocator and performance gates remain open.
 
-**Taken — session three, overlap the required 2+1 named dependency barriers.**
-On a complete, settled raw 2+1 roster, test overlapping independent member
-barriers after all immutable dependencies are staged. Pool owns the worker
-budget and must join every started member, verify every dependency, and
-fence on uncertainty before any root selection. Keep the existing format,
-selection order, all required barriers, and inline fallback. Check both
-mounted profiles against the shipped same-durability path and RAIDZ1;
-this does not claim inventory or discard/refill allocation.
+**Delivered — overlap the required 2+1 named dependency barriers.**
+The funded checkpoint can use both Pool workers to flush all three quiet
+members together. It still joins every started member, verifies the full
+sealed roster and fences on failure. Repairs and span transitions keep
+the serial path; no barrier or disk format changed. In the [matched VM104
+runs](../validation/standalone-zvol-read/README.md#overlap-the-three-named-dependency-barriers),
+p95 fell from 13.949 to 13.325 ms in Strict and from 14.050 to 13.202 ms
+in Writeback. Both profiles passed owner-loss and injected flush-error
+recovery. RAIDZ1 remained below 1 ms; near-full refill still failed after
+seven synced discards in both profiles. Keep both product gates open.
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)

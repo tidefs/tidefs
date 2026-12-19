@@ -1045,3 +1045,84 @@ reader enforce the seal and is not a Rust or media refinement proof.
 | Writeback process cuts (pre-flush / post-ack) | `45a0955cb291e8bea286036ff5fc7adc35e02885a417e2e3e19cc272cdf02346` / `ecb2bcd3f72ff102d9fa7dde13bda1c8e44bd62a5e4c6c6f8b90686d85f9c744` |
 | Strict near-full | `b55c69c9e882334acda4ed1a2e0ff775b9e67cd3ed3b178fee46849a331207f8` |
 | Writeback near-full | `87fd104d73c94db63ca8afaf7d9c003b31119291a4b39bddf3dbd6b0378c1ee7` |
+
+## Overlap the three named dependency barriers
+
+On a complete, settled direct raw 2+1 Pool, the funded named checkpoint
+can flush the three members together after staging its immutable records.
+Pool joins every started member before exact readback. A failed barrier
+requires reopen; retrying the flush does not certify the staged records.
+Selector repair, span changes, and error cleanup still run in order. With
+no available worker the flushes run inline. The root and receipt barriers,
+verification, format and capacity policy are unchanged.
+
+VM104 ran the same `writes.py --raidz1 --split` workload: 192 serial 4 KiB
+`O_DIRECT` overwrites and `fsync`s through the mounted ublk owner per
+trial. Stock and candidate used `--active-worker-limit 2`. The control
+was `d9b62d3c76`; the candidate added only the barrier scheduling change.
+Both used the same optimized CLI build settings on Linux `7.0.0-44-generic`
+with OpenZFS `2.4.1`. Each profile tested all
+six permutations of stock TideFS, candidate TideFS, and the OpenZFS
+RAIDZ1 zvol on three preallocated 128 MiB ext4 loop members. All 36 trials
+reopened and verified all 8 MiB, including holes and a separate guard.
+
+| Profile / arm | Trial IOPS | Trial p95 (ms) | Median MiB/s | Median p95 (ms) | Max deviation IOPS / p95 |
+| --- | --- | --- | ---: | ---: | ---: |
+| Strict / stock | 74.85 / 76.79 / 75.41 / 77.65 / 78.10 / 77.75 | 14.204 / 13.928 / 13.983 / 13.775 / 13.494 / 13.970 | 0.302 | 13.949 | 3.07% / 3.26% |
+| Strict / overlap | 77.19 / 80.66 / 79.82 / 77.87 / 79.26 / 80.29 | 13.807 / 13.360 / 13.157 / 13.432 / 13.291 / 13.150 | 0.311 | 13.325 | 2.96% / 3.62% |
+| Strict / RAIDZ1 | 1409.95 / 1442.93 / 1475.02 / 1429.43 / 1421.82 / 1458.31 | 0.993 / 0.960 / 0.950 / 0.959 / 0.975 / 0.956 | 5.610 | 0.959 | 2.70% / 3.50% |
+| Writeback / stock | 78.58 / 76.11 / 75.00 / 75.71 / 76.23 / 79.16 | 13.255 / 14.115 / 14.140 / 14.131 / 13.986 / 13.711 | 0.298 | 14.050 | 3.92% / 5.66% |
+| Writeback / overlap | 80.54 / 81.40 / 82.22 / 77.69 / 83.21 / 79.66 | 13.202 / 13.500 / 13.106 / 13.254 / 12.930 / 13.202 | 0.316 | 13.202 | 4.05% / 2.26% |
+| Writeback / RAIDZ1 | 1348.61 / 1389.76 / 1485.99 / 1396.44 / 1509.55 / 1413.58 | 0.856 / 0.982 / 0.869 / 0.974 / 0.713 / 0.763 | 5.488 | 0.862 | 7.44% / 17.27% |
+
+Through drain and export, median stock/overlap/RAIDZ1 IOPS were
+74.77/76.97/1132.41 (Strict) and 73.77/78.04/1085.34 (Writeback).
+Both TideFS arms counted 6,384 loop flushes and 26,296,320 member write
+bytes through export in every run; only the timing changed. RAIDZ1
+counted 600 loop flushes and 6.46–6.64 MB. This is a small latency fix,
+not an OpenZFS performance pass. Writeback exceeded the 5% noise limit in
+stock p95 and RAIDZ1 throughput and p95. The slowest RAIDZ1 trial still
+beat every TideFS trial on both metrics.
+
+On the exact candidate binary, each mounted profile passed a process
+kill before any of the three overlapping dependency barriers ran and a
+kill after the named `fsync` acknowledged. In a separate run, member 2
+returned `EIO` with both siblings already in the barrier. Both siblings
+finished before the caller saw the error, and the live owner refused an
+exact retry. Cold read-only and writable imports recovered the prior
+acknowledged volume after the first cut and after `EIO`, and the new
+volume after acknowledgement. Each run also scrubbed the retained
+snapshot and converted and reopened a 4 MiB FUSE file grant. The raw
+members were byte-identical across read-only import.
+Both profiles also passed the pre-flush and after-acknowledgement cuts
+with `--active-worker-limit 0`.
+
+Separately, both near-full profiles retained the prior 240,910,336-byte
+initial fill and synced seven 256 KiB discards. The eighth discard
+returned `ENOSPC` before sync, at offset 2,097,152. Both cold imports
+verified the whole 256 MiB volume, the converted grant and the retained
+snapshot. The required three-round refill gate still fails.
+
+[ErasureDependencyBarrier](../../proofs/local-root/ErasureDependencyBarrier.v)
+checks the abstract join and selection conditions, including an inline
+failure that skips later members. It does not prove that the Rust worker
+or media I/O implements the model. The injected failure and owner kills
+are not hardware failures or power cuts.
+
+| VM104 artifact | SHA-256 |
+| --- | --- |
+| Optimized stock CLI | `05a09724be47b483f559320f32d4ebd5e671334995e74286c990bc1d44b47f1b` |
+| Optimized overlap CLI | `3c3600bc51ee617e90deb2d078df125724cdb7c63cc6c419d7697146fc13c24e` |
+| Strict comparison | `d75bff7eb0749dd918014d006e8c028c06246da7c425549879c157b49b2704b7` |
+| Writeback comparison | `fa492d8aaa5054aa16d6a1998cce0bd14d152b79336f1f37dc0376b7cbc5bd52` |
+| Parallel process cuts and injected I/O errors | `bb6e9a20892a85ef888f1c42f455a8238b00a82a8874db67164fb3626b19592e` |
+| Zero-worker process cuts | `c9b4832d1e99deb3de2bcf9457a3986c1b6994ddb2bc0acf26a7c91488d0ed45` |
+| Strict near-full | `a8bc6cbaa9cfe0878583d5acadd87b3fb9310809831fdeff6aaa9cd693f20db6` |
+| Writeback near-full | `da1b75b32599fe317367821b88b891fd5084a5811e5ce3adb4b99afca40a9952` |
+
+After integrating the independent background mountpoint change, VM104
+rebuilt all 2,703 runtime paths and repeated all six parallel recovery
+cases successfully. Final optimized CLI SHA-256:
+`02ec03506bb4a31361532f97efb591f48d93782567b7bc36706e1482aebbac17`.
+The final recovery log SHA-256 is
+`a786931c441e988d1520be1087ffc0b455d53fff2b1faa4556656f7294cb45e1`.
