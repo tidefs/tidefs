@@ -219,6 +219,18 @@ reopen. The fixture runs against ext4 and local TideFS in strict and
 kernel writeback modes. Use `--stock` to require `ENOENT` on the held
 TideFS descriptors while ext4 succeeds.
 
+## Filesystem statistics after unlink
+
+Use the same private mount command and ext4 scratch directory as for
+[symlink hard links](#symlink-hard-links), but run `held_statfs.py`.
+The fixture keeps `O_PATH | O_NOFOLLOW` descriptors to a regular file and
+symlink, unlinks both, and recreates the names. It checks that `fstatvfs`
+reports the containing mount's geometry before and after unlink, while
+looking up the old pathname before recreation returns `ENOENT`. The
+quota-limited named mount must report its own limit, not the Pool root's
+capacity. Use `--stock` to require `ESTALE` on the detached TideFS
+mount descriptors while ext4 continues reporting filesystem statistics.
+
 ## FIFO and Unix socket hard links
 
 Use the same ext4 scratch directory and private `/run` as above, replacing
