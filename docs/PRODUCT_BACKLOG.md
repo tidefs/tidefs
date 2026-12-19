@@ -5949,6 +5949,11 @@ the exact source. A single writable root accepted name-only create and delete;
 read-only and imported-but-unmounted roots refused. The exported bookmark
 lifecycle still passed.
 
+**Taken — a013: live filesystem snapshot create and destroy read-only refusals.**
+Check the ordinary Linux FUSE commands on a read-only named mount in a
+writable Pool. Preserve the selected filesystem, retained snapshots and
+existing write guards. Offline, volume and rollback paths are out of scope.
+
 **Live bookmark edits report the selected filesystem's read-only refusal.**
 On a read-only child mount, bookmark create and delete now report that the
 mounted filesystem is read-only instead of calling the command unsupported.
