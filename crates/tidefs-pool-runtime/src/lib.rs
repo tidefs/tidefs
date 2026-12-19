@@ -4539,7 +4539,12 @@ impl PoolRuntime {
     ) -> Result<u64> {
         let candidates = self.prepare_volume_release(released_reference, &next)?;
         if candidates.is_empty() {
-            self.publish_administrative_root(next)?;
+            if let Some(held) = self.protected_volume_release_bytes()? {
+                self.validate_root_publication(&next)?;
+                self.publish_root_with_required_dependencies(next, &[], Some(held))?;
+            } else {
+                self.publish_administrative_root(next)?;
+            }
             return Ok(0);
         }
         self.publish_nonempty_volume_reclaim_plans(released_reference, next, &candidates)?;
@@ -4585,6 +4590,16 @@ impl PoolRuntime {
         Ok(chunks)
     }
 
+    fn protected_volume_release_bytes(&self) -> Result<Option<u64>> {
+        if !self.pool.has_raw_two_plus_one_layout() {
+            return self.protected_coupled_raw_root_bytes();
+        }
+        if self.external_mutation_deadline.is_some() || !self.pool.has_complete_raw_retirement_erasure() {
+            return Err(StoreError::NoSpace.into());
+        }
+        Ok(Some(self.held_administrative_payload_bytes()?))
+    }
+
     fn publish_nonempty_volume_reclaim_plans(
         &mut self,
         reference: DatasetRootRef,
@@ -4592,7 +4607,7 @@ impl PoolRuntime {
         candidates: &[ObjectKey],
     ) -> Result<Vec<ObjectKey>> {
         debug_assert!((1..=MAX_VOLUME_RECLAIM_PLAN_KEYS).contains(&candidates.len()));
-        let protected = self.protected_coupled_raw_root_bytes()?;
+        let protected = self.protected_volume_release_bytes()?;
         let chunks = self.volume_release_chunks(&next, candidates)?;
         let mut plans = Vec::with_capacity(chunks.len());
         for chunk in chunks {
@@ -4649,6 +4664,9 @@ impl PoolRuntime {
         }
         let mirror = self.pool.has_complete_raw_protection_mirror();
         let erasure = self.pool.has_complete_raw_retirement_erasure();
+        if self.pool.has_raw_two_plus_one_layout() && !erasure {
+            return outcome;
+        }
         if erasure || self.pool.has_single_raw_checkpoint_inventory()
             || (mirror && (scope == volume_retirement::ReleaseScope::Online
                 || self.root.file_reservations.total != 0))

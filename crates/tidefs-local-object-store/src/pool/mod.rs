@@ -12623,7 +12623,7 @@ impl Pool {
     /// coupled operation may draw commit credit for Data class placement.
     /// On a raw singleton or complete raw mirror, `protected_data` makes
     /// the plan leave the supplied logical Data credit on every copy. A
-    /// complete raw 2+1 root-only turn protects half, rounded up, per member.
+    /// complete raw 2+1 turn protects half, rounded up, per member.
     /// `root_write_started` concerns the mutable root; immutable writes
     /// cannot select the successor on their own.
     ///
@@ -12707,7 +12707,7 @@ impl Pool {
     ) -> Result<Option<u64>> {
         if protected_data.is_some()
             && !(self.has_single_raw_checkpoint_inventory() || self.has_complete_raw_protection_mirror()
-                || (entries.is_empty() && secure_external.is_none() && !mirror_inventory_owner
+                || (secure_external.is_none() && !mirror_inventory_owner
                     && self.has_complete_raw_retirement_erasure()))
         {
             return Err(StoreError::InvalidOptions {
@@ -20735,8 +20735,7 @@ impl Pool {
     /// Untiered, settled direct 2+1 members with one current receipt slot.
     /// This does not imply capacity for retirement or a new inventory.
     pub fn has_complete_raw_retirement_erasure(&self) -> bool {
-        self.devices.len() == 3
-            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1)
+        self.has_raw_two_plus_one_layout()
             && self.class_map.get(IoClass::Metadata) == [0, 1, 2]
             && self.pending_deletions.is_empty()
             && self.persisted_label_epoch == Some(self.placement_epoch)
@@ -20747,6 +20746,15 @@ impl Pool {
                 IoClass::Data, Self::canonical_root_key(), self.class_map.get(IoClass::Data),
             )
             && self.devices.iter().all(Device::is_online_direct_member)
+    }
+
+    /// The direct raw layout does not change while a member is absent or
+    /// selection is fenced. Callers must not retry a protected operation as
+    /// an unpriced append when the complete roster declines it.
+    pub fn has_raw_two_plus_one_layout(&self) -> bool {
+        self.expected_device_count == 3
+            && self.properties.redundancy_policy == PoolRedundancyPolicy::erasure(2, 1)
+            && self.devices.iter().all(Device::has_single_raw_receipt_slot)
     }
 
     /// Refuse unsupported selected intent widths before mounted import can

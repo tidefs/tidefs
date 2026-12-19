@@ -122,3 +122,36 @@ Theorem retiring_leaves_both_selectable_graphs_untouched (prior next held : list
 Proof. intros <- [H Hheld]. repeat rewrite in_app_iff. tauto. Qed.
 Print Assumptions cursor_never_crosses_unreleased.
 Print Assumptions retiring_leaves_both_selectable_graphs_untouched.
+
+(* The release-plan publication preserves the same Data floor even before
+   a cursor exists. Plan bytes alone cannot imply either funding or release.
+   Pool supplies exact member charges and a durable dependency barrier. *)
+Definition funded_plan credit claim stage select :=
+  stage + select + (claim / 2 + claim mod 2) <= credit.
+
+Theorem plan_prefix_preserves_custody credit claim stage select used :
+  funded_plan credit claim stage select -> used <= stage + select ->
+  claim <= 2 * (credit - used).
+Proof.
+  unfold funded_plan.
+  pose proof (proj1 (member_charge_rounds_up claim)). lia.
+Qed.
+
+Inductive plan_phase := Original | Staged | Sealed | Selected.
+Inductive plan_publication (funded : Prop) : plan_phase -> Prop :=
+| plan_original : plan_publication funded Original
+| plan_stage : funded -> plan_publication funded Original -> plan_publication funded Staged
+| plan_seal : plan_publication funded Staged -> plan_publication funded Sealed
+| plan_select : plan_publication funded Sealed -> plan_publication funded Selected.
+
+Theorem rejected_plan_cannot_stage funded phase :
+  ~ funded -> plan_publication funded phase -> phase = Original.
+Proof. intros No H; induction H; intuition congruence. Qed.
+
+Theorem selected_plan_has_sealed_dependencies funded :
+  plan_publication funded Selected -> plan_publication funded Sealed.
+Proof. now inversion 1. Qed.
+
+Print Assumptions plan_prefix_preserves_custody.
+Print Assumptions rejected_plan_cannot_stage.
+Print Assumptions selected_plan_has_sealed_dependencies.
