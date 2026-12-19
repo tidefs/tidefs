@@ -15443,6 +15443,14 @@ local FUSE regular-file lookup and final-release attributes in Strict
 and Writeback. This is not a full POSIX or performance pass, an
 independent rebuild, or a release signature.
 
+**Taken — session b851, ordinary native replacement with a clean held writer.**
+Compare the ordinary same- and cross-directory regular-file replacement with
+ext4. Reuse the native detached pin only after installed verification; prove
+that writes to the victim cannot affect the source now named at the destination
+or the cold graph. Use the existing native member fault and handback fixtures.
+Do not change the format, shared raw selection, rename publication order,
+FUSE-origin rename, or the pending-range path owned separately.
+
 **M3 ordinary native last unlink keeps a clean held writer.**
 The [installed baseline and candidate checks](../validation/ordinary-native-vfs/README.md#hold-a-writer-across-the-last-native-unlink)
 reproduce the old refusal and verify the new lifetime. A confirmed last
