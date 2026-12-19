@@ -51074,6 +51074,15 @@ recovered exact bytes. RAIDZ1 was still faster, and both near-full profiles
 stopped after seven synced discards without restoring the next fill.
 The allocator and performance gates remain open.
 
+**Taken — session three, overlap the required 2+1 named dependency barriers.**
+On a complete, settled raw 2+1 roster, test overlapping independent member
+barriers after all immutable dependencies are staged. Pool owns the worker
+budget and must join every started member, verify every dependency, and
+fence on uncertainty before any root selection. Keep the existing format,
+selection order, all required barriers, and inline fallback. Check both
+mounted profiles against the shipped same-durability path and RAIDZ1;
+this does not claim inventory or discard/refill allocation.
+
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
 for the raw singleton. Pool/Store owns the exact body/receipt release and
