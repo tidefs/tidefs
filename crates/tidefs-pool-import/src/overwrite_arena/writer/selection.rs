@@ -144,7 +144,7 @@ impl Drop for Permit {
 
 enum Mutation {
     Mkdir { key: InodeKey, child: Inode, before: [u8; 104], parent: Inode, writes: [Option<Overwrite>; OUTSTANDING] },
-    Overwrite(Overwrite),
+    Overwrite([Option<Overwrite>; OUTSTANDING]),
     Retire { grain: u64, allocation: Allocation },
 }
 
@@ -239,9 +239,13 @@ impl Publication {
                     }
                 }
             }
-            Mutation::Overwrite(write) => {
-                write.stage(&mut plan, &mut root, generation)?;
-                bodies[0] = Some(write.placed);
+            Mutation::Overwrite(writes) => {
+                for (body, write) in bodies.iter_mut().zip(writes) {
+                    if let Some(write) = write {
+                        write.stage(&mut plan, &mut root, generation)?;
+                        *body = Some(write.placed);
+                    }
+                }
             }
             Mutation::Retire { grain, allocation } => stage_retirement(&mut plan, &mut root, *grain, *allocation)?,
         }
@@ -314,7 +318,7 @@ impl Writer {
     /// Select one empty root child and only the exact, already collected
     /// placements supplied by the owner. Never recruit pending bodies.
     pub fn begin_mkdir(&mut self, name: &[u8], mode: u32, uid: u32, gid: u32, now: i64,
-        ready: [Option<(MappingKey, Locator)>; OUTSTANDING])
+        ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING])
         -> std::result::Result<(InodeKey, Publication), MkdirError> {
         use MkdirError::*;
         if name.is_empty() || name.len() > u8::MAX as usize || name == b"." || name == b".."
@@ -347,12 +351,12 @@ impl Writer {
         let mut writes: [Option<Overwrite>; OUTSTANDING] = [None, None];
         let mut pages = MKDIR_PAGES;
         for (i, request) in ready.into_iter().enumerate() {
-            if let Some((mapping, placed)) = request {
+            if let Some((mapping, placed, changed_ns)) = request {
                 if writes.iter().flatten().any(|write| write.mapping.0 == mapping.0) {
                     return Err(Io(refusal("duplicate inode in mixed arena publication")));
                 }
                 let fold = if self.free.len() < OUTSTANDING { folds.next() } else { None };
-                let write = self.overwrite_edit(mapping, placed, now, fold).map_err(Io)?;
+                let write = self.overwrite_edit(mapping, placed, changed_ns, fold).map_err(Io)?;
                 pages += write.edit_pages();
                 writes[i] = Some(write);
             }
@@ -365,11 +369,28 @@ impl Writer {
 
     /// Transfer the single publisher with a bounded exact overwrite edit.
     pub fn begin_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<Publication> {
-        // Drain under pressure, but never borrow the destination from the
-        // same publication. The grant already owns a selected-free grain.
-        let fold = if self.free.len() < OUTSTANDING { self.eligible_retirements().next() } else { None };
-        let write = self.overwrite_edit(mapping, placed, changed_ns, fold)?;
-        self.begin_publication(write.edit_pages() + 1, Mutation::Overwrite(write))
+        self.begin_overwrites([Some((mapping, placed, changed_ns)), None])
+    }
+
+    /// Transfer one finite cut of exact placed grants to the only publisher.
+    pub fn begin_overwrites(&mut self, ready: [Option<(MappingKey, Locator, i64)>; OUTSTANDING]) -> Result<Publication> {
+        let mut writes: [Option<Overwrite>; OUTSTANDING] = [None, None];
+        let mut folds = self.eligible_retirements();
+        let mut pages = 1;
+        for (index, item) in ready.into_iter().enumerate() {
+            let Some((mapping, placed, changed_ns)) = item else { continue; };
+            if writes.iter().flatten().any(|write| write.mapping.0 == mapping.0) {
+                return Err(refusal("duplicate inode in arena write cut"));
+            }
+            // Return selected retirement credit only after collection.
+            let fold = if self.free.len() < OUTSTANDING { folds.next() } else { None };
+            let write = self.overwrite_edit(mapping, placed, changed_ns, fold)?;
+            pages += write.edit_pages();
+            writes[index] = Some(write);
+        }
+        if pages == 1 { return Err(refusal("empty arena write cut")); }
+        drop(folds);
+        self.begin_publication(pages, Mutation::Overwrite(writes))
     }
 
     fn overwrite_edit(&self, mapping: MappingKey, placed: Locator, changed_ns: i64,
@@ -444,7 +465,13 @@ impl Writer {
                 for write in writes.into_iter().flatten() { self.install_overwrite(write, generation); }
                 Ok(None)
             }
-            Mutation::Overwrite(write) => Ok(self.install_overwrite(write, generation)),
+            Mutation::Overwrite(writes) => {
+                let mut freed = None;
+                for write in writes.into_iter().flatten() {
+                    freed = self.install_overwrite(write, generation).or(freed);
+                }
+                Ok(freed)
+            }
             Mutation::Retire { grain, .. } => {
                 self.release_retirement(grain);
                 Ok(Some(grain))
@@ -569,7 +596,7 @@ mod tests {
                 vec![mapping.0.0 as u8; GRAIN_BYTES as usize].into()).unwrap().unwrap());
             assert!(writer.free.is_empty());
             let placed = writes.map(|write| writer.collect(write.run()).unwrap().unwrap());
-            let ready = std::array::from_fn(|i| Some((mappings[i], placed[i])));
+            let ready = std::array::from_fn(|i| Some((mappings[i], placed[i], 789)));
             let dir_name = [b'z'; 255];
             let edit = writer.begin_mkdir(&dir_name, 0o750, 42, 43, 789, ready);
             assert_eq!(writer.choice, before);

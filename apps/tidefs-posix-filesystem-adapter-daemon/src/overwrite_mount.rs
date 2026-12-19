@@ -20,6 +20,7 @@ pub struct Mount {
     pub identity: Identity,
     pub dataset: DatasetId,
     pub key: [u8; 32],
+    pub buffered: bool,
 }
 
 const ROOT: u64 = ROOT_INODE.0;
@@ -30,10 +31,16 @@ const TTL: Duration = Duration::ZERO;
 #[derive(Clone, Copy)]
 struct Handle { key: InodeKey, flags: i32 }
 struct Read { handle: u64, key: InodeKey, pending: Option<PendingRead>, reply: ReplyData }
-struct Write { mapping: MappingKey, pending: Option<PendingPlacement>, placed: Option<Locator>, synchronous: bool, reply: ReplyWrite }
+struct Write {
+    mapping: MappingKey,
+    pending: Option<PendingPlacement>,
+    placed: Option<(Locator, i64)>,
+    synchronous: bool,
+    reply: Option<ReplyWrite>,
+}
 struct BlockedWrite { mapping: MappingKey, bytes: Box<[u8]>, synchronous: bool, reply: ReplyWrite }
-struct Sync { ino: u64, reply: ReplyEmpty }
-enum Selecting { Write(usize), Retire, Mkdir(InodeKey, ReplyEntry, [bool; WRITE_LIMIT]) }
+struct Sync { ino: Option<u64>, reply: ReplyEmpty }
+enum Selecting { Writes([bool; WRITE_LIMIT]), Retire, Mkdir(InodeKey, ReplyEntry, [bool; WRITE_LIMIT]) }
 
 struct Arena {
     writer: Option<Writer>,
@@ -43,6 +50,8 @@ struct Arena {
     reads: [Option<Read>; 2],
     writes: [Option<Write>; WRITE_LIMIT],
     broken: bool,
+    buffered: bool,
+    sealing: bool,
     control: Control,
     selecting: Option<Selecting>,
     waiting: VecDeque<BlockedWrite>,
@@ -67,12 +76,17 @@ impl Arena {
             live.inodes.range(InodeKey(ino, 0)..=InodeKey(ino, u64::MAX))
                 .next().map(|(&key, inode)| (key, inode))
         };
-        let (key, kind, size, mode, uid, gid, nlink, times) = match entry {
+        let (key, kind, size, mode, uid, gid, nlink, mut times) = match entry {
             Some((key, inode)) => (key, Self::kind(inode.mode), inode.size, inode.mode as u16 & 0o7777,
                 inode.uid, inode.gid, inode.nlink, inode.times_ns),
             None if ino == ROOT => (ROOT_INODE, FileType::Directory, 0, 0o755, 0, 0, 2, [0; 4]),
             None => return None,
         };
+        if let Some((_, changed)) = self.writes.iter().flatten()
+            .find(|w| w.reply.is_none() && w.mapping.0 == key).and_then(|w| w.placed) {
+            times[1] = changed;
+            times[2] = changed;
+        }
         Some((key, FileAttr { ino, size, blocks: size / 512, atime: time(times[0]), mtime: time(times[1]),
             ctime: time(times[2]), crtime: time(times[3]), kind, perm: mode, nlink,
             uid, gid, rdev: 0, blksize: GRAIN_BYTES as u32, flags: 0,
@@ -93,7 +107,7 @@ impl Arena {
     fn fail_write(&mut self, ino: u64, reply: ReplyWrite, errno: i32) {
         reply.error(errno);
         for entry in &mut self.syncs {
-            if entry.as_ref().is_some_and(|sync| sync.ino == ino) {
+            if entry.as_ref().is_some_and(|sync| sync.ino.is_none_or(|target| target == ino)) {
                 entry.take().expect("matching sync").reply.error(errno);
             }
         }
@@ -109,23 +123,26 @@ impl Arena {
             match self.owner_mut().collect(completion) {
                 Ok(Some(placed)) => {
                     let write = self.writes[index].as_mut().expect("collected write");
-                    write.placed = Some(placed);
+                    write.placed = Some((placed, now_ns()));
                     if !self.broken && !write.synchronous {
                         let mapping = write.mapping;
                         if let Err(error) = self.owner_mut().expose_placed(mapping, placed) {
                             eprintln!("arena expose placement: {error}");
                             self.broken = true;
+                        } else if self.buffered {
+                            self.writes[index].as_mut().expect("placed write").reply.take()
+                                .expect("ordinary placement reply").written(GRAIN_BYTES as u32);
                         }
                     }
                 }
                 Ok(None) => {
                     let write = self.writes[index].take().expect("collected write");
-                    self.fail_write(write.mapping.0.0, write.reply, if busy { libc::EAGAIN } else { libc::EIO });
+                    self.fail_write(write.mapping.0.0, write.reply.expect("issued write"), if busy { libc::EAGAIN } else { libc::EIO });
                 }
                 Err(error) => {
                     eprintln!("arena place: {error}");
                     let write = self.writes[index].take().expect("collected write");
-                    self.fail_write(write.mapping.0.0, write.reply, libc::EIO);
+                    self.fail_write(write.mapping.0.0, write.reply.expect("issued write"), libc::EIO);
                 }
             }
         }
@@ -137,8 +154,10 @@ impl Arena {
         let result = self.owner_mut().finish_publication(done);
         if let Err(error) = &result { eprintln!("arena publication: {error}"); self.broken = true; }
         match selecting {
-            Selecting::Write(index) => {
-                self.reply_selected_write(index, result.is_ok());
+            Selecting::Writes(writes) => {
+                for (index, included) in writes.into_iter().enumerate() {
+                    if included { self.reply_selected_write(index, result.is_ok()); }
+                }
             }
             Selecting::Retire => {}
             Selecting::Mkdir(expected, reply, writes) => {
@@ -155,8 +174,18 @@ impl Arena {
 
     fn reply_selected_write(&mut self, index: usize, published: bool) {
         let write = self.writes[index].take().expect("selected write");
-        if published { write.reply.written(GRAIN_BYTES as u32); }
-        else { self.fail_write(write.mapping.0.0, write.reply, libc::EIO); }
+        if let Some(reply) = write.reply {
+            if published { reply.written(GRAIN_BYTES as u32); }
+            else { self.fail_write(write.mapping.0.0, reply, libc::EIO); }
+        }
+    }
+
+    fn placed_cut(&self) -> [Option<(MappingKey, Locator, i64)>; WRITE_LIMIT] {
+        std::array::from_fn(|i| {
+            let write = self.writes[i].as_ref()?;
+            let (placed, changed) = write.placed?;
+            Some((write.mapping, placed, changed))
+        })
     }
 
     fn drive_writes(&mut self) -> io::Result<()> {
@@ -169,11 +198,13 @@ impl Arena {
                     // The owner is fenced; the media grant stays charged
                     // until export. Only the terminal application reply leaves.
                     let write = self.writes[index].take().expect("placed write");
-                    self.fail_write(write.mapping.0.0, write.reply, libc::EIO);
+                    if let Some(reply) = write.reply { self.fail_write(write.mapping.0.0, reply, libc::EIO); }
                 }
             }
+            self.settle_syncs();
             return Ok(());
         }
+        if self.buffered && self.selecting.is_some() { return Ok(()); }
         // Waiting and posted requests share the same two-slot byte budget.
         // Credit is spent only after the owner collects the exact retirement.
         while self.owner().has_free_grain() {
@@ -181,13 +212,22 @@ impl Arena {
             self.post_write(write);
         }
         if self.selecting.is_some() { return Ok(()); }
-        if let Some((index, mapping, placed)) = self.writes.iter().enumerate().find_map(|(index, job)| {
-            let job = job.as_ref()?;
-            Some((index, job.mapping, job.placed?))
-        }) {
-            let work = self.owner_mut().begin_overwrite(mapping, placed, now_ns()).map_err(|e| io::Error::other(e.to_string()))?;
+        let mut ready = self.placed_cut();
+        if self.buffered {
+            let sync_write = self.writes.iter().flatten().any(|write| write.synchronous);
+            self.sealing |= sync_write || !self.waiting.is_empty();
+            // The closed cut waits for issued placements. Do not recruit
+            // arrivals while sealing; only pre-admitted waiters may drain.
+            if !self.sealing || self.writes.iter().flatten().any(|write| write.pending.is_some()) {
+                return Ok(());
+            }
+        } else if ready[0].is_some() {
+            ready[1] = None;
+        }
+        if ready.iter().any(Option::is_some) {
+            let work = self.owner_mut().begin_overwrites(ready).map_err(|e| io::Error::other(e.to_string()))?;
             self.control.submit(work)?;
-            self.selecting = Some(Selecting::Write(index));
+            self.selecting = Some(Selecting::Writes(ready.map(|write| write.is_some())));
             return Ok(());
         }
         if self.waiting.is_empty() { return Ok(()); }
@@ -215,7 +255,7 @@ impl Arena {
             Err(_) => { self.fail_write(mapping.0.0, reply, libc::EIO); return; }
         };
         match work.submit(&self.sockets) {
-            Dispatch::Posted(pending) => self.writes[slot] = Some(Write { mapping, pending: Some(pending), placed: None, synchronous, reply }),
+            Dispatch::Posted(pending) => self.writes[slot] = Some(Write { mapping, pending: Some(pending), placed: None, synchronous, reply: Some(reply) }),
             Dispatch::Unsent(work, error) => {
                 let _ = self.owner_mut().collect(work.cancel());
                 self.fail_write(mapping.0.0, reply, error.raw_os_error().unwrap_or(libc::EIO));
@@ -230,11 +270,33 @@ impl Arena {
 
     fn settle_syncs(&mut self) {
         if self.selecting.is_some() { return; }
+        let idle = self.writes.iter().all(Option::is_none) && self.waiting.is_empty();
+        if idle || self.broken { self.sealing = false; }
         for index in 0..self.syncs.len() {
-            if self.syncs[index].as_ref().is_some_and(|sync| self.broken || !self.has_write(sync.ino)) {
+            if self.syncs[index].as_ref().is_some_and(|sync| self.broken ||
+                sync.ino.map_or(idle, |ino| !self.has_write(ino))) {
                 let sync = self.syncs[index].take().expect("ready sync");
                 self.reply_sync(sync.reply);
             }
+        }
+    }
+
+    fn drive_or_fence(&mut self) {
+        if let Err(error) = self.drive_writes() {
+            eprintln!("arena drive writes: {error}");
+            self.broken = true;
+            let _ = self.drive_writes();
+        }
+    }
+
+    fn buffered_barrier(&mut self, reply: ReplyEmpty) {
+        if self.broken { reply.error(libc::EIO); return; }
+        let Some(slot) = self.syncs.iter_mut().find(|job| job.is_none()) else { reply.error(libc::EAGAIN); return; };
+        *slot = Some(Sync { ino: None, reply });
+        self.settle_syncs();
+        if self.syncs.iter().any(Option::is_some) {
+            self.sealing = true;
+            self.drive_or_fence();
         }
     }
 
@@ -294,18 +356,42 @@ impl Filesystem for Arena {
     fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> Result<(), i32> {
         config.set_max_write(GRAIN_BYTES as u32).map_err(|_| libc::EINVAL)?;
         let _ = config.add_capabilities(crate::fusewire::init_flags::FUSE_ASYNC_DIO);
+        if self.buffered && !config.request_syncfs() {
+            eprintln!("arena buffered writes require negotiated FUSE SYNCFS");
+            return Err(libc::EOPNOTSUPP);
+        }
         Ok(())
     }
 
     fn destroy(&mut self) -> Result<(), i32> {
-        let Some(mut writer) = self.writer.take() else { return Ok(()); };
-        let finished = self.control.stop().map(|done| done.map(|done| writer.finish_publication(done)));
+        if self.writer.is_none() { return Ok(()); }
+        match self.control.stop() {
+            Ok(Some(done)) => self.published(done),
+            Ok(None) if self.selecting.is_none() => {},
+            _ => self.broken = true,
+        }
+        // The FUSE loop is over. No client can create a new dependency.
+        // Settle all acknowledged grants using the same owner and publisher,
+        // without waiting for unrelated unacknowledged host requests.
+        if self.buffered && !self.broken {
+            let ready = self.placed_cut();
+            if ready.iter().any(Option::is_some) {
+                let writer = self.owner_mut();
+                if let Err(error) = writer.begin_overwrites(ready).and_then(|work| writer.finish_publication(work.run())) {
+                    eprintln!("arena export selection: {error}");
+                    self.broken = true;
+                }
+            }
+        }
+        if self.buffered && (self.writes.iter().flatten().any(|job| job.pending.is_some()) || !self.waiting.is_empty()) {
+            self.broken = true;
+        }
         self.reads.fill_with(|| None);
         self.writes.fill_with(|| None);
         self.syncs.fill_with(|| None);
         self.waiting.clear();
-        writer.export().map_err(|error| { eprintln!("arena export: {error}"); libc::EIO })?;
-        match finished { Ok(None | Some(Ok(_))) => Ok(()), _ => Err(libc::EIO) }
+        self.writer.take().expect("checked writer").export().map_err(|error| { eprintln!("arena export: {error}"); libc::EIO })?;
+        if self.broken { Err(libc::EIO) } else { Ok(()) }
     }
 
     fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
@@ -336,7 +422,12 @@ impl Filesystem for Arena {
             reply.error(libc::EIO);
             return;
         }
-        let ready = std::array::from_fn(|i| self.writes[i].as_ref().and_then(|job| Some((job.mapping, job.placed?))));
+        if self.buffered && (self.sealing || self.writes.iter().flatten().any(|write| write.pending.is_some())) {
+            // Only already-placed bodies can join an eager directory edit.
+            reply.error(libc::EAGAIN);
+            return;
+        }
+        let ready = self.placed_cut();
         // The kernel enforces root write/search permission through
         // DefaultPermissions. There is no setgid parent or ACL inheritance.
         let (key, work) = match self.owner_mut().begin_mkdir(name.as_bytes(), mode & !umask, req.uid(), req.gid(), now_ns(), ready) {
@@ -350,6 +441,9 @@ impl Filesystem for Arena {
                     MkdirError::Unsupported => libc::EOPNOTSUPP,
                     MkdirError::Io(e) => { self.broken = true; eprintln!("arena mkdir: {e}"); libc::EIO }
                 });
+                // The nonblocking collection above may have consumed the
+                // last readiness signal, even though no mkdir work posted.
+                self.drive_or_fence();
                 return;
             }
         };
@@ -383,13 +477,15 @@ impl Filesystem for Arena {
             reply.error(libc::ENOTDIR);
             return;
         }
-        if self.broken { reply.error(libc::EIO); }
+        if self.buffered { self.buffered_barrier(reply); }
+        else if self.broken { reply.error(libc::EIO); }
         else if self.selecting.is_some() { reply.error(libc::EAGAIN); }
         else { self.reply_sync(reply); }
     }
 
     fn syncfs(&mut self, _: &Request<'_>, reply: ReplyEmpty) {
-        if self.broken { reply.error(libc::EIO); }
+        if self.buffered { self.buffered_barrier(reply); }
+        else if self.broken { reply.error(libc::EIO); }
         else if self.selecting.is_some() || !self.waiting.is_empty() || self.writes.iter().any(Option::is_some) {
             reply.error(libc::EAGAIN);
         } else { self.reply_sync(reply); }
@@ -449,23 +545,35 @@ impl Filesystem for Arena {
         }
         let mapping = (handle.key, offset / GRAIN_BYTES);
         let charged = self.waiting.len() + self.writes.iter().flatten().count();
-        if charged >= WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.ino == ino) {
+        if self.buffered && (self.sealing || self.selecting.is_some()) {
+            reply.error(libc::EAGAIN);
+            return;
+        }
+        if charged >= WRITE_LIMIT || self.has_write(ino) || self.syncs.iter().flatten().any(|sync| sync.ino == Some(ino)) {
+            if self.buffered {
+                self.sealing = true;
+                self.drive_or_fence();
+            }
             reply.error(libc::EAGAIN); return;
         }
         let synchronous = (handle.flags | flags) & libc::O_SYNC != 0;
         self.waiting.push_back(BlockedWrite { mapping, bytes: bytes.into(), synchronous, reply });
-        if let Err(error) = self.drive_writes() {
-            eprintln!("arena drive writes: {error}");
-            self.broken = true;
-            let _ = self.drive_writes();
+        self.drive_or_fence();
+    }
+
+    fn flush(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: u64, reply: ReplyEmpty) {
+        match self.handle(ino, fh) {
+            Ok(_) => reply.ok(),
+            Err(errno) => reply.error(errno),
         }
     }
 
     fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, _: bool, reply: ReplyEmpty) {
         if let Err(errno) = self.handle(ino, fh) { reply.error(errno); return; }
+        if self.buffered { self.buffered_barrier(reply); return; }
         if self.selecting.is_none() && !self.has_write(ino) { self.reply_sync(reply); return; }
         let Some(slot) = self.syncs.iter_mut().find(|job| job.is_none()) else { reply.error(libc::EAGAIN); return; };
-        *slot = Some(Sync { ino, reply });
+        *slot = Some(Sync { ino: Some(ino), reply });
     }
 }
 
@@ -491,7 +599,7 @@ pub(super) fn run(config: Mount) -> Result<(), String> {
         }
     };
     let arena = Arena { writer: Some(writer), sockets: config.sockets, handles: BTreeMap::new(), last_handle: 0,
-        reads: [None, None], writes: [None, None], broken: false, control,
+        reads: [None, None], writes: [None, None], broken: false, buffered: config.buffered, sealing: false, control,
         selecting: None, waiting: VecDeque::with_capacity(WRITE_LIMIT), syncs: [None, None] };
     let options = [MountOption::RW, MountOption::FSName(config.pool_name), MountOption::DefaultPermissions,
         MountOption::NoDev, MountOption::NoSuid, MountOption::NoExec];
