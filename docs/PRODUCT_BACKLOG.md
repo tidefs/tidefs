@@ -35831,6 +35831,11 @@ missed on two passes over B, while the 16 MiB CephFS/FUSE client sent
 object reads on one pass. Keep the workload as a replacement test;
 its configured limits do not match end-to-end memory.
 
+**Taken — test a one-pass replay of a previously hot set (`1550dd71`).**
+On mounted TideFS, give a returning set and a one-pass replay the
+same history and first pass. Measure the next two passes for both
+continuations. Use the result to set the admission regression gate.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
