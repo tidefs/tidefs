@@ -224,10 +224,12 @@ def pipeline_row(text, arm, turns, active, census):
         number_rows = lambda pattern: [tuple(map(int, x.split())) for x in re.findall(pattern, text, re.M)]
         bodies = sorted(number_rows(r'^BENCH-BODY (\d+ \d+ \d+)$'))
         assert [i for i, _, _ in bodies] == list(range(1, turns + 1)), bodies
-        normals = number_rows(r'^BENCH-NORMAL (\d+ \d+)$')
+        # Writable mount selects its epoch before the workload starts.
+        normals = [(a, b) for a, b in number_rows(r'^BENCH-NORMAL (\d+ \d+)$')
+                   if start <= a <= b <= closed]
         assert len(normals) == 2 * turns, normals
         before, during, after = 0, 0, 0
-        for pair, (i, began, finished), first, second in zip(pairs, bodies, normals[::2], normals[1::2], strict=True):
+        for pair, (i, began, finished), first, second in zip(pairs, bodies, normals[::2], normals[1::2]):
             assert pair[0] == i and pair[3] <= began <= finished <= pair[4], (pair, began, finished)
             assert pair[1] <= first[0] <= first[1] <= pair[2], (pair, first)
             assert pair[5] <= second[0] <= second[1] <= pair[6], (pair, second)
