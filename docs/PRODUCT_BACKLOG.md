@@ -26234,6 +26234,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, match ordinary `syncfs` through settlement.**
+Use an isolated forwarding kernel for file and namespace updates on both
+TideFS and OpenZFS. Include writeback before opcode 50 in application
+timing. Keep this claim separate from changes to the dispatcher or the
+Pool admission and publication rules.
+
 **Not shipped — reuse a fresh selector for ordinary singleton `syncfs`.**
 The [forwarded mounted trial](design/foreground-storage-redesign.md#reuse-only-a-selector-installed-by-this-syncfs)
 removed one trailing member `fsync()` when opcode 50 selected a fresh root
