@@ -58,12 +58,12 @@ impl Filesystem for MountedReplyFixture {
         }
     }
 
-    fn complete_ready(&mut self, ready: CompletionReady) -> io::Result<()> {
+    fn complete_ready(&mut self, ready: CompletionReady) -> io::Result<bool> {
         if ready.expired {
             assert_eq!(ready, CompletionReady { reads: [false, false], write: false, body: false, expired: true });
             assert!(self.deadline.take().is_some_and(|deadline| Instant::now() >= deadline));
             self.pending.take().expect("deadline without a parked reply").error(libc::ETIMEDOUT);
-            return Ok(());
+            return Ok(false);
         }
         assert_eq!(ready, CompletionReady { reads: [false, false], write: true, body: false, expired: false });
         self.wake.recv(&mut [0])?;
@@ -73,7 +73,7 @@ impl Filesystem for MountedReplyFixture {
             Ok(()) => reply.ok(),
             Err(errno) => reply.error(errno),
         }
-        Ok(())
+        Ok(false)
     }
 
     fn destroy(&mut self) -> Result<(), i32> {

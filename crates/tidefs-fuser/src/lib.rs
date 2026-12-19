@@ -472,8 +472,10 @@ pub trait Filesystem {
     /// Collect ready results and settle expired work without waiting. Update the
     /// completion sources and their deadline, and revalidate before replying. Destroy
     /// remains responsible for unresolved custody if the receive loop stops.
+    /// Return true only if a confirmed READ retirement permits one deferred
+    /// READ admission attempt while another READ still holds the owner turn.
     #[cfg(target_os = "linux")]
-    fn complete_ready(&mut self, _ready: CompletionReady) -> io::Result<()> {
+    fn complete_ready(&mut self, _ready: CompletionReady) -> io::Result<bool> {
         Err(io::Error::other("filesystem did not handle completion readiness"))
     }
 

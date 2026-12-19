@@ -386,7 +386,7 @@ impl<FS: Filesystem> Session<FS> {
         #[cfg(target_os = "linux")]
         const FOLLOWERS: usize = 4;
         #[cfg(target_os = "linux")]
-        let mut deferred: std::collections::VecDeque<Box<[u8]>> = Default::default();
+        let mut deferred: std::collections::VecDeque<(bool, Box<[u8]>)> = Default::default();
         #[cfg(target_os = "linux")]
         let mut read_trace = std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").map(|_| [0usize; 3]);
         loop {
@@ -394,7 +394,7 @@ impl<FS: Filesystem> Session<FS> {
             {
                 let held = self.dispatch.filesystem.holds_native_owner_turn();
                 if !held && self.dispatch.destroy_result.is_none() {
-                    if let Some(frame) = deferred.pop_front() {
+                    if let Some((_, frame)) = deferred.pop_front() {
                         buf[..frame.len()].copy_from_slice(&frame);
                         let req = Request::from_receive_buffer(self.ch.sender(), buf, frame.len())
                             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid deferred FUSE request"))?;
@@ -423,7 +423,18 @@ impl<FS: Filesystem> Session<FS> {
                         SessionEvent::Completion(ready) => {
                             prefer_kernel = true;
                             let _demand = demand.as_deref().map(DispatchDemand::enter);
-                            self.dispatch.filesystem.complete_ready(ready)?;
+                            if self.dispatch.filesystem.complete_ready(ready)? {
+                                if let Some((true, frame)) = deferred.front() {
+                                    // Use the aligned receive buffer for the typed decoder.
+                                    // Retry only the existing head, never a younger frame.
+                                    buf[..frame.len()].copy_from_slice(frame);
+                                    let req = Request::new(self.ch.sender(), &buf[..frame.len()])
+                                        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid deferred FUSE request"))?;
+                                    if req.try_overlap_during_native_turn(&mut self.dispatch) {
+                                        deferred.pop_front();
+                                    }
+                                }
+                            }
                             continue;
                         }
                     }
@@ -454,7 +465,8 @@ impl<FS: Filesystem> Session<FS> {
                         let req = Request::new(self.ch.sender(), &buf[..size]).ok_or_else(|| {
                             io::Error::new(io::ErrorKind::InvalidData, "invalid FUSE request during owner turn")
                         })?;
-                        if let Some(counts) = read_trace.as_mut().filter(|_| req.is_native_read()) {
+                        let is_read = req.is_native_read();
+                        if let Some(counts) = read_trace.as_mut().filter(|_| is_read) {
                             counts[if deferred.is_empty() { 1 } else { 2 }] += 1;
                         }
                         if !req.bypasses_native_owner_turn() {
@@ -465,7 +477,7 @@ impl<FS: Filesystem> Session<FS> {
                                 }
                             }
                             debug_assert!(deferred.len() < FOLLOWERS);
-                            deferred.push_back(buf[..size].into());
+                            deferred.push_back((is_read, buf[..size].into()));
                             continue;
                         }
                     }
@@ -473,7 +485,8 @@ impl<FS: Filesystem> Session<FS> {
                     // Dispatch request
                     Some(req) => {
                         #[cfg(target_os = "linux")]
-                        if let Some(counts) = read_trace.as_mut().filter(|_| req.is_native_read()) {
+                        let is_read = req.is_native_read();
+                        if let Some(counts) = read_trace.as_mut().filter(|_| is_read) {
                             counts[0] += 1;
                         }
                         let _demand = demand.as_deref().map(DispatchDemand::enter);

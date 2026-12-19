@@ -10692,7 +10692,8 @@ impl Filesystem for FuseVfsAdapter {
     }
 
     #[cfg(target_os = "linux")]
-    fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
+    fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<bool> {
+        let mut read_retired = false;
         for (slot, is_ready) in self.native_clean_reads.iter_mut().zip(ready.reads) {
             let Some(read) = slot.as_mut() else { continue; };
             if !read.has_live_reply() {
@@ -10703,6 +10704,7 @@ impl Filesystem for FuseVfsAdapter {
                     if std::env::var_os("TIDEFS_QA_NATIVE_ATTRIBUTION").is_some() {
                         eprintln!("qa-native-read-drained {} {drained:?}", read.first_unique());
                     }
+                    read_retired |= matches!(drained, Some(Ok(true)));
                     *slot = None;
                 }
                 continue;
@@ -10715,6 +10717,7 @@ impl Filesystem for FuseVfsAdapter {
                 None
             };
             if let Some(result) = result {
+                read_retired |= result.is_ok();
                 slot.take().expect("posted clean read").settle(result);
             }
         }
@@ -10761,7 +10764,8 @@ impl Filesystem for FuseVfsAdapter {
                 }
             }
         }
-        Ok(())
+        Ok(read_retired && self.overlap_native_reads && self.native_sync.is_none()
+            && self.native_successor.is_none() && self.native_clean_reads.iter().any(Option::is_some))
     }
 
     fn request_demand(&self) -> Option<Arc<AtomicBool>> {
