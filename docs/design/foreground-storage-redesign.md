@@ -14951,22 +14951,12 @@ per image, outside the positioned totals. The second buffered scan
 issued no traced member read. That does not predict retention on a
 large ordered scan or in the presence of cache pressure.
 
-**Keep verification boundaries explicit.** A verified recovery buffer
-would remove a full body read only if serving it preserves the read
-contract. Matching the root, Dataset, inode version and placement
-receipt does not prove that the body is still readable after mount.
-Do not seed a new body cache or defer the strict body check to the first
-read as an incidental optimization. Before proposing reuse, test a
-selected body fault introduced after mount but before the first read,
-and distinguish that case from a valid alternate receipt and descriptor
-or Dataset turnover. Compare the same open/read contract under normal
-and pressured cache budgets. If the current path detects damage that
-reuse would mask, keep the fresh body read. Prefer work that preserves
-both observations, such as removing repeated layout decoding after a
-fresh placement check or combining the reads within one verification.
-Require measured savings through the first full exact read before a
-matched OpenZFS run. Keep any foreground change on the existing path;
-this census does not add a queue, worker, format or publication authority.
+**Keep verification boundaries explicit.** The follow-up below showed that
+a first read can detect damage that occurred after strict recovery. Do not
+replace that read with a recovery buffer. Look for savings that preserve
+both observations, and require lower time through the first full exact
+read before a matched OpenZFS run. This census does not add a queue,
+worker, format, or publication authority.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -14976,6 +14966,51 @@ this census does not add a queue, worker, format or publication authority.
 | Extracted strace 6.8 binary | `28f957c227012de0b18d1bd7fff2d396cb693ea60ed8013be68de071e84b5001` |
 | Mounted census and parser | `8d85fb3da4ac324706a59bb246564b8613e49415b28642cb9c8abfa04284ceeb` |
 | Selected offset map and event log | `cf5192e7c804bcce036613c11a6720a8a6e003d3caf6b86897159da1f8be2133` |
+
+### Keep the fresh body check on the first buffered read
+
+An ordinary read-only singleton mount returned `EIO` when its first
+buffered read met chunk damage introduced after mount readiness. A cache
+of recovery buffers would mask that refusal if it replaced the fresh
+body observation. Keep both strict recovery and first-read verification.
+
+The fixture seeded three disposable 512 MiB file-backed members under
+Linux. Each case kept a snapshot, synced the live overwrites, then either
+exported the writer or killed it. After read-only mount readiness, the
+fixture checked names and block counts and read only the warm control
+file's body. It changed one byte in each selected test body on the backing
+file and synced the damage. The placement receipts were left unchanged.
+The cold, cross-boundary, warm, and unaffected peer controls used distinct
+inodes. Reader handles used ordinary buffered I/O.
+
+| File layout and writer closure | First 4 KiB in damaged chunk | 8 KiB spanning sound and damaged chunks | Previously read range after damage |
+| --- | --- | --- | --- |
+| One chunk, export | `EIO` | Not tested | Exact cached bytes |
+| Four chunks, owner loss | `EIO` | Exact 4 KiB prefix; `EIO` on damaged range | Exact cached bytes |
+| Four chunks, export | `EIO` | Exact 4 KiB prefix; `EIO` on damaged range | Exact cached bytes |
+
+The unaffected peer and guard returned exact bytes in all three cases.
+The existing mount neither repaired nor rewrote the damaged image. A
+fresh read-only import refused each damaged image without changing its
+hash. Restoring the test bytes restored the original member hash. A new
+mount then read the exact live files and extracted the exact retained
+snapshot.
+
+A buffered cache hit did not observe the new damage. That warm behavior
+does not make a recovery buffer equivalent to the first buffered read.
+The test does not isolate Linux page-cache hits from TideFS retention,
+exercise writable lifecycle changes, or measure performance. Retain the
+fresh body check and the independent receipt checks in any later read
+redesign. Do not make the pair window wider or move verification later
+to hide its cost.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Unmodified TideFS source | `582149185a73f25893dee21de369b240114500b9` |
+| Linux kernel | `7.0.0-44-generic` |
+| TideFS binary | `4ffa3b314f4d466292e4b0f5a749632795c17988839679e378e8bb2f9b5dc84c` |
+| Mounted driver | `063ad92ed7294c0024d580204d2b62f4083bb8ee604e124f6ef419032a06fc17` |
+| Mounted fault log | `8caf5d57a26a691956eb410853ecd6c31c6e70adb5405deab4deb2d48e87c7f3` |
 
 ### Reuse the verified compact checksum on recovery waves
 

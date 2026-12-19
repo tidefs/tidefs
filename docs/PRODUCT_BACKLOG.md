@@ -26259,18 +26259,15 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, establish first-read refusal after mount readiness.**
-Use an ordinary read-only singleton mount on disposable file-backed media.
-Compare a cold buffered read with a previously read control after a body
-fault. No cache changes, working-set tuning, or foreground routing.
-
 **Measured — strict reopen reads the bodies the first scan reads again.**
 The [member-read census](design/foreground-storage-redesign.md#count-repeated-bodies-between-strict-reopen-and-the-first-read)
 matched all selected chunks by member offset. On both four-chunk images,
 a second read of those bodies accounted for 99% of first-scan positioned
-bytes. A repeated buffered scan then issued no member reads. Test damage
-between mount readiness and the first fresh read before considering
-reuse of recovered bodies; root and receipt identity alone are insufficient.
+bytes. A repeated buffered scan then issued no member reads. The
+[post-readiness cuts](design/foreground-storage-redesign.md#keep-the-fresh-body-check-on-the-first-buffered-read)
+returned `EIO` on the first read of each damaged chunk. Previously read
+ranges remained exact from cache. Keep fresh body verification; do not
+replace it with recovered buffers.
 
 **Not shipped — bounded cross-file strict recovery.**
 [Two-file pairing](design/foreground-storage-redesign.md#pair-strict-recovery-checks-for-two-short-files)
