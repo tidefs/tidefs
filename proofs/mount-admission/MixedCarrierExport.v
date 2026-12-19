@@ -418,3 +418,15 @@ Proof. reflexivity. Qed.
 Theorem unmount_admission_requires_current_lookup owner resolved path :
   fst (unmount_admission owner resolved path) = true -> owner = true /\ resolved = true.
 Proof. destruct owner, resolved; cbn; intuition discriminate. Qed.
+
+(* A preflight refusal leaves the carrier registered. Only a failed close
+   of the retired root requests owner shutdown on this administrative path. *)
+Inductive ExplicitUnmount := BeforeClose | Retired (close_ok : bool).
+Definition explicit_unmount_stops_owner root result :=
+  match result with BeforeClose => false | Retired ok => root && negb ok end.
+
+Theorem explicit_unmount_stops_only_on_failed_root_close root result :
+  explicit_unmount_stops_owner root result = true <-> root = true /\ result = Retired false.
+Proof. destruct root, result as [|[]]; cbn; intuition congruence. Qed.
+
+Print Assumptions explicit_unmount_stops_only_on_failed_root_close.

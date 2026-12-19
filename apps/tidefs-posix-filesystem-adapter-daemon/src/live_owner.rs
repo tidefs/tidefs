@@ -1518,11 +1518,23 @@ impl SecondaryFilesystemMounts {
         Ok(())
     }
 
-    fn unmount_one(&mut self, dataset: &str, id: [u8; 16]) -> Result<(), String> {
+    fn unmount_one(
+        &mut self,
+        dataset: &str,
+        id: [u8; 16],
+        stop_owner: impl FnOnce(),
+    ) -> Result<(), String> {
         let index = self.mounts.iter().position(|mount| mount.dataset_id == id)
             .ok_or_else(|| format!("filesystem '{dataset}' has no independently mounted carrier"))?;
-        self.mounts[index].prepare_close(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))?;
-        self.close_mount(index, dataset)
+        let mount = &self.mounts[index];
+        mount.prepare_close(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))?;
+        let root = mount.primary;
+        self.close_mount(index, dataset).inspect_err(|_| {
+            if root {
+                // The polling loop can no longer see the retired carrier.
+                stop_owner();
+            }
+        })
     }
 
     fn finish_detached_carrier(
@@ -5527,7 +5539,8 @@ fn unmount_filesystem_request(
             },
             None => return live_admin_typed_error(LivePoolAdminError::owner_busy("filesystem", "unmount")),
         };
-        if let Err(error) = mounts.unmount_one(dataset, id) {
+        if let Err(error) = mounts.unmount_one(dataset, id, || completion.accept_shutdown(shutdown))
+        {
             return LivePoolAdminResponse::error(1, error);
         }
         let name = tidefs_dataset_lifecycle::qualified_dataset_name(&manifest.pool_name, dataset);
