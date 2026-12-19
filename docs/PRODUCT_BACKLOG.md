@@ -24478,10 +24478,12 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, receipt-only completion for a hosted first chunk.**
-Try releasing the staged-byte charge at provider terminal, without an
-owner payload or a second content write. Reuse normal Pool selection;
-prove predecessor/successor recovery and disjoint Pool progress.
+**Verified in a private prototype — staged bytes retire at provider terminal.**
+With one staged-byte credit, B wrote and synced while A's owner remained
+frozen. Both owner cuts reopened at the expected roots. The owner traced
+no I/O over the new body range through `fsync`. Keep the runtime private
+until admission and publication failure handling are qualified. See
+[retiring staged bytes before owner collection](design/foreground-storage-redesign.md#drop-staged-bytes-before-owner-collection).
 
 **Verified in a private prototype — terminal I/O returns execution credit.**
 B wrote and synced while A's owner was frozen after posting. A still held

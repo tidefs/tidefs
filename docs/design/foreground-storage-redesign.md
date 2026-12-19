@@ -14928,6 +14928,60 @@ experiment.
 | Combined credit and full residency controls | `5f3459e8939e7697c196a3cf9f9a7d2b0a0e1ba2c9e0352e5bcb60e40a2bacc0`, `3f6cd72067398e15e0c5e77998ab9f36abd80ea6300b0968fb20298d02dd7e6e` |
 | Owner cuts before barrier and after terminal | `30f2eb3caa46baddfc6369842e1abd4ce6e17754c802e470a9dd22afa60cba77`, `2adea78a935189d8d53c0511a2075a538e7c31cde7eb54a9cfc7fe16b8d2d4fd` |
 
+#### Drop staged bytes before owner collection
+
+For the first full plain chunk of a clean empty file, the owner can
+reference the exact body already on the member without retaining a second
+payload. The private prototype carries the file version, frame checksum
+and lengths in its completion. Only a terminal provider result can install
+the reserved append. The owner rechecks the handle, clean predecessor and
+receipt, seals the manifest, and uses the existing inode, extent, quota
+and ordered publication machinery. Provider completion alone still
+cannot select a root. The Rocq model checks that distinction in the
+abstract.
+
+The sender drops its execution and staged-byte lease handles after socket
+offer. The queued message or worker keeps both through terminal I/O. Each
+owner still has a separate bound on posted completions. This slice covers
+one opt-in 64 KiB write shape on the private raw singleton, without
+dedup, compression, writeback cache or reserved extents. It does not
+replace ordinary buffered file writes.
+
+With two native FUSE mounts and just one execution credit and one
+staged-byte credit, B's first WRITE waited without changing its member
+image while A's provider was held before the barrier. After the provider
+finished A's barrier and byte-for-byte readback, both credits returned.
+B's original WRITE dispatched once and synced while A's owner remained
+stopped and A's selector stayed unchanged. The previous carrier still
+waited for A to collect before admitting B at the same credit limit.
+
+| Mounted cut | Recovery after owner loss |
+| --- | --- |
+| Kill A with its posted provider held before the barrier | Both credits remained held until provider terminal. A reopened at its empty predecessor; B's synced successor survived. |
+| Kill A after terminal, before owner collection | A reopened at its empty predecessor; B's already synced successor survived. |
+| Resume A and sync both owners | Both synced successors and the guard files survived. |
+
+Positioned member I/O traces through `fsync` show zero owner transfers
+over either new body range. The previous carrier reread each encoded
+body twice, at 65,708 bytes per read. The new path did not rewrite the
+payload. The provider still performed its original readback. The trace
+establishes I/O shape, not comparative latency or throughput.
+
+Keep the runtime off `master`. The direct completion duplicates parts of
+the buffered-write admission path. Before promotion, share that accounting
+and test refusal after prefix installation, live reads before `fsync`, and
+exact replay across manifest and selector cuts. This leaves same-mount
+control progress at a full receive queue and matched OpenZFS performance
+unverified.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Incremental source patches, in order, on the split-credit trial | `3b5395784c41db43c6caa5c187fb8c0cfed1208c3435999bf018468c716c2eb3`, `5a11be5986c40b9e37d2ab542f9dbb2fc8b452c7124ef19d5cc16de8123bccba`, `9243b432eb66a0501850437457e1f752a7eecf25b91757ef0cc693e9dcabd99a` |
+| Candidate CLI and provider | `0c3ff6341e427ab9b0aed3282cdb71d56dfae33411c1dae45e52102a052eb5ce`, `e15692ca39d5f2d6534e1aa602b6f3f3ad118bf66e12ed19c130a1f37395d053` |
+| Frozen owner and prior carrier control | `5061908352cc3ce64e7c0298773d5c77db0d84b736efa75498da6d4d91f2120a`, `e0a95518359748b51ce6be08f5812c5e933b987a1850923967a853494bb3b82d` |
+| Owner cuts before barrier and after terminal | `68596c75a062ee387c4ef378aeb0b1be5962ef3f9b9204cb81e74dd38e90f292`, `fe5e3bf853a0d4b3a24aedf544150ed4d7b5f6e0c05e357c738924919b70c307` |
+| Candidate and prior carrier member traces | `29bb56261b61f20a884d6267962caf9f6db974e322815ec8efcbe049e18e8054`, `396c443fc521ca289c126f1eabe5831119fe5ca30870a320c83c8f93a898274c` |
+
 #### Retain the checked frame and receipt through publication
 
 Keep frame preparation distinct from writing. The mounted first-chunk
