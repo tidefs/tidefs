@@ -66,3 +66,46 @@ fn malformed_explicit_scan_refuses_before_reporting() {
         assert!(stderr.contains(reason), "{args:?}: {stderr}");
     }
 }
+
+#[test]
+fn malformed_assembly_selector_refuses_before_reporting() {
+    let good = "000cABabABabABabABabABabABabABab";
+    let invalid = [
+        format!("zz{}", &good[2..]),
+        format!("+0{}", &good[2..]),
+        format!("é{}", &good[2..]),
+    ];
+    let cases: &[(&[&str], &str)] = &[
+        (&["--pool-uuid"], "requires 32 hexadecimal digits"),
+        (&["--pool-uuid", "--json"], "requires 32 hexadecimal digits"),
+        (&["--pool-uuid", ""], "requires 32 hexadecimal digits"),
+        (
+            &["--pool-uuid", &good[..31]],
+            "requires 32 hexadecimal digits",
+        ),
+        (
+            &["--pool-uuid", &invalid[0]],
+            "requires 32 hexadecimal digits",
+        ),
+        (
+            &["--pool-uuid", &invalid[1]],
+            "requires 32 hexadecimal digits",
+        ),
+        (
+            &["--pool-uuid", &invalid[2]],
+            "requires 32 hexadecimal digits",
+        ),
+        (&["--pool-uuid", good, "--pool-uuid", good], "only once"),
+    ];
+    for (args, reason) in cases {
+        let output = Command::new(env!("CARGO_BIN_EXE_tidefs-pool-scan"))
+            .args(["assemble", "--json"])
+            .args(*args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{args:?}: {stderr}");
+    }
+}
