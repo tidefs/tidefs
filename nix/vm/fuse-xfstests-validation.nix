@@ -96,7 +96,8 @@ Options:
   --keep-tmp           Do not remove temp directory on exit
   --tests "T1 T2 ..."  Space-separated test names to run
                        (default: generic/001-generic/013 smoke tranche)
-  --output PATH        Write JSON validation to PATH
+  --output PATH        Write JSON validation to PATH, alongside its log and manifest
+                       Choose a filename other than a report sidecar name
   --trace-xfstests     Enable bash xtrace for the guest xfstests check script
   --help, -h           Show this message
 
@@ -143,6 +144,21 @@ EOF
         *) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
       esac
     done
+
+    # Keep the primary report distinct from its sidecars, including on
+    # case-insensitive hosts and when crash diagnostics are enabled on rerun.
+    if (
+      export LC_ALL=C
+      shopt -s nocasematch
+      case "''${JSON_OUT##*/}" in
+        qemu-boot.log|summary.md|validation-manifest.json|qemu-guest-memory.elf|crash-analysis.txt|crash.cmds|qmp-dump-*.log)
+          exit 0 ;;
+        *) exit 1 ;;
+      esac
+    ); then
+      printf 'ERROR: --output filename is reserved for a validation sidecar: %q\n' "$JSON_OUT" >&2
+      exit 2
+    fi
 
     # Flatten the same literal row list for guest staging and the report.
     IFS=$' \t\n' read -r -d "" -a requested_tests <<< "$TEST_LIST" || true

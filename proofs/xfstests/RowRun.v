@@ -429,3 +429,26 @@ Print Assumptions timeout_start_is_requested.
 Print Assumptions timeout_failure_needs_latest_requested_start.
 Print Assumptions timeout_ignores_newest_ordinary_line.
 Print Assumptions timeout_ignores_newest_unrequested_start.
+
+(* Names are compared after selecting the basename and folding ASCII case.
+   Reserve the whole sidecar namespace, even if this run omits diagnostics. *)
+Definition fuse_report_output_available primary core diagnostics :=
+  negb (existsb (Nat.eqb primary) (core ++ diagnostics)).
+
+Theorem fuse_report_output_excludes_all_sidecars primary core diagnostics :
+  fuse_report_output_available primary core diagnostics = true <->
+  ~ In primary (core ++ diagnostics).
+Proof.
+  unfold fuse_report_output_available. rewrite negb_true_iff.
+  split.
+  - intros NoMatch Collision.
+    assert (Match : existsb (Nat.eqb primary) (core ++ diagnostics) = true).
+    { apply existsb_exists. exists primary. now rewrite Nat.eqb_refl. }
+    congruence.
+  - intros NoCollision. destruct (existsb (Nat.eqb primary) (core ++ diagnostics)) eqn:Match;
+      [|reflexivity].
+    apply existsb_exists in Match as [name [InNames Eq]].
+    apply Nat.eqb_eq in Eq. subst. contradiction.
+Qed.
+
+Print Assumptions fuse_report_output_excludes_all_sidecars.
