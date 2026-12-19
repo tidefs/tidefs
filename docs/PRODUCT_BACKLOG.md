@@ -24417,11 +24417,13 @@ format, and the output error. Both files retained the expected payload,
 and a retry refused to replace them. The source and claim were unchanged
 after the send completed. Remote push and live-owner routing are unchanged.
 
-**Taken — snajpagent a013, select the mounted Pool root for local snapshot send.**
-Check Linux FUSE when import starts with a named filesystem and later mounts
-root. A Pool-scoped local file send must select the visible root for both
-stream formats, or refuse without publishing a file if root is absent or
-covered. Keep named-stream, remote, and offline admission unchanged.
+**Live local snapshot send selects the visible Pool root.** On Linux FUSE,
+importing with a named filesystem first no longer prevents a Pool-scoped send
+once the root is mounted. VFSSEND1 and VFSSEND2 returned root bytes by Pool
+name and with explicit members, including to a file on the same Pool. They
+refused without output when the root was covered or detached; the named
+filesystem remained mounted. Exported-member streams matched exactly.
+Named-filesystem and remote send support are unchanged.
 
 **Name-only snapshot send refuses ambiguous live ownership.** With two
 same-name Linux FUSE Pools reachable, the command refused without creating
