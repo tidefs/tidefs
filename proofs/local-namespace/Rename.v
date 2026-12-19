@@ -92,3 +92,36 @@ Theorem no_change a d src dst :
   (a = Keep \/ a = Exists \/ a = Missing) -> stage a d src dst = d.
 Proof. intros [H | [H | H]]; subst a; reflexivity. Qed.
 End Refinement.
+
+(* Adapter parent checks run before any rename is submitted. The engine is
+   the authority for the parent attributes and the meaning of its errno. *)
+Inductive parent_read := Directory | ReadFailed (errno : nat).
+Inductive parent_gate := ContinueRenameChecks | RefuseRename (errno : nat).
+
+Definition check_rename_parents (same_parent : bool) source destination : parent_gate :=
+  match source with
+  | ReadFailed errno => RefuseRename errno
+  | Directory =>
+      if same_parent then ContinueRenameChecks else
+      match destination with
+      | ReadFailed errno => RefuseRename errno
+      | Directory => ContinueRenameChecks
+      end
+  end.
+
+Theorem source_parent_error_is_preserved same_parent errno destination :
+  check_rename_parents same_parent (ReadFailed errno) destination = RefuseRename errno.
+Proof. reflexivity. Qed.
+
+Theorem distinct_destination_parent_error_is_preserved errno :
+  check_rename_parents false Directory (ReadFailed errno) = RefuseRename errno.
+Proof. reflexivity. Qed.
+
+Theorem continue_requires_verified_parents same_parent source destination :
+  check_rename_parents same_parent source destination = ContinueRenameChecks <->
+    source = Directory /\ (same_parent = false -> destination = Directory).
+Proof. destruct same_parent, source, destination; simpl; intuition congruence. Qed.
+
+Print Assumptions source_parent_error_is_preserved.
+Print Assumptions distinct_destination_parent_error_is_preserved.
+Print Assumptions continue_requires_verified_parents.

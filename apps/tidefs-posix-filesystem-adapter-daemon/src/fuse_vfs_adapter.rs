@@ -419,18 +419,6 @@ fn enforce_mutable_parent_dir(parent_attr: &InodeAttr) -> Result<(), Errno> {
     enforce_immutable_guard(parent_attr.flags.to_raw_flags())
 }
 
-fn rename_parent_attr_for_mutation_preflight(
-    engine: &dyn VfsEngine,
-    parent: InodeId,
-    ctx: &RequestCtx,
-) -> Result<InodeAttr, Errno> {
-    match engine.getattr(parent, None, ctx) {
-        Ok(attr) => Ok(attr),
-        Err(Errno::EIO) => Err(Errno::ENOENT),
-        Err(errno) => Err(errno),
-    }
-}
-
 fn rename_mutation_preflight(
     engine: &dyn VfsEngine,
     old_parent: InodeId,
@@ -449,10 +437,10 @@ fn rename_mutation_preflight(
         check_sticky_rename(engine, old_parent, old_name, new_parent, new_name, ctx)?;
     }
 
-    let src_parent_attr = rename_parent_attr_for_mutation_preflight(engine, old_parent, ctx)?;
+    let src_parent_attr = engine.getattr(old_parent, None, ctx)?;
     enforce_mutable_parent_dir(&src_parent_attr)?;
     if new_parent != old_parent {
-        let dst_parent_attr = rename_parent_attr_for_mutation_preflight(engine, new_parent, ctx)?;
+        let dst_parent_attr = engine.getattr(new_parent, None, ctx)?;
         enforce_mutable_parent_dir(&dst_parent_attr)?;
     }
 
