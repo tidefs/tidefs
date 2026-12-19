@@ -26201,6 +26201,13 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, trial bounded cross-file strict verification.**
+Use selected ordinary read-only singleton FUSE recovery, with one and
+four chunks per file. Keep the existing Pool custody, selected bytes,
+refusal order and read-only media behavior. Compare with the serial
+path under mounted recovery and fault tests. Does not own manifest
+checkpoint encoding, scrub, an installed mount, or foreground routing.
+
 **Measured — ordinary reopen checks short files one at a time.**
 The [mounted recovery census](design/foreground-storage-redesign.md#bound-recovery-verification-across-short-files)
 verified the same 16 MiB through either 16 parallel windows in one file
