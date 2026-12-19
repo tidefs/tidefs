@@ -26212,6 +26212,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, cover both funded compact writes with one mounted syncfs.**
+Negotiate the existing Linux filesystem sync operation on the private
+buffered mount. Freeze the accepted set, use the existing bounded pair
+and one publisher, and test exact cuts and complete workload cost. Do
+not add a readiness delay to per-file sync or change ordinary FUSE.
+
 **Not shipped — two funded compact buffered overwrites.** The
 [private mounted test](design/foreground-storage-redesign.md#fund-two-buffered-overwrites-before-replying)
 held distinct charges for two files and selected each at its own sync or
