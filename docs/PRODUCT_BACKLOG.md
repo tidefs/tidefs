@@ -50599,6 +50599,18 @@ build passed the unmodified Strict fixture (240,910,336 bytes first,
 the first unmodified Writeback refill. Cold data and the converted FUSE
 grant remained exact; retained snapshot scrub passed. Do not treat the
 instrumented success or a single Strict pass as the mounted gate.
+A follow-up flat build passed the unmodified Writeback fixture but
+fell 1,048,576 bytes short on the first Strict refill. A separate
+Strict run inspected the media only after a short operation: the
+second member had 1,220,608 free bytes outside the selected append
+window, but the largest of those gaps was 24,576 bytes and the new
+flat inventory needed 454,656 contiguous bytes. A paged fallback
+used smaller gaps, but a subsequent Strict relocation could not
+fit its changed pages and stopped after 262,144 bytes of the second
+discard. Writeback passed all three rounds; cold data, the FUSE
+file grant, and the snapshot checks passed in both profiles. Price
+page staging, record relocation, and the unchanged retry floor in
+one plan before selecting it. Neither build qualified the format.
 The full 2+1 refill gate remains open. Session three owns the shared raw
 inventory page layout and the matching Store and native checkpoint readers
 and writers (`store/raw_inventory*`, `store/raw_span*`, and
