@@ -15436,6 +15436,43 @@ companions arriving.
 | Joined trace archive, run 2 | `29371e6b4803924e41789e022f8d84d6d8122b17e43a3e804aee9b964bfd8eca` |
 | Joined trace archive, run 3 | `ddf8cd5d0a084afca89e7755290bb56964362c59bc5b9f44d52982f822ae5310` |
 
+### Reuse READ connections without reserving workers
+
+The existing [socket handoff census](../../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#socket-handoff-and-worker-transfer)
+measured 25.7 µs for socket creation, connect, and peer authentication
+within a 48.3 µs handoff. This was an earlier hosted unit reader, not the
+stock path. An ordinary hosted buffered prototype already avoided most
+manifest posts but missed its performance gate. Do not repeat that cache
+trial or add a verification service round trip. Test what changes when
+an independent READ job no longer has to open a connection.
+
+Use the existing private ordinary buffered prototype at `b0ea2b71a`.
+Compare two ways of carrying the same read-only member, import pin and
+sealed result: a fresh authenticated connection and a reused one. Admit
+one request at a time per connection. Multiple connections can serve the
+same mount and share workers with other Pool owners. Use readiness, not a
+blocked worker thread, for an idle channel. Bound open connections,
+read credits and resident bytes separately. Leave the WRITE lane, media,
+strict verification, reply authority and publication order unchanged.
+
+Return the connection to its owner only after an exact terminal status
+for its in-flight request. Status or disconnect alone must not release a
+raw pin; a separate per-request custody descriptor closes after the worker
+ends member I/O and drops its descriptors. On deadline, retain custody
+and drain without retrying the published request. Idle connections hold
+no member or import descriptor and cannot block another ready Pool.
+Reject one mount monopolizing workers or stale status admitting another
+request. Restart or connection failure must leave the Pool closed to that
+request until terminal custody, with no silent local fallback.
+
+First prove exact buffered replies, same-mount and cross-Pool capacity,
+status loss and worker exit, late expiry, and exact export/reopen.
+Then compare the same build with and without connection reuse and against
+stock TideFS and matched OpenZFS. Count allocations, opens and descriptor
+passes outside the timed interval. If the reduced handoff does not improve
+end-to-end independent READ service, keep it private. Do not infer that a
+successful transport fixes whole-frame verification or ordered writes.
+
 ### Measure reopen through the first full read
 
 Borrowing the verified plain chunk body removed a copy but did not show
