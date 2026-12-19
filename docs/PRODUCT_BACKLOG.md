@@ -35778,6 +35778,10 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
+**Taken — snajpagent, compact the mounted read fill-ticket table.**
+Compare a fixed slot mask against the current per-slot scan. Keep revoked slots
+reserved until their own handle returns and preserve cache status and fences.
+
 **Report invalidated bytes separately from eviction.**
 `invalidated_bytes` records entry storage dropped by existing mounted
 read-cache invalidations, including packed bitmaps but not the map or
