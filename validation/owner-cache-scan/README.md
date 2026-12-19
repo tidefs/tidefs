@@ -2418,6 +2418,21 @@ mount's charge and counters unchanged. All twelve file comparisons
 after reimport matched. This checks a completed rollback with an
 existing mapping, not racing faults or writable mappings.
 
+### Preserve root access options on remount
+
+Run this check in the [private mount namespace](#run-the-workload):
+
+```sh
+python3 -B validation/owner-cache-scan/root_remount_access.py TIDEFSCTL SCRATCH
+```
+
+The fixture checks the same Pool owner's initial root, a read-only
+replacement, and a writable replacement. The `dev,allow_other` arm
+opens a 1:3 character device and reads a world-readable file as UID 65534.
+The default arm and a named filesystem attached to each Pool must refuse
+both operations. The read-only replacement must refuse creating an ordinary
+file. `--reference` reproduces the option loss on `a975f4185a`.
+
 ### Preserve fixed page retention on root remount
 
 Run `python3 -B validation/owner-cache-scan/root_remount_retention.py TIDEFSCTL SCRATCH`

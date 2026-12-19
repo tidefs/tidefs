@@ -32218,10 +32218,16 @@ returned exact bytes, and the final bytes and timestamps survived export and
 read-only reopen. The mounted regression exercises the flag changes in
 `mounted_strictatime_distinguishes_unread_handles_from_reads`.
 
-**Taken — snajpagent a013, retain managed Linux FUSE root access options.**
-Compare the initial and replacement root of the same Pool owner for `dev`
-and `allow_other`, including read-only replacement and default restrictive
-controls. Keep named filesystem access and other mount carriers unchanged.
+**Managed Linux FUSE root remounts retain `dev` and `allow_other`.**
+On `a975f4185a`, a replacement root lost both options. The fixed owner
+reuses its startup options on read-only and writable replacements. On
+Linux `6.8.0-147-generic`, a 1:3 character device remained usable, and an
+unprivileged user could still read a world-readable witness. The same Pool
+owner served both replacements. Read-only mounts refused ordinary file
+creation. Default root mounts and named attachments still denied both
+operations. The ordinary background CLI import stayed restrictive too.
+The [mounted fixture](../validation/owner-cache-scan/README.md#preserve-root-access-options-on-remount)
+checks the access decisions as well as the mount flags.
 
 **Fixed — managed local FUSE root remounts retain their atime policy.**
 The old writable replacement carrier used the kernel `noatime` flag and
