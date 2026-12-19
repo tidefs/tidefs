@@ -46714,11 +46714,14 @@ if a row already failed. A regular report file can still be replaced and
 replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
 no guest was booted.
 
-**Taken — a013: FUSE xfstests host report publication.**
-Write the boot log and optional crash files only to their exact requested
-paths. If publishing a report fails, preserve any recorded product
-failure and otherwise return the documented blocked status. This covers
-host output publication, not guest execution or row classification.
+**FUSE xfstests distinguishes report publication errors from test failures.**
+The launcher previously reported PASS after copying the boot log inside
+a directory named `qemu-boot.log`. A blocked summary or manifest write
+could also turn passing rows into exit 1. Boot and optional crash copies
+now use their exact destinations. Publication errors return 2 unless a
+row failed, in which case they return 1. The Linux host regression covered
+both outcomes, preserved nested files, and verified a complete report.
+Guest execution and row classification are unchanged.
 
 **FUSE xfstests classifies a missing timeout as an argument error.**
 A bare `--timeout` exited 1 with a Bash error on the rendered Linux
