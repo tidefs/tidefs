@@ -24400,11 +24400,13 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, retain one overflow WRITE in the native FUSE loop.**
-Privately test the actual Rust receiver with one charged frame waiting for
-WRITE credit. Poll completions, stop and deadline without reading over the
-frame; dispatch it once through the existing parser when credit returns.
-Do not wire a new per-mount executor or change durable publication.
+**Verified in a private prototype — the native FUSE loop can retain one WRITE through drain.**
+[Mounted Rust receiver tests](design/foreground-storage-redesign.md#keep-the-next-write-when-receive-slots-fill)
+kept the exact frame through completion in direct, write-through and
+writeback modes even with another kernel request queued. Deadline and stop
+also woke the retained path. Connect credit and terminal retirement to
+the actual host-wide WRITE service before testing two Pool owners. No
+runtime change or durability result.
 
 **Rejected — retryable overflow replies are not a FUSE WRITE admission policy.**
 [Linux carrier tests](design/foreground-storage-redesign.md#keep-the-next-write-when-receive-slots-fill)

@@ -14662,17 +14662,42 @@ WRITE must enter the same shared WRITE service as regular work; do not
 switch to per-mount workers or copy it to another queue. No new replies,
 publication authority or receipt shortcuts follow from the slot.
 
-Test this drain policy with one slot left and a real overflow WRITE on
-both a busy mount and a peer Pool. In a healthy run, the overflow writer
-must finish with the exact bytes and no new pressure error, including
-for writeback. Check that the retained WRITE does not need a later FUSE
-request or an in-order admission credit held behind itself to drain.
-Check ordered sync and release after drain, interrupt and stop paths,
-and isolation from a different Pool's congestion. The test does not
-establish same-mount control progress while all terminal completions
-are indefinitely withheld. If that progress is required, use a
-mechanism that can deliver control independently of consuming another
-unfunded WRITE, or reject the carrier design.
+A private prototype exercised this policy in TideFS's Rust `fuser`
+receiver. It held a second 4 KiB WRITE in the existing aligned buffer.
+While the frame was held, it ignored ordinary kernel input readiness but
+kept watching for disconnect, completion, stop and the absolute deadline.
+The normal parser and dispatcher handled the retained frame after credit
+returned, without copying its payload into a queue.
+
+In each of three mounted runs on Linux 7.0.0-44-generic, direct,
+write-through and writeback clients finished their writes and syncs.
+A separate lookup was already poll-readable on `/dev/fuse` when the test
+released the completion. The receiver dispatched the WRITE with the
+original request ID and exact bytes before returning to receive the
+lookup. Without the completion descriptor, a deadline woke the fixture
+and let it drain. In a separate stop case, both live write callers got
+`ECANCELED` and the receiver did not dispatch the retained frame. A
+negative control that let kernel input bypass credit dispatched the
+retained WRITE before collecting completion; the mounted test failed at
+that ordering check.
+
+The companion Rocq model checks that a retained frame excludes intake,
+collection alone does not dispatch, credit dispatches the same frame once,
+and an observed stop or disconnect takes priority in the drain poll. The
+fixture supplies credit and terminal replies. It does not exercise worker
+custody, mounted kernel disconnect while retained, or TideFS media or
+publication. The prototype is not in the shipped runtime.
+
+Apply the same receive rule to the actual shared WRITE service. Validate
+trusted header and owner identity before retention, then revalidate
+mutable write authority before handing off the admitted frame. A retained
+WRITE must not need a later FUSE request or a credit held behind itself to
+drain. Test exact synced data after reopen, release ordering, interrupt
+and export, and congestion isolation across two real Pool owners. Do not
+promise same-mount kernel control progress while all terminal completions
+are indefinitely withheld. If that progress is required, use a way to
+deliver control without consuming another unfunded WRITE, or reject this
+carrier design.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -14681,6 +14706,11 @@ unfunded WRITE, or reject the carrier design.
 | Direct and write-through outcomes, each run | `d44f6bc46ddb1c01f87b0156308682653ded63a1ad4c4a4799ecfbbfb3278de6` |
 | Writeback fixture on the same kernel | `392c94141722b464b656c3c527cbf87100e2ff289860ae30bc3f1f8bf1a1a0f1` |
 | Writeback outcomes, each run | `d7333e4e6a1f93ca4db5bd8a7d1bdbcf9fca74b4dedae659a574e4064cabd014` |
+| Native Rust prototype base | `c59266c82ec25d2bc807bb1a3ac1ee71fb099b1d` |
+| Private patch with model and mounted fixture | `cadb7c7db639ef7260de0e062f150da2860c7f63e45f8d10a342494aa1ea751c` |
+| Mounted Linux test binary | `938a9c7b05de1368faf049f8231f41e97da13b420141c8011e5cec2d47ea4f3a` |
+| Two mounted runs | `52315d96b24d85fc819af3bc2ab29b25a53434a78975d188d2634ce35c3ca03c` |
+| Mounted negative control | `87c0a006fca1a2fe07f525f4f25bdf6dde1acff120c60d6662fea9e190bb3eec` |
 
 #### Retain the checked frame and receipt through publication
 
