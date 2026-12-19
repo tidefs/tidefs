@@ -5535,10 +5535,8 @@ retention. The census includes no timings, OpenZFS comparison, pressure
 sweep, or claim about other write shapes.
 
 Do not add another same-range overlay to the ordinary path for this case.
-The turns left to investigate are the ones that drive extra work under a
-real resource constraint or during the remaining sync. Count the actual
-prepare, selection, and other flushes before treating any one of the three
-loop-device events as removable.
+The [flush attribution below](#attribute-the-three-ordinary-overwrite-flushes)
+identifies the work that remains inside `fsync()`.
 
 | Ordinary census evidence | Revision or SHA-256 |
 | --- | --- |
@@ -5547,6 +5545,51 @@ loop-device events as removable.
 | Runner | `093d3c8ed6e5b810919ab5b40d51f9840cfa4b50c3d4a7283a324f9bac88ca3d` |
 | Selector recorder | `7c900f5f034bc5f19387cb9529d0b9329deece29fd7150772d43c0f36fe60ee5` |
 | All 24 qualified turns and three cold checks | `39d7ba5f1f3858163e4e9fe07140f80029ec6d690ebc77030b7e39b4dee5f630` |
+
+##### Attribute the three ordinary overwrite flushes
+
+All 24 mounted file syncs issued the same three member calls. Linux
+loop counters gave three flushes during each `fsync()` and none during
+its preceding writes. The diagnostic labeled the existing syscall
+sites and matched their monotonic intervals to each application sync.
+All three calls used the same member descriptor within each turn.
+
+| Order | Site | What the call seals |
+| ---: | --- | --- |
+| 1 | `sync_prepublication_batch` | The content batch, its placement receipts and manifest, and the append terminator. The Pool checks the placed records before using them to build the successor closure. |
+| 2 | `sync_raw_checkpoint_with_receipt_witness` | The prepared root records and the disjoint successor witness. Both normal selector copies still name the predecessor. |
+| 3 | `WrittenWitness::execute` with a prepared witness | The two updated normal selector copies. The Store reads all three copies back before it installs the verified choice. |
+
+There was no additional final member flush in these turns. The
+[shipped scoped file barrier reuse](../../validation/performance/hosted-singleton/NATIVE-SCOPED-FILE-SYNC.md#shipped-retest)
+checks the same selected receipt and clean Store after the commit tail.
+Its fallback is still necessary when the conditions for reuse do not
+hold. This census does not cover `fdatasync`, mirrors, span transitions,
+or busy Store states.
+
+The diagnostic reran the same one-write and eight-write workloads on
+three fresh loop members. Each turn completed one exact three-copy
+selection. After each owner cut, read-only import recovered the live
+file and guard, and snapshot extraction recovered the retained bytes.
+The logging build did not change syscall ordering, retries, or the disk
+format. No barriers were removed, and the run is neither a performance
+comparison nor a power-loss qualification.
+
+Dropping the first call from the existing sequence would treat staged
+placement receipts as already sealed. A two-flush path would have to own
+and verify those exact dependencies inside root prepare, then keep the
+normal selector barrier. The [bounded fresh-file trial](#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+and [split overwrite trial](../../validation/performance/hosted-singleton/HOSTED-RAW-PREFIX.md#split-the-full-overwrite-pair-before-the-root-suffix)
+did not meet the OpenZFS gate. Keep the existing path; do not repeat
+those layouts or widen their envelope just to remove a counted call.
+
+| Ordinary attribution evidence | Revision or SHA-256 |
+| --- | --- |
+| Diagnostic source on the same runtime base | `4e653f9b4a442118eb82a02001ca5e386ae9ac50` |
+| Linux diagnostic CLI | `65dd624cc2971775b671783d07d35876b10fc257e7ee3b82f5c8a297d0bbd886` |
+| Runner with call-site correlation | `7d7a8947c33f4e0d6b39d50d613559d7de724ccd1bc604dade9b1fad79355a41` |
+| All 24 attributed turns and three cold checks | `1b62d2737dd4f6ff5665e903647390a8056811a8d667473c7bea5efdb788ba52` |
+
 
 
 

@@ -26201,11 +26201,13 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, attribute the three ordinary overwrite flushes.**
-Repeat the mounted same-range census with diagnostic call sites for
-member syncs. Check whether each flush belongs to content placement,
-root publication or the final file barrier. This is diagnostic work;
-keep the live ordering, format and acknowledgement unchanged.
+**Measured — ordinary overwrite sync has no fourth flush to remove.**
+The [mounted attribution](design/foreground-storage-redesign.md#attribute-the-three-ordinary-overwrite-flushes)
+matched all three loop-device flushes to the content and placement seal,
+the root and witness seal, and the normal selector seal. The shipped
+scoped-sync reuse already covers the final file barrier in this case.
+Do not drop the separate content seal without a plan that owns its exact
+placements and verifies them within the root prepare boundary.
 
 **Measured — ordinary buffering already collapses same-range overwrites.**
 The [mounted census](design/foreground-storage-redesign.md#ordinary-buffering-already-collapses-the-same-range)
