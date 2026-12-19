@@ -600,6 +600,12 @@ This does not qualify clustered resize or physical power loss.
 | Candidate evidence SHA-256 | `e2793d3bd5bcfde633c8d237ab56afa1cc78f5c18d64bdd0f1fd3e1c2d35020b` |
 | Negative-control evidence SHA-256 | `744152a4c92ab9c844fac433188928ca9a6538bec5e2e7fba0f5ec9975e6005a` |
 
+**Taken — a013: isolate Release Candidate runtime evidence by job and attempt.**
+The QEMU, xfstests, and RDMA uploads use shared host paths. Make each
+runtime job collect only its own reports and pass an explicit report
+destination to the runners that need one. Preserve lane scope, verdicts,
+and the evidence index's no-readiness boundary.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
