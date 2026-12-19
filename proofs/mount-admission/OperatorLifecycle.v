@@ -1294,6 +1294,25 @@ Proof. reflexivity. Qed.
 Print Assumptions canonical_occupied_mountpoint_never_starts_fuse.
 Print Assumptions vacant_valid_mountpoint_can_start_fuse.
 
+(* Rename first validates the selected source. A valid source on a read-only
+   live Pool cannot reach the catalog publication path. *)
+Inductive live_rename_route := RejectSource | RefuseReadOnlyPool | CheckAndPublishRename.
+Definition choose_live_rename_route (source_valid pool_read_only : bool) :=
+  if source_valid then
+    if pool_read_only then RefuseReadOnlyPool else CheckAndPublishRename
+  else RejectSource.
+
+Theorem read_only_live_rename_never_publishes source_valid :
+  choose_live_rename_route source_valid true <> CheckAndPublishRename.
+Proof. destruct source_valid; discriminate. Qed.
+
+Theorem live_rename_preserves_invalid_source_refusal pool_read_only :
+  choose_live_rename_route false pool_read_only = RejectSource.
+Proof. reflexivity. Qed.
+
+Print Assumptions read_only_live_rename_never_publishes.
+Print Assumptions live_rename_preserves_invalid_source_refusal.
+
 (* A live reply and admitted exported member labels can each report health,
    but label inspection is not live or Store evidence. Without either result
    the CLI cannot report health. *)

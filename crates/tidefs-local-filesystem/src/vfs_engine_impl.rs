@@ -1933,7 +1933,11 @@ impl VfsLocalFileSystem {
             );
         }
 
-        if let Err(err) = self.fs.borrow_mut().rename_pool_dataset(old_name, new_name) {
+        let mut fs = self.fs.borrow_mut();
+        if fs.store.pool().is_read_only() {
+            return live_admin_error(1, format!("{object_label} rename: imported Pool is read-only"));
+        }
+        if let Err(err) = fs.rename_pool_dataset(old_name, new_name) {
             return live_admin_error(
                 1,
                 format!(
