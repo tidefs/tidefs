@@ -34879,6 +34879,11 @@ for ordinary file and window refills. The
 matched the previous build's grants, evictions, and exact readback.
 This does not qualify performance.
 
+**Taken — compare warm read delivery at two widths (`1550dd71`).**
+Keep the same mounted whole-file cache and match exact 4 KiB and
+128 KiB FUSE replies. Compare the daemon and surrounding stages on
+the same Linux workload before selecting a runtime change.
+
 **Locate the slowest warm owner reads.**
 In both [low-steal mounted batches](../validation/owner-cache-scan/README.md#attribute-the-slowest-warm-hits-with-less-host-contention),
 daemon receive-to-reply was the largest single interval on 89 of 96
