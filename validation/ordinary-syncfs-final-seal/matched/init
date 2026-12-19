@@ -1,0 +1,111 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+[ "$$" = 1 ] || exit 2
+set -eu
+export PATH=/bin LC_ALL=C TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=4545454545454545454545454545454545454545454545454545454545454545
+bb=/bin/busybox
+trap 'rc=$?; echo "BENCH-FAIL $rc"; [ ! -f /tmp/owner.log ] || $bb tail -30 /tmp/owner.log; $bb cat /proc/mounts; $bb poweroff -f' EXIT
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+$bb mkdir -p /run/tidefs /dev/disk/by-id /etc
+$bb ln -s /proc/self/mounts /etc/mtab
+phase= arm= trace=0
+for word in $($bb cat /proc/cmdline); do case "$word" in bench_phase=*) phase=${word#*=} ;; bench_arm=*) arm=${word#*=} ;; bench_trace=*) trace=${word#*=} ;; esac; done
+[ "$(uname -r)" = 7.3.8 ]
+[ -b /dev/vda1 ] && [ ! -b /dev/vdb ]
+[ "$($bb cat /sys/class/block/vda1/start)" = 2048 ]
+[ "$($bb cat /sys/class/block/vda1/size)" = 4190208 ]
+case "$arm" in
+zfs)
+    for module in $($bb cat /init.modules); do $bb insmod "$module"; done
+    [ -c /dev/zfs ]; zfs version; export ZPOOL_IMPORT_PATH=/dev
+    ;;
+plain|reuse|cached|cached-reuse) $bb mount -t fusectl fusectl /sys/fs/fuse/connections ;;
+*) exit 2;;
+esac
+
+mount_fs() {
+    how=$1
+    if [ "$arm" = zfs ]; then
+        if [ "$how" = cold ]; then zpool import -d /dev/vda1 -o readonly=on -N benchsync; zfs mount -o ro benchsync;
+        else zpool import -d /dev/vda1 -N benchsync; zfs mount benchsync; fi
+    else
+        unset LD_PRELOAD TIDEFS_TEST_OBSERVE_FUSE TIDEFS_TEST_MARKER TIDEFS_TEST_MEMBER TIDEFS_QA_SYNCFS_REUSE_SEAL
+        cache= readonly=
+        case "$arm" in cached*) cache='--coherency writeback --writeback-cache';; esac
+        [ "$how" != cold ] || readonly=--read-only
+        if [ "$how" = edit ]; then
+            case "$arm" in *reuse) export TIDEFS_QA_SYNCFS_REUSE_SEAL=1;; esac
+            if [ "$trace" = 1 ]; then
+                : > /tmp/marker
+                export LD_PRELOAD=/fault.so TIDEFS_TEST_OBSERVE_FUSE=1 TIDEFS_TEST_MARKER=/tmp/marker TIDEFS_TEST_MEMBER=/dev/vda1
+            fi
+        fi
+        tidefsctl pool import benchsync --foreground --exit-on-unmount --mountpoint /mnt --devices /dev/vda1 --fs-name benchsync $readonly $cache --options noatime,dev >/tmp/owner.log 2>&1 &
+        owner=$!
+        unset LD_PRELOAD
+        for i in $($bb seq 1 270); do
+            if $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo; then break; fi
+            kill -0 "$owner"; $bb sleep .05
+        done
+        $bb grep -q ' /mnt .* - fuse ' /proc/self/mountinfo
+    fi
+}
+
+settle() {
+    if [ "$arm" = zfs ]; then
+        if [ "$1" != cold ]; then zpool sync benchsync; fi
+        zpool export benchsync
+    else
+        tidefsctl pool export benchsync --devices /dev/vda1
+        wait "$owner"
+    fi
+}
+
+case "$phase" in
+run)
+    if [ "$arm" = zfs ]; then
+        zpool create -o ashift=12 -o cachefile=none -O mountpoint=/mnt -O atime=off \
+            -O compression=off -O sync=standard -O recordsize=128K benchsync /dev/vda1
+    else
+        tidefsctl pool create --no-mount benchsync --devices /dev/vda1
+        mount_fs seed
+    fi
+    /bin/workload seed
+    if [ "$arm" = zfs ]; then zpool list -Hp -o size,alloc,free benchsync; zfs get -Hp available,recordsize,sync,compression benchsync; fi
+    $bb df -k /mnt
+    settle seed
+    mount_fs edit
+    $bb cat /sys/block/vda/stat > /tmp/io-before
+    /bin/workload bench > /tmp/bench.log
+    if [ "$trace" = 1 ]; then $bb cp /tmp/marker /tmp/client-observation; fi
+    /bin/stamp begin >> /tmp/bench.log
+    settle edit > /tmp/settle.log
+    /bin/stamp end >> /tmp/bench.log
+    $bb cat /sys/block/vda/stat > /tmp/io-after
+    $bb cat /tmp/bench.log /tmp/settle.log
+    printf "BENCH-IO-before "; $bb cat /tmp/io-before
+    printf "BENCH-IO-after "; $bb cat /tmp/io-after
+    if [ "$trace" = 1 ]; then $bb cat /tmp/client-observation; fi
+    ;;
+cold)
+    mount_fs cold
+    /bin/workload verify
+    if [ "$arm" != zfs ]; then
+        tidefsctl pool scrub benchsync --json
+    fi
+    settle cold
+    if [ "$arm" = zfs ]; then
+        zpool import -d /dev/vda1 -N benchsync
+        zpool scrub -w benchsync
+        zpool status benchsync
+        zpool export benchsync
+    fi
+    ;;
+*) exit 2;;
+esac
+echo 'BENCH-OK'
+trap - EXIT
+$bb poweroff -f
