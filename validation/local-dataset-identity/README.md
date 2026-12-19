@@ -69,6 +69,22 @@ parent directories, and still checks the catalog when publishing the
 new entry. A later storage or mount failure can still leave prepared
 paths; the preflight is not a transaction spanning FUSE and the catalog.
 
+## Bound the wait for live property replies
+
+On Linux, use a disposable mount namespace with a private tmpfs at `/run`:
+
+```sh
+python3 validation/local-dataset-identity/check-property-deadline.py "$tidefsctl" "$scratch"
+```
+
+The fixture temporarily stops its own FUSE owner. Live `get` and `list-props`
+requests must time out before the owner resumes, identify the selected Pool,
+and print no property values. It covers both text and JSON, including an
+explicit-member Pool read. After resume, the same requests must return the
+original properties. `pool set` must still wait for its receipt, then the
+new value must read back normally. The deadline starts once connected; it
+does not cancel owner work or govern offline inspection.
+
 ## Check placement at the owner
 
 On Linux, set `CARGO_TARGET_DIR` outside the checkout and use a `TMPDIR`
