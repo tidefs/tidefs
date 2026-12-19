@@ -5540,6 +5540,12 @@ owner's catalog. Both now refuse without changing the catalog, import claim,
 or replacement file. Exact members still work for live requests and exported
 inventory. Name-only routing is unchanged.
 
+**Taken — snajpagent a013, refuse a live Linux FUSE export that loses shutdown admission.**
+Check two exports that reach the same mount registry. Only the request
+that admits shutdown may return the primary path it verified; the other
+must not claim successful shutdown with an unchecked empty path. This
+does not change partial-drain handling, ublk, or offline export.
+
 **Live Linux FUSE export reports the primary path it checked.**
 The old receipt left the path empty even when a supervised root was mounted.
 The [Linux fixture](../validation/owner-cache-scan/README.md#check-the-live-fuse-export-mountpoint)
