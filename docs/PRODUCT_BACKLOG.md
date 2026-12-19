@@ -35860,6 +35860,11 @@ TideFS faced the same first replay whether the reader then resumed A
 or repeated B. Keep scan protection. Use both continuations to test
 cheaper miss delivery without adding cache charge or sibling grants.
 
+**Taken — attribute mounted working-set replay member reads (`1550dd71`).**
+Trace reads of the single disposable backing file during the replay
+and both continuations. Compare with untraced counter runs; identify
+whether repeat payload misses or hit-side member work dominate.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold
