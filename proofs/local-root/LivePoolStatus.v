@@ -371,3 +371,38 @@ Qed.
 Print Assumptions watch_refusal_yields_no_sample.
 Print Assumptions watch_first_sample_pins_live_import.
 Print Assumptions watch_emission_preserves_pool_and_import.
+
+(* The owner captures this decision from its governor before it serves
+   status. Neither a later slot release nor a missing table sample is
+   an import transition. *)
+Inductive HostCacheDecision :=
+| HostNotConfigured | HostReserved
+| HostPolicyDisabled | HostSlotsBusy | HostPolicyError.
+
+Record ServingCacheImport := {
+  serving_import_id : nat;
+  serving_admission : HostCacheDecision
+}.
+
+Definition activity_observation {A : Type} (owner : ServingCacheImport)
+    (_current_slots : nat) (sample : option A) :=
+  (serving_import_id owner, serving_admission owner, sample).
+
+Theorem activity_admission_survives_slot_release_and_sampling_loss
+    (A : Type) owner slots next_slots (sample : A) :
+  let '(id, decision, _) := activity_observation owner slots (Some sample) in
+  activity_observation owner next_slots (None : option A) = (id, decision, None).
+Proof. reflexivity. Qed.
+
+Theorem watch_rejects_successor_admission selected old successor :
+  serving_import_id old <> serving_import_id successor ->
+  watch_sample selected (Some (serving_import_id old))
+    (Some (selected, serving_import_id successor)) = None.
+Proof.
+  intro Different. simpl. rewrite Nat.eqb_refl.
+  destruct (Nat.eqb (serving_import_id old) (serving_import_id successor)) eqn:Same;
+    [apply Nat.eqb_eq in Same; contradiction | reflexivity].
+Qed.
+
+Print Assumptions activity_admission_survives_slot_release_and_sampling_loss.
+Print Assumptions watch_rejects_successor_admission.

@@ -58,6 +58,7 @@ enum LiveOwnerAdmin {
         engine: LiveOwnerEngine,
         dataset_replacement: crate::fuse_vfs_adapter::DatasetReplacementHandle,
         pool_owner: SharedPoolDatasetOwner,
+        cache_host_admission: (&'static str, Option<&'static str>),
         #[cfg(feature = "block-volume")]
         local_shutdown_needs_safe_stop: bool,
     },
@@ -1723,6 +1724,7 @@ fn start_fuse_owner_with_export(
         LiveOwnerAdmin::Fuse {
             engine,
             dataset_replacement,
+            cache_host_admission: pool_owner.read_cache_budget().0.mounted_read_cache_host_admission(),
             pool_owner,
             #[cfg(feature = "block-volume")]
             local_shutdown_needs_safe_stop,
@@ -4667,8 +4669,9 @@ fn pool_read_cache_status(
     activity_only: bool,
     #[cfg(target_os = "linux")] mounts: Option<&Arc<Mutex<SecondaryFilesystemMounts>>>,
 ) -> LivePoolAdminResponse {
-    let (pool_owner, primary) = match admin {
-        LiveOwnerAdmin::Fuse { pool_owner, dataset_replacement, .. } => (pool_owner, dataset_replacement),
+    let (pool_owner, primary, (host_admission, host_bypass_reason)) = match admin {
+        LiveOwnerAdmin::Fuse { pool_owner, dataset_replacement, cache_host_admission, .. } =>
+            (pool_owner, dataset_replacement, *cache_host_admission),
         #[cfg(feature = "block-volume")]
         LiveOwnerAdmin::StandaloneBlock { .. } => return LivePoolAdminResponse::error_machine_json(
             1, "mounted read-cache status requires a filesystem owner",
@@ -4702,6 +4705,8 @@ fn pool_read_cache_status(
             "pool_uuid": manifest.pool_uuid,
             "cache_only": true,
             "activity_only": true,
+            "mounted_cache_host_admission": host_admission,
+            "mounted_cache_host_bypass_reason": host_bypass_reason,
             "mounted_read_cache": {
                 "import_id": manifest.cache_import_id,
                 "sampling": report.reads.sampling,
@@ -6194,6 +6199,7 @@ mod tests {
         let admin = LiveOwnerAdmin::Fuse {
             engine: adapter.engine_handle(),
             dataset_replacement: adapter.dataset_replacement_handle(),
+            cache_host_admission: owner.read_cache_budget().0.mounted_read_cache_host_admission(),
             pool_owner: owner,
             #[cfg(feature = "block-volume")]
             local_shutdown_needs_safe_stop: true,

@@ -1047,6 +1047,14 @@ impl Governor {
         Self::mounted_read_cache_host_status_locked(&self.inner.lock().unwrap())
     }
 
+    /// Capture the host admission decision and its optional bypass reason
+    /// for the lifetime of a mounted Pool import.
+    #[must_use]
+    pub fn mounted_read_cache_host_admission(&self) -> (&'static str, Option<&'static str>) {
+        let inner = self.inner.lock().unwrap();
+        (Self::mounted_read_cache_host_status_locked(&inner), inner.mounted_ram_bypass_reason)
+    }
+
     fn mounted_read_cache_host_status_locked(inner: &GovernorInner) -> &'static str {
         if inner.config.total_budget_bytes == 0 {
             return "bypassed";
