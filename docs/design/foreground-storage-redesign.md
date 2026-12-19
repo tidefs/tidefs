@@ -14610,21 +14610,16 @@ terminal drain and consumption or discard. Keep FUSE replies, dirty state,
 placement and ordered publication with the Pool owner. A registered slot
 or matching ticket cannot authorize a member write.
 
-The receiver cannot know the next opcode before consuming it. Test a
-charged receive reserve that can still service control and completion
-under full WRITE occupancy. If that receive takes a WRITE instead, it
-must take the same admission path or give a verified refusal; it cannot
-silently acknowledge, drop or copy the request to an unbounded queue.
-Reject the design if exhausting the data slots can strand interrupt,
-release, sync or export, or if reclaiming the receive buffer can overwrite
-an accepted request. Inspect longer control messages, short or malformed
-requests, same-mount progress, two real Pool owners, and loss of the owner
-or worker at each slot transition. Check exact data and acknowledgement
-on the unchanged publication path through cold reopen. Then compare
-untraced copies, resident bytes, throughput and p95 on buffered and direct
-TideFS writes, through sync, against the same-build receive path and matched
-OpenZFS. Do not select split receive unless a measured improvement pays
-for the additional framing and control handling.
+The receiver cannot choose a control-only receive based on the next
+opcode. See [the saturated receive test below](#keep-the-next-write-when-receive-slots-fill)
+before selecting an admission policy. Inspect longer control messages,
+short or malformed requests, same-mount progress, two real Pool owners,
+and loss of the owner or worker at each slot transition. Check exact data
+and acknowledgement on the unchanged publication path through cold reopen.
+Then compare untraced copies, resident bytes, throughput and p95 on buffered
+and direct TideFS writes, through sync, against the same-build receive path
+and matched OpenZFS. Do not select split receive unless a measured
+improvement pays for the additional framing and control handling.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
@@ -14632,6 +14627,60 @@ for the additional framing and control handling.
 | Fixture on Linux 7.0.0-44-generic | `b17cb23bcf18e11154d3fa025fb11c45a8a50a7b114f913ac676466fdfd9b9c0` |
 | Mounted outcomes | `f93ae254d0c27ca6ebbd7cc0ee3ccb3515ffee299c771f5937b14c6873da41b8` |
 | Independent repeat | `b984612ffaa4cd844bbdbfaec5850a77baf5bbc96949cbabd7b7cc4bfc6de511` |
+
+#### Keep the next WRITE when receive slots fill
+
+Do not return `EAGAIN` merely because the owner has no free WRITE slot.
+One receive reserve can take another WRITE before control traffic. Linux
+does not turn that refusal into transparent backpressure for the tested
+carriers.
+
+A Linux FUSE fixture held one 4 KiB WRITE in a shared slot while a second
+file on the same mount wrote into the reserve. In two fresh runs per mode,
+`pwrite` returned `EAGAIN` both with direct I/O and with buffered
+write-through. The second file's `fsync` reached the fixture while the
+first reply was still held. The first slot stayed byte-exact. The second
+file's write reached the fixture again only after an explicit `pwrite`
+retry, and the fixture checked the bytes after the slot drained.
+
+With `FUSE_WRITEBACK_CACHE` negotiated, both `pwrite` calls returned 4096
+before the fixture held or rejected a WRITE. The reserve received the
+second file's `FUSE_WRITE_CACHE` request during `fsync`. The first `fsync`
+on that file returned `EAGAIN`. A second `fsync` returned success without
+resending the refused data. Only an explicit rewrite sent the payload
+again. Both runs showed this sequence. The fixture handled protocol
+replies only; it did not use TideFS, commit data to disk, or exercise
+TideFS release, interrupt and export ordering under saturation.
+
+Charge each receive slot for any kernel frame it can hold. If the last
+free slot receives a WRITE, keep the exact frame and stop polling the
+kernel fd for more input until credit returns. Do not stop polling the
+already funded work's completion descriptors, the stop source or the
+owner deadline. Complete or terminally discard a funded job without
+depending on a later kernel request, then return to receive. A retained
+WRITE must enter the same shared WRITE service as regular work; do not
+switch to per-mount workers or copy it to another queue. No new replies,
+publication authority or receipt shortcuts follow from the slot.
+
+Test this drain policy with one slot left and a real overflow WRITE on
+both a busy mount and a peer Pool. In a healthy run, the overflow writer
+must finish with the exact bytes and no new pressure error, including
+for writeback. Check that the retained WRITE does not need a later FUSE
+request or an in-order admission credit held behind itself to drain.
+Check ordered sync and release after drain, interrupt and stop paths,
+and isolation from a different Pool's congestion. The test does not
+establish same-mount control progress while all terminal completions
+are indefinitely withheld. If that progress is required, use a
+mechanism that can deliver control independently of consuming another
+unfunded WRITE, or reject the carrier design.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| TideFS receive source audited | `75ba3d05821169655295c54cc89e357706fdb61f` |
+| Direct and write-through fixture on Linux 7.0.0-44-generic | `71bac99ab37adfdc4c36adf4b2c9e811232651b9739352dac8893722e3241bee` |
+| Direct and write-through outcomes, each run | `d44f6bc46ddb1c01f87b0156308682653ded63a1ad4c4a4799ecfbbfb3278de6` |
+| Writeback fixture on the same kernel | `392c94141722b464b656c3c527cbf87100e2ff289860ae30bc3f1f8bf1a1a0f1` |
+| Writeback outcomes, each run | `d7333e4e6a1f93ca4db5bd8a7d1bdbcf9fca74b4dedae659a574e4064cabd014` |
 
 #### Retain the checked frame and receipt through publication
 

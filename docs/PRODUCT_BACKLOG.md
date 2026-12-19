@@ -24383,11 +24383,13 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Taken — snajpagent, test ordinary FUSE WRITE saturation before using receive slots.**
-On a disposable Linux mount, hold one accepted WRITE and receive an overflow
-WRITE before a control request. Check whether refusing the overflow preserves
-the caller's direct and buffered write semantics. Do not change the TideFS
-runtime, write admission or publication in this carrier test.
+**Rejected — retryable overflow replies are not a FUSE WRITE admission policy.**
+[Linux carrier tests](design/foreground-storage-redesign.md#keep-the-next-write-when-receive-slots-fill)
+showed that a caller sees `EAGAIN` for direct and buffered write-through
+writes. With writeback enabled, `pwrite` had already succeeded. The first
+`fsync` reported `EAGAIN`; the second succeeded without resending the rejected
+bytes. Carry the next frame in charged storage and drain through the same
+shared WRITE service. No TideFS runtime change.
 
 **Verified — Linux FUSE can receive a write into a shared slot.**
 [Two receive layouts](design/foreground-storage-redesign.md#receive-a-fuse-write-directly-into-a-shared-slot)
