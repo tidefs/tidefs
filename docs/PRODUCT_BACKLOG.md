@@ -26201,6 +26201,13 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
+**Taken — snajpagent, measure short-file verification during ordinary reopen.**
+On disposable singleton FUSE media, compare the selected content check
+for one dense file and the same bytes across short allocated files.
+Measure import readiness and the strict verification work separately.
+Keep format, recovery checks, and worker routing unchanged. This does
+not cover scrub, installed native mounts, or a new READ executor.
+
 **Measured — ordinary overwrite sync has no fourth flush to remove.**
 The [mounted attribution](design/foreground-storage-redesign.md#attribute-the-three-ordinary-overwrite-flushes)
 matched all three loop-device flushes to the content and placement seal,
