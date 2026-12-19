@@ -35694,10 +35694,11 @@ one Pool released 122,888 bytes from the refreshed entry and kept two
 windows, including the changed bytes. The other Pool's reservation,
 cache charge, and activity stayed unchanged during pressure.
 
-**Taken — snajpagent, refresh a cached header and packed body after overwrite.**
-Use the existing bounded write publication guard for header-plus-cluster
-read copies. Verify overlaps, gaps, byte accounting and eviction fallbacks
-on the local Linux FUSE root.
+**Refresh a cached header and packed body after overwrite.**
+The [paired local FUSE check](../validation/mounted-ram-admission/README.md#check-a-cached-header-and-body-after-an-overwrite)
+replaced nine first-pass owner misses with nine hits after each qualifying
+overwrite. Refresh uses the existing write guard and keeps the entry's
+charge. Larger overlapping writes and size changes still evict it.
 
 **Refresh resident packed windows after a small bounded overwrite.**
 The [mounted comparison](../validation/mounted-ram-admission/README.md#check-in-place-refresh-on-writable-reopens)

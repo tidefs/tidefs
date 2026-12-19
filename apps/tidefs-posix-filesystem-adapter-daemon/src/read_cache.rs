@@ -1393,35 +1393,42 @@ impl ReadCacheEntry {
         Some(data.len())
     }
 
-    // Retain a plain packed entry by refreshing only the occupied bytes
-    // covered by the accepted write. The bitmap and its rank order do not
-    // change. Mixed and EOF-bearing layouts keep whole-inode fallback.
+    // Refresh only the resident header and occupied body bytes. The bitmap
+    // and its rank order do not change; neither layout represents EOF.
     fn refresh_cluster(&mut self, start: u64, data: &[u8]) -> Option<usize> {
         let end = start.checked_add(data.len() as u64)?;
-        if self.layout != CopyLayout::Cluster || data.is_empty() {
+        if !self.layout.clustered() || data.is_empty() {
             return None;
+        }
+        let prefix = self.prefix_bytes();
+        let mut copied = end.min(prefix as u64).saturating_sub(start) as usize;
+        if copied != 0 {
+            if data.len() > MAX_OVERWRITE_REFRESH {
+                return None;
+            }
+            let at = start as usize;
+            self.bytes[at..at + copied].copy_from_slice(&data[..copied]);
         }
         let base = u64::from(self.page) * WINDOW_UNIT;
         if end <= base {
-            return Some(0);
+            return Some(copied);
         }
         let mask = self.cluster_mask();
         let width = self.cluster_width(mask);
         let first = start.saturating_sub(base) / width as u64;
         if first >= u64::from(u128::BITS) {
-            return Some(0);
+            return Some(copied);
         }
         let last = ((end - 1 - base) / width as u64).min(u64::from(u128::BITS - 1));
         let below_last = u128::MAX >> (u64::from(u128::BITS - 1) - last);
         let at_or_above_first = u128::MAX << first;
         let mut affected = mask & below_last & at_or_above_first;
         if affected == 0 {
-            return Some(0);
+            return Some(copied);
         }
         if data.len() > MAX_OVERWRITE_REFRESH {
             return None;
         }
-        let mut copied = 0;
         while affected != 0 {
             let slot = affected.trailing_zeros();
             let bit = 1_u128 << slot;
@@ -1429,7 +1436,7 @@ impl ReadCacheEntry {
             let lo = window.max(start);
             let hi = (window + width as u64).min(end);
             let from = (lo - start) as usize;
-            let at = Self::cluster_rank(mask, bit, width) + (lo - window) as usize;
+            let at = prefix + Self::cluster_rank(mask, bit, width) + (lo - window) as usize;
             let len = (hi - lo) as usize;
             self.bytes[at..at + len].copy_from_slice(&data[from..from + len]);
             copied += len;
@@ -5899,6 +5906,36 @@ mod tests {
         assert_eq!(entry.back_pages, u16::from_be_bytes([127, 2]));
         assert_eq!(entry.refresh_cluster(u64::MAX, &[0x42]), None);
         assert_eq!(entry.refresh_cluster(end, &[]), None);
+    }
+
+    #[test]
+    fn bounded_overwrite_refreshes_header_and_packed_body_without_touching_gaps() {
+        let body_width = 2 * PAGE_BYTES;
+        let mask = 0b101_u64;
+        let mut bytes = vec![0x42; PAGE_BYTES + 2 * body_width];
+        bytes.extend_from_slice(&mask.to_le_bytes());
+        let mut entry = ReadCacheEntry {
+            bytes: bytes.into_boxed_slice(), generation: 9, page: 2,
+            back_pages: u16::from_be_bytes([2, 0]), layout: CopyLayout::PageAndCluster, chances: 1,
+        };
+        let ptr = entry.bytes.as_ptr();
+        let mut payload = vec![0xc1; PAGE_BYTES + 2];
+        payload[0] = 0xaa;
+        payload[PAGE_BYTES + 1] = 0xbb;
+        assert_eq!(entry.refresh_cluster(WINDOW_UNIT - 1, &payload), Some(2));
+        assert_eq!(&entry.bytes[PAGE_BYTES - 2..PAGE_BYTES + 2], &[0x42, 0xaa, 0xbb, 0x42]);
+        assert_eq!(entry.refresh_cluster(4 * WINDOW_UNIT, &[0xcc; PAGE_BYTES]), Some(0));
+        assert!(entry.cluster_source(4 * WINDOW_UNIT).is_none());
+        assert_eq!(entry.refresh_cluster(6 * WINDOW_UNIT + 1, &[0xdd]), Some(1));
+        assert_eq!(&entry.bytes[PAGE_BYTES + body_width..PAGE_BYTES + body_width + 3], &[0x42, 0xdd, 0x42]);
+        let saved = entry.bytes.clone();
+        let too_wide = vec![0; MAX_OVERWRITE_REFRESH + 1];
+        assert_eq!(entry.refresh_cluster(0, &too_wide), None);
+        assert_eq!(entry.refresh_cluster(6 * WINDOW_UNIT, &too_wide), None);
+        assert_eq!(entry.bytes, saved);
+        assert_eq!(entry.bytes.as_ptr(), ptr);
+        assert_eq!(entry.cluster_mask(), u128::from(mask));
+        assert_eq!(entry.back_pages, u16::from_be_bytes([2, 0]));
     }
 
     #[test]

@@ -1361,6 +1361,25 @@ to assess the cost of invalidation; syscall timing varied widely on
 this guest. The fixture does not change write coherence or establish
 an advantage over another filesystem.
 
+### Check a cached header and body after an overwrite
+
+In the private Linux runtime, run `header-body-refresh.py CANDIDATE
+SCRATCH --baseline BASELINE`. Repeat with `--reverse --candidate-first`
+to read the body windows first and start each build pair with the
+candidate. Each arm primes one 4 KiB header and eight 8 KiB body windows
+on the local FUSE root, then checks the first owner reads after `fsync`.
+
+A header overwrite, a body overwrite, a write crossing an uncached gap,
+and a disjoint write each went from nine owner misses to nine hits.
+Each return pass asked for 68 KiB. The crossing write copied only the
+five cached header bytes and seven cached body bytes. The 69,828-byte
+cache charge stayed in place instead of dropping to zero; refresh adds
+no bytes to the existing charge. No-write sync hit on both builds.
+A larger overlapping overwrite, an append, and a truncate still dropped
+the entry on both builds. The fixture checks written bytes, EOF, and
+the entire file after read-only reimport. It does not measure storage I/O
+or latency.
+
 ### Check packed window retention after an overwrite
 
 Run `writable-retain.py BASELINE CANDIDATE SCRATCH --rounds 4` in the

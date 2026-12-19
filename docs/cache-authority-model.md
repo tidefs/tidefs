@@ -1036,7 +1036,7 @@ OpenZFS, and label any concurrency ceiling observed only in a unit test.
 ### Refresh resident read copies after a bounded overwrite
 
 On a local Linux FUSE root, an ordinary buffered write can leave a
-complete or plain packed owner-cache entry in place. Require a fully
+complete or packed owner-cache entry in place. Require a fully
 accepted write within the initially observed file size. Recheck that
 size and the file kind under the same owner lock that covers the write
 and cache publication. A changed size or failed recheck disables refresh;
@@ -1046,13 +1046,15 @@ and block-volume mirrors.
 
 For a complete file, replace the accepted subrange in place for writes
 up to 16 KiB, and require the entire write to fit the cached extent.
-Leave the file's cached length unchanged. An incomplete layout with a
-separate header or an EOF tail still takes the eviction path.
+Leave the file's cached length unchanged. An incomplete layout with an
+EOF tail still takes the eviction path.
 
-Intersect the write interval with the occupied bitmap, not the cluster's
-span. For writes up to 16 KiB, copy only accepted bytes that intersect an
-occupied window. A larger overlapping write evicts the whole entry. A
-disjoint write keeps the entry without a payload copy, regardless of size.
+For a packed cluster, intersect the write with the separate header, if
+present, and with occupied bitmap slots, not the cluster's span. For
+writes up to 16 KiB, copy only the intersections. A larger overlapping
+write evicts the whole entry. A disjoint write keeps the entry without a
+payload copy, regardless of size. The refresh does not change the cache
+charge, layout, or which ranges can be served.
 
 Refresh under the existing cache lock at the write publication point.
 Revoke pending fills and discard the inode's demand history even when

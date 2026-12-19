@@ -2287,6 +2287,25 @@ Proof. lia. Qed.
 Print Assumptions refreshed_window_matches_authoritative_overwrite.
 Print Assumptions accepted_overwrite_reads_only_supplied_bytes.
 
+(* The accepted interval may cross the gap between the separate header and
+   the first packed body. Body ranks are relative to the end of the header. *)
+Theorem header_and_body_refresh_are_exact
+    (A : Type) (before payload : nat -> A) header base width start stop slot byte :
+  header <= base -> byte < width ->
+  (forall h, h < header ->
+    refresh_window_byte before payload 0 header start stop 0 h =
+    overwrite_byte before payload start stop h) /\
+  (header <= header + slot * width + byte /\
+   refresh_window_byte before payload base width start stop slot byte =
+   overwrite_byte before payload start stop (base + slot * width + byte)).
+Proof.
+  intros Extent Covered. split.
+  - intros h H. replace h with (0 + 0 * header + h) at 2 by lia.
+    now apply refreshed_window_matches_authoritative_overwrite.
+  - split. lia. now apply refreshed_window_matches_authoritative_overwrite.
+Qed.
+Print Assumptions header_and_body_refresh_are_exact.
+
 (* One accepted callback can copy multiple disjoint resident intersections.
    Rejection or a zero-byte refresh contributes no activity. *)
 Definition refresh_sample (copied : option nat) : nat * nat :=
