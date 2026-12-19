@@ -23,7 +23,7 @@ use crate::{
         catalog::TargetKind,
         pool_root_wire::{self, Dataset},
         publish::WriteBase,
-        receipt::{admit_filesystem_writer, admit_pool_root, VerifiedPoolRoot},
+        receipt::{admit_filesystem_open, admit_filesystem_writer, admit_pool_root, VerifiedPoolRoot},
         Member,
     },
     root_authentication_wire as wire,
@@ -373,10 +373,13 @@ fn select_mount<'a>(
     writable: bool,
     owned: bool,
     stream_clean_reads: bool,
+    allow_split: bool,
     mut started: Option<&mut bool>,
 ) -> Result<KBox<SelectedMount<'a>>> {
     let (pool, name) = split_target(target)?;
-    let mut held = if writable {
+    let mut held = if writable && allow_split {
+        admit_filesystem_open(member, pool)?
+    } else if writable {
         admit_filesystem_writer(member, pool)?
     } else {
         admit_pool_root(member, pool, false)?
@@ -586,8 +589,16 @@ fn verify_root_once<'a>(
         writable,
         owned,
         !writable,
+        matches!(mode, Some(write::Checkpoint::Eligible)),
         started.as_deref_mut(),
     )?;
+    if selected.held.has_split_inventory() {
+        if !owned || selected.head != 0 || !selected.ranges.is_empty() {
+            return Err(ordinary::dirty());
+        }
+        selected.held.repair_split_inventory(started.ok_or_else(ordinary::unsupported)?)?;
+        return Ok(None); // Re-admit through the strict settled path.
+    }
     if selected.held.prepared.is_some() {
         let started = started.ok_or_else(ordinary::unsupported)?;
         recover_selected(&selected, key, started)?;
@@ -783,7 +794,7 @@ impl Live {
         let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
         // This is a read-only admission of the root, not a read-only mount.
         // The fold planner needs resident extents to quote the actual graph.
-        let selected = select_mount(member, target, &self.key, false, true, false, None)?;
+        let selected = select_mount(member, target, &self.key, false, true, false, false, None)?;
         if selected.head != 0 || selected.held.intent.is_some() {
             return Err(ordinary::unsupported());
         }
@@ -875,7 +886,7 @@ unsafe extern "C" fn tidefs_ordinary_claim_pool(
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, writable)?;
             let held = if writable {
-                admit_filesystem_writer(&member, name)?
+                admit_filesystem_open(&member, name)?
             } else {
                 admit_pool_root(&member, name, false)?
             };

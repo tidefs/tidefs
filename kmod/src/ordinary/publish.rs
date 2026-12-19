@@ -152,6 +152,7 @@ impl WriteBase {
             abandoned_overwrite_stop: None,
             prepared: None,
             intent_repair: None,
+            split_inventory: None,
         }))
     }
 

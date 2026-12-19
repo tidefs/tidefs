@@ -17184,17 +17184,17 @@ shared page turnover with its owner; this does not take it over, the EOF
 producer, FUSE mixed `syncfs`, or named block throughput. Stock install
 and matched-kernel comparison remain distinct.
 
-**Taken — session b851, native recovery of a split inventory selector.**
-Use the exact split exposed by [`dc52fdb54`](../validation/ordinary-native-vfs/README.md#private-span-replenishment-trial).
-Scope: writable native filesystem receipt admission and the named mount
-entry, using the existing checkpoint verifier. Leave the shared raw
-inventory and span format, checkpoint/rollover implementations, native
-block, FUSE, and the private replenishment caller unchanged. Require cold
-ownership without a repair at Pool claim, authenticated named admission
-before a repair, a repeatable second fault during repair, and no new
-allocation or acknowledgment until both span selectors are reread settled.
-Keep both cold readers exact. FUSE repair is a known control, not a way to
-qualify native repair.
+**Native named mount repairs a split empty inventory selector.** The
+[virtual cut and retry](../validation/ordinary-native-vfs/README.md#repair-the-split-inventory-with-native-vfs)
+qualified the same-member repair from the native writer's split failure.
+Headless claim and wrong-key mount issued no writes. The correct named
+mount repaired only the older selector, then a later native write and
+full sync reopened exact through both readers. A second I/O failure
+fenced the owner; fresh admission retried and completed. A missing mate
+and damaged selected inventory still refuse writable admission. Scope
+excludes native block, userspace and the private replenishment caller.
+Both native modules built against stock 7.3.8; exact packaged rerun and
+replenishment integration remain open.
 
 **Recovery prerequisite: distinguish a torn unselected append from damage to
 an acknowledged prefix.** The signed `6a1688f5e` receiver reproduced both

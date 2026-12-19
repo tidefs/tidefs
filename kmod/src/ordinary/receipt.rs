@@ -243,6 +243,13 @@ pub(crate) enum FilesystemIntentRepair {
     MissingWitness,
 }
 
+pub(super) struct SplitInventory {
+    copies: [raw_span_wire::Selector; 2],
+    first: usize,
+    choice: Choice,
+    stop: u64,
+}
+
 // Authority and inventory come from the same held member and selected
 // birth. Keep them together; a dataset decoder must not reopen by path or
 // combine this root with the index of another selection.
@@ -264,9 +271,54 @@ pub(crate) struct VerifiedPoolRoot<'a> {
     pub(super) abandoned_overwrite_stop: Option<u64>,
     pub(crate) prepared: Option<PreparedRoot>,
     pub(crate) intent_repair: Option<FilesystemIntentRepair>,
+    pub(super) split_inventory: Option<KBox<SplitInventory>>,
 }
 
 impl VerifiedPoolRoot<'_> {
+    #[allow(dead_code)] // Not a native block admission mode.
+    pub(crate) fn has_split_inventory(&self) -> bool {
+        self.split_inventory.is_some()
+    }
+
+    /// Only the exclusive named filesystem mount can call this, after
+    /// authenticating the entire selected view. No cursor exists yet.
+    #[inline(never)]
+    #[allow(dead_code)] // Not a native block admission mode.
+    pub(crate) fn repair_split_inventory(&self, started: &mut bool) -> Result<()> {
+        let repair = self.split_inventory.as_ref().ok_or_else(dirty)?;
+        let member = self.member;
+        let mate = repair.first ^ 1;
+        let offset = |slot| raw_receipt_wire::SPAN_SELECTOR + slot as u64 * raw_receipt_wire::ALIGN;
+        let mut read = [0; raw_span_wire::SELECTOR_LEN];
+        if self.write.is_some() || self.intent.is_some() || self.prepared.is_some()
+            || self.intent_repair.is_some() || self.empty_window_header.is_some()
+        {
+            return Err(dirty());
+        }
+        for at in raw_receipt_wire::OFFSETS {
+            member.evict_readback(at, raw_receipt_wire::LEN)?;
+        }
+        if *selector_copies(member, self.id)? != [Some(repair.choice); 3] {
+            return Err(dirty());
+        }
+        member.evict_readback(repair.stop, RECORD_HEADER_LEN)?;
+        super::publish::zero_tail(member, repair.stop)?;
+        for (i, copy) in repair.copies.iter().enumerate() {
+            member.evict_readback(offset(i), read.len())?;
+            member.read_exact(offset(i), &mut read)?;
+            if read != copy.encode(self.id) { return Err(dirty()); }
+        }
+        let next = repair.copies[repair.first].encode(self.id);
+        *started = true;
+        member.commit_sector(offset(mate), &next)?;
+        for i in [mate, repair.first] {
+            member.evict_readback(offset(i), read.len())?;
+            member.read_exact(offset(i), &mut read)?;
+            if read != next { return Err(dirty()); }
+        }
+        Ok(())
+    }
+
     /// Read-only admission can only quote capacity; it has no reusable
     /// writer credit and must estimate from the cold durable ceiling.
     pub(crate) fn first_placement_generation(&self) -> Result<u64> {
@@ -461,7 +513,7 @@ pub(crate) fn admit_pool_root<'a>(
     pool: &str,
     write: bool,
 ) -> Result<KBox<VerifiedPoolRoot<'a>>> {
-    admit(member, pool, write, false)
+    admit(member, pool, write, false, false)
 }
 
 /// A writable filesystem import may hold an exact prepared candidate, but
@@ -470,7 +522,17 @@ pub(crate) fn admit_filesystem_writer<'a>(
     member: &'a Member,
     pool: &str,
 ) -> Result<KBox<VerifiedPoolRoot<'a>>> {
-    admit(member, pool, true, true)
+    admit(member, pool, true, true, false)
+}
+
+/// A new native filesystem owner may hold a positively identified split
+/// empty inventory, but does not get its writable cursor until named repair.
+#[allow(dead_code)] // Not a native block admission mode.
+pub(crate) fn admit_filesystem_open<'a>(
+    member: &'a Member,
+    pool: &str,
+) -> Result<KBox<VerifiedPoolRoot<'a>>> {
+    admit(member, pool, true, true, true)
 }
 
 struct ReceiptSelection {
@@ -719,11 +781,12 @@ fn admit<'a>(
     pool: &str,
     write: bool,
     allow_prepared: bool,
+    allow_split: bool,
 ) -> Result<KBox<VerifiedPoolRoot<'a>>> {
     let (id, epoch, limit) = member.clean_identity(pool)?;
     let selected = classify_receipt(member, id, write, allow_prepared)?;
     let mut index = Index::new();
-    let (scan, mut replay) = replay_selected(member, id, limit, write, &selected, &mut index)?;
+    let (scan, mut replay) = replay_selected(member, id, limit, write, allow_split, &selected, &mut index)?;
     verify_selected_root(
         member, id, epoch, limit, write, allow_prepared, &selected, &scan, &mut replay, index,
     )
@@ -737,6 +800,7 @@ fn replay_selected(
     id: BlockStoreIdentity,
     limit: u64,
     write: bool,
+    allow_split: bool,
     selected: &ReceiptSelection,
     index: &mut Index,
 ) -> Result<(checkpoint::Scan, KBox<Replay>)> {
@@ -757,7 +821,11 @@ fn replay_selected(
         Some(&mut *index),
         None,
     )?;
-    if write && !scan.settled {
+    if write && !scan.settled && (!allow_split || !selected.settled || choice.intent.is_some()
+        || selected.prepared.is_some() || selected.intent_repair.is_some()
+        || scan.epoch == 0 || !scan.sealed.is_empty()
+        || scan.receipt.is_none() || scan.paired_root.is_none())
+    {
         return Err(unsupported());
     }
     let scan_limit = scan.end.min(scan.start.saturating_add(2 * raw_span_wire::TARGET));
@@ -912,7 +980,18 @@ fn verify_selected_root<'a>(
             "Pool root digest disagrees with selected receipt",
         ));
     }
-    let write = if write && pending.is_none() {
+    let split_inventory = if write && !scan.settled {
+        if pending.is_some() || at != scan.start || sequence != scan.next
+            || replay.records != scan.rows || replay.empty_window_header.is_some()
+            || record.sequence.checked_add(1) != Some(birth.sequence)
+            || range.end_offset.checked_add(RECORD_HEADER_LEN_U64) != Some(receipt_at)
+            || !scan.paired_root.is_some_and(|row| row.start == range.payload_offset - RECORD_HEADER_LEN_U64)
+        {
+            return Err(unsupported());
+        }
+        Some(check_split_inventory(member, id, limit, scan, *choice, at)?)
+    } else { None };
+    let write = if write && pending.is_none() && split_inventory.is_none() {
         // A selected serial span carries replay evidence, not append credit.
         // Genesis must rotate before its first userspace seal threshold.
         let append_end = if serial {
@@ -964,7 +1043,46 @@ fn verify_selected_root<'a>(
         abandoned_overwrite_stop,
         prepared: pending,
         intent_repair: selected.intent_repair,
+        split_inventory,
     }))
+}
+
+// The ordinary checkpoint reader already checked the complete inventory.
+// Bind its selection to the exact two images, including the direct parent,
+// before returning a plan that can write only the older image's slot.
+#[inline(never)]
+fn check_split_inventory(
+    member: &Member, id: BlockStoreIdentity, limit: u64, scan: &checkpoint::Scan,
+    choice: Choice, stop: u64,
+) -> Result<KBox<SplitInventory>> {
+    use raw_span_wire::{Chain, Selector, Step};
+    let mut copies = [None; 2];
+    let base = raw_receipt_wire::SPAN_SELECTOR;
+    let align = raw_receipt_wire::ALIGN;
+    let mut bytes = [0; raw_span_wire::SELECTOR_LEN];
+    for (i, copy) in copies.iter_mut().enumerate() {
+        member.read_exact(base + i as u64 * align, &mut bytes)?;
+        *copy = Selector::decode(&bytes, id);
+    }
+    let next = scan.selection;
+    let first = ((next.first_copy_offset() - base) / align) as usize;
+    let [Some(a), Some(b)] = copies else { return Err(unsupported()); };
+    let copies = [a, b];
+    let parent = copies[first ^ 1];
+    if copies[first] != next || parent.generation.checked_add(1) != Some(next.generation) {
+        return Err(unsupported());
+    }
+    let mut chain = Chain::new(id, next, Some(parent), limit);
+    let at = chain.descriptor_offset().map_err(|why| corrupt(base, why))?.ok_or_else(dirty)?;
+    let mut descriptor = [0; raw_span_wire::DESCRIPTOR_LEN];
+    member.read_exact(at, &mut descriptor)?;
+    if !matches!(chain.step(&descriptor).map_err(|why| corrupt(at, why))?,
+        Step::Inventory { start, end, metadata_end, .. }
+            if start == stop && end == scan.end && metadata_end == scan.metadata_end)
+    {
+        return Err(dirty());
+    }
+    Ok(KBox::new(SplitInventory { copies, first, choice, stop }, GFP_KERNEL)?)
 }
 
 #[inline(never)]

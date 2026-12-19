@@ -107,3 +107,45 @@ Theorem a_newly_selected_uncleared_window_does_not_replay_stale_bytes
     epoch old next birth :
   old < epoch -> ~ replayable epoch next old birth.
 Proof. exact (aborted_or_replaced_window_is_not_replayed epoch old next birth). Qed.
+
+(* Restrict the native named-mount repair to a positive split witness.
+   These inputs stand for the exact decoded direct predecessor pair, a
+   freshly checked empty inventory and its unchanged settled Pool receipt.
+   The model does not grant graph authenticity from a span selector. *)
+Definition native_span_claim pair empty settled :=
+  andb pair (andb empty settled).
+
+Definition native_span_repair pair empty settled named exact_pair exact_receipts exact_stop :=
+  andb (native_span_claim pair empty settled)
+    (andb named (andb exact_pair (andb exact_receipts exact_stop))).
+
+Definition native_span_append repairs first second reread :=
+  andb repairs (andb (clear_span_repair first second) reread).
+
+Theorem native_claim_without_named_authority_is_inert pair empty settled copies receipts stop :
+  native_span_repair pair empty settled false copies receipts stop = false.
+Proof. unfold native_span_repair; destruct (native_span_claim pair empty settled); reflexivity. Qed.
+
+Theorem native_span_repair_requires_all_current_witnesses pair empty settled named copies receipts stop :
+  native_span_repair pair empty settled named copies receipts stop = true <->
+    pair = true /\ empty = true /\ settled = true /\ named = true /\
+    copies = true /\ receipts = true /\ stop = true.
+Proof. unfold native_span_repair, native_span_claim; repeat rewrite Bool.andb_true_iff; tauto. Qed.
+
+Theorem native_span_no_append_on_interruption repairs first second reread :
+  (first = false \/ second = false \/ reread = false) ->
+  native_span_append repairs first second reread = false.
+Proof. unfold native_span_append, clear_span_repair.
+  destruct repairs, first, second, reread; simpl; intuition discriminate.
+Qed.
+
+Theorem native_span_failed_mate_is_retryable survivor mate selected :
+  survivor = Some selected ->
+  repair_span_mate survivor mate selected = (Some selected, Some selected) /\
+  native_span_append true true false false = false.
+Proof. intros ->; rewrite span_repair_with_exact_survivor_restores_only_mate; auto. Qed.
+
+Print Assumptions native_claim_without_named_authority_is_inert.
+Print Assumptions native_span_repair_requires_all_current_witnesses.
+Print Assumptions native_span_no_append_on_interruption.
+Print Assumptions native_span_failed_mate_is_retryable.

@@ -861,6 +861,38 @@ userspace recovery path, not native repair or an acceptance fallback.
 | Native and FUSE before and after the two selector faults | `00a25567be38ce8b5cdd7898484e62052f2ac1dec734c02e3b93636dab947e46` |
 | FUSE repair and subsequent native handback | `c3a0648e09ee04365e801edcc6f8b563b75f49b94b4c6dc1b37094cb07ab4131` |
 
+### Repair the split inventory with native VFS
+
+The installed `96fdbadbc` control refused writable import on the real
+split described above. The recovery candidate held that same member
+without writing at Pool claim. A wrong-key mount returned `EKEYREJECTED`
+with zero device writes. An authenticated named mount repaired only the
+older selector (the 88-byte image was the only member difference),
+without moving any of the three Pool receipts or issuing a range.
+After a QEMU kill, both cold readers returned the exact 57 acknowledged
+writes, EOF and metadata. The next native overwrite and full `fsync`
+also recovered exactly through both readers.
+
+An injected error writing the repair at sector 544 returned `EIO` and
+fenced the live Pool; the immediate remount failed with `EUCLEAN`.
+The member remained byte-for-byte identical to the interrupted seed.
+Both readers recovered the original file, a fresh native owner repaired
+it, and an independent follow-up write and full `fsync` passed both cold
+readers again. An erased mate and a damaged selected inventory refused
+writable claim without changing the member; the erased-mate case still
+read exactly through both cold readers. An ordinary settled member
+remained readable. These are 26 virtual boots on stock Linux 7.3.8 with
+the installed `96fdbadbc` CLI and a candidate kernel VFS module, not an
+exact whole-package install of this change or a physical power cut.
+The native block module built, but this repair mode is not granted to it.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Rocq 9.3 log (13 closed results across both models) | `6e9db3f5ed9bbd639715fb8284950043bbf2aae70e099539594e8b951729ff81` |
+| Linux 7.3.8 native VFS module | `a267464a387a98780b7ec529dffc731923898411a536c1e730b3fe003b15c433` |
+| Linux 7.3.8 native block module | `7c214c5f10e9806ca6291d5c11030d25f360ac69ea72c16a73d4c4ff067439ef` |
+| Mounted repair, refusal and cut check-list | `a3000b71a70ddecd56649263e396085bddf9e23afec7038dc3098eb3f4727be4` |
+
 ## Same-member read-only prefix
 
 Run `run.py` with the installed CLI, kernel and VFS module, two fresh
