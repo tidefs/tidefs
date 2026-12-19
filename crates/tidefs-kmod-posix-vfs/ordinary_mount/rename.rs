@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Durable regular-file moves, last-link replacement, and live alias edits.
+//! Durable regular-file moves, replacement, and live alias edits.
 use super::{
     directory_edit::{self, Key},
     envelope::{self, metadata_key, u64_at},
@@ -103,6 +103,8 @@ pub(super) fn plan(
         return Err(unsupported());
     }
     let id = reference.id;
+    let victim_links = victim_links(&state.namespace, r.victim)?;
+    let keep_victim = victim_links > 1;
     const SLOTS: u64 = wire::FILESYSTEM_ROOT_SLOT_COUNT;
     if selected.slot != selected.transaction % SLOTS {
         return Err(dirty());
@@ -135,16 +137,19 @@ pub(super) fn plan(
             metadata_key(id, &wire::inode_name(tx, r.destination)),
             metadata_key(id, &wire::directory_name(tx, r.destination)),
         ];
-        if keys[..if cross { 7 } else { 5 }].iter().copied().all(vacant) {
-            chosen = Some(keys);
+        let victim_key = keep_victim.then(|| metadata_key(id, &wire::inode_name(tx, r.victim)));
+        if keys[..if cross { 7 } else { 5 }].iter().copied().all(vacant)
+            && victim_key.is_none_or(vacant)
+        {
+            chosen = Some((keys, victim_key));
             break;
         }
         tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
     }
-    let [pkey, ikey, dkey, skey, mkey, npkey, ndkey] = chosen.ok_or(code::ENOSPC)?;
+    let ([pkey, ikey, dkey, skey, mkey, npkey, ndkey], victim_key) = chosen.ok_or(code::ENOSPC)?;
     let objects = held.objects();
     let mut sb = alloc(&state.superblock)?;
-    let mut retirement = (r.victim != 0)
+    let mut retirement = (victim_links == 1)
         .then(|| Retirement::new(held, id, r.victim, state))
         .transpose()?;
     let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
@@ -152,6 +157,7 @@ pub(super) fn plan(
     let mut parent = None;
     let mut source = None;
     let mut destination = None;
+    let mut victim = None;
     let mut directory = None;
     let mut new_directory = None;
     let mut sb_index = None;
@@ -181,8 +187,12 @@ pub(super) fn plan(
                         n if cross && n == r.destination => destination = Some((at, bytes)),
                         n if n == r.child => source = Some((at, bytes)),
                         n if n == r.victim => {
-                            removed = true;
-                            continue;
+                            if keep_victim {
+                                victim = Some((at, bytes));
+                            } else {
+                                removed = true;
+                                continue;
+                            }
                         }
                         _ => (),
                     }
@@ -273,6 +283,17 @@ pub(super) fn plan(
             .max((u64_at(target, MTIME_OFFSET)? as i64).saturating_add(1))
             .max((u64_at(target, CTIME_OFFSET)? as i64).saturating_add(1));
     }
+    let linked_victim = if let Some(key) = victim_key {
+        let (at, mut bytes) = victim.ok_or_else(unsupported)?;
+        if u32_at(&bytes, 28)? != 2 || u32_at(&bytes, 44)? != victim_links {
+            return Err(dirty());
+        }
+        bytes[44..48].copy_from_slice(&(victim_links - 1).to_le_bytes());
+        changed = changed.max((u64_at(&bytes, CTIME_OFFSET)? as i64).saturating_add(1));
+        Some((at, bytes, key))
+    } else {
+        None
+    };
     let changed = changed as u64;
     let mut update = |at, bytes: &mut [u8], k, delta| -> Result<()> {
         let rev = u64_at(bytes, 136)?.checked_add(1).ok_or(code::EOVERFLOW)?;
@@ -294,6 +315,10 @@ pub(super) fn plan(
     if let Some((at, target)) = destination.as_mut() {
         update(*at, target, npkey, Some(i64::from(r.victim == 0)))?;
     }
+    let linked_victim = linked_victim.map(|(at, mut bytes, key)| {
+        update(at, &mut bytes, key, None)?;
+        Ok::<_, Error>((bytes, key))
+    }).transpose()?;
     let edit = directory.ok_or_else(dirty)?;
     if manifest.len() > wire::MANIFEST_INLINE_BYTES {
         return Err(unsupported());
@@ -325,6 +350,11 @@ pub(super) fn plan(
     } else {
         None
     };
+    // Keep the existing parent/source/table suffix so recovery can locate
+    // the move before it knows whether the victim is still linked.
+    if let Some((bytes, key)) = linked_victim {
+        push(&mut graph, bytes, key)?;
+    }
     for (bytes, k) in [(parent, pkey), (source, ikey), (edit.root, dkey)] {
         push(&mut graph, bytes, k)?;
     }
@@ -343,6 +373,39 @@ pub(super) fn plan(
 fn signed_root_key(id: [u8; 16], generation: u64, signed: &[u8]) -> Key {
     let digest = *blake3::hash(signed).as_bytes();
     volume_keys_wire::semantic(&id, 1, generation, &digest, name_key)
+}
+
+fn victim_links(namespace: &super::namespace::Namespace, victim: u64) -> Result<u32> {
+    if victim == 0 {
+        return Ok(0);
+    }
+    let links = namespace.attr(victim)?.links();
+    if links == 0 {
+        return Err(dirty());
+    }
+    Ok(links)
+}
+
+// Only a last-link victim can change the inode count or allocation. The
+// returned prefix length includes the live victim inode and its receipt;
+// exact re-planning checks the entire successor, not just this count.
+fn recover_victim(
+    held: &VerifiedPoolRoot<'_>,
+    id: [u8; 16],
+    old: &wire::Commit,
+    new: &wire::Commit,
+    state: &envelope::Verified,
+    victim: u64,
+) -> Result<usize> {
+    let links = victim_links(&state.namespace, victim)?;
+    let count = old.inode_count.checked_sub(u64::from(links == 1)).ok_or_else(dirty)?;
+    if new.inode_count != count
+        || (links == 1
+            && unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim)
+    {
+        return Err(dirty());
+    }
+    Ok(usize::from(links > 1))
 }
 
 // The five consecutive typed records identify the cross-parent request,
@@ -402,18 +465,12 @@ fn recover_cross(
         &b, directory_edit::page_edges(&rows[b_at..]), &objects, id, new.transaction, child, None,
     )?;
     let victim = state.namespace.lookup(destination, &to)?;
-    let expected_count = old.inode_count.checked_sub(u64::from(victim != 0)).ok_or_else(dirty)?;
-    if new.inode_count != expected_count
-        || (victim != 0
-            && unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim)
-    {
-        return Err(dirty());
-    }
+    let retained = recover_victim(held, id, old, new, state, victim)?;
     let a_pages = directory_edit::prepared_pages(
         &a, directory_edit::page_edges(&rows[a_at..]), &objects, id, new.transaction,
     )?;
-    let pages = a_pages + b_pages;
-    let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
+    let prefix = a_pages + b_pages + retained;
+    let first = suffix.checked_sub(2 * prefix as u64).ok_or_else(dirty)?;
     let r = Rename {
         parent,
         destination,
@@ -423,7 +480,7 @@ fn recover_cross(
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };
     let graph = plan(held, reference, old, state, &r, key, Some(first), None)?;
-    if graph.len() != CROSS_FIXED + pages {
+    if graph.len() != CROSS_FIXED + prefix {
         return Err(dirty());
     }
     verify_prepared_graph(held, row, reference, &graph)?;
@@ -498,7 +555,7 @@ pub(super) fn recover(
     }
     let edges = directory_edit::page_edges(&rows[at..]);
     let to;
-    let (edit, victim, pages) = if removed {
+    let (edit, victim, prefix) = if removed {
         if new.inode_count != old.inode_count {
             return Err(dirty());
         }
@@ -531,23 +588,18 @@ pub(super) fn recover(
         )?;
         to = name;
         let victim = state.namespace.lookup(parent, &to)?;
-        if new.inode_count != old.inode_count {
-            if inserted || victim == 0
-                || unlink::cleared_inode(held, id, new.transaction, &state.superblock)? != victim
-            {
-                return Err(dirty());
-            }
-        } else if victim != 0 {
+        if inserted && victim != 0 {
             return Err(dirty());
         }
+        let retained = recover_victim(held, id, old, new, state, victim)?;
         let edit = if inserted {
             NameEdit::Insert(&to)
         } else {
             NameEdit::Move { from: prior.ok_or_else(dirty)?, to: &to }
         };
-        (edit, victim, pages)
+        (edit, victim, pages + retained)
     };
-    let prefix = pages + if checkpoint.is_some() { 3 } else { 0 };
+    let prefix = prefix + if checkpoint.is_some() { 3 } else { 0 };
     let first = suffix.checked_sub(2 * prefix as u64).ok_or_else(dirty)?;
     let checkpoint = checkpoint.map(|file| {
         let birth = prepared.placement.checked_sub((FIXED + prefix) as u64)

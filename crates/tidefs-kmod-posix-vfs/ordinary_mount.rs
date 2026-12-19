@@ -1257,16 +1257,10 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             let request = rename::Rename {
                 parent, destination, child, victim, edit: rename::NameEdit::Move { from, to }, stamp,
             };
-            let detached = (victim != 0)
-                .then(|| {
-                    live.prepare_detach(
-                        live.current.as_ref().unwrap_or(&state.namespace),
-                        victim,
-                        stamp,
-                        false,
-                        victim_write_access,
-                    )
-                })
+            let resident = live.current.as_ref().unwrap_or(&state.namespace);
+            let victim_links = if victim == 0 { 0 } else { resident.attr(victim)?.links() };
+            let detached = (victim_links == 1)
+                .then(|| live.prepare_detach(resident, victim, stamp, false, victim_write_access))
                 .transpose()?;
             let mut started = false;
             let operation = (|| {
@@ -1291,6 +1285,12 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     *victim_attr = attr;
                     live.detached.insert(pin);
                     live.detached_bytes = total;
+                } else if victim != 0 {
+                    let attr = ns.attr(victim)?;
+                    if attr.links() == 0 || attr.links().checked_add(1) != Some(victim_links) {
+                        return Err(ordinary::dirty());
+                    }
+                    *victim_attr = attr;
                 }
                 live.current = Some(ns);
                 live.writer = writer;

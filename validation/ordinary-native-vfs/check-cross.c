@@ -277,14 +277,16 @@ int main(int argc, char **argv)
     struct stat pa, pb, a, b, file, moved, tmp, old_victim;
     if ((argc != 4 && argc != 5) || chdir(argv[2])) return 2;
     int replace = !strcmp(argv[3], "1"), victim = -1;
-    int link = argc == 5;
+    int retained = argc == 5 && (!strcmp(argv[4], "replacealiasone") || !strcmp(argv[4], "replacealiastwo"));
+    int link = argc == 5 && !retained;
     int unlink = link && (!strcmp(argv[4], "unlinksame") || !strcmp(argv[4], "unlinkcross"));
     int same = link && (!strcmp(argv[4], "same") || !strcmp(argv[4], "unlinksame"));
     const char *phase = argv[1];
     int live = !strcmp(phase, "crosslive"), fault = !strcmp(phase, "crossfault");
     int after = !strcmp(phase, "crossnew");
     int da = open("a", O_DIRECTORY | O_RDONLY), db = open("b", O_DIRECTORY | O_RDONLY);
-    int held = open(after && !link ? "b/destination" : "a/source", O_RDONLY);
+    int target_dir = retained && !strcmp(argv[4], "replacealiasone") ? da : db;
+    int held = after && !link ? openat(target_dir, "destination", O_RDONLY) : openat(da, "source", O_RDONLY);
     if (!strncmp(phase, "crosssync", 9)) {
         expect(unlink && da >= 0 && db >= 0 && held >= 0);
         return check_checkpoint(phase, same ? da : db, held);
@@ -302,6 +304,49 @@ int main(int argc, char **argv)
         return check_unlink(da, same ? da : db, held, file, same ? pa : pb, live, fault, after);
     if (link)
         return check_link(da, same ? da : db, held, file, pa, same ? pa : pb, live, fault, after);
+    if (retained) {
+        expect(replace);
+        int alias = openat(db, "survives", O_RDONLY);
+        expect(alias >= 0 && original_victim(alias, &old_victim, after ? 1 : 2));
+        expect(old_victim.st_ino != file.st_ino);
+        fprintf(stderr, "M3:cross-victim=%ju\n", (uintmax_t)old_victim.st_ino);
+        if (live || fault) {
+            victim = openat(target_dir, "destination", O_RDWR | O_DSYNC);
+            expect(victim >= 0 && original_victim(victim, &tmp, 2));
+            expect(tmp.st_ino == old_victim.st_ino);
+            expect(renameat2(da, "source", target_dir, "destination", RENAME_NOREPLACE) == -1 && errno == EEXIST);
+            int rc = renameat(da, "source", target_dir, "destination"), err = rc < 0 ? errno : 0;
+            fprintf(stderr, "M3:cross-rename rc=%d errno=%d\n", rc, err);
+            if (fault) {
+                expect(rc == -1 && (err == EIO || err == EUCLEAN));
+                expect(fsync(da) == -1 && errno == EIO);
+                expect(fsync(db) == -1 && errno == EIO);
+                expect(pwrite(victim, "!", 1, 0) == -1 && errno == EIO);
+                expect(fsync(victim) == -1 && errno == EIO);
+                fputs("M3:cross-victim-writer-fenced\n", stderr);
+                return 0;
+            }
+            expect(rc == 0 && fsync(da) == 0 && fsync(db) == 0);
+            expect(original_victim(victim, &tmp, 1) && tmp.st_ino == old_victim.st_ino);
+            expect(advanced(tmp.st_ctim, old_victim.st_ctim) && !advanced(tmp.st_mtim, old_victim.st_mtim)
+                   && !advanced(old_victim.st_mtim, tmp.st_mtim));
+            expect(original_victim(alias, &tmp, 1) && tmp.st_ino == old_victim.st_ino);
+            after = 1;
+        } else if (!after) {
+            int named = openat(target_dir, "destination", O_RDONLY);
+            expect(named >= 0 && original_victim(named, &tmp, 2) && tmp.st_ino == old_victim.st_ino);
+            expect(close(named) == 0);
+        }
+        expect(close(alias) == 0);
+        if (after) {
+            expect(fstatat(da, "source", &tmp, 0) == -1 && errno == ENOENT);
+            int named = openat(target_dir, "destination", O_RDONLY);
+            expect(named >= 0 && payload(named) && fstat(named, &tmp) == 0);
+            expect(tmp.st_ino == file.st_ino && tmp.st_nlink == 1 && close(named) == 0);
+        }
+        fprintf(stderr, "M3:cross-inode=%ju\n", (uintmax_t)file.st_ino);
+        return 0;
+    }
     if (replace && !after) {
         /* The fault arm stays linked; use an admitted overwrite profile so
          * pwrite checks the fence rather than the ordinary write flags. */

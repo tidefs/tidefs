@@ -210,9 +210,15 @@ crossseed)
     printf '%s\n' 'cross parent durable bytes' >/child/a/source
     $bb chmod 640 /child/a/source
     if $bb grep -qw tidefs_cross_replace=1 /proc/cmdline; then
-        printf '%s\n' 'displaced victim bytes' >/child/b/destination
-        $bb chmod 604 /child/b/destination
-        $bb sync -f /child/b/destination
+        target_dir=b
+        if $bb grep -qw tidefs_link=replacealiasone /proc/cmdline; then target_dir=a; fi
+        victim=/child/$target_dir/destination
+        printf '%s\n' 'displaced victim bytes' >"$victim"
+        $bb chmod 604 "$victim"
+        if $bb grep -Eq 'tidefs_link=replacealias(one|two)' /proc/cmdline; then
+            $bb ln "$victim" /child/b/survives
+        fi
+        $bb sync -f "$victim"
     fi
     if $bb grep -qw tidefs_link=unlinksame /proc/cmdline; then
         $bb ln /child/a/source /child/a/destination

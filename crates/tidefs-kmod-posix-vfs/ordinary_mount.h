@@ -694,8 +694,12 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 				   &child, &parent, &destination, &displaced);
 	if (!rc) {
 		if (victim) {
-			clear_nlink(victim);
-			victim->i_private = view;
+			if (displaced.links) {
+				set_nlink(victim, displaced.links);
+			} else {
+				clear_nlink(victim);
+				victim->i_private = view;
+			}
 			inode_set_ctime_to_ts(victim, ns_to_timespec64(displaced.times[2]));
 		}
 		i_size_write(old_dir, parent.size);

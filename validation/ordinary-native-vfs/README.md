@@ -1408,6 +1408,50 @@ and detached append and mappings are outside this result.
 | Module stage, `native-replace-held-build-retry.nokU6A` | `ac8df7e883b4ed8e2655a8f87a76c033297f6c7dd0dda070974deec93242fbb6` |
 | Namespace suite log, same stage | `3b1bf28896943bb32280e008a97c731f9bf9062b1e908d83597c9bb4e2101140` |
 
+#### Preserve a second link during native replacement
+
+On installed `a67641d92`, replacing a regular file with two names through
+ordinary native VFS returned `EOPNOTSUPP`. Both the same-directory and
+cross-directory attempts preserved all names, both inode identities, and
+the entire member. The installed native and FUSE cold readers agreed.
+Ext4 completed both replacements and preserved the displaced inode at its
+other name, with one link. Its open writer could still commit new bytes.
+
+The rebuilt VFS module, booted with the installed `a67641d92` CLI and
+Linux 7.3.8 kernel, matched ext4. The destination selected the moved
+source. The original victim descriptor and the surviving alias still
+referred to the same inode with one link. A synchronous overwrite through
+the descriptor changed the surviving alias, not the destination. After
+abrupt stops, both cold carriers recovered the two exact inode identities
+and file contents. The same- and cross-directory comparisons each ran
+seven boots on the stock and rebuilt arms.
+
+The `--cross-rename-only` regression ran 88 boots. It compares vacant,
+last-link replacement and surviving-link replacement with inline and
+indexed directory tables. In the surviving-link cases, an acknowledged
+rename advanced the displaced inode's `ctime` without changing its `mtime`.
+First-selector write errors fenced directory sync and the old writer.
+Cold read-only native VFS still observed the predecessor without changing
+the member. Ordinary media damage to the prepared victim inode prevented
+repair without changing the member. Intact repair exposed the same two
+inodes and their exact link counts to both cold carriers. These are VM I/O
+faults, not physical power cuts or an integrated performance result.
+
+`NativeLinkedVictim.v` checks the exact surviving link update and held
+identity, an isolated subsequent linked edit, the unselected predecessor,
+and the exact-repair requirement. The namespace checker checked 242 closed
+theorems and matched the production expressions. The model assumes the
+repair verifier establishes graph equality; it does not prove the bytes
+persisted by a device.
+
+| Guest b851 evidence | SHA-256 |
+| --- | --- |
+| Stock and ext4 checks (`native-replace-alias-fixture.CiTCcn/baseline`) | `186509353def9826227885e48cd39dc452580f73fc530e8d19965ecdfa9f82a3` |
+| Rebuilt module (`native-replace-alias-build.nJYOwt`) | `151c09e81c74392fb3734d018261f2f1b48ca6a8dd310edbf180abeff6d42cbb` |
+| Rebuilt and ext4 checks (`native-replace-alias-candidate.CYHkck/success`) | `c1227a6f112c4f5398477c32077fcfb4adc46b6855c77e310f74837edd27752d` |
+| Recovery checks (`native-replace-alias-regression.tEqBl8`) | `21915b42d1367f40871407675e9698d0fffd3b00679f7e24152a0a96ac52dfed` |
+| Namespace checker log (`native-replace-alias-proof.aYyL0x`) | `f671968524d81609e3ed76e290f983de3c0af470abef1a6463d552f447a44461` |
+
 #### Hold a writer across the last native unlink
 
 On the exact `c96ff5bd4` install, use a small file written and fully synced

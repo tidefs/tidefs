@@ -13233,6 +13233,38 @@ independent recovery with old and new valid windows. The earlier failed
 128 KiB row stays in the record. A capacity pass is not the sustained
 throughput/p95 or power-cut pass.
 
+#### Replace a native file while keeping its other link
+
+An ordinary singleton replacement removes two name bindings and installs
+one. When the destination inode still has another link, do not use the
+last-link plan and do not stage an orphan. Publish the exact directory edit
+and one new revision of the displaced inode with its link count decremented.
+Keep its allocation, data version, mtime and payload graph. The old open
+handle and surviving alias keep one live inode. Changes through that handle
+follow the existing linked-file write and sync path. The moved source and
+other entries keep their bytes. The counterexample on installed `a67641d92`
+returned `EOPNOTSUPP` and left the selected member unchanged; ext4 recovered
+both identities and the surviving alias's subsequent acknowledged edit.
+
+Use the existing inode record and the same selector protocol. Charge the
+one extra inode and receipt in the exact graph plan. Put them before the
+existing directory records so the fixed suffix still identifies the move.
+During interrupted selection, reconstruct the move from the staged table
+and predecessor namespace. The predecessor victim's link count determines
+whether the allocator can clear the inode and whether the graph must include
+that extra inode. Neither inference authorizes recovery: re-plan and verify
+the entire exact graph, receipt order and selected Pool state before sealing.
+Do not persist a separate marker or change the shared reader, selector, or
+release format. Native I/O keeps its existing mutex and fencing. This slice
+does not admit pending writes, multiply linked sources, or other file types.
+
+Check same- and cross-directory replacement with a live writer against ext4,
+then reopen cold through both native VFS and FUSE. Reject a first-selector
+write fault at the mount, observe the predecessor without a repair write, and
+require exact successor recovery when the prepared graph is intact. A damaged
+prepared victim inode must not settle. Keep the existing last-link and vacant
+rename controls. Do not treat this POSIX fix as a performance result.
+
 #### Bound the foreground work of a native name edit
 
 The exact-frame recheck left native throughput at 0.209 of OpenZFS. It

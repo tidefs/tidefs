@@ -1537,6 +1537,7 @@ def selected_before_retirement(disk, read_only=False, donors=()):
 
 def native_cross_rename(fill, replace, link=None):
     unlink = link in ('unlinksame', 'unlinkcross')
+    retained = link in ('replacealiasone', 'replacealiastwo')
     slots = (282624, 286720, 290816)
     tag = f'link-{link}-fill{fill}' if link else f'cross{"-replace" if replace else ""}-fill{fill}'
     seed = work / f'{tag}-seed.raw'
@@ -1552,6 +1553,10 @@ def native_cross_rename(fill, replace, link=None):
     def selectors(image):
         with image.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
             return [media[o:o + RAW_CHOICE_BYTES] for o in slots]
+
+    def digest(image):
+        with image.open('rb') as f:
+            return hashlib.file_digest(f, 'sha256').digest()
 
     with seed.open('xb') as f:
         f.truncate(96 << 20)
@@ -1572,7 +1577,7 @@ def native_cross_rename(fill, replace, link=None):
                            f'sector = "{slots[(gen + 1) & 1] // 512}"\n')
             fault = f'blkdebug:{cfg}:{arm}'
         observed, live_victim, pinned = run(arm, 'crossfault' if armed else 'crosslive', label, fault)
-        assert live_victim == victim and pinned == int(replace and not armed)
+        assert live_victim == victim and pinned == int(replace and not armed and not retained)
         if replace and armed:
             console = evidence / f'{tag}-{label}.console'
             assert console.read_text(errors='replace').splitlines().count('M3:cross-victim-writer-fenced') == 1
@@ -1581,12 +1586,13 @@ def native_cross_rename(fill, replace, link=None):
         assert u64(witness, 0) == gen + 1 and u64(witness, 8) > birth
         if armed:
             assert stage[:2] == old[:2] and not observed
+            before = digest(arm)
             assert run(arm, 'crossold', 'prepared-old') == (identity, victim, 0)
-            assert selectors(arm) == stage
+            assert selectors(arm) == stage and digest(arm) == before
             broken = work / f'{tag}-damaged.raw'
             sp.run(['cp', '--sparse=always', arm, broken], check=True)
             with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_WRITE) as image:
-                if unlink:
+                if unlink or retained:
                     # Locate the candidate inode by authenticated payload
                     # identity, not by an append-count assumption. Receipts
                     # and retained directory pages can change its sequence.
@@ -1597,7 +1603,7 @@ def native_cross_rename(fill, replace, link=None):
                         if (u64(image, cursor + 16) > birth
                                 and u64(image, cursor + 16) <= u64(witness, 8)
                                 and image[payload:payload + 8] == b'VFSINOD1'
-                                and u64(image, payload + 12) == int(identity[0])
+                                and u64(image, payload + 12) == int((victim if retained else identity)[0])
                                 and image[payload + 44:payload + 48] == (1).to_bytes(4, 'little')):
                             candidates.append(payload + 44)
                         cursor += 224 + length
@@ -1609,15 +1615,16 @@ def native_cross_rename(fill, replace, link=None):
                 image[where] ^= 0x80
                 image.flush()
                 os.fsync(f.fileno())
+            before = digest(broken)
             run(broken, 'crossrefuse', 'prepared-damaged')
-            assert selectors(broken) == stage
+            assert selectors(broken) == stage and digest(broken) == before
             broken.unlink()
-            assert run(arm, 'crossrepair', 'prepared-sealed') == (identity, [], 0)
+            assert run(arm, 'crossrepair', 'prepared-sealed') == (identity, victim if retained else [], 0)
         else:
             assert observed == identity
         assert selectors(arm) == [witness] * 3
-        assert run(arm, 'crossnew', f'{label}-native') == (identity, [], 0)
-        assert run(arm, 'crossfuse', f'{label}-fuse') == (identity, [], 0)
+        assert run(arm, 'crossnew', f'{label}-native') == (identity, victim if retained else [], 0)
+        assert run(arm, 'crossfuse', f'{label}-fuse') == (identity, victim if retained else [], 0)
         arm.unlink()
     if unlink:
         writer = work / f'{tag}-writer.raw'
@@ -2567,6 +2574,10 @@ if not link_only and not unlink_only:
         for fill in (0, 20):
             native_cross_rename(fill, replace)
             print(f'PASS cross-directory {"replacement" if replace else "vacant"} rename fill={fill}')
+    for link in ('replacealiasone', 'replacealiastwo'):
+        for fill in (0, 20):
+            native_cross_rename(fill, True, link)
+            print(f'PASS ordinary native replacement with surviving link {link} fill={fill}')
 if not cross_only and not unlink_only:
     for link in ('same', 'cross'):
         for fill in (0, 20):
