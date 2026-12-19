@@ -35004,11 +35004,12 @@ both alternating scans retained all 112 warm copies at the original
 charge. Returning scans could still take over. Each incurred 16 extra
 refills on its next pass, with fewer total fills across the trial.
 
-**Taken — measure native read-only reopen payback (session `1550dd71`).**
-Compare the ordinary native VFS and FUSE on one sealed mixed-size Pool
-through repeated verified passes, starting the clock before import.
-Check the cost of a pass after clean page discard separately. Keep the
-existing carrier defaults and all admission and ownership checks.
+**Measured — native read-only did not recover its startup cost.**
+On the [sealed mixed-size Pool](../validation/owner-cache-scan/README.md#measure-native-startup-payback-across-repeated-passes),
+native ran resident repeat passes faster but trailed FUSE on median
+total time through pass eight in both carrier orders. It also trailed
+after discard advice, where file-page residency was unknown. Keep FUSE
+as the default and preserve the admission and ownership checks.
 
 **Compare fixed native and FUSE read-only reopens.**
 The [matched comparison](../validation/owner-cache-scan/README.md#compare-native-and-fuse-read-only-reopens)

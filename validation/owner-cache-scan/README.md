@@ -3912,6 +3912,11 @@ default carrier change or parity with OpenZFS or CephFS.
 
 ### Measure native startup payback across repeated passes
 
+Native read-only ran the resident repeat passes faster, but its startup
+cost did not pay back within eight passes in either run's median. Keep
+FUSE as the default. This comparison does not rank TideFS against
+OpenZFS or CephFS.
+
 Use the packaged CLI, its Linux kernel, the matching ordinary native
 VFS module, and a static BusyBox. Start with two empty work directories.
 Run the same mixed image in opposite carrier orders:
@@ -3933,3 +3938,35 @@ kernel supports that observation. An unavailable observation does not
 prove eviction. Application pass times exclude the discard work;
 cumulative times include it. FUSE owner counters and virtual member
 sectors count different work from application reads.
+
+On December 19, 2026, two counterbalanced runs used the packaged
+`tidefs/tidefs@bc545c5032` CLI and native module with Linux 7.3.8.
+Each run alternated which carrier and advice condition went first,
+and the repeat reversed that sequence. Cells show median cumulative
+milliseconds as **FUSE / native** for eight pairs per row.
+
+| Run | Between passes | Mount ready | Through pass 1 | Through pass 4 | Through pass 8 | Native ahead at pass 8 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| First | No advice | 317 / 525 | 548 / 688 | 716 / 828 | 972 / 1,036 | 3 of 8 |
+| Repeat | No advice | 270 / 512 | 443 / 671 | 622 / 837 | 880 / 1,060 | 1 of 8 |
+| First | Discard advice | 299 / 504 | 500 / 665 | 795 / 992 | 1,203 / 1,436 | 2 of 8 |
+| Repeat | Discard advice | 271 / 514 | 470 / 671 | 805 / 1,007 | 1,237 / 1,474 | 0 of 8 |
+
+The resident pass 2–8 medians span 56–67 ms on FUSE and 51–55 ms on
+native. The startup difference still dominates at pass eight. Native
+read 14,872 virtual member sectors by mount readiness versus 55,296 on
+FUSE. Neither read another member sector during the passes. These are
+virtual block counts, not physical-media reads.
+
+The packaged kernel disables `cachestat`, so file-page residency after
+discard advice is unknown for both carriers. FUSE served 168 owner
+cache hits (30,109,464 bytes) per advice arm and none without advice.
+Fills stayed at 24. This shows more reads reached the owner after
+advice; it does not establish that both carriers lost the same pages.
+
+All 16,384 timed file reads passed exact-byte, sparse-hole, and EOF
+checks. Both carriers exposed the same 32 inode numbers; native held
+exclusive member ownership until export. The sealed member digest
+stayed unchanged. With the host CPU burner paused, outer-guest CPU
+steal across boots was 0.29–0.75% across the eight carrier/condition
+groups. The burner was restored after the runs.
