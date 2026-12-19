@@ -31,6 +31,17 @@ pub enum TestStatus {
     Diff,
 }
 
+impl TestStatus {
+    fn severity(&self) -> u8 {
+        match self {
+            Self::Pass => 0,
+            Self::Skip => 1,
+            Self::Diff => 2,
+            Self::Fail => 3,
+        }
+    }
+}
+
 impl fmt::Display for TestStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -281,77 +292,70 @@ fn current_xfstests_duration(rest: &str) -> Option<f64> {
 fn parse_xfstests_output(raw: &str, test_list: &[String]) -> Vec<ScoreboardEntry> {
     let mut entries: BTreeMap<String, ScoreboardEntry> = BTreeMap::new();
 
-    // Pre-populate with skip entries for every test we expected to run.
-    for test in test_list {
-        entries.insert(
-            test.clone(),
-            ScoreboardEntry {
-                test: test.clone(),
-                status: TestStatus::Skip,
-                duration_secs: None,
-                output_diff: None,
-                reason: Some("not run (harness did not observe a result line)".into()),
-            },
-        );
-    }
-
     for line in raw.lines() {
         let line = line.trim();
-        if line.is_empty() {
+        let Some((test, rest)) = line.split_once(char::is_whitespace) else {
             continue;
-        }
-
-        let (test_name, rest) = match line.find(char::is_whitespace) {
-            Some(idx) => {
-                let name = line[..idx].trim().to_string();
-                let rest = line[idx..].trim().to_string();
-                (name, rest)
-            }
-            None => continue,
         };
-
-        if !test_name.contains('/') {
+        if !test.contains('/') {
             continue;
         }
-
-        let mut entry = entries
-            .remove(&test_name)
-            .unwrap_or_else(|| ScoreboardEntry {
-                test: test_name.clone(),
-                status: TestStatus::Skip,
-                duration_secs: None,
-                output_diff: None,
-                reason: Some("unexpected line from xfstests".into()),
-            });
-
+        let rest = rest.trim();
         let rest_lower = rest.to_lowercase();
         let mismatch = rest_lower.split_once("- output mismatch (see ");
         // Do not interpret text in the mismatch's output path as a verdict.
         let status_text = mismatch.map_or(rest_lower.as_str(), |(prefix, _)| prefix);
 
-        if status_text.contains("not run") {
-            entry.status = TestStatus::Skip;
-            entry.reason = Some(format!("xfstests reported: {rest}"));
+        let (status, duration_secs) = if status_text.contains("not run") {
+            (TestStatus::Skip, None)
         } else if status_text.contains("fail") {
-            entry.status = TestStatus::Fail;
-            entry.reason = Some(format!("xfstests reported: {rest}"));
+            (TestStatus::Fail, None)
         } else if mismatch.is_some() {
-            // `check` can print last run's duration before this diagnostic.
-            entry.status = TestStatus::Diff;
-            entry.duration_secs = None;
-            entry.reason = Some(format!("xfstests reported: {rest}"));
-        } else if let Some(secs) = current_xfstests_duration(&rest) {
-            entry.duration_secs = Some(secs);
-            entry.status = TestStatus::Pass;
-            entry.reason = None;
-        }
+            (TestStatus::Diff, None)
+        } else if let Some(secs) = current_xfstests_duration(rest) {
+            (TestStatus::Pass, Some(secs))
+        } else {
+            continue;
+        };
 
-        entries.insert(test_name, entry);
+        // The checker may repeat a row. A later pass is not evidence that
+        // the earlier failure, mismatch or skip did not happen.
+        if entries
+            .get(test)
+            .is_some_and(|entry| entry.status.severity() > status.severity())
+        {
+            continue;
+        }
+        let reason = (status != TestStatus::Pass).then(|| format!("xfstests reported: {rest}"));
+        entries.insert(
+            test.to_owned(),
+            ScoreboardEntry {
+                test: test.to_owned(),
+                status,
+                duration_secs,
+                output_diff: None,
+                reason,
+            },
+        );
     }
 
-    let mut results: Vec<ScoreboardEntry> = entries.into_values().collect();
-    results.sort_by(|a, b| a.test.cmp(&b.test));
-    results
+    // Missing results are skips, not observed attempts. Do not mix them
+    // into the verdict reduction.
+    for test in test_list {
+        if !entries.contains_key(test) {
+            entries.insert(
+                test.clone(),
+                ScoreboardEntry {
+                    test: test.clone(),
+                    status: TestStatus::Skip,
+                    duration_secs: None,
+                    output_diff: None,
+                    reason: Some("not run (harness did not observe a result line)".into()),
+                },
+            );
+        }
+    }
+    entries.into_values().collect()
 }
 
 // -- Runner -------------------------------------------------------------

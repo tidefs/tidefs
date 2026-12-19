@@ -283,3 +283,56 @@ Proof.
 Qed.
 
 Print Assumptions explicit_checker_exact.
+
+(* The local CLI has one result slot per row. An omitted or unrecognized
+   line has no verdict. Among observed attempts, keep the strongest refusal. *)
+Definition local_severity v := match v with
+  | LocalPass => 0 | LocalSkip => 1 | LocalDiff => 2 | LocalFail => 3
+  end.
+Definition local_worse a b :=
+  if local_severity a <=? local_severity b then b else a.
+
+Fixpoint repeated_local_verdict attempts : option local_outcome :=
+  match attempts with
+  | [] => None
+  | next :: rest =>
+      Some (match repeated_local_verdict rest with
+            | None => next | Some later => local_worse next later
+            end)
+  end.
+
+Lemma local_worse_pass a b : local_worse a b = LocalPass <->
+  a = LocalPass /\ b = LocalPass.
+Proof. destruct a, b; simpl; intuition discriminate. Qed.
+
+Theorem local_repeated_pass_exact attempts :
+  repeated_local_verdict attempts = Some LocalPass <->
+  attempts <> [] /\ Forall (eq LocalPass) attempts.
+Proof.
+  induction attempts as [|a rest IH]; simpl.
+  - intuition discriminate.
+  - destruct (repeated_local_verdict rest) as [b|] eqn:R.
+    + split.
+      * intros [= E]. apply local_worse_pass in E as [-> ->].
+        destruct (proj1 IH eq_refl) as [_ All]. split; [discriminate|auto].
+      * intros [_ All]. inversion All as [|? ? Head Tail]; subst a.
+        assert (Nonempty : rest <> []) by (intros ->; discriminate).
+        pose proof (proj2 IH (conj Nonempty Tail)) as Same.
+        now injection Same as ->.
+    + assert (rest = []) by (destruct rest; [reflexivity|discriminate]).
+      subst rest. split.
+      * intros [= ->]. split; [discriminate|auto].
+      * intros [_ All]. inversion All; congruence.
+Qed.
+
+Theorem local_failure_survives_repeat attempts :
+  In LocalFail attempts -> repeated_local_verdict attempts = Some LocalFail.
+Proof.
+  induction attempts as [|a rest IH]; simpl; [tauto|].
+  intros [->|Later].
+  - destruct (repeated_local_verdict rest) as [[]|]; reflexivity.
+  - rewrite (IH Later). destruct a; reflexivity.
+Qed.
+
+Print Assumptions local_repeated_pass_exact.
+Print Assumptions local_failure_survives_repeat.
