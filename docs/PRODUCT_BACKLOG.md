@@ -46732,6 +46732,12 @@ if a row already failed. A regular report file can still be replaced and
 replayed. Host controls, Nix parsing, and the xfstests proof suite passed;
 no guest was booted.
 
+**Taken — a013: sparse seek while local FUSE writeback is still in the kernel.**
+Compare a held reader's sparse seeks and bytes before and after the writer
+syncs, on ext4 and both local FUSE profiles. Record where `FUSE_LSEEK`
+gets its state and what would be required to fix the remaining gap.
+Do not change writeback admission or claim a daemon-only fix.
+
 **FUSE xfstests distinguishes report publication errors from test failures.**
 The launcher previously reported PASS after copying the boot log inside
 a directory named `qemu-boot.log`. A blocked summary or manifest write
