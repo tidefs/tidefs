@@ -4679,6 +4679,48 @@ barrier scopes or carry production writeback and export semantics.
 | Paired sequential turns and buffered recovery | `aee8dd2c09f891c20ca248899520616cb6fef1c01c2e3d3c1a5f75b17e30148c` |
 | Existing foreground and mixed regressions | `ac15a066ea19c6de5262ba4aaba842eac1f42439909f3aac3b238647f44414e0`, `7732b37e58ed98232b122b7349dedeabbc0ac38eafdd3a972895e7abb0b7ca29` |
 
+##### Select one mixed turn at syncfs
+
+In 64 ungated turns, buffered mode selected 64 times and eager mode
+selected 192 times. Both ran the same arena binary on disposable Linux
+7.3.8 with negotiated FUSE `SYNCFS`. Each turn created a 255-byte name,
+overwrote two aligned 128 KiB ranges in distinct files, and called
+`syncfs`. Buffered mode selected only at the barrier. A cold reopen
+matched all names, the last file bodies and the retained seed bytes.
+
+The owner reserves one exact empty directory edit and funds its
+worst-case metadata pages before acknowledging `mkdir`. While the
+selected root is unchanged, lookup, enumeration and attributes project
+that edit alongside the existing live body placements. The same
+publisher freezes and installs the directory and both bodies. A
+metadata-credit boundary test refused the second body one page below
+its budget and admitted it at the exact limit. Another `mkdir` with a
+new name can return `EAGAIN` and request selection of the existing cut;
+a duplicate returns `EEXIST` without selecting it.
+
+A killed owner before `syncfs` or at the witness-only cut recovered the
+old namespace and both old bodies. After the first new normal copy, it
+recovered the directory and both new bodies. Damaging the second body
+made the barrier, live reads, enumeration and teardown fail; neither
+normal copy advanced. The tests also exercised clean export of an
+unselected cut, file `fsync`, `fdatasync`, directory `fsync`, open
+`O_DSYNC`, a directory-only barrier and the existing eager controls.
+
+The comparison counts selections on file-backed scratch in a VM. It
+establishes neither settled throughput nor physical power-loss safety.
+A block-backed OpenZFS comparison must give both arms the same ordinary
+operations, payload sizes, barrier cadence and effective device settings.
+The runtime stays on its experiment branch.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Model, `ArenaBufferedMkdir.v` | `d53c0de32303fb7144d2548976c5def4ae802999` |
+| Runtime, experiment only | `bdc3153407b24e99a005b7188dfedcf5ace51df6` |
+| Tests, `experiment/selected-arena-buffered-mixed` | `78f548a5fd1e431b316cf25465f94356cecf0ed0` |
+| Linux mount binary | `c143555641aaf2ac9e3aeba0fc049c89c4e6fd963d3ad992bb9713676949bb49` |
+| Paired mixed turn and recovery | `f39006e5e5cc77086a37c40253cb3a70f1483589aa0365da2ddac8944059894c` |
+| Credit and eager regressions | `ecfdc168760510a5895b19bcb4a66798b500f8c837d937018b5b6f8a61117df2`, `cc5183d2c16b8d137e70424b463db1c1621cbfdc84fb5a89ddc00eee7a06f233` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The

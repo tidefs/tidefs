@@ -26358,11 +26358,13 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
-**Taken — snajpagent, one arena selection for a sequential mixed turn.**
-On disposable media, reserve and expose one empty directory edit before
-selection, then seal it with two ordinary overwrites on `syncfs`. Qualify
-live namespace and bytes, old-or-new process cuts, pressure and export.
-Leave the legacy, canonical and native-name paths unchanged.
+**Measured — one arena selection for a sequential mixed turn.**
+The [mounted mixed trial](design/foreground-storage-redesign.md#select-one-mixed-turn-at-syncfs)
+selected one directory and two overwrites at each `syncfs`: 64 selections
+across 64 turns versus 192 eager. Live namespace and bytes, metadata
+credit, and exact process-cut recovery passed. The runtime remains
+experimental. Match the workload on block-backed scratch against OpenZFS
+before drawing a performance conclusion.
 
 **Measured — `syncfs` selects two sequential arena overwrites together.**
 The [paired mounted trial](design/foreground-storage-redesign.md#seal-two-buffered-arena-overwrites-on-syncfs)
