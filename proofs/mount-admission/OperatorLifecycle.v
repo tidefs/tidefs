@@ -2675,6 +2675,24 @@ Qed.
 
 Print Assumptions live_defrag_requires_visible_writable_carrier.
 
+(* The selected filesystem's read-only refusal is a command response,
+   not a permission to edit and not an unsupported-command result. *)
+Inductive defrag_write_guard := DefragWritable | DefragReadOnly | DefragOtherRefusal.
+
+Definition live_defrag_guard_response guard : option defrag_write_guard :=
+  match guard with
+  | DefragReadOnly => Some DefragReadOnly
+  | _ => None  (* defer to the existing dispatch path *)
+  end.
+
+Theorem live_defrag_reports_read_only_without_admitting_edit
+    source carrier running expected observed covers :
+  live_defrag_guard_response DefragReadOnly = Some DefragReadOnly /\
+  live_defrag_admits source carrier running false expected observed covers = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions live_defrag_reports_read_only_without_admitting_edit.
+
 (* Explicit mountpoint reuse needs the same visible root as status. A
    resolved path may exist on a cover rather than on the mounted Pool. *)
 Definition explicit_root_import_reuse resolved running expected observed covers :=

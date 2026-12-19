@@ -1411,7 +1411,8 @@ impl VfsLocalFileSystem {
         if Self::live_admin_request_mutates_mounted_state(request) {
             if let Err(error) = self.ensure_mounted_mutation_allowed("administer mounted pool") {
                 if error == Errno::EROFS && matches!(request.command,
-                    LivePoolAdminCommand::SnapshotBookmarkCreate
+                    LivePoolAdminCommand::DatasetDefrag
+                        | LivePoolAdminCommand::SnapshotBookmarkCreate
                         | LivePoolAdminCommand::SnapshotBookmarkDelete
                         | LivePoolAdminCommand::SnapshotHold
                         | LivePoolAdminCommand::SnapshotRelease
