@@ -1092,6 +1092,68 @@ and cold-verifies them.
 [userspace page writer]: ../../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs
 [admission]: ../../crates/tidefs-kmod-posix-vfs/ordinary_mount/envelope.rs
 
+### Retained identity does not establish current media health
+
+**Decision for the ordinary native writer:** use the scoped commitment to
+bound *logical edit* work, not to replace required observations of selected
+media. Keep current verification until there is an end-to-end alternative.
+The checked append proves that an unchanged page still names the same
+record and placement receipt. It cannot tell whether an independent I/O
+fault made either record unreadable. The mount mutex serializes writers;
+it does not serialize faults below the member. A successful planning read
+also cannot justify skipping an observation required after selection.
+
+This distinction is visible today. The [mounted warm negative controls]
+read an unrelated file before renaming a different inode. A damaged
+selected layout or its placement receipt refused the rename before any
+media change. Damage to a body whose exact verified bytes were already
+resident did not prevent the rename, but refused fresh admission. The
+[readback model] now shows a second case: after planning succeeds, the
+retained observation can fail while the selected cursor, root and all
+changed-node observations stay the same. A changed-only verifier cannot
+distinguish those two model histories. Requiring a current retained
+observation rejects the damaged history. Rocq 9.3 checked the example and
+both general properties. It does not implement a freshness source or
+establish a mounted fault result after selection.
+
+An exact binding, immutable allocation and no concurrent writers are not
+such a source. A device health counter, successful flush or absence of an
+error notification does not report whether *these bytes* are readable.
+Reject changed-only media verification on the ordinary raw-member path.
+For these members, keep checking selected layout and placement bytes in
+both existing phases; keep body reuse at its existing, narrower boundary.
+This leaves work proportional to the protected metadata footprint even
+if the editor visits only changed logical paths. Do not call it a bounded
+foreground transaction until that footprint and cost are accounted for.
+
+The useful shared direction is a compact **authoritative** metadata
+footprint plus scoped logical edits: verify the current receipt and frame
+observations as a separate step, reuse only the verified logical meaning
+of exactly matching rows, and derive the successor and retirement from
+the edited paths. A packed hint or duplicate in-memory index cannot
+stand in for an independently required selected record. The proposal
+needs agreement with the shared manifest and raw placement owners; it
+adds no layout or writer in this change. Wider reads of the existing
+scattered frames are not a substitute: the prior adjacent-read trial
+saved at most 2.9% in its native rename workload.
+
+Test the first shared implementation with an unrelated selected layout
+and its receipt, independently unreadable before planning and after the
+normal selectors are read back but before installing the successor.
+The first case must leave both the old name and member unchanged. In the
+second, return no successful mutation or new live view and fence the
+owner. On a fresh mount do not fall back past an already selected damaged
+successor; after restoring only the held fault, verify the exact selected
+state through native and FUSE. Include a clean control and the existing
+resident-body distinction. The second arm is a required test of the new
+path, not an exercised result. Measure protected metadata bytes, lower
+requests and verifier work across unrelated live-set sizes. Then run the
+unchanged native `generic/001` and the matched durable OpenZFS workload;
+a changed-path counter alone cannot offset complete-row planning,
+checking, publication and rotation costs.
+
+[mounted warm negative controls]: ../../validation/ordinary-native-vfs/README.md#warm-body-does-not-authorize-stale-file-layout-or-placement
+
 ## Check changed object keys against the selected ranges
 
 **Proposed first step for the shared commitment.** Replace one ordinary

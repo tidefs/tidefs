@@ -161,3 +161,60 @@ Example lost_changed_page_refuses :
   installed admitted (fun r => if binding_eq r newest then None else load_good r)
     2 expected (Some expected) plan = None.
 Proof. reflexivity. Qed.
+
+(* The retained binding is an identity, not a new successful observation
+   of its selected bytes. A keep may represent the whole subtree below it.
+   Check the freshness predicate for this installed view, not a cached
+   value from planning. How a carrier obtains it is separate. *)
+Fixpoint kept_refs (p : cut) : list binding :=
+  match p with
+  | Keep r => [r]
+  | ReadLeaf _ => []
+  | ReadBranch _ l _ r => kept_refs l ++ kept_refs r
+  end.
+
+Definition fresh_install fresh keep load credit want observed p :=
+  if forallb fresh (kept_refs p) then installed keep load credit want observed p
+  else None.
+
+Theorem failed_kept_observation_prevents_install fresh keep load credit want observed p r :
+  In r (kept_refs p) -> fresh r = false ->
+  fresh_install fresh keep load credit want observed p = None.
+Proof.
+  intros Kept Failed. unfold fresh_install.
+  destruct (forallb fresh (kept_refs p)) eqn:Checked; [|reflexivity].
+  apply forallb_forall with (x := r) in Checked; [congruence|exact Kept].
+Qed.
+
+Theorem kept_identity_does_not_observe_media keep before after credit want observed p :
+  (forall ref, In ref (changed_refs (root want) p) -> before ref = after ref) ->
+  installed keep before credit want observed p = installed keep after credit want observed p.
+Proof.
+  intro Reads. unfold installed. destruct observed as [got|]; [|reflexivity].
+  destruct (selection_eq want got) eqn:Selection; [|reflexivity].
+  apply selection_eq_exact in Selection. subst got.
+  rewrite (verify_uses_only_changed_refs keep before after (root want) p Reads).
+  reflexivity.
+Qed.
+
+Example successful_plan_does_not_discharge_installed_check :
+  let before := fun r => if binding_eq r old then Some (Leaf 81) else load_good r in
+  let after := load_good in
+  let fresh := fun load r => match load r with Some _ => true | None => false end in
+  cold before joined [81; 92] /\
+  ~ cold after joined [81; 92] /\
+  installed admitted after 2 expected (Some expected) plan = Some expected /\
+  fresh_install (fresh before) admitted before 2 expected (Some expected) plan = Some expected /\
+  fresh_install (fresh after) admitted after 2 expected (Some expected) plan = None.
+Proof.
+  cbn. split.
+  - change (cold (fun r => if binding_eq r old then Some (Leaf 81) else load_good r)
+                 joined ([81] ++ [92])).
+    econstructor; [reflexivity | constructor; reflexivity | constructor; reflexivity].
+  - split.
+    + intro C. inversion C as [r row At | r l t xs ys At L R]; subst.
+      change (Some (Branch old newest) = Some (Branch l t)) in At.
+      inversion At; subst.
+      inversion L as [r row Missing | r a b us vs Missing A B]; discriminate Missing.
+    + repeat split; reflexivity.
+Qed.

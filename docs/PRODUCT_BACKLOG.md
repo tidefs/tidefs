@@ -17886,13 +17886,17 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
-**Taken — native retained-page freshness for the full mutation row.**
-Check the scoped editor's retained-binding assumption against the ordinary
-native VFS late-layout and placement refusal contract. Extend the existing
-readback model to distinguish an unchanged reference from a current
-observation, then reject or specify how to obtain the latter before either
-verification pass may be replaced. No wire, publisher, or userspace
-manifest/checkpoint changes in this slice.
+**Rejected — changed-only verification of ordinary native selected metadata.**
+The [retained-page freshness decision](design/bounded-metadata-publication.md#retained-identity-does-not-establish-current-media-health)
+keeps required layout and placement observations in both phases. Exact
+identity alone cannot distinguish independent damage after planning from
+an intact retained record. The namespace suite checked 233 closed
+properties, including these three readback results, and matched the
+production namespace expressions. Check-list SHA-256:
+`244db1f9ccff3df6d8e420d6e5720c6eb5c2795a2ac113fa48edbf98d62f5f1c`.
+No runtime or format change. A compact authoritative metadata footprint,
+the post-selection mounted negative control and full-row parity remain
+open in the shared edit design.
 
 **Exact installed `837133f1f` ordinary cross-directory rename.** All
 four vacant/replacement and inline/indexed cases passed in 44 disconnected
