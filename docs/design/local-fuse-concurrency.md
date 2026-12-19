@@ -502,10 +502,16 @@ kernel file locks in a private mount namespace to leave two slots free.
 It compared release builds in baseline/candidate, candidate/baseline,
 and baseline/candidate order.
 
-| Build | Workers with two slots free | Write plus both syncs, ms | Median, ms |
-| --- | ---: | --- | ---: |
-| `2b53f2e0d7966c075e95fe8ad360632cb486113c` | 0 | 3804.317, 1437.940, 1977.297 | 1977.297 |
-| `12bc0781ff94049c019c01bc435e8b80caccec82` | 2 | 2253.792, 2096.160, 1930.891 | 2096.160 |
+The baseline ran inline and the candidate took two slots in each pair.
+Durable time includes the write and both syncs. Steal is the guest-wide
+fraction of CPU ticks over that same interval, not the owner's CPU time.
+
+| Pair order | Baseline, ms | Candidate, ms | Candidate elapsed change | Baseline steal | Candidate steal |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline then candidate | 3804.317 | 2253.792 | −40.76% | 33.63% | 31.96% |
+| Candidate then baseline | 1437.940 | 2096.160 | +45.78% | 23.47% | 30.76% |
+| Baseline then candidate | 1977.297 | 1930.891 | −2.35% | 32.02% | 28.33% |
+| Candidate then baseline, no slots held | 2437.840 | 2394.815 | −1.76% | 32.46% | 32.96% |
 
 With one slot free, the candidate ran inline. With no slots held, both
 builds used three workers. All ten runs reopened read-only and compared
@@ -514,14 +520,22 @@ both syncs and before export. After each case the fixture acquired all
 slots it had not kept locked. The locks simulate slot occupancy, not a
 second mounted writer.
 
-Keep the change off `master`. CPU steal ranged from 23.47% to 33.63%
-across the six paired samples, beyond the 5% gate fixed before the run.
-The comparison does not establish a speedup or a regression. Both release
-builds completed, but the focused unit test did not run because its
-`anes` dev dependency was absent from the offline cache. The test did not
-qualify degraded repair, a power cut during a barrier, or performance
-against OpenZFS. Re-run with low steal and compare worker turnover and
-end-to-end durable time before considering admission changes.
+Keep the change off `master`. High common steal is not itself a reason
+to reject a paired comparison. The first and third baselines reported
+similar steal, yet their elapsed times differed by 92%. The near-balanced
+no-hold control agreed within 2%, but both builds took the three-worker
+path there. The altered path's observed effects span a clear gain and a
+clear loss. One pair also differs by 7.29 percentage points of steal.
+This sample supports neither a repeatable gain nor a repeatable regression.
+Do not subtract guest-wide steal from a wall interval that includes I/O.
+
+Repeat with alternating pairs and same-build repeats at the tested
+occupancy to estimate actual noise. Record per-phase time and steal to
+locate any residual imbalance; do not require a fixed absolute steal
+ceiling. Both release builds completed. The focused unit test did not
+run because its `anes` dependency was absent from the offline cache.
+This trial did not cover degraded repair, a power cut during a barrier,
+or performance against OpenZFS.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |

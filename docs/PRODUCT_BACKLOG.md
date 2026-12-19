@@ -26151,11 +26151,13 @@ arena](design/foreground-storage-redesign.md#price-publication-after-bounding-re
 already tests reuse and fresh checks. Its matched comparison directs the
 next experiment to publication cost, with exact recovery as a gate.
 
-**Taken — snajpagent, omit free-grain rows from the experimental arena.**
-[Make selected allocation metadata proportional to occupied grains](design/foreground-storage-redesign.md#record-occupied-arena-grains-only).
-Keep pinned births and the same selector barriers. Compare structure and
-cold recovery at equal small geometry, then exercise a wider sparse member.
-Do not change normal import or promise physical provisioning.
+**Measured — selected arena allocation rows need not count free space.**
+The [mounted sparse arena](design/foreground-storage-redesign.md#record-occupied-arena-grains-only)
+started with two physical rows at both 32 and 262,144 grains. The wide run
+crossed the old retirement-credit limit, and recovered exact live and
+retained bytes after owner death. Keep the new root version experimental:
+the comparison establishes metadata shape and recovery, not throughput or
+physical provisioning.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An
@@ -26576,8 +26578,11 @@ The [mounted successor trial](design/foreground-storage-redesign.md#place-one-su
 let the older `syncfs` finish while the later WRITE worker remained held.
 An unselected successor stayed out of cold recovery. The [unheld trial](design/foreground-storage-redesign.md#offer-the-successor-without-holding-publication)
 placed 32 of 32 later bodies before the first sync returned, versus 2 of
-32 in the control. CPU steal disqualified all timing rounds. Keep the
-runtime experimental and keep both persistence barriers.
+32 in the first control run. A rerun with the idle CPU burner paused
+reproduced early placement and removed retries but not flushes. The
+successor trailed OpenZFS by 13–17% in the two rounds with similar steal
+and did not consistently beat four grants. Keep the runtime experimental
+and retain both persistence barriers.
 
 **Measured — four arena grants halve selections under concurrent demand.**
 The [wider-cut trial](design/foreground-storage-redesign.md#fund-four-distinct-writes-in-one-cut)
@@ -32078,8 +32083,9 @@ widely to claim a speedup or OpenZFS parity.
 [ordinary 3+2 mounted trial](design/local-fuse-concurrency.md#use-spare-parity-slots-under-contention),
 the candidate used two slots where stock ran inline. All ten cold reopens
 returned exact bytes, including one after killing the owner after both
-syncs. CPU steal exceeded the timing gate in all three pairs. Keep stock
-admission until a valid comparison justifies the narrower path.
+syncs. Paired elapsed differences ranged from 41% faster to 46%
+slower; the matched three-worker control differed by less than 2%.
+Keep stock admission until the two-slot path shows a repeatable gain.
 
 `pool mount --active-worker-limit N` caps concurrent extra read, write,
 scrub/repair, checksum readback, and parity workers under one mounted Pool

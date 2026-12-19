@@ -829,27 +829,100 @@ an ordered set. The test seeder only admits 32 grains because the complete
 physical grid must fit one leaf. This is a capacity dependency, not an
 observed timing regression on deployed Pools.
 
-Try a new incompatible arena root version. Inside its authenticated member
-geometry, absence from the authenticated physical tree means free. Emit
-only live and retired rows. On import verify the full tree, its geometry,
-and all live, retirement, and retained references before taking the
-complement. Keep that complement in merged half-open intervals. Use exact
-point insertion for a placed birth and exact deletion for a selected
-retirement. Reuse the current read and trim exclusions. Only the owner
-can change intervals; posting or losing a result cannot free a range.
-The two publication barriers and the late result fences remain in force.
-No on-disk allocator or second publisher is needed. A different root
-version must refuse rather than interpret holes in the old dense grid.
+The trial uses a distinct root version. Inside its authenticated member
+geometry, absence from the authenticated physical tree means free. On
+import the owner verifies the tree and cross-checks the live, retirement,
+and retained references before taking the complement. It keeps free
+space in merged half-open intervals. Publication requires absence for a
+new birth and deletes only an exact eligible retirement. The owner still
+reserves for posted WRITE and TRIM operations. An unknown TRIM result
+keeps the grain out of the free intervals until a fenced reopen. Neither
+selector barrier changed, and there is no separate allocator on media.
 
-Require the same write, sync, cold byte checks and retained content at
-32 grains, and run a sparse-file case large enough to exceed one physical
-leaf. Count selected physical pages and rows at fixed occupied content;
-check that they do not grow with declared free space. Reject if a missing
-live or retired row, ranges outside geometry, or a stale returned hold
-becomes allocatable. Repeat owner cuts around selection and the trim
-custody controls. Keep the candidate off `master` if exact recovery or
-same-contract costs regress. Neither sparse size nor cold metadata counts
-qualify device provisioning, steady-state performance, or OpenZFS parity.
+| Disposable member | Physical tree at seed | After two synced overwrites |
+| --- | ---: | ---: |
+| Dense, 32 grains | 32 rows, 1 page | 32 rows, 1 page |
+| Sparse, 32 grains | 2 rows, 1 page | 4 rows, 1 page |
+| Sparse, 262,144 grains | 2 rows, 1 page | 4 rows, 1 page |
+
+Each Linux 7.0.0-44 FUSE run read the exact two live files and retained
+seed grains after owner termination. Both small members refused the
+other format. All three refused damage to the selected physical tree
+without changing the selectors. The third member was a fresh sparse
+regular file, not a fully provisioned device.
+
+The wide case also exposed a separate admission limit. The earlier
+policy folds an eligible retirement when physical free credit is low.
+With ample free space it can reach the 128-row retirement cap instead.
+The candidate also folds when only one write window of retirement rows
+remains. This uses the same birth and read-pin checks. After 146 synced
+writes the wide case held 128 physical rows in eight pages, including
+126 retired rows and two live rows. It crossed the first physical leaf
+split and the old no-fold admission limit without reusing a grain before
+its retirement was selected. It does not cover an arena where eligible
+retirement is exhausted.
+
+The four-grain controls passed exact cold recovery at the witness and
+first selecting normal, including a cut that combined a replacement
+with retirement. They also checked independent same-mount WRITE and
+cross-Pool READ during held work. On nested Linux 7.3.8, the TRIM
+controls checked exact hole punch and reuse, takeover refusal under
+custody, and quarantine on a lost result. Two held TRIM workers blocked
+a third Pool's trim with a two-worker host ceiling and let it through
+with a ceiling of three. Foreground operations and six exact cold
+reopens passed in the two sharing arms. These are process cuts and
+regular-file checks, not power-loss or raw discard results.
+
+The model checks exclusion from selected or held grains. The Rust suite
+checked interval edits against set membership at every point of all
+eight-grain configurations. The graph tests refused validly encoded
+metadata with a missing live or retired row or an out-of-geometry row
+before changing the selectors. On Linux, 23 arena tests passed and the
+two explicitly ignored subprocess tests were not run by Cargo. The
+mounted runs above separately checked shared lanes and import custody.
+These checks do not prove Rust-to-model refinement.
+
+Keep the runtime off `master`. At equal 32-grain geometry, four pairs
+alternated dense and sparse builds. Two more pairs repeated a single build
+on fresh members. Each run timed 256 sequential 128 KiB overwrites,
+including open, write, `fsync()` and close, and reopened exact live and
+retained bytes after killing the owner. Guest-wide steal stayed within
+1.05 percentage points in each pair. The measured variation, rather than
+the absolute steal level, limits the performance conclusion.
+
+| Pair order | Throughput change | p95 latency change | Steal difference (percentage points) |
+| --- | ---: | ---: | ---: |
+| Dense then sparse | −0.2% | +21.0% | −0.19 |
+| Sparse then dense | +95.7% | −60.2% | +0.40 |
+| Dense twice | +18.6% | −1.1% | +0.27 |
+| Sparse twice | −20.4% | −12.5% | +1.05 |
+| Sparse then dense | +47.8% | −53.8% | −0.69 |
+| Dense then sparse | −36.7% | +84.4% | +0.48 |
+
+Cross-build changes are sparse relative to dense; same-build changes
+are second relative to first. The sparse medians of the cross-build
+runs were 3.25 MiB/s and 139.9 ms p95, versus 2.73 MiB/s and 195.7 ms
+for dense. Both apparent gains came from the pairs with the sparse
+build first. Both pairs with the sparse build second had worse p95.
+The same-build throughput spread also exceeded the repository's 5% noise
+allowance. This comparison establishes metadata shape and exact recovery,
+not a repeatable speedup or OpenZFS parity. The dense binaries were
+cross-built and the sparse binaries built natively, so the timings do
+not isolate the cost of the allocator change.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Sparse runtime and bounded retirement credit | `f9c2526a4e1b58fad65c7e3a05384436c70da137` |
+| Mounted shape fixture | `c2cd629711efafdc80a352ac198259292c55b65d` |
+| Checked `SparseArenaGrains.v` model | `e7df6f07ee` |
+| Arena test-only revision | `470e07d6eab60eef159e4ce18a3ad18253e60e6d` |
+| Linux arena test log | `95088f30373035e13bcda6b726897ee90811360b222e4784c06d04889614a273` |
+| Native mounted shape and damage results | `81f97505e60aae314a6eb1b44f12f96e6bb8d6466b10e7dcc84e597d488b1883` |
+| Native mounted pressure and cut results | `b2b7a117304f50de6b024433b3f520c9bd7f591e4efc12e250e2f8b24f7d1ee6` |
+| Rotated and same-build timing fixture | `f434fe5ee7799dbb4dd3d3b0bc610ae0e6e2ae37` |
+| Twelve mounted timings and cold checks | `3078b3ddff25581e5368f66cf250c5a454dd74fea8f218c5723aa5640d4113ff` |
+| Nested TRIM custody results | `1538616433ff1439fb723ff7b181dba7eed212eaa264237e85ddeafce87eb634` |
+| Nested TRIM capacity results | `b4dead9489fbfa7cc1f9a25e098a1bb23d2998933e132679cc21417a06be6f3f` |
 
 #### Price publication after bounding retirement
 
@@ -5084,9 +5157,18 @@ Linux 7.3.8 nested fixture and equal virtio device geometry. OpenZFS
 2.4.5 used `sync=standard`, 128 KiB records and compression off. It
 matched the application work and sync calls, not arena usable capacity.
 
-All three rounds failed the predeclared 15% CPU-steal limit. The outer
-QA guest reported 21.3–34.3% steal across the live nested boots. These
-raw measurements are context, not a speed ranking.
+The three rounds exceeded the trial's original absolute steal limit.
+The successor delivered 26% to 74% less throughput than OpenZFS.
+In two rounds OpenZFS led despite 1.62 and 3.02 percentage points more
+steal. The third round had a 9.04-point imbalance against the successor.
+OpenZFS led on this workload. The earlier series does not estimate the
+size of the gap on an unloaded host.
+
+The successor's throughput relative to the four-grant control changed
+by +102%, +6%, and −61%. Its steal difference was −7.37, −3.60, and
++10.81 percentage points. Those arms do not establish a repeatable gain
+from early placement. Steal is measured over the outer guest, so it
+cannot be used to adjust the application's I/O wait or selector timings.
 
 | Observed range | Four grants | One successor | OpenZFS |
 | --- | ---: | ---: | ---: |
@@ -5095,19 +5177,42 @@ raw measurements are context, not a speed ranking.
 | Second `syncfs` p95 (ms) | 42.2–224.7 | 37.7–151.5 | 23.0–30.5 |
 | Virtio flushes | 148 | 149–150 | 77–79 |
 
-All 15 matrix runs reopened byte-exact in a fresh guest, including
-retained seed bytes and exact directory contents. OpenZFS passed scrub.
-The one-file and four-file controls offered no successor. They made one
-selection per turn in both modes and had no retries. Leave the runtime
-experimental. Use a quieter host for timing and treat the two-barrier
-cost independently of admission retries. Do not grow the window based
-on this result.
+We reran the exact fixture and binaries with the idle CPU burner paused
+on the benchmark host. We restarted the burner immediately afterward and
+all 16 idle workers returned. The table gives throughput in MiB/s and the
+outer guest's steal over each live boot, not over the inner timing interval.
+
+| Order | Four grants | One successor | OpenZFS | Steal (four / successor / ZFS) |
+| --- | ---: | ---: | ---: | --- |
+| Four, successor, ZFS | 13.32 | 17.79 | 8.04 | 4.35% / 0.73% / 13.16% |
+| Successor, ZFS, four | 17.71 | 15.87 | 19.02 | 0.09% / 3.68% / 3.29% |
+| ZFS, four, successor | 18.25 | 20.63 | 23.83 | 0.15% / 0.05% / 0.21% |
+
+The successor trailed OpenZFS by 16.5% and 13.4% in the two rounds
+with similar steal. It led in the first round, when OpenZFS steal was
+12.43 percentage points higher. Against four grants the successor was
+33.6% faster, 10.4% slower, then 13.1% faster. It eliminated retries
+in all three rounds, but did not cut persistence work: 150 virtio
+flushes versus 148 for four grants and 76–80 for OpenZFS. The census
+with matched steal placed all 32 successors early, versus zero in the
+control, while delivering 3.5% lower throughput. Early placement is
+real; a durable throughput win remains unproven.
+
+All 15 runs in each series reopened byte-exact in a fresh guest,
+including retained seed bytes and exact directory contents. OpenZFS
+passed scrub. The one-file and four-file controls offered no successor.
+They made one selection per turn in both modes and had no retries. Leave
+the runtime experimental. Use repeated same-build controls to price the
+successor and treat the two-barrier cost independently of admission
+retries. Do not grow the window based on this result.
 
 | Evidence | Revision or SHA-256 |
 | --- | --- |
 | Fixture and rows, `experiment/arena-successor-pipeline` | `1a0ea33e24cb221a175757f912b18c16c14ee984` |
 | `validation/mounted-overwrite-arena/matched/successor-pipeline-results.jsonl` | `413be40e8231dbb6ccd30e51648dbcc260747f058cd756fea09244cba5d77f91` |
-| Matched matrix log | `3547aa528e5eaaeb01b949b2cce72692fc70b04ed5a9bef2c85c2d860fe7befb` |
+| Original matched matrix log | `3547aa528e5eaaeb01b949b2cce72692fc70b04ed5a9bef2c85c2d860fe7befb` |
+| Matched rerun with idle burner paused | `b27f128491043a33a3d4ff3d2df7873ed1a3affeb1b276690492233d81f9686a` |
+| Burner pause and restore record | `278b61195b1b2281554456ebbaec905efd23bc7e01e5c64f3458642c7c803138` |
 
 #### Replace a pending same-range overwrite before placing it
 
