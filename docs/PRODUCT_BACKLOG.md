@@ -35743,6 +35743,11 @@ warm ext4 masked the trial's extra block reads. With cold ext4 backing,
 the trial read more guest storage even in the return order where it
 saved three cache misses. Keep production admission unchanged.
 
+**Taken — retain a one-page overlap using spare local credit (`1550dd71`).**
+On mounted FUSE, check whether two repeated interior 8 KiB windows
+can hit after paying for just their union. Verify both edges, the
+byte limit, and existing write invalidation before shipping.
+
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm
 syscall and scheduled p95 in all eight scan pairs. It increased cold

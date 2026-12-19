@@ -48,6 +48,20 @@ still missed on the entire whole-file set. Check the first refill's
 victim size and measure at least two return passes before considering
 another mixed-width exchange.
 
+### Keep the shared page once when two repeated windows overlap
+
+Two interior 8 KiB windows one page apart cover 12 KiB, not 16 KiB.
+Keep the union as one ordinary contiguous window if the dataset and
+Pool have 4 KiB to spare. Use the already verified refill and retain the
+one old page outside it. Require the existing repeat gate, the same
+generation, and both starts past the header. Keep the existing fallback
+if the charge or allocation fails. Do not spend sibling credit, evict
+another file, or extend the union beyond three pages in this path.
+
+Compare both edges against stock on mounted FUSE with 4–8 KiB of
+headroom and a less-than-4-KiB control. Check a one-pass scan, return
+of the existing copies, and reads after overwrite and truncate.
+
 ### Keep the raw 2+1 dependency readback on the owner
 
 The [matched result](../../validation/performance/hosted-ec/OPTIMIZED-WRITE.md#join-member-readbacks)
