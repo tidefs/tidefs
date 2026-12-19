@@ -2847,6 +2847,17 @@ leave both unrelated datasets unchanged. The next read hits the owner
 cache with exact bytes. Use `--control` with `tidefs/tidefs@f7fe9509c0`
 to reproduce one failed retry before the same transfer.
 
+Run the same fixture with `--budget-bytes current` to check live denied
+growth. The first read asks for 69,640 bytes (68 KiB of payload and eight
+table bytes) and defers. The second asks for the same amount, then gets
+a grant from the sibling. The requester and Pool both report 139,280
+denied bytes, not the 77,824 bytes the donor evicted. The following hit
+does not add to the total. Detaching the requester moves its activity
+to the Pool's retired total; read-only reimport resets the counter.
+The fixture checks text, full JSON, and both narrow JSON status modes.
+Use `--budget-bytes legacy` on a build without the field to compare
+admission, eviction, and retained bytes.
+
 ### Fund a second 4 KiB window at the Pool limit
 
 Run `pair-window-credit.py TIDEFSCTL SCRATCH` in a fresh private runtime.

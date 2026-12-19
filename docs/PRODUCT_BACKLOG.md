@@ -36086,10 +36086,11 @@ dataset budget unused. Test any reuse signal against the matching
 one-pass scan and the switch between two sets that each fit. Keep the
 current policy until a candidate passes those controls.
 
-**Taken — snajpagent, report denied budget growth on ordinary read refills.**
-Expose the net additional charge refused by the governor before any sibling
-retry on the existing ordinary refill path. Verify live Pool status and
-retirement on FUSE without changing admission.
+**Report denied budget growth on ordinary read refills.**
+`refill_budget_denied_bytes` counts positive net charges refused by the
+governor before a sibling retry. The [mounted refill test](../validation/mounted-ram-admission/README.md#choose-a-fundable-cold-sibling-victim)
+checks that successful transfer still counts the earlier denial and
+that the Pool retains the total after the requesting mount detaches.
 
 **Require write coherence and Pool-level revocation for extra short copies.**
 The [off-queue trial](../validation/mounted-ram-admission/README.md#keep-short-repeat-copies-apart-from-the-eviction-queue)

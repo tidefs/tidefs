@@ -634,6 +634,8 @@ pub(crate) struct ReadCacheStats {
     refused_fills: u64,
     scan_bypasses: u64,
     scan_bypassed_fill_bytes: u64,
+    // Net ordinary refill growth denied before any sibling retry.
+    refill_budget_denied_bytes: u64,
     // Requester side of ordinary refills denied net growth. Count each
     // grant at transfer, not by the size of the donor's discarded entry.
     pressure_deferrals: u64,
@@ -704,6 +706,7 @@ impl ReadCacheStats {
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
             scan_bypassed_fill_bytes: self.scan_bypassed_fill_bytes.saturating_add(other.scan_bypassed_fill_bytes),
+            refill_budget_denied_bytes: self.refill_budget_denied_bytes.saturating_add(other.refill_budget_denied_bytes),
             pressure_deferrals: self.pressure_deferrals.saturating_add(other.pressure_deferrals),
             refusal_history_losses: self.refusal_history_losses.saturating_add(other.refusal_history_losses),
             pressure_retry_failures: self.pressure_retry_failures.saturating_add(other.pressure_retry_failures),
@@ -767,6 +770,7 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
             self.window_summary_repeats, self.window_summary_replacements)?;
         write!(f, " scan_bypasses={} scan_bypassed_fill_bytes={}", self.scan_bypasses, self.scan_bypassed_fill_bytes)?;
+        write!(f, " refill_budget_denied_bytes={}", self.refill_budget_denied_bytes)?;
         write!(f, " slot_expansions={} slot_fallbacks={} file_history_losses={}",
             self.slot_expansions, self.slot_fallbacks, self.file_history_losses)?;
         write!(f, " refusal_history_losses={}", self.refusal_history_losses)?;
@@ -2897,6 +2901,7 @@ impl ReadCache {
                     .admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64)
                     .is_err()
                 {
+                    self.stats.refill_budget_denied_bytes = self.stats.refill_budget_denied_bytes.saturating_add(growth as u64);
                     let recipient = *dataset;
                     let key = RefusedFill { ino, generation, window, bytes: entry_len };
                     funding = self.try_sibling_growth(recipient, key, growth, || {

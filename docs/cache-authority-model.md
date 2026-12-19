@@ -2273,6 +2273,19 @@ charge. The owner samples the slot and the data governor rows together.
 The separately sampled mount payload still describes file bytes and tables,
 not the decoded manifest.
 
+### Show denied read refill growth
+
+`mounted_read_cache.activity.refill_budget_denied_bytes` sums the extra
+bytes the memory governor declined on ordinary mounted read-cache refills.
+It includes table growth and subtracts the space the refill would free
+from local replacement. The counter records each denial, even if a
+sibling later funds the refill. It does not count scan bypasses,
+standalone window extensions, or storage reads.
+
+Read the Pool total as cumulative demand since import, not as the amount
+of RAM needed to avoid future denials. Use dataset activity to locate live
+requesters and `retired_activity` for contributions from detached mounts.
+
 ### Show refused files and windows before a first charge
 
 At `tidefs/tidefs@a00ba7722` a dataset could have eight refused files

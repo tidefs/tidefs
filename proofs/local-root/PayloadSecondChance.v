@@ -173,6 +173,21 @@ Print Assumptions ordinary_refusal_preserves_bypass_bytes.
 Print Assumptions scan_bypass_counts_payload_width.
 Print Assumptions retired_bypass_bytes_preserve_pool_total.
 
+(* The ordinary refill asks only for the growth after local replacement.
+   A subsequent sibling grant does not erase the refused local request. *)
+Definition denied_refill_growth cap total (denied : bool) before after :=
+  Nat.min cap (total + if denied then after - before else 0).
+Theorem no_denied_growth_without_local_refusal cap total before after : total <= cap ->
+  denied_refill_growth cap total false before after = total.
+Proof. unfold denied_refill_growth. lia. Qed.
+Theorem denied_refill_counts_net_growth cap total retained local_victims added :
+  local_victims <= retained ->
+  denied_refill_growth cap total true retained (retained - local_victims + added) =
+  Nat.min cap (total + (added - local_victims)).
+Proof. unfold denied_refill_growth. intros; lia. Qed.
+Print Assumptions no_denied_growth_without_local_refusal.
+Print Assumptions denied_refill_counts_net_growth.
+
 (* Whole-file scan protection starts after pricing the funded tables
    and the copy. The queue length, not the configured entry maximum,
    bounds the number of skipped fills in the same resident set. *)
