@@ -50768,6 +50768,14 @@ both writer/readers before enabling it. See the
 [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 for the placement result and the boundary of the runtime fix.
 
+**Taken — session three, named 2+1 direct overwrite baseline.** Extend the
+existing mounted named-volume `pwrite` plus `fsync` comparison to three
+128 MiB loop members and OpenZFS RAIDZ1 with matching 4 KiB blocks. Alternate
+at least three trials per arm with fresh members, verify the entire volume
+on reopen, and report throughput, p95, and variance separately in Strict
+and Writeback. This is a fixed-write durability comparison, not the mixed
+near-full refill workload, a native kernel path, or a power-cut claim.
+
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
 for the raw singleton. Pool/Store owns the exact body/receipt release and
