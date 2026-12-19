@@ -35921,6 +35921,12 @@ The [mounted check](../validation/mounted-ram-admission/README.md#count-the-requ
 verified mixed-width FUSE reads, child unmount, and isolation between
 Pools. The counter measures cache-probe demand, not member I/O.
 
+**Taken — snajpagent, measure mounted small-file slot pressure.**
+Compare a fitting set, a short repeated set just above the base slot
+count, and a one-pass replacement at the same byte budget. Own the
+FUSE working-set fixture and slot-expansion decision, not read dispatch
+or the backing read path.
+
 **Live Pool status shows the payload bytes of scan bypasses.**
 `scan_bypassed_fill_bytes` sums the whole-file payloads skipped for scan
 protection. The [mounted check](../validation/mounted-ram-admission/README.md#count-payload-bytes-on-whole-file-scan-bypasses)
