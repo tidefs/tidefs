@@ -4,6 +4,8 @@
 
 import argparse
 from contextlib import ExitStack
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
@@ -19,9 +21,23 @@ WINDOWS = ((0, PAGE), *((BODY * i, BODY) for i in range(1, 16, 2)))
 WINDOW_BYTES = sum(width for _, width in WINDOWS)
 PATCH_OFFSET = 3 * BODY + 13
 PATCH = b'new bytes'
+PUNCHES = {
+    'body': (PATCH_OFFSET, len(PATCH)),
+    'header-edge': (PAGE - 5, PAGE + 12),
+    'gap': (2 * PAGE, PAGE),
+    'wide': (0, 4 * PAGE + 1),
+}
 FIELDS = ('hits', 'misses', 'miss_requested_bytes', 'fills', 'fill_bytes', 'evictions',
           'evicted_bytes', 'scan_bypasses', 'scan_bypassed_fill_bytes', 'window_trims',
           'window_trim_bytes', 'sibling_grants')
+
+
+def punch(fd, offset, width):
+    fallocate = ctypes.CDLL(None, use_errno=True).fallocate
+    fallocate.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.c_int64)
+    if fallocate(fd, 0x03, offset, width) != 0:  # KEEP_SIZE | PUNCH_HOLE
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
 def arm(pool, files, anchors, arrivals, args, legacy, label):
@@ -76,19 +92,43 @@ def arm(pool, files, anchors, arrivals, args, legacy, label):
         else:
             assert headroom > len(arrivals) * WHOLE, (headroom, resident)
 
-        assert os.pwrite(writer.fileno(), PATCH, PATCH_OFFSET) == len(PATCH)
+        if args.punch:
+            start, width = PUNCHES[args.punch]
+            with path.open('rb', buffering=0) as reader:
+                try:
+                    punch(reader.fileno(), start, width)
+                except OSError as error:
+                    assert error.errno == errno.EBADF, error
+                else:
+                    raise AssertionError('read-only punch succeeded')
+            unchanged, still_resident, still_charged = sample(pool)
+            assert still_charged == charged and still_resident == resident
+            assert unchanged['invalidated_bytes'] == before['invalidated_bytes']
+            assert unchanged['window_refresh_bytes'] == before['window_refresh_bytes']
+            punch(writer.fileno(), start, width)
+            replacement = bytes(width)
+            kept = not legacy and args.punch != 'wide'
+            copied = sum(max(0, min(start + width, offset + n) - max(start, offset))
+                         for offset, n in WINDOWS) if kept else 0
+        else:
+            start, replacement = PATCH_OFFSET, PATCH
+            assert os.pwrite(writer.fileno(), PATCH, start) == len(PATCH)
+            kept = not legacy
+            copied = len(PATCH) if kept else 0
         os.fsync(writer.fileno())
-        body = body[:PATCH_OFFSET] + PATCH + body[PATCH_OFFSET + len(PATCH):]
+        body = body[:start] + replacement + body[start + len(replacement):]
         after, resident, charge = sample(pool)
-        assert (charge <= charged - WINDOW_BYTES if legacy else charge == charged), (charged, charge, resident)
-        assert resident['windows'] == (0 if legacy else len(WINDOWS)), resident
-        assert after['window_refresh_bytes'] - before['window_refresh_bytes'] == (0 if legacy else len(PATCH)), after
+        assert (charge == charged if kept else charge <= charged - WINDOW_BYTES), (charged, charge, resident)
+        assert resident['windows'] == (len(WINDOWS) if kept else 0), resident
+        assert after['window_refresh_bytes'] - before['window_refresh_bytes'] == copied, after
+        if args.punch:
+            assert after['invalidated_bytes'] - before['invalidated_bytes'] == (0 if kept else WINDOW_BYTES + 8)
 
         if not args.arrivals_first:
             check_phase('overwrite-return', ['hot'])
             returned = rows['overwrite-return']['activity']
-            assert returned['misses'] == (len(WINDOWS) if legacy else 0), returned
-            assert returned['miss_requested_bytes'] == (WINDOW_BYTES if legacy else 0), returned
+            assert returned['misses'] == (0 if kept else len(WINDOWS)), returned
+            assert returned['miss_requested_bytes'] == (0 if kept else WINDOW_BYTES), returned
         for phase in phases[1:4]:
             check_phase(phase, arrivals)
         anchor_order = anchors.copy()
@@ -106,6 +146,7 @@ def arm(pool, files, anchors, arrivals, args, legacy, label):
     print(json.dumps(dict(legacy=legacy, backing=args.backing, layout=len(anchors), headroom=headroom,
                           after_write_charge=charge, arrivals_first=args.arrivals_first,
                           candidate_first=args.candidate_first,
+                          punch=args.punch, bytes_refreshed=copied,
                           mounted_reads=reads, eof_checks=1,
                           read_only_files=1 + len(anchors) + len(arrivals), phases=rows)), flush=True)
 
@@ -150,4 +191,5 @@ if __name__ == '__main__':
     parser.add_argument('--arrivals-first', action='store_true',
                         help='skip the immediate hot return and contend before any post-commit reuse')
     parser.add_argument('--candidate-first', action='store_true')
+    parser.add_argument('--punch', choices=PUNCHES, help='test hole punch instead of overwrite')
     run(parser.parse_args())

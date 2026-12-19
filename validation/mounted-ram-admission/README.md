@@ -1441,6 +1441,53 @@ with only owner hits sometimes still recorded backing reads. The
 cold totals include that traffic and don't isolate the extra I/O
 from the delayed fills. These runs didn't measure latency.
 
+### Check packed cache retention after hole punch
+
+TideFS still evicts packed entries after a hole punch. In the trial,
+updating the cached bytes in place saved nine immediate misses, but
+delayed other fills when those files arrived first near the cache limit.
+The existing whole-file refresh is unchanged.
+
+Use the [overwrite replay](#measure-backing-reads-and-admission-after-an-overwrite)
+with `--punch` and a baseline that reports `invalidated_bytes`
+(`tidefs/tidefs@9c41109f8e` cache code). The trial extends the existing
+local Linux FUSE root path for successful, bounded `PUNCH_HOLE | KEEP_SIZE`
+requests. It zeroes the overlap with each cached window and preserves
+the entry's charge and replacement state. It doesn't change the engine
+punch or the writeback path.
+
+Use `--punch body --backing ext4-cold` with 119 and 123 anchors, and
+repeat the 123-anchor case with `--arrivals-first`. For the warm controls,
+use 119 anchors and `--punch header-edge`, `--punch gap`, or `--punch wide`.
+For each case, repeat with `--candidate-first`. The fixture first checks
+that punching through a read-only descriptor fails with `EBADF` without
+changing the entry. Then it punches through a writable descriptor,
+syncs, and checks the owner counters and returned bytes.
+
+| Cold body punch | Immediate window misses, stock → trial | Extra 128 KiB misses on second entrant pass | Change in bytes requested on owner misses, all measured passes |
+| --- | ---: | ---: | ---: |
+| 119 anchors, windows first | 9 → 0 | 0 | −1,056,768 B |
+| 123 anchors, windows first | 9 → 0 | 4 | −4,096 B |
+| 123 anchors, entrants first | Not run | 4 | +524,288 B |
+
+The nine-byte body punch kept 528,392 charged bytes that eviction
+released. With 123 anchors, the trial bypassed all four fills on the
+first entrant pass, then evicted the packed entry on the second pass.
+Both builds missed the final window pass. When the entrants arrived
+first, the trial never served a hit from the refreshed entry. With
+119 anchors, the trial also saved all nine misses on the final pass.
+
+The header-edge punch zeroed five cached bytes, and the gap punch
+changed none. Both kept the packed entry. The 16 KiB plus one byte
+punch exceeded the bound and both builds evicted it. On Linux 7.0.0-44,
+all 12,980 mounted reads, 24 EOF checks and 3,008 file checks after
+read-only reimport matched. Cache activity and residency reproduced
+across both build orders; in the near-limit cases, total cold guest
+partition reads moved in opposite directions between orders. Cold
+passes with only owner hits could still record backing reads. The
+miss-byte totals describe requests to the owner, not device traffic
+or latency.
+
 ### Check what follows a partial packed eviction
 
 Keeping a header and one 64 KiB window from a packed victim saved two

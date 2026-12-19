@@ -35785,10 +35785,13 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, qualify a packed read-cache refresh after hole punch.**
-Compare bounded, size-preserving local root FUSE punches against eviction.
-Leave sparse/writeback semantics and other carriers alone. Check both the
-window returns and competing whole-file admission before adopting it.
+**Keep packed-entry eviction after a hole punch.** The
+[matched root FUSE replay](../validation/mounted-ram-admission/README.md#check-packed-cache-retention-after-hole-punch)
+found nine fewer misses on the immediate window return, but four extra
+128 KiB misses when other files reached the near-full cache first. None
+of those reads used the retained entry before it was evicted. The
+fixture and results landed; whole-file refresh and runtime policy stay
+unchanged.
 
 **Keep the fill-ticket array.**
 A trial with occupied and live bitmaps shrank slot storage by 120 bytes
