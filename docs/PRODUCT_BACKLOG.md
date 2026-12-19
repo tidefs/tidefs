@@ -26232,6 +26232,12 @@ Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, price the ordinary singleton final `syncfs` barrier.**
+Use an actual forwarded `SYNCFS` on an isolated guest. Measure whether an
+exact fresh selector already covers the quiet ordinary root carrier after
+its commit tail. Keep dirty, non-fresh, attached and non-singleton cases
+on their existing path; do not broaden directory or file sync semantics.
+
 **Not shipped — one covering compact root barrier.** The private mount
 froze both funded writes and selected them in one checkpoint on root
 `fsync()`. The process cuts recovered the exact pair, and 128 publications
