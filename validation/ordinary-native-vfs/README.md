@@ -429,8 +429,7 @@ Rocq checked that the abstract installed read requires the exact coverage,
 inode incarnation, generation, EOF, timestamp and appended bytes and
 that mismatch cannot fall back to projecting the old tail. The model
 assumes authenticated inputs. The trial does not qualify writable FUSE
-recovery or retire and reuse the raw row slots. It gives no performance
-result and enables no production writer.
+recovery. It gives no performance result and enables no production writer.
 
 The retained QA check-set manifest SHA-256 is
 `1788498ed96398738e7af97321119d0d17ecf9c1ec6fcf32b9b8e2a8a497328f`.
@@ -467,6 +466,28 @@ the byte and timestamp cases, not every credit dimension. The private
 native and FUSE refusal check-list hashes are respectively
 `9e4efbb0818d70478a6e43968bb9d7f786fc5aaf4b5d93c3d795dd60ae6faadc`
 and `a7df5fcda6f083b8908df56725662b9f9cb17d6d17e04e1f59a043947e9a9db8`.
+
+### First native reuse after a one-row fold
+
+The uninstrumented trial module folded a single 4 KiB append, then
+acknowledged a one-byte `O_DSYNC` overwrite and `fdatasync` on that file.
+The raw log showed a head tombstone followed by two child tombstones and
+new data, entry and head frames at increasing sequences. The three new
+frames reused exactly the old keys; the covering Pool receipt did not
+change. Cold native read-only mount returned the exact changed 4 KiB
+without changing the member.
+
+A block write failure after the head's flush stopped child retirement.
+The in-flight overwrite, read through an existing descriptor and
+`fdatasync` all returned `EIO`. The entire raw tail beyond the covering
+root held just the head tombstone and a clean stop. A cold read-only
+mount returned the exact pre-overwrite file without writing. A fresh
+writer reused all three keys by installing a new bound after the head
+tombstone; the old child frames were not selected, and the next cold
+mount returned the exact new bytes. This tests one interrupted retirement
+phase on the 4 KiB, single-extent lane, not multi-row slot reuse or a
+physical power cut. Trial check-list SHA-256:
+`50f0d3237199593db13caa4be841f95fa7ba9d43acceaa1aa5dda30c30e51f75`.
 
 ## Same-member read-only prefix
 
