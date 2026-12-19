@@ -93,27 +93,50 @@ that those outputs are absent before compilation. Build them locally from
 source with substitutes and remote builders disabled, and keep the build log
 and exact inputs. A cache hit for a product output does not count.
 
-From that checkout, set `rebuilt` to a new absolute directory outside the
-checkout and `expected_revision` to the independently selected revision.
-Write the four resulting local Nix store paths to `output-paths.txt` in the
-order shown below. Obtain these paths from the rebuild, never from the
-publisher's list.
+On the disconnected builder, set `rebuilt` to a new absolute directory
+outside that checkout and `expected_revision` to the independently selected
+revision. Use a private local store, not a shared daemon or a remote store.
+Evaluate all four paths only to check their absence before any build. Record
+output paths from the links created by the succeeding local builds, not from
+that evaluation or from the publisher's bundle.
 
 ```bash
 (
     set -euo pipefail
+    export LC_ALL=C NIX_REMOTE=local
     test "$(git rev-parse HEAD)" = "$expected_revision"
     test -z "$(git status --porcelain --untracked-files=all)"
-    mkdir -- "$rebuilt"
-    for output in default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable; do
-        path=$(nix --extra-experimental-features 'nix-command flakes' \
-            eval --offline --no-update-lock-file --raw ".#$output.outPath")
+    checkout=$(pwd -P)
+    [[ "$checkout" = "$(git rev-parse --show-toplevel)" && "$rebuilt" = /* ]]
+    rebuilt=$(realpath -m -- "$rebuilt")
+    case "$rebuilt" in "$checkout"|"$checkout"/*) exit 2;; esac
+    mkdir -- "$rebuilt" "$rebuilt/roots"
+    nix --version > "$rebuilt/nix-version.txt"
+    targets=(default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable)
+    nx() { nix --extra-experimental-features 'nix-command flakes' \
+        --option substituters '' --option builders '' "$@"; }
+    for output in "${targets[@]}"; do
+        path=$(nx eval --offline --no-update-lock-file --raw \
+            ".#packages.x86_64-linux.$output.outPath")
+        [[ "$path" =~ ^/nix/store/[a-z0-9]{32}-[^/[:space:]]+$ ]]
+        invalid=$(nix-store --check-validity --print-invalid "$path")
+        if [[ -e "$path" || -L "$path" || "$invalid" != "$path" ]]; then
+            printf 'Product output is not absent: %s (%s)\n' "$output" "$path" >&2
+            exit 1
+        fi
+        printf '%s %s\n' "$output" "$path"
+    done > "$rebuilt/pre-build-absent.txt"
+    for output in "${targets[@]}"; do
+        nx build --offline --no-update-lock-file -L \
+            --out-link "$rebuilt/roots/$output" \
+            ".#packages.x86_64-linux.$output" >> "$rebuilt/build.log" 2>&1
+        path=$(readlink -e -- "$rebuilt/roots/$output")
         printf '%s %s\n' "$output" "$path"
     done > "$rebuilt/output-paths.txt"
+    cmp -- "$rebuilt/pre-build-absent.txt" "$rebuilt/output-paths.txt"
     mapfile -t roots < <(cut -d ' ' -f 2 "$rebuilt/output-paths.txt")
-    [ "${#roots[@]}" = 4 ]
-    nix --extra-experimental-features 'nix-command flakes' --option substituters '' \
-        store verify --offline --recursive --no-trust "${roots[@]}"
+    nx store verify --offline --recursive --no-trust "${roots[@]}" \
+        > "$rebuilt/verify.log" 2>&1
     bash validation/offline-transfer/closure.sh "${roots[@]}" > "$rebuilt/closure.json"
     printf '%s\n' "$expected_revision" > "$rebuilt/revision"
 )

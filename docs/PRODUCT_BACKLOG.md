@@ -39605,11 +39605,17 @@ verified all 42 paths and refused unsigned and wrong-revision inputs before
 import. This is package evidence for that revision only; it does not carry
 forward the earlier carrier and proof results or cover later FUSE fixes.
 
-**Taken — session b851, exercise the independent builder's commands.**
-The operator procedure evaluates product paths but never builds those outputs.
-Require absence before compilation and obtain the recorded paths from the
-actual local build. Exercise the procedure against real Nix stores; do not
-claim another operator rebuilt the release.
+**The independent rebuild procedure now builds the four outputs.**
+The [operator commands](../validation/offline-transfer/README.md#compare-an-independent-rebuild-with-the-installed-closure)
+check all four outputs are absent before building and record the paths from
+the actual local builds. The earlier commands only evaluated those paths.
+In a disconnected private Nix 2.18.1 store, the exact new commands built
+four small fixture derivations, verified the closure, refused a seeded
+store before building, and rejected a changed NAR size. Check list SHA-256:
+`0472bc3fbd6b018afc2447ee2e2d5727d3ce3527d999649675996c333ca364e7`
+(`documented-rebuild-commands.XNDfl7`). This tested the procedure, not a
+TideFS rebuild. Release signing and a second operator's actual rebuild and
+acceptance replay remain open.
 
 **Independent rebuild comparison procedure rehearsed.** The signed
 `67ddb6080` QA archive produced identical four-root and closure records
