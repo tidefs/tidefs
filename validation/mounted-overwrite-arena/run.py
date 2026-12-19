@@ -113,8 +113,8 @@ def sync_file(path):
         os.close(fd)
 
 
-def overwrite(path, byte, started=None):
-    fd = os.open(path, os.O_RDWR)
+def overwrite(path, byte, started=None, flags=0):
+    fd = os.open(path, os.O_RDWR | flags)
     try:
         # A grain spans exactly 32 kernel pages only with a page-aligned
         # source. Keep that alignment in the qualification workload.
@@ -398,8 +398,9 @@ def run(binaries, scratch, write_contract=False):
         unmount(target, owner)
         print("PASS: damaged live payload, retirement index, and inherited namespace cannot return older bytes", flush=True)
 
-        for stage, written, expected in (("witness", 0x83, 0x81), ("one-normal", 0x84, 0x84)):
-            arm, ready = scratch / f"arm-{stage}", scratch / f"ready-{stage}"
+        cases = (("witness", 0x83, 0x81, 0), ("one-normal", 0x84, 0x84, 0), ("witness", 0x85, 0x84, os.O_DSYNC))
+        for stage, written, expected, flags in cases:
+            arm, ready = (scratch / f"{marker}-{written:02x}" for marker in ("arm", "ready"))
             env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage,
                        TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
                        TIDEFS_ARENA_QA_MEMBER=str(member))
@@ -408,7 +409,7 @@ def run(binaries, scratch, write_contract=False):
             assert all(pread(member, offset, FRAME) == before for offset in COPIES)
             arm.touch()
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as threads:
-                request = threads.submit(overwrite, target / "alpha", written)
+                request = threads.submit(overwrite, target / "alpha", written, flags=flags)
                 try:
                     until(lambda: ready.exists() or request.done(), f"{stage} publication cut")
                     assert not request.done(), f"missed {stage} cut: {request.exception()!r}"
@@ -416,6 +417,19 @@ def run(binaries, scratch, write_contract=False):
                     assert word(witness, 40) == word(before, 40) + 1
                     if stage == "witness":
                         assert a == b == before
+                        if flags:
+                            expect_io({errno.EAGAIN}, lambda: pread(target / "alpha", 7, 11))
+                        else:
+                            assert pread(target / "alpha", 7, 11) == bytes([written]) * 11
+                            grains = [DATA + g * GRAIN for g in (2, 3)]
+                            payload, = [g for g in grains if pread(member, g, GRAIN) == bytes([written]) * GRAIN]
+                            previous = replace_byte(member, payload + GRAIN - 1)
+                            try:
+                                expect_io({errno.EIO}, lambda: pread(target / "alpha", 7, 11))
+                            finally:
+                                replace_byte(member, payload + GRAIN - 1, previous)
+                            assert pread(target / "alpha", 7, 11) == bytes([written]) * 11
+                            assert not request.done() and all(pread(member, offset, FRAME) == before for offset in COPIES[:2])
                     else:
                         assert (a, b) in ((witness, before), (before, witness))
                 finally:
@@ -433,7 +447,8 @@ def run(binaries, scratch, write_contract=False):
             assert pread(target / "alpha", 0, GRAIN) == bytes([expected]) * GRAIN
             assert pread(target / "beta", 0, GRAIN) == b"B" * GRAIN
             unmount(target, owner)
-            print(f"PASS: process cut at {stage} recovers exact bytes 0x{expected:02x}", flush=True)
+            behavior = "dsync hidden" if flags else "placed READ and corruption refusal" if stage == "witness" else "new winner"
+            print(f"PASS: {stage}, {behavior}, cold bytes 0x{expected:02x}", flush=True)
 
         # Use fresh media so the progress probe has pre-existing space credits.
         write.terminate()
@@ -481,7 +496,10 @@ def run(binaries, scratch, write_contract=False):
                         unrelated = threads.submit(overwrite, second / "beta", 0xe1)
                         unrelated.result(timeout=3)
                         assert pread(second / "beta", 0, 1) == b"\xe1"
-                    expect_io({errno.EAGAIN}, lambda: pread(alpha, 0, 1))
+                    if stage == "body":
+                        expect_io({errno.EAGAIN}, lambda: pread(alpha, 0, 1))
+                    else:
+                        assert pread(alpha, 0, 1) == bytes([payload])
                     assert not held.done() and not alpha_sync.done()
                 finally:
                     arm.unlink(missing_ok=True)

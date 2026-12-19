@@ -650,6 +650,38 @@ fn a_held_read_blocks_reuse_until_collection_and_cannot_reply_from_the_old_live_
 }
 
 #[test]
+fn exposed_birth_survives_selection_under_the_same_pin() {
+    use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let old = writer.state().live.mappings[&key];
+    let ReadAdmission::Ready(old_pin) = writer.reserve_read(ReadView::Live, key, 3..17).unwrap() else { panic!("hold old pin") };
+    let write = writer.reserve(key, vec![0x5a; GRAIN_BYTES as usize].into()).unwrap().unwrap();
+    assert!(matches!(writer.reserve_read(ReadView::Live, key, 3..17).unwrap(), ReadAdmission::Wait));
+    let placed = writer.collect(write.run()).unwrap().unwrap();
+    assert!(matches!(writer.reserve_read(ReadView::Live, key, 3..17).unwrap(), ReadAdmission::Wait));
+    assert!(writer.expose_placed(key, old).is_err());
+    writer.expose_placed(key, placed).unwrap();
+    assert!(writer.discard(key, placed).is_err());
+    assert_eq!(writer.state().live.mappings[&key], old);
+    assert!(matches!(writer.collect_read(old_pin.run()).unwrap(), ReadReply::Retry));
+    let ReadAdmission::Ready(live) = writer.reserve_read(ReadView::Live, key, 3..17).unwrap() else { panic!("pin placed body") };
+    let ReadAdmission::Ready(retained) = writer.reserve_read(ReadView::Retained(1), key, 7..17).unwrap() else { panic!("pin retained body") };
+    let ReadReply::Bytes(retained) = writer.collect_read(retained.run()).unwrap() else { panic!("retained body") };
+    assert_eq!(retained.bytes(), &[9; 10]);
+    drop(retained);
+    writer.select_overwrite(key, placed, 1).unwrap();
+    let ReadReply::Bytes(live) = writer.collect_read(live.run()).unwrap() else { panic!("same birth after selection") };
+    assert_eq!(live.bytes(), &[0x5a; 14]);
+    writer.export().unwrap();
+}
+
+#[test]
 fn cancellation_keeps_custody_and_corruption_cannot_return_a_clipped_slice() {
     use super::writer::{ReadAdmission, ReadReply, ReadView, Writer};
     let dir = tempfile::tempdir().unwrap();
