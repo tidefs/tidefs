@@ -18058,6 +18058,13 @@ In a separate three-pair repeat, counters bracketed just the 544 calls.
 Both arms again passed cold verification. These are lower disk counters,
 not exclusive time in the rename syscall or physical-device performance:
 
+For the next comparison, isolate the one-file publication floor on stock
+`837133f1f` source using the previously matched OpenZFS kernel. Keep both
+barriers and exact cut/reopen checks. Use the existing breadth fixture at
+one file. Separate member I/O and publication preparation from graph work
+before proposing a change; do not change the selector, inventory or
+checkpoint work owned by other sessions.
+
 | Arm | Read I/Os | Write I/Os | Written sectors | Flushes | Median lower flush time (s) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Native VFS | 582 | 3,808 | 35,784 | 1,632 | 0.340 |
