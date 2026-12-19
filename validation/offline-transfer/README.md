@@ -5635,3 +5635,32 @@ write checkpoints. Both cold readers saw the same committed view.
 This is same-guest QA with an ephemeral signer and abrupt VM stops. It
 is not independent rebuild, release signing, electrical power-cut evidence,
 FUSE-origin exchange, or native performance acceptance.
+
+### Installed native rename stack correction on `24b0c6360`
+
+On December 19, 2026, VM102 built and rebuilt the offline package from
+`24b0c6360dfe30e6b20d34e9815c4cb0f691e348` (tree
+`b734ada27bdaa1bf1b28156258c55b38ca742bdb`) with pinned Linux 7.3.8.
+Unsigned and wrong-revision imports failed. The QA-signed closure installed
+42 paths into an empty disconnected store. The installed native module
+matched the earlier candidate byte for byte. The mounted runner installed
+that same closure into a second empty store, made the store read-only, and
+used the installed CLI, kernel and modules without replacement binaries.
+
+All 571 boots passed: 66 repetitions of the 11-boot indexed regular-file
+replacement case, 132 cross-parent regular-file rename boots, 176 exchange
+boots, 44 directory replacement and 44 vacant-directory move boots, 12
+explicit-times boots, 21 rmdir boots and 76 indexed alias removal boots.
+Both alias cases exercised acknowledged ranges, prepared checkpoint cuts,
+fencing, recovery and slot reuse. The cold native VFS and read-only FUSE
+readers agreed on the selected state. This closes the exact-package stack
+regression recorded above; it does not qualify performance, electrical
+power loss, or independent release provenance.
+
+| VM102 retained evidence | SHA-256 |
+| --- | --- |
+| Source archive | `1a6786c784a1f70e090a2e99763a82d945affe1be4622e3dd84b7f19afccb189` |
+| Installed native VFS module | `860d7b57934f037a2dba3456bfd08c06735c64e20e15450faa56545968fb2a30` |
+| QA bundle manifest | `8406ba83cb0a1b225d0393d64885e91fea5145877f53d8835977b1707431c881` |
+| Package and receiver checks (`exact-24b0c6360-stock.d50WdG`) | `c097751df540ae796c0a25d3c46e458bc451c55ec30fadf091eebc9840e1c78c` |
+| Mounted checks (`24b0c6360-installed-rename-stack.1WC3wr`) | `dcd49562fa95416ade62ea14dfb4f9990ef402a534f418687303e44876f7821f` |

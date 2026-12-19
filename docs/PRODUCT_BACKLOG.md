@@ -15851,9 +15851,9 @@ six indexed replacement repeats, the full exchange matrix, all cross-file
 rename cases, directory replacement and move, timestamps and rmdir) and
 76 indexed alias-removal boots with linked-write checkpoint cut and cold
 native/FUSE readback. The namespace checker passed 270 closed theorems.
-The exact install of the repaired revision must still rerun the mounted
-checks without a test-only module. This is not performance or physical
-power-loss qualification.
+The [exact `24b0c6360` QA install](../validation/offline-transfer/README.md#installed-native-rename-stack-correction-on-24b0c6360)
+then passed all 571 boots without a binary substitution. This is not
+performance or physical power-loss qualification.
 
 **Ordinary native cross-directory rename to a vacant name.** The baseline
 returned `EOPNOTSUPP` and left the member unchanged. The native writer now
