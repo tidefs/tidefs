@@ -20626,7 +20626,7 @@ fn live_snapshot_hold_receipts_survive_failed_stdout() {
 }
 
 #[test]
-#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+#[ignore = "requires /dev/fuse, findmnt, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "qualified-holds");
@@ -20647,11 +20647,30 @@ fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
         let output = String::from_utf8(success(qualified(operation))).unwrap();
         assert!(output.contains(&format!("'child@saved' kind=snapshot holds={count}")), "{output}");
     };
+    let mount_options = || {
+        Command::new("findmnt")
+            .args(["-rn", "-o", "VFS-OPTIONS", "-M"])
+            .arg(&mount)
+            .output()
+            .unwrap()
+    };
+    let require_mounted = |flag| {
+        let flags = String::from_utf8(success(mount_options())).unwrap();
+        assert!(
+            flags.trim_end().split(',').any(|value| value == flag),
+            "{flags}"
+        );
+    };
     let assert_refused = |operation, why: &str| {
         let output = qualified(operation);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains(why), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(why),
+            "{operation} expected {why}: {output:?}"
+        );
+        assert!(!stderr.contains("unsupported live-owner command"), "{stderr}");
     };
 
     success(ctl().args(["snapshot", "hold", &pool.name, "saved"]).output().unwrap());
@@ -20661,16 +20680,23 @@ fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
     assert_eq!(root_holds(), root_before);
     let unmount = || success(ctl().args(["filesystem", "unmount", &child]).output().unwrap());
     unmount();
+    let absent = mount_options();
+    assert_eq!(absent.status.code(), Some(1), "{absent:?}");
+    assert!(absent.stdout.is_empty(), "{absent:?}");
     for operation in ["hold", "release", "holds"] {
-        assert_refused(operation, "not mounted");
+        assert_refused(operation, "filesystem snapshot source 'child' is not mounted");
     }
     json(ctl().args(["filesystem", "mount", &child]).arg(&mount).arg("--read-only"));
+    require_mounted("ro");
     check_child("holds", 1);
     for operation in ["hold", "release"] {
-        assert_refused(operation, "read-only");
+        assert_refused(operation, "mounted filesystem is read-only");
+        check_child("holds", 1);
+        assert_eq!(root_holds(), root_before);
     }
     unmount();
     json(ctl().args(["filesystem", "mount", &child]).arg(&mount));
+    require_mounted("rw");
     check_child("release", 0);
     check_child("holds", 0);
     assert_eq!(root_holds(), root_before);
