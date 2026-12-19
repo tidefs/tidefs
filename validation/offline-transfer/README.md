@@ -4997,3 +4997,51 @@ physical power removal, device persistence or the bench console and relay.
 | Fixture patch against the QA source | `d5629a1a009fe2bf7f0c05aee66818e412c6221211fdcbcec7419f40bbf85ba8` |
 | Exact booted pair manifest (`tested-boot/boot.sha256`) | `3013158ff4ada8fa2073ba55ac591e7f6cf0074eef548cde448b5a2645fedcf2` |
 | Installed checks (40 entries) | `fdb04f83b5daa434ba7c74e36a0dc1f839ef344878c16b0df1ee28061080645d` |
+
+### Installed managed FUSE root remount on be9dd2b85
+
+Stock QA source `be9dd2b8574d76ceac389798a2685ebabad8968a`, tree
+`def700c5cfc21d10aced5b56dd17d2b8d7b4c81d`, source archive SHA-256
+`f734d92e493f2fb02b696dcc12f4600f96ddb509f2f8655f19dc93a8b16e7a47`.
+The workspace built offline with locked inputs and was absent before
+building. The packaged Linux 7.3.8 kernel and both module hashes match
+`09e2e0674`; both modules were rebuilt. A fresh disconnected store
+verified all 42 paths. Wrong-revision and unsigned inputs were refused
+before import. This used a disposable QA signer, not a release key or
+an independent rebuild.
+
+The archived [sync](../owner-cache-scan/root_remount_sync.py) and
+[atime](../owner-cache-scan/root_remount_atime.py) fixtures used both
+installed CLIs, with independently empty `/run` for each row, on
+VM102's Linux `7.0.0-44-generic`. Each package verified 42 closure
+paths in the disconnected test store. The `09e2e0674` control failed
+both sync rows and both atime rows at the remount, not during setup.
+
+- **Sync:** On the old remount, ordinary `pwrite` without `O_SYNC`
+  returned all 16 bytes without hitting the armed barrier. In the
+  healthy control it returned success but the changed bytes were lost
+  after owner `SIGKILL`. In the fixed Strict and Writeback rows the
+  member `fdatasync` failure reached `pwrite` as `EIO`. The successful
+  synchronous write recovered the exact changed file after the same
+  owner cut, without a prior close, explicit file sync or export. Both
+  async controls still returned without hitting the barrier.
+- **Atime:** The fixed writable remount retained `strictatime,nodiratime`
+  or `relatime` and the matching file/directory atime behavior. A
+  read-only replacement did not advance either timestamp. The same
+  owner remained live during replacement; fresh read-only import
+  verified exact timestamps and file bytes.
+
+Rocq 9.3 and `rocqchk` checked six closed remount-policy properties in
+`MountedSignedTime` and `MountedRootWritePolicy`. These properties
+cover the modeled routing; the mounted histories establish the actual
+Linux effects. No hardware power cut, kernel-only cached atime behavior,
+shared mapping, or named child remount was qualified by these tests.
+
+| VM102 artifact | SHA-256 |
+| --- | --- |
+| QA manifest | `c1ddd30c0545ad7de579caf6cd511cd359817705f6e9173e40a3f4a7e576629a` |
+| QA transfer | `0941dbe06690ab47c09685bff6ce663170b1cacef26748b2958c108a75216c45` |
+| QA package checks | `f05cd8226396155f48490187dbae69d39e082f32b5f7a3233c201a0db307691b` |
+| Installed `tidefsctl` | `6d27a2f61fc37f44abe895fa72c606deb34ceb2c6aa877600c8c556c09a76f95` |
+| Fixture and model manifest | `4f80a4beb22ec6a74fdc1e8a9dc70f261167d80e4cac2965fa7b6d0cd56a8ab0` |
+| Installed checks (37 entries) | `a94c812085994066d46e8bcca6473d710a509fc912ff1cf5c8d162fa2aa114b1` |
