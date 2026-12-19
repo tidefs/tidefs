@@ -35650,17 +35650,14 @@ Passing the verified frame to FUSE preserved exact reads but lowered
 cold scheduled p95 in only four of eight pairs. The runtime keeps the
 existing reply interface and range assembly.
 
-**Measure cold member work before changing worker setup.**
+**Keep read-only worker admission and handoff.**
 On the [paced read-only Pool](../validation/owner-cache-scan/README.md#locate-cold-time-in-the-read-only-worker),
 member work and range assembly were the longest stage in 136 of the
-160 slowest cold reads. Keep worker admission and handoff unchanged.
-Separate the member path's running time from scheduler and I/O waits
-before choosing a change.
-
-**Taken — split read-only member work into running and waiting (`1550dd71`).**
-Filter the scheduler trace to the mounted owner and match it to the
-same cold requests. Compare trace-on and trace-off reads to check the
-cost of measurement. No change to member routing or verification.
+160 slowest cold reads. In a separate [scheduler trace](../validation/owner-cache-scan/README.md#split-member-time-by-worker-scheduler-state),
+the guest recorded no blocking in that stage on the RAM-backed
+member. Test whether the owner cache can avoid repeat member reads
+under mixed pressure. Keep one-pass scan bypass and measure physical
+I/O separately.
 
 **Compare the read-only worker at a fixed scan rate.**
 At 300 warm and 100 cold reads/s, the existing worker improved warm

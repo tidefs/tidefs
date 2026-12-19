@@ -27,11 +27,12 @@ completion. Locate a larger cold cost before proposing another handoff.
 
 The [read-only worker trace](../../validation/owner-cache-scan/README.md#locate-cold-time-in-the-read-only-worker)
 places more time in member work and range assembly than in worker
-admission, handoff or planning. The trace measures wall time with a
-memory-backed member. It cannot say how much the worker ran or waited,
-or how a physical member would change the result. Do not tune worker
-credit from this trace. Measure running and waiting separately before
-choosing a change to member reads.
+admission, handoff or planning. A [scheduler trace](../../validation/owner-cache-scan/README.md#split-member-time-by-worker-scheduler-state)
+found no blocking in that stage on the RAM-backed member. Keep worker
+credit and handoff unchanged. The cache can avoid this work on a hit;
+check for repeat misses under mixed pressure before changing the
+one-pass scan policy. The guest trace does not measure storage wait on
+a physical member or CPU time lost to host preemption.
 
 ### Keep the raw 2+1 dependency readback on the owner
 

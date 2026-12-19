@@ -2252,6 +2252,44 @@ measure physical storage or qualify a tuning change.
 | Forward run | `52e609226715d78b8bf708dc56b53ac78cc697f8ca1fa17ad1fd02da699b1da9` |
 | Reverse run | `ae54868f66253b6870b98fcd1433978ae1d9a139762effc512c93c1a1f6ce272` |
 
+### Split member time by worker scheduler state
+
+On the same RAM-backed workload, the guest recorded no blocking
+inside member work and range assembly. It switched away from the
+worker in 10 of 3,048 cold requests in that stage. All 10 remained
+runnable, with at most 106 µs off CPU. In 158 of the 160 slowest cold
+`pread` calls, the guest recorded no switch away from the worker in
+that stage. This does not account for time the host took from a vCPU
+while the guest still showed the worker running.
+
+We used the same binary, three worker slots, and 300 warm and 100
+cold 128 KiB reads/s. We paired four traced and untraced arms in each
+order and excluded the pilot. We filtered scheduler switches and wakes
+to the mounted owner's threads, then split each worker's elapsed time
+between the entry and return probes of `MemberReadPlan::read`.
+
+| Measure | Forward | Reverse |
+| --- | ---: | ---: |
+| Worker scheduled in, p50 / p95 | 759 / 1,287 µs | 746 / 1,283 µs |
+| Stage time with worker scheduled in, aggregate | 99.989% | 99.982% |
+| Cold `pread` p95, untraced → traced | 2.626 → 2.881 ms | 2.360 → 2.622 ms |
+| Cold scheduled p95, untraced → traced | 2.920 → 3.130 ms | 2.594 → 2.870 ms |
+
+The latency rows compare medians of the four trial p95s. One traced
+reverse arm reached 54.303 ms cold scheduled p95 with 2.75% guest
+CPU steal. We kept it in the summaries. The trace does not attribute
+that backlog or measure a physical member.
+
+All 24,384 timed reads matched, as did 1,016 file checks after read-only
+reimport. Warm reads hit the owner cache; cold reads bypassed fill and
+ran on the worker. Timed scans left the same 16,657,680-byte charge and
+caused no fills or evictions.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Forward run | `fc5d1a4b6abf6a9f48b3e094884399866a2dd9c9029f93f3d3840f322fc00540` |
+| Reverse run | `4525db3557d03981c0d8968fcbbdf273eb961a93f5bf999052287914e27ca4ca` |
+
 ### Compare a bounded worker for writable buffered reads
 
 The worker cut overlapping warm-read p95 by about half, but the scan
