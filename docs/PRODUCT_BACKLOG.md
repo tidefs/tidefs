@@ -46838,6 +46838,13 @@ refused the read-only import. Both refused writable import and cases
 with insufficient validated data. All checks preserved member bytes.
 This does not cover import with an absent member.
 
+**Taken — session three, identify the limiting stage of ordinary raw 2+1 durable FUSE writes.**
+Use the fixed eight-client workload that rejected both batching candidates.
+Separate client write and sync, owner CPU and member waits; identify the
+existing authority boundary that keeps the work on the critical path before
+changing it. This does not claim named near-full admission, hosted writes,
+or native dispatch.
+
 **Keep the single-grain scope of the mounted file group.**
 The [raw 2+1 two-grain trial](../validation/performance/hosted-ec/TWO-GRAIN-DRAIN.md)
 shared batches and saved 15 member sync calls in a traced eight-client pair.
