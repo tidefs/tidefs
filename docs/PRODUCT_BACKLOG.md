@@ -5369,11 +5369,17 @@ the UTF-8 argument check. Two distinct test directories stayed unchanged;
 a valid UTF-8 path with the literal replacement character mounted and its
 data reopened, and background exact-path owner reuse still passed.
 
-**Taken — a013: check a fresh background mountpoint's parent before creating it.**
-On Linux, ordinary background import can mount through a symlinked parent
-that foreground import refuses. Check the original parent in the shared
-background create/import path before creating the destination or starting
-an owner. Do not change alias checks when reusing a running owner.
+**Fresh Linux background Pool mounts refuse symlinked mountpoint parents.**
+On stock `d9b62d3c76`, background `pool create` and `pool import` followed
+a parent symlink and mounted at its target. Foreground import refused the
+same parent. Fresh background startup now refuses before creating the
+mountpoint or starting an owner. The Linux regression checks that rejected
+create and import leave member bytes unchanged, no import claim remains,
+and an existing leaf stays empty. A plain relative mountpoint still works,
+reuse through an alias keeps the same owner, and read-only reopen recovers
+the synced file. Five focused lifecycle tests, the `OperatorLifecycle.v`
+model, and package Clippy passed. This does not pin the path against later
+namespace changes. Runtime and model `5a179a7d79`; regression `009d33eee6`.
 
 **Ordinary foreground Pool import checks the mount directory before custody.**
 On Linux, a missing, nonempty, or symlinked root mount directory fails before
