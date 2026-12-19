@@ -4364,6 +4364,54 @@ after clean export. These are counts, not a latency or crash result.
 | Plain live console | `a8cf015162d667b386ab759c27f6357c5bde6bd842a58d8c222e0369b348e30c` |
 | Cached live console | `06863119ea4469ce2c1ab29e3b05ebfa935ae668be8fe0938b4463f80ca88e81` |
 
+##### Fund a mounted directory edit before combining it with writes
+
+A disposable selected-arena mount now tests one empty directory creation
+under the root. The Pool owner holds 20 metadata pages before posting
+work: one namespace frame, two inode point edits at up to nine pages
+each, and the selecting root. The edit spends no data grain and leaves
+the 20-page control floor untouched. It declines to admit a write or
+another namespace edit while the namespace publication is in flight.
+
+One selected root binds the name, child inode and updated parent inode.
+The publisher uses the existing two barriers and verifies the staged
+closure before writing a normal selector. The mount acknowledges the
+`mkdir` only after it collects the selected root. A retained view keeps
+its original namespace frame and inode tree; cold verification follows
+each view's own references and checks the parent link count against its
+children. This spends one control turn and creates no separate replay
+log or publisher.
+
+On disposable Linux 7.0.0-44, an acknowledged `mkdir` survived owner
+death with the same inode, ownership, permissions and timestamps.
+A cut after the witness barrier recovered the predecessor. A cut after
+the first normal selector write recovered the name, inode and parent
+together, even though the interrupted syscall did not succeed. A file
+opened before the namespace edit returned its exact bytes while the
+publisher was parked. Remount checked both seed files after each cut.
+The filled namespace refused a fifteenth entry without changing any
+selector. A separate allocator test used synthetic page occupancy to
+check exact fit and one page short, retained metadata, and the unchanged
+data-grain inventory. The mounted overwrite suite still passed its
+shared-worker progress and retirement cases.
+
+The trial uses a 14-name flat namespace and a root-only fixture. It
+supports neither nested edits nor non-root caller qualification. Its
+process cuts leave the Linux page cache alive. It does not qualify
+power-loss durability, a mixed `syncfs` turn, or matched performance.
+Before a mixed admission test, use a namespace shape that can sustain
+the workload and check the whole budget with the two older overwrite
+grants held. Do not rely on an idle-`mkdir` success to qualify that case.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Checked model, `ArenaMkdir.v` | `2097a9aa0f9bed73cadf67ee8f0a81956a4573ca` |
+| Runtime, experiment only | `f70f2593cacd7fd9c18e28ccbd8aa42fdcd262a8` |
+| Mounted and allocator fixtures, `experiment/selected-arena-mkdir` | `b23505e803a5b9489ba2801f66dfb4e10df56a92` |
+| Linux mount binary | `d90e40c7f4ee15bc5e7f081e8fc9a816cdbc4ad746847964321d5304e2391302` |
+| Mounted directory cuts | `6fcf34ae6d32f89d4a39d9d1f62b9796d66605850399dc658c7aa3b27b202404` |
+| Arena allocator and overwrite regressions | `b4d1737bbb2199bad5d61a3a3e57e81d0706ea36339a47b4482109e2cc6cd317` |
+
 #### Replace a pending same-range overwrite before placing it
 
 The early-reply arena still placed and selected each overwrite. The
