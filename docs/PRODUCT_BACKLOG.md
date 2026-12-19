@@ -69835,13 +69835,16 @@ matched host+card performance are not established by this check.
 
 ### M3: report the bounded native VFS writer fence through syncfs
 
-**Taken — session b851, exact installed native fence repeat.** Run the
-existing `validation/fuse-to-native --native-syncfs-fence` profile on the
-same disconnected `837133f1f` package as the native rename handoff. Require
-successful clean sync calls, explicit read/file/mount fence errors, and
-exact FUSE recovery after fixture restoration. This is the bounded native
-file-member carrier, not ordinary FUSE mount-wide forwarding or any shared
-publisher change.
+**Exact installed `837133f1f` repeat.** In a disconnected KVM guest, the
+unchanged `--native-syncfs-fence` profile passed on the same installed CLI,
+Linux 7.3.8 kernel and VFS module as the native rename handoff. File
+`fsync` and `syncfs` both passed before the fixture damaged one selected
+frame below the mount. The next read and both sync calls returned `EIO`;
+a new FUSE mount after fixture restoration verified the exact bytes,
+inode and hard link. The normal boot/shutdown test does not qualify
+power-loss durability, the ordinary native Pool path, or FUSE forwarding.
+Evidence: `exact-837133f1f-native-syncfs.XENPrm`, check-list SHA-256
+`584df1a3f713144dad078958391d685657570044093b88ab669dcd2b9e07da5b`.
 
 The bounded canonical native VFS now registers a superblock `sync_fs`
 callback. Its blocking pass uses the same held-owner, live-writer and lower
