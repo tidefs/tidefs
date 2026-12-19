@@ -15075,27 +15075,51 @@ exactly; refused and unattempted targets remained empty. With the provider
 disabled, the same binary completed all four and all eight writes,
 respectively, and recovered each file on read-only reopen.
 
-The prototype maps `qa_begin_body` returning `None` after native request
-admission to `EIO`. No successful provider body write was recorded for a refused request.
-The trace did not identify the exact return site. The hosted append requires an available reserved receipt
-generation and a reusable raw frontier, among other checks. Do not relax
-those predicates or treat a pre-post decline as an unknown outcome after
-posting. First distinguish a clean decline from an uncertain write, then
-require all eligible requests to finish on one and two Pools, including
-through frontier turnover, before timing the complete workload. A
-fallback-only pass would not demonstrate repeated hosted routing.
+The owner trace identified the exact refusal. The receipt generation was
+already reserved, both object keys were absent, and the raw window matched
+the Store frontier and had room. `Store::can_reuse_dependency_barrier`
+still declined: the current commit group was nonempty and the intent
+transaction was open. `qa_prepare_provider_append` returned `None` before
+reserving the append. The FUSE adapter turned that clean decline into
+`EIO` without offering the request to the provider. A preceding file
+`fsync` or filesystem `syncfs` call did not make admission repeatable.
+This trace identifies the rejecting predicate, not which prior operation
+opened the group in each arm.
 
-Do not compare throughput or tail latency for partial batches. OpenZFS
-returned an error creating this regular-file reference, so it did not run
-the workload. The debug runs tested correctness, not performance.
-Keep the runtime private and preserve the previously verified single-WRITE
-and selector-cut results within their scopes.
+A second private build dispatched the original WRITE through the normal
+owner path only on `Ok(None)`. It left offer, completion and error handling
+unchanged. In both one-Pool arms, all four requests used the normal path.
+In both two-Pool arms, the provider wrote only A's first file. The other
+seven requests per arm used the normal path. All 24 requests completed
+`pwrite` and `fsync`; read-only reopens matched every file and guard byte.
+The private `CleanDecline.v` model limits redispatch to an unposted clean
+decline. It checks the decision rule, not the implementation's custody of
+the append ticket or the recovery protocol.
+
+Keep the distinction between clean decline and an uncertain write after
+posting. Do not remove the commit-group guards or add a forced Store sync
+per WRITE. The next candidate needs an owner-reserved data append that can
+coexist with an ordinary open group, or an explicit owner continuation at
+an already necessary boundary. In either case, body completion cannot
+advance the root, close or replay unrelated intent work, or grant a second
+publisher. Require repeated provider completion and exact recovery across
+group turnover on each Pool before timing. A fallback pass does not meet
+that gate.
+
+The optimized preflight also failed. OpenZFS could not create the matching
+regular-file reference for that trial. These runs establish no throughput
+or tail-latency result. Keep the runtime private and preserve the earlier
+single-WRITE and selector-cut results within their scopes.
 
 | Evidence | SHA-256 |
 | --- | --- |
-| Mounted CLI and provider | `9271a88818aa40bcfd5f69a5ed295ab1ac6e0043ace85f6b30bd10e3d1ba2746`, `e15692ca39d5f2d6534e1aa602b6f3f3ad118bf66e12ed19c130a1f37395d053` |
-| Hosted check, one and two Pools | `a259a61d8d4d19f3a1114c495550345f3e65ae522aa12c5e943bd8c12b6d8efd` |
-| Local control, one and two Pools | `d6a3c1586f4ae92cc048bb3201550898dda37b855bb8e7f1a9494f797f47ecf5` |
+| Preflight CLI and provider | `9271a88818aa40bcfd5f69a5ed295ab1ac6e0043ace85f6b30bd10e3d1ba2746`, `e15692ca39d5f2d6534e1aa602b6f3f3ad118bf66e12ed19c130a1f37395d053` |
+| Hosted preflight, one and two Pools | `a259a61d8d4d19f3a1114c495550345f3e65ae522aa12c5e943bd8c12b6d8efd` |
+| Provider-disabled control, one and two Pools | `d6a3c1586f4ae92cc048bb3201550898dda37b855bb8e7f1a9494f797f47ecf5` |
+| Exact pre-offer refusal trace | `981a1172e8cb583880d1253f6aae590eadb116735610878d1e55e1c5b30bfd69` |
+| File `fsync` and filesystem `syncfs` probes | `f794706ff8677876f44beb15d54f0482e2fc405ea02fb4fa9b13b90fd701e5cb`, `afb8c56d6e9a55fce5ed185dc72c516bb22604a6b92d89b97866c2b95010dfc1` |
+| Fallback CLI and provider | `34e0fd97700b65541214dca4479e9f75b055dd7c272fdc5e281738c7757da2b5`, `816a6dfaea80cd3ac6f3ba6a4471da8b203e168f5db13150fbfe74cbeb7f1e03` |
+| Fallback trace and exact read-only reopen | `1aa3a6465b18f465e057498c298908b14c265f2634c12c933cd19537719a1944` |
 
 #### Retain the checked frame and receipt through publication
 

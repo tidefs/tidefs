@@ -24506,11 +24506,12 @@ recovered exact live and retained files across export or owner loss and
 accepted a new synced write. Keep the access probe and serving receipt
 validation; the late-fault result below shows why.
 
-**Failed preflight — repeated hosted first writes.**
-Both hosted modes returned `EIO` before a successful provider body write
-on a batch of new empty files. The local path completed the same batch.
-Cold import recovered all earlier synced data. Isolate refusal before
-posting and qualify repeated hosted admission before comparing performance.
+**Taken — snajpagent, decouple hosted first writes from an empty Store group.**
+The Store declined before posting because the intent transaction was open
+and the commit group was nonempty. The private fallback restored exact
+results for 24 writes, but only two used the shared provider. Keep the
+prototype private. Require repeated hosted completion across ordinary
+commit-group turnover on each Pool before timing.
 See [repeated hosted admission](design/foreground-storage-redesign.md#require-repeated-hosted-write-admission-before-timing).
 
 **Verified in a private prototype — hosted first-chunk selector cuts.**
