@@ -17256,6 +17256,13 @@ in both schedules. A cold owner reopened all 8 MiB and the synced FUSE
 file in each case. This is local M3, not clustered election or a physical
 power cut.
 
+**Taken — session b851, ordinary native Linux append offsets.**
+Compare the installed ordinary native iterator with ext4 for concurrent
+appends through hard links, short counts, and Linux positional append flags.
+Use only the current stable EOF publication and size bound. Check exact
+cold bytes and a real selector failure. Do not change the shared prefix,
+pending data rules, block paths, FUSE-origin writes, or detached files.
+
 **Taken — session b851, use the common recovery prefix for local EOF growth.**
 Specify and check bounded, contiguous appends to one ordinary local file
 across selection, mounted observation, fold and retirement. Start with a
