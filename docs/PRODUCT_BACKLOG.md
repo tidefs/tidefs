@@ -51213,6 +51213,18 @@ Two subsequent Writeback passes did not erase the failure. A placement
 search over one tail is not a replacement for bounded, funded control
 and Data allocation through consecutive turns. VM104 refusal log SHA-256:
 `5cd60e2af15dd7184efa2936381ffd1932778aa4114676c8fa46e1673e44f9ab`.
+Preserving carried pages before falling back to a flat inventory passed
+five of six fresh VM104 runs, but Strict again refused the second discard
+at byte 524,288, after syncing one 256 KiB range. Both paged members had
+less than 96 KiB free outside their append windows. The initial
+240,910,336-byte fill, full cold image, converted file grant and snapshot
+still checked out. Refusal log SHA-256:
+`dc5ee0ddac4d1d74416dbfa76685e4219d4bbf3528cd4f74b34333554893a3fc`.
+Test whether a selecting turn can leave its previous directory reusable
+outside the next Data window after all three selectors settle. Keep the
+initial fill and existing reserve; verify actual reuse, not just free
+bytes or a passing first turn. Page reuse alone is not a release fix.
+
 The full 2+1 refill gate remains open. Session three owns the shared raw
 inventory page layout and the matching Store and native checkpoint readers
 and writers (`store/raw_inventory*`, `store/raw_span*`, and
