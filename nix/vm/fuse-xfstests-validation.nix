@@ -186,36 +186,28 @@ EOF
       TEST_SCOPE="$FIRST_TEST-$LAST_TEST"
     fi
 
-    case "$TIMEOUT_SEC" in
-      ""|*[!0-9]*)
-        echo "invalid --timeout/TIDEFS_FUSE_XFSTESTS_TIMEOUT: $TIMEOUT_SEC" >&2
-        exit 2
-        ;;
-    esac
-    if [ "$TIMEOUT_SEC" -le 0 ]; then
-      echo "--timeout/TIDEFS_FUSE_XFSTESTS_TIMEOUT must be > 0" >&2
-      exit 2
-    fi
-    case "$PER_TEST_TIMEOUT_SEC" in
-      ""|*[!0-9]*)
-        echo "invalid TIDEFS_FUSE_XFSTESTS_PER_TEST_TIMEOUT: $PER_TEST_TIMEOUT_SEC" >&2
-        exit 2
-        ;;
-    esac
-    if [ "$PER_TEST_TIMEOUT_SEC" -le 0 ]; then
-      echo "TIDEFS_FUSE_XFSTESTS_PER_TEST_TIMEOUT must be > 0" >&2
-      exit 2
-    fi
-    case "$GENERIC_013_TIMEOUT_SEC" in
-      ""|*[!0-9]*)
-        echo "invalid TIDEFS_FUSE_XFSTESTS_GENERIC_013_TIMEOUT: $GENERIC_013_TIMEOUT_SEC" >&2
-        exit 2
-        ;;
-    esac
-    if [ "$GENERIC_013_TIMEOUT_SEC" -le 0 ]; then
-      echo "TIDEFS_FUSE_XFSTESTS_GENERIC_013_TIMEOUT must be > 0" >&2
-      exit 2
-    fi
+    # Normalize positive decimal settings before Bash arithmetic (which
+    # treats leading zeros as octal) or writing JSON numbers.
+    positive_decimal() {
+      local value="$1" setting="$2"
+      case "$value" in
+        ""|*[!0123456789]*)
+          printf 'invalid %s: %s\n' "$setting" "$value" >&2
+          return 2 ;;
+      esac
+      value="''${value#"''${value%%[!0]*}"}"
+      if ! [ "''${value:-0}" -gt 0 ] 2>/dev/null; then
+        printf '%s must be a positive decimal integer in shell integer range\n' "$setting" >&2
+        return 2
+      fi
+      printf '%s\n' "$value"
+    }
+
+    TIMEOUT_SEC=$(positive_decimal "$TIMEOUT_SEC" '--timeout/TIDEFS_FUSE_XFSTESTS_TIMEOUT')
+    PER_TEST_TIMEOUT_SEC=$(positive_decimal "$PER_TEST_TIMEOUT_SEC" TIDEFS_FUSE_XFSTESTS_PER_TEST_TIMEOUT)
+    GENERIC_013_TIMEOUT_SEC=$(positive_decimal "$GENERIC_013_TIMEOUT_SEC" TIDEFS_FUSE_XFSTESTS_GENERIC_013_TIMEOUT)
+    QEMU_MEMORY_MB=$(positive_decimal "$QEMU_MEMORY_MB" TIDEFS_FUSE_XFSTESTS_QEMU_MEMORY_MB)
+    STORE_IMAGE_MB=$(positive_decimal "$STORE_IMAGE_MB" TIDEFS_FUSE_XFSTESTS_STORE_IMAGE_MB)
 
     xfstests_timeout_for_host() {
       case "$1" in
@@ -238,27 +230,6 @@ EOF
         echo "  Auto-expanding QEMU timeout from $TIMEOUT_SEC to ''${min_timeout_sec}s for requested row budgets"
         TIMEOUT_SEC="$min_timeout_sec"
       fi
-    fi
-
-    case "$QEMU_MEMORY_MB" in
-      ""|*[!0-9]*)
-        echo "invalid TIDEFS_FUSE_XFSTESTS_QEMU_MEMORY_MB: $QEMU_MEMORY_MB" >&2
-        exit 2
-        ;;
-    esac
-    if [ "$QEMU_MEMORY_MB" -le 0 ]; then
-      echo "TIDEFS_FUSE_XFSTESTS_QEMU_MEMORY_MB must be > 0" >&2
-      exit 2
-    fi
-    case "$STORE_IMAGE_MB" in
-      ""|*[!0-9]*)
-        echo "invalid TIDEFS_FUSE_XFSTESTS_STORE_IMAGE_MB: $STORE_IMAGE_MB" >&2
-        exit 2
-        ;;
-    esac
-    if [ "$STORE_IMAGE_MB" -le 0 ]; then
-      echo "TIDEFS_FUSE_XFSTESTS_STORE_IMAGE_MB must be > 0" >&2
-      exit 2
     fi
 
     # ── Environment preflight ──────────────────────────────────────────

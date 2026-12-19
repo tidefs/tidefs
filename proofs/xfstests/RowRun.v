@@ -452,3 +452,33 @@ Proof.
 Qed.
 
 Print Assumptions fuse_report_output_excludes_all_sidecars.
+
+(* The launcher checks ASCII digits before dropping their leading zeros.
+   Model the decimal value consumed by the deadline, guest and JSON. *)
+Fixpoint canonical_setting_digits digits :=
+  match digits with
+  | 0 :: rest => canonical_setting_digits rest
+  | _ => digits
+  end.
+
+Definition decimal_setting_value (digits : list nat) :=
+  fold_left (fun total digit => 10 * total + digit) digits 0.
+
+Theorem canonical_setting_preserves_decimal_value digits :
+  decimal_setting_value (canonical_setting_digits digits) = decimal_setting_value digits.
+Proof.
+  induction digits as [|[|first] rest IH]; simpl; auto.
+Qed.
+
+Theorem canonical_setting_starts_nonzero digits :
+  decimal_setting_value digits > 0 ->
+  exists first rest, canonical_setting_digits digits = S first :: rest.
+Proof.
+  induction digits as [|[|first] rest IH]; simpl.
+  - intros Positive. inversion Positive.
+  - exact IH.
+  - intros _. eauto.
+Qed.
+
+Print Assumptions canonical_setting_preserves_decimal_value.
+Print Assumptions canonical_setting_starts_nonzero.
