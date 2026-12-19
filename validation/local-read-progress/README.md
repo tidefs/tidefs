@@ -928,9 +928,9 @@ it does not measure storage latency, throughput, or physical disk I/O.
 
 On one writable local Pool, a cached read finished on the other FUSE
 mount in all 12 held-read trials. A cached read on the same mount
-waited in all 12. The named cache-only status command also remained
-pending until the member gate opened, including when the cold read
-ran on the child rather than the root.
+waited in all 12. A fresh named cache-only status command returned a
+complete sample before release in all 12, whether the cold read ran
+on the root or the child.
 
 Run the fixture as root on a disposable Linux guest with a C compiler
 and an existing absolute scratch directory:
@@ -945,33 +945,38 @@ unshare --mount --propagation private --net sh -ec '
 
 Repeat with `--reverse` to start the hold on the child. Both mounts use
 `noatime`. Hold the first qualifying member transfer of an ordinary
-buffered 512 KiB read for about two seconds. Each mount has a distinct
+buffered 512 KiB read for about one second. Each mount has a distinct
 4 KiB warm file. Issue discard advice on both clean file descriptors
 before the held arm, then read each file once while the cold read is
-pending. Release the member independently of the status request so a
-slow command cannot prevent the fixture from draining.
+pending. Start a shell before opening the FUSE descriptors. During the
+hold, tell the shell to start a fresh status command, including name
+lookup. Release the member independently of the status command.
 
 Two runs on Linux `7.0.0-44-generic` used the release build from
 `tidefs/tidefs@ffc5d4ab3e`. In each arm, the unheld control and the held
 pair each added one owner hit per dataset, 8 KiB total. The cold read
 returned exact bytes after release; no read used the fixed worker lane.
 The host cache slot stayed reserved, and the reported retained charge
-stayed at 8,568 bytes with no eviction or sibling grant. Each of the 12
-status commands eventually returned a sample for the same import;
-separate post-release samples covered both mounts. All four files in
-each run matched after export and read-only reimport.
+stayed at 8,568 bytes with no eviction or sibling grant. Each status
+reply identified the same import, sampled both mounts without a busy
+or unavailable mount, and provided complete activity. All four files
+in each run matched after export and read-only reimport.
 
-This test identifies a progress boundary, not the cause of the status
-delay. A separate FUSE receiver sufficed for the tested warm hit; the
-status command has additional routing and sampling steps. The test
-does not qualify unheld scan throughput or justify changing dataset
-layout. The [concurrency design](../../docs/design/local-fuse-concurrency.md#separate-dispatch-from-pool-ownership-in-the-progress-test)
-describes the boundary under test.
+The original fixture at `tidefs/tidefs@cf985e0d67` launched the status
+subprocess from the process holding the FUSE descriptors, and reported
+it pending until release. Changing only the launcher removed that
+delay with the same TideFS binary. The original observation does not
+show an owner or status-routing stall. The comparison does not locate
+the exact wait in the original launch path.
+
+A separate FUSE receiver sufficed for the tested warm hit. This forced
+hold does not qualify unheld scan throughput or justify changing
+dataset layout. See the [concurrency design](../../docs/design/local-fuse-concurrency.md#separate-dispatch-from-pool-ownership-in-the-progress-test).
 
 | Trial log | SHA-256 |
 | --- | --- |
-| Root first | `03ee2858b3722a4138b77adc7b3bd0d90efa0447753510ee81ac652976fd0cfe` |
-| Child first | `dad57c86406f33e4a31d02591822766ed41ae3ed039d681ae05c7beaf9e93605` |
+| Root first | `057709cd0a45110e2c1693a77917a5302d620929be7b50e1154b7a04a4d27b46` |
+| Child first | `685e267e00521bfe52fca82720e83ffe8c496023209a863ac8cf6bad26234791` |
 
 ### Compare a second fixed direct reply slot
 

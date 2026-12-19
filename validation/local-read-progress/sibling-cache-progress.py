@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 import random
-from subprocess import DEVNULL, TimeoutExpired, run
+from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired, run
 import sys
 import tempfile
 from threading import Event
@@ -19,21 +19,44 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'mounted-ram-admiss
 from run import Pool, configure, mounted, require_private_runtime
 
 
-def sample(pool):
-    try:
-        reply = run([pool.cli, 'pool', 'status', pool.name, '--cache-only', '--json'],
-                    stdin=DEVNULL, capture_output=True, text=True, timeout=3, env=pool.env)
-    except TimeoutExpired:
-        return 'timeout', None
-    payload = json.loads(reply.stdout)
-    if reply.returncode != 0:
+def status_command(pool):
+    return [pool.cli, 'pool', 'status', pool.name, '--cache-only', '--json']
+
+
+def parse_sample(pool, code, stdout, stderr):
+    payload = json.loads(stdout)
+    if code != 0:
         assert payload.get('kind') == 'owner_busy' and payload.get('retryable') is True, (
-            pool.owner.poll(), payload, reply.stderr)
+            pool.owner.poll(), payload, stderr)
         return 'owner_busy', None
     assert payload['mounted_cache_host_admission'] == 'reserved', payload
     cache = payload['mounted_read_cache']
     assert cache['import_id'], cache
     return 'sample', cache
+
+
+def sample(pool):
+    try:
+        reply = run(status_command(pool), stdin=DEVNULL, capture_output=True,
+                    text=True, timeout=3, env=pool.env)
+    except TimeoutExpired:
+        return 'timeout', None
+    return parse_sample(pool, reply.returncode, reply.stdout, reply.stderr)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=5)
+
+
+def gated_sample(pool, process):
+    try:
+        stdout, stderr = process.communicate('go\n', timeout=3)
+    except TimeoutExpired:
+        stop(process)
+        return 'timeout', None
+    return parse_sample(pool, process.returncode, stdout, stderr)
 
 
 def complete_sample(pool):
@@ -71,6 +94,13 @@ def exact(fd, expected):
 
 def measure(pool, child, bodies, cold, arm, ready, release):
     with ExitStack() as stack:
+        # Keep the FUSE reader descriptors out of the launcher. Only the
+        # shell starts here; the real named command runs during the hold.
+        launcher = stack.enter_context(Popen(
+            ['sh', '-ec', 'IFS= read -r go; test "$go" = go; exec "$@"', 'status',
+             *status_command(pool)], stdin=PIPE, stdout=PIPE, stderr=PIPE,
+            text=True, env=pool.env))
+        stack.callback(stop, launcher)
         paths = (pool.mnt, child)
         hot_fds = [stack.enter_context((path / 'hot').open('rb', buffering=0)).fileno() for path in paths]
         cold_fd = stack.enter_context((paths[cold] / 'cold').open('rb', buffering=0)).fileno()
@@ -108,7 +138,7 @@ def measure(pool, child, bodies, cold, arm, ready, release):
 
             hot = [tasks.submit(warm, i) for i in range(2)]
             assert all(event.wait(timeout=1) for event in started)
-            status = tasks.submit(sample, pool)
+            status = tasks.submit(gated_sample, pool, launcher)
             wait(hot, timeout=max(0, parked + 1 - time.monotonic()))
             completed, _ = wait([status], timeout=max(0, parked + 2 - time.monotonic()))
             assert not held.done(), 'cold reply escaped before release'

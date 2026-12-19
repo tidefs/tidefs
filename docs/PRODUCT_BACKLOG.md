@@ -35028,15 +35028,10 @@ as the default and preserve the admission and ownership checks.
 **Measured — a sibling FUSE mount can serve a warm hit during an inline cold read.**
 In [12 held-read trials](../validation/local-read-progress/README.md#check-warm-reads-across-sibling-mounts-during-a-cold-read),
 the other mount always returned its cached bytes before release. The
-same-mount read and named cache-only status waited in both hold locations.
-Locate the status delay separately; this does not qualify an ordinary
-scan or support a mount layout recommendation.
-
-**Taken — locate the named cache-status delay during an inline read (session `1550dd71`).**
-On the existing writable sibling-mount fixture, compare a fresh named
-status request with a watch that resolved the owner before the hold.
-Trace client discovery and reply traffic without changing the owner,
-and distinguish command output delays from Pool sampling delays.
+same-mount read waited in both hold locations. A fresh named cache-only
+status returned complete samples before release once the fixture used
+a launcher without the reader's descriptors. No runtime change or
+mount layout recommendation follows from the forced hold.
 
 **Compare fixed native and FUSE read-only reopens.**
 The [matched comparison](../validation/owner-cache-scan/README.md#compare-native-and-fuse-read-only-reopens)

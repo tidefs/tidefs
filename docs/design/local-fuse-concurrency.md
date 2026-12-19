@@ -199,8 +199,9 @@ the hold, count progress only if a reader returns exact bytes while
 the cold request is still pending. Require both warm reads to return
 after release and distinguish kernel page hits from owner hits.
 
-Sample `pool status --cache-only --json` during the hold. Report
-separately whether the owner responds, whether each mount was sampled,
+Start the launcher for `pool status --cache-only --json` before
+opening reader descriptors, then start the command during the hold.
+Report separately whether the owner responds, whether each mount was sampled,
 and whether the sample belongs to the same import. A refused or partial
 sample cannot certify cache activity. Compare the final complete
 counters and charges after release. Export and verify the data on a
