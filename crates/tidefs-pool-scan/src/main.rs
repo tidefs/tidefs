@@ -98,6 +98,18 @@ fn cmd_scan(args: &[String]) {
     }
 }
 
+fn parse_pool_uuid(value: &str) -> Option<[u8; 16]> {
+    let hex = value.trim();
+    if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut uuid = [0; 16];
+    for (index, byte) in uuid.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * index..2 * index + 2], 16).ok()?;
+    }
+    Some(uuid)
+}
+
 fn cmd_assemble(args: &[String]) {
     let mut pool_uuid: Option<[u8; 16]> = None;
     let mut json_output = false;
@@ -106,23 +118,16 @@ fn cmd_assemble(args: &[String]) {
     while i < args.len() {
         match args[i].as_str() {
             "--pool-uuid" => {
-                i += 1;
-                if i < args.len() {
-                    let hex = args[i].trim();
-                    if hex.len() != 32 {
-                        eprintln!("--pool-uuid requires 32 hex characters (16 bytes)");
-                        process::exit(1);
-                    }
-                    let mut uuid = [0u8; 16];
-                    for (j, chunk) in hex.as_bytes().chunks(2).enumerate() {
-                        if j >= 16 {
-                            break;
-                        }
-                        let byte_str = std::str::from_utf8(chunk).unwrap_or("00");
-                        uuid[j] = u8::from_str_radix(byte_str, 16).unwrap_or(0);
-                    }
-                    pool_uuid = Some(uuid);
+                if pool_uuid.is_some() {
+                    eprintln!("--pool-uuid can be supplied only once");
+                    process::exit(1);
                 }
+                i += 1;
+                let Some(uuid) = args.get(i).and_then(|value| parse_pool_uuid(value)) else {
+                    eprintln!("--pool-uuid requires 32 hexadecimal digits (16 bytes)");
+                    process::exit(1);
+                };
+                pool_uuid = Some(uuid);
             }
             "--json" => {
                 json_output = true;
