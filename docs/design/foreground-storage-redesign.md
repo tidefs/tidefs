@@ -15371,6 +15371,43 @@ through their dependency and publication checks.
 | Overlay, fixture, model | `c6fb983ec861c1097d84bf75108ce65515ea0730c888dbf61379eda5f7900954`, `e33a41ce2c6204fc39533dbdcfeb4c9d4bc62ab25244230c411345e25cfab34a`, `a8ff811c7c5f9bdddb9f1a2250f776d43a82054fc464992359d5b59a1f83f358` |
 | Forward and reverse transcripts | `1e125f097dcb4975c0bdef0101a60d9bed35c3174958bdb5141b93e532a08999`, `37d3b585e3f0d2edfd1b0b0d7d1ef4ccb96786fcbaa861975d1582633c72e3f7` |
 
+#### Bound file sync before request allocation
+
+The private Linux kernel reserved one of two channel slots before
+allocating a native file `FSYNC` request. Excess callers waited in the
+syscall without a FUSE request or request ID. The owner kept polling
+provider completion. The test used distinct inodes: Linux already
+serializes file sync on the same inode while it waits for writeback
+and the FUSE reply.
+
+Both shared-queue and classified receipt passed these arms:
+
+| Arm | Observed outcome |
+| --- | --- |
+| Window off | The same kernel and owner returned `EBUSY` on the third distinct-inode sync. |
+| Drain | Two requests reached owner deferral and three callers waited before allocation. All five succeeded after append completion. Cold read-only import recovered both exact successors and all guards. |
+| Interrupt | A pre-allocation caller returned `EINTR` without acquiring a slot. The admitted guard returned `EINTR` on its exact request. Exactly one waiter took that slot before the append completed. All uncancelled callers drained. |
+| Owner loss | All five callers failed. Read-only import refused while the provider held the exact Pool import lease. After the lease drained, import recovered the predecessor bytes and unchanged selectors from the held cut. |
+
+The window bounds these FUSE request objects, not waiting tasks or all
+kernel memory. It does not govern directory sync, close, WRITE, or
+asynchronous background requests. The abstract model checks capacity,
+settlement, and the effect of interrupting an unadmitted caller. It does
+not prove the kernel wait queue or the adapter. The drain arm verifies
+the successful set; the separate deferred-sync trial below checks the
+original replies without later syncs.
+
+Keep the prototype off `master`. The boot-only two-slot setting needs a
+negotiated equivalent before adoption. It does not establish fairness,
+Pool/node accounting, progress when READ and WRITE receipt are both
+saturated, or a matched OpenZFS performance result.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Kernel and initramfs | `16892375e3ba27935d0e3a0aa4d324f369c29accefe42e2d9d89e5dc3b4b140b`, `484482d792c9dca27ed31cdb1108cc35d0d178b99a31e8a3347686b67224369f` |
+| Fixture and model | `046fddbececc059e88d9f77b4a8c0b72eadaf4a35a27bdc6b86a5c4544613911`, `021b95eb677d66a3964983093fa88c399f58f7024fefba4f25e42d909df65e7c` |
+| Source and result manifest | `292f30202d4cf21b6312e4f342b6d5b8f56505a63cc9349c9195f69298d837da` |
+
 #### Defer file sync until the posted append completes
 
 The private owner kept both the clean and dirty `fsync` replies pending

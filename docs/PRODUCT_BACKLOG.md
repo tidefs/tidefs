@@ -24623,13 +24623,13 @@ A dirty file returned `EIO` because its preflush mapped that same
 media, the final root sync, or tracker settlement. After append terminal
 completion, fresh syncs passed every stage and exact owner-loss recovery.
 
-**Taken — bound pending native file sync without shedding (snajpagent).**
-Try a private native Linux admission window before allocating a file
-`FSYNC` request. Fill the existing owner slots during a posted append;
-verify distinct-inode overflow waits in Linux instead of returning
-`EBUSY`. Test interruption on both sides of admission and exact
-recovery. Retest ordinary shared-queue receipt and keep the prototype
-out of `master`.
+**Measured privately — bound pending native file sync without shedding.**
+The [pre-allocation window](design/foreground-storage-redesign.md#bound-file-sync-before-request-allocation)
+kept three callers waiting outside FUSE request allocation while two
+requests held owner slots. All five drained after append completion.
+The interrupt and owner-loss arms also passed on shared and classified
+receipt. The boot-only limit is not a product interface. Negotiate the
+window and qualify fairness and mixed receipt pressure before shipping.
 
 **Measured privately — defer mounted sync behind a posted append.**
 The [bounded deferred-sync trial](design/foreground-storage-redesign.md#defer-file-sync-until-the-posted-append-completes)
