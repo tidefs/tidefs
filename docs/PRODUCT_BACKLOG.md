@@ -15820,10 +15820,11 @@ The first correction targets truncation to zero on the clean native
 writer. It publishes the new EOF with removal of selected data ownership
 and preserves the inode, aliases and retained descriptors. The test-only
 module regression passed; exact package confirmation is still required.
-Nonzero shrink, sparse extension and resize over pending writes remain
-open. The claim does not cover FUSE-origin resize funding, shared raw
-admission or manifest design, detached lifetime, or optional fallocate
-operations.
+Next: [nonzero shrink on the clean native writer](design/foreground-storage-redesign.md#remove-truncated-mappings-before-publishing-the-new-size),
+with exact retained prefix through a hard alias, aligned/unaligned cuts,
+recovery and native/FUSE handback. Sparse extension and resize over pending
+writes remain open. The claim excludes FUSE-origin funding, shared raw
+admission or manifest design, detached lifetime, and optional fallocate.
 
 **Ordinary native exchange fails the installed baseline.** The
 [matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)

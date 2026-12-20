@@ -7223,6 +7223,34 @@ metadata or retirement credit. Reserve space for the commit and a durable
 retirement entry before admission. Charge the later drain and recovery work
 when comparing performance at equal guarantees.
 
+**Clean native shrink on the installed representation.** Start with a
+nonzero cut of a named, dense native file while the selected writer has no
+pending ranges. The installed comparator above reproduced `EOPNOTSUPP`
+for both descriptor and pathname shrink. The existing growth publisher
+can retain the prefix layout and extent-map rows in place and advance the
+same selectors. Reuse it for this correction: preserve complete prefix
+objects and live extent IDs, drop every selected suffix edge, and stage
+at most one shortened boundary object. Debit the discarded live logical
+bytes in the same commit, with no synchronous raw free, and leave the
+inode allocation and directory bindings unchanged. Recovery must rebuild
+that exact graph from the selected predecessor and staged inode (including
+the requested EOF); do not infer a shrink from a disappeared suffix alone.
+Do not choose raw range zeroing or a size-only edit: neither removes that
+suffix from the selected map.
+
+This path still scans an inline manifest, reads allocator metadata and
+verifies selection; retaining prefix objects does not make it an indexed
+mapping edit or a throughput qualification. The new payload cost is zero
+at an aligned cut and bounded by one chunk at an unaligned cut. The
+current clean writer excludes snapshots and pending ranges. Test the
+aligned and unaligned cases with a hard alias and an open descriptor;
+cut after acknowledgment and at the first normal selector, then verify
+exact recovery, native/FUSE readback and refill with different bytes. A
+changed complete prefix object, any rewrite beyond the boundary chunk, a
+visible old suffix, or an unexpected selector advance rejects this plan.
+Sparse extension and resize with retained snapshots require separate
+mounted evidence, not an extrapolation from this case.
+
 ### Select file ranges, not a serialized allocator
 
 The [paired overwrite census](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#attribute-paired-overwrite-bytes-to-raw-member-records)
