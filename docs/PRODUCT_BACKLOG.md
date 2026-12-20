@@ -35964,6 +35964,12 @@ found the same 2 MiB of fills for 16 holes, written-zero files, or
 nonzero files, and 49 misses on the dense return near the limit. This
 measurement was the baseline for the compact representation above.
 
+**Taken — snajpagent, bounded dense FUSE cold-placement trial.**
+Use the sealed FUSE demand and a permanent switch control to see whether
+changing single-victim placement of equal-width cold copies reduces repeat
+misses at the same charged size. Keep the existing warm scan gate and
+require exact mounted readback. Publish only verified behavior.
+
 **Verified — replay matched owner requests from buffered working-set returns.**
 The [TideFS FUSE replay](../validation/owner-cache-scan/README.md#replay-the-same-owner-requests-on-two-tidefs-builds)
 reissued 2,330 captured requests with exact ranges, matching stock counters
