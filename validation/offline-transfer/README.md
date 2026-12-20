@@ -5690,3 +5690,30 @@ namespace expressions.
 This confirms the [clean native zero-length path](../ordinary-native-vfs/README.md#zero-length-native-truncation),
 not nonzero shrink, sparse extension, resize over pending ranges, power
 loss, performance or independent release provenance.
+
+### Installed native nonzero shrink on `5d9184b16`
+
+On December 20, 2026, VM102 built and rebuilt
+`5d9184b1699efeac113c69de7625d516aea09e85` (tree
+`dbf62643c926b761ed148faddde1f0f2115a8996`) offline against pinned Linux
+7.3.8. The 42-path QA closure installed into an empty disconnected store;
+unsigned and wrong-revision imports failed. The packaged native VFS module
+matched the tested module byte for byte. A separate fresh store ran the
+archived regression driver with the installed runtime and no substitutions.
+All 166 boots passed: 23 nonzero shrink, 37 zero truncate, 12 explicit
+timestamps, 22 append growth, 10 full sync, and 62 overwrite faults.
+The exact source check audited 280 closed theorems and matched the generated
+namespace expressions.
+
+| VM102 retained evidence | SHA-256 |
+| --- | --- |
+| Package (`exact-5d9184b16-stock.fZSBuq`) | `5c52355166f89b2fd91489a7e947f69dfcb1fb8f1bbc09893afd2baf9a3950de` |
+| QA bundle manifest | `4d3ee725ca9da8964349943c7be42c7fb44f4fc3ee344a223472a6e89b8ef2ae` |
+| Installed VFS module | `ed59c1af5480d3f03409e258fa7497cc0cd67f3bda4cd29800da1fef9f808625` |
+| Mounted checks (`5d9184b16-installed-native-shrink.IqL84L`) | `d2b97481c260a075ce6da19d4c6fe4ba393024a98bdd63a69ddb86003e4bcc9a` |
+| Exact source proof (`5d9184b16-native-shrink-proof.7XYvnT`) | `f8173b0394b577a5185af39c9f8a508dc2489abcd0494ab05469aae7e6fe215b` |
+
+This confirms [clean dense native shrink](../ordinary-native-vfs/README.md#nonzero-native-shrink),
+including first-selector recovery and FUSE readback. It does not qualify
+sparse extension, resize over pending ranges, power loss, performance,
+or independent release provenance.

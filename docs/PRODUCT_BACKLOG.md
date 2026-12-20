@@ -15831,8 +15831,8 @@ and preserves the inode, aliases and retained descriptors. The [exact
 passed all 143 boots, without substitutions.
 [Clean dense nonzero shrink](../validation/ordinary-native-vfs/README.md#nonzero-native-shrink)
 passed aligned and unaligned cuts with an unchanged full prefix object,
-recovery and native/FUSE handback in the test-only module. Exact package
-confirmation is pending. Next, preserve the prefix and expose verified
+recovery and native/FUSE handback. The [exact `5d9184b16` QA install](../validation/offline-transfer/README.md#installed-native-nonzero-shrink-on-5d9184b16)
+passed all 166 boots without substitutions. Next, preserve the prefix and expose verified
 zero bytes when `ftruncate` or pathname `truncate` extends a clean named
 file, including shrink followed by re-extension. Start with a dense
 nonempty predecessor. Extension of an empty or already sparse file,
