@@ -7522,6 +7522,58 @@ for throughput parity or a reason to expand the current read or write
 limits. A wider byte-range format or shared publisher redesign would
 not be needed to correct this result and is outside this slice.
 
+#### Materialize only the grains touched by a write to an all-hole file
+
+The candidate sparse-resize module exposed the next syscall failure in
+`generic/014`. In the [matched seed replay](../../validation/ordinary-native-vfs/README.md#resize-a-selected-native-sparse-file),
+a 512-byte write at 245,400,011 and resize to 166,321,601 both completed,
+but the next buffered 512-byte write at 53,220,604 returned `EOPNOTSUPP`.
+The ext4 guest completed the 10,000-iteration replay. The exact
+sparse-resize package is being checked separately. Neither run supports a
+throughput claim. The first failing write is not append and touches no
+backing data: the cut removed the only row, leaving a nonzero EOF in a
+verified hole.
+
+Use the existing named publication lane for one bounded write on this
+predecessor. A zero `i_blocks` can direct the serialized native caller
+toward that lane, but it does not authorize an edit. Require the selected
+inode to be linked and otherwise eligible and its position-bearing native
+grain layout and selected allocation map to have zero rows. Refuse missing
+layout or map, pending edits, and other existing unsupported state. Do not
+route a file with selected data into this branch. Retain the current size
+and mode checks, per-call position resolution, and bounds on one accepted
+write. Ordinary dense append and data-only overwrite retain their contracts.
+
+Set new EOF to the larger of old EOF and accepted write end. Materialize
+one or two touched grains; their complete selected lengths are exactly
+`min(grain, new_eof - grain_start)`. Within those bytes, leave the input
+bytes at the resolved position and fill the remaining prefix and suffix
+with zeros. Do not materialize any earlier, trailing or intervening
+untouched grain. For the failing call the single row starts at 53,215,232, lasts 131,072 bytes, and EOF does not change.
+Charge the sum of those selected payload lengths, preserve the inode and
+both aliases, and use the existing layout, extent map and six-object
+metadata suffix. Do not add a new file format or transaction boundary.
+
+Recovery can use the same zero-row predecessor and the one or two new
+adjacent rows. After checking their staged identity and coordinates,
+replay a contiguous window that yields the exact same row bytes and
+EOF. Include stored zeros if the materialized span fits the write bound;
+otherwise skip only the excess leading bytes, requiring those bytes to
+be zero. The first row must still be touched. The staged successor's EOF
+and complete, re-planned graph must match before selection. This is a
+canonical replay of bytes and EOF, not a reconstruction of user request
+boundaries. It must not classify an unchanged-EOF data edit as resize,
+or a missing or failed data read as a hole.
+
+First prove the bounded projection and replay properties. Then exercise
+the exact two-write seed, a bounded split write and an in-hole row
+ending at old EOF. Check a byte-exact old view after a failed first
+selector write, fencing, writable repair, and cold native and FUSE
+views; check st_blocks and count the staged rows. Hold back general
+writes on already materialized sparse predecessors until the pinned
+row identifies the next concrete failure. Re-run the previous native
+cases and the entire pinned sequence before evaluating any timing.
+
 #### Count allocation rebuilds and cold hydration on the mounted writer
 
 A mounted 4 KiB overwrite rebuilt 34 allocation rows in a dense 32 MiB
