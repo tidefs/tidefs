@@ -14967,8 +14967,8 @@ An extra `/dev/fuse` descriptor can increase concurrency, but it does not
 reserve receive capacity for a request type. The Linux v7.0
 [`FUSE_DEV_IOC_CLONE` implementation](https://github.com/torvalds/linux/blob/v7.0/fs/fuse/dev.c#L2433-L2476)
 installs a new device on the same connection. `fuse_dev_do_read` takes
-ordinary requests from the connection's pending queue; only the
-processing queue belongs to the individual device. Interrupts and
+ordinary requests from the connection's pending queue. Copy-in-progress
+and reply tracking are per device. Interrupts and
 forget have special handling, but an ordinary READ or FSYNC has no
 separate native dequeue. A shorter read buffer is not an opcode
 filter: Linux can reject it or complete a request with an error. See
