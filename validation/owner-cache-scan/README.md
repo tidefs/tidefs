@@ -2076,6 +2076,50 @@ return to the second, saving none. Both builds bypassed all 127 fills
 in the warm scan, and the 63-file switch still fit. The trial did not
 ship. These counts do not measure latency or device I/O.
 
+#### Check an idle sibling that starts reading
+
+Before sharing the mounted Pool's unused data-cache budget, check that a
+late reader can still fill its own cache when the first reader's copies
+are hot. Run both builds on a disposable Linux guest with absolute paths
+to `TIDEFSCTL` and an existing `SCRATCH` directory. Use memory-backed
+scratch for this cache-layer comparison.
+
+```sh
+unshare --mount --propagation private --net bash -ec '
+    mount -t tmpfs -o mode=0755,size=16m tmpfs /run
+    mkdir /run/tidefs
+    exec python3 -B validation/owner-cache-scan/sibling_capacity.py "$@"
+' sh TIDEFSCTL SCRATCH
+```
+
+The fixture mounts both datasets before reading. It reads 254 dense
+128 KiB files from the root three times, reads 127 same-size child files
+twice, then returns to the root. Before each read it discards Linux file
+pages, requires `mincore` to find none resident, and checks the returned
+bytes. The live Pool report must show one owner probe per read on the
+intended dataset and keep the total data-cache charge within 32 MiB.
+The fixture checks all 381 files again after read-only reimport.
+
+The private capacity reference allowed each dataset's data-cache
+admissions up to the Pool limit while leaving the Pool cap, host slot,
+and inode budget unchanged. It did not reclaim a hot root copy for a
+child fill. On Linux 7.0.0-44, the root's return went from 254 owner
+misses to zero, but the child's first reread went from zero misses to
+126. The reference retained 33,315,344 charged bytes for the root and
+131,260 for the child after the child's reread. Stock retained
+16,657,680 for each.
+
+On the two captured 127-file A/B replays above, the reference reduced
+return misses from 254 and 136 to zero in both. Each build replayed all
+1,061 owner read ranges, including five partial reads, and stock matched
+the captured counters and charges. The reference retained 33,315,344
+charged bytes on both returns, about twice the stock charge for that
+dataset. These are owner-cache counts, not latency or device I/O.
+
+The wider per-dataset budget did not ship. A sharing policy needs to
+recover the child's protected capacity without relying on the borrower
+to stop reading or its entries to cool down.
+
 ### Compare repeated zero-file reads across mounted filesystems
 
 Use the release build before compact zero retention and the build with
