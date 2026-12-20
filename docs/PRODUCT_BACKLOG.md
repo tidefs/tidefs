@@ -50760,6 +50760,13 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
+**Taken — a013: explain named mirror refill after child rollback.**
+Repeat Linux FUSE parent refill after verified child retirement on a complete
+file-backed mirror. Match keep and removal arms, check both members' physical
+space and the write refusal, and distinguish surviving placement from write
+admission. This does not take recurring mirror-page recovery, volume
+rollback, or native or mapped-singleton refill.
+
 **Named mirror rollback retired receipts before refill but did not increase usable space.**
 On Linux, child idle reclaim retired all 129 original two-target receipts
 and cleared their queue entries before refill. Keeping, unlinking, or
