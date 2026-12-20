@@ -35951,6 +35951,12 @@ found the same 2 MiB of fills for 16 holes, written-zero files, or
 nonzero files, and 49 misses on the dense return near the limit. This
 measurement was the baseline for the compact representation above.
 
+**Taken — snajpagent, matched owner requests for buffered working-set returns.**
+Capture the FUSE read shapes under reader-only memory pressure, and replay
+only those shapes on fresh TideFS mounts. Require stock cache-counter parity
+before comparing any same-budget policy; keep both returns and one-pass
+scan protection as independent checks.
+
 **Reproduced — buffered working-set switches can miss at the TideFS owner.**
 The [reader-only memory threshold replay](../validation/owner-cache-scan/README.md#switch-working-sets-under-a-reader-memory-threshold)
 uses ordinary buffered reads without per-file advice or explicit reclaim.
