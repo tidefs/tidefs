@@ -101,7 +101,7 @@ fn serve_owner_with_accept_budget(
     name: &'static str,
     uuid: &str,
     expected_command: LivePoolAdminCommand,
-    mode: LivePoolAdminOutput,
+    mode: impl Into<Option<LivePoolAdminOutput>>,
     accept_budget: Duration,
     reply: impl FnOnce(UnixStream) + Send + 'static,
 ) -> thread::JoinHandle<()> {
@@ -119,6 +119,7 @@ fn serve_owner_with_accept_budget(
     )
     .unwrap();
     let uuid = uuid.to_owned();
+    let mode = mode.into();
     thread::spawn(move || {
         let deadline = Instant::now() + accept_budget;
         loop {
@@ -145,7 +146,9 @@ fn serve_owner_with_accept_budget(
             }
             let request: LivePoolAdminRequest = serde_json::from_str(&line).unwrap();
             assert_eq!(request.command, expected_command);
-            assert_eq!(request.output, mode);
+            if let Some(mode) = mode {
+                assert_eq!(request.output, mode);
+            }
             assert_eq!(request.pool, name);
             assert_eq!(request.pool_uuid.as_deref(), Some(uuid.as_str()));
             reply(stream);
@@ -281,8 +284,14 @@ fn aggregate_dataset_inventory_checks_text_delivery_without_losing_owner_errors(
                 let owners: Vec<_> = [("first", EXACT), ("second", WRONG_NAME)]
                     .into_iter().take(count).map(|(name, uuid)| {
                         serve_reply(root.path(), name, uuid, LivePoolAdminCommand::DatasetList,
-                            LivePoolAdminOutput::Human,
-                            LivePoolAdminResponse::ok_text(format!("NAME\n{name}/fixture-row")))
+                            LivePoolAdminOutput::MachineJson,
+                            LivePoolAdminResponse::ok_machine_json(json!({
+                                "ok": true, "pool": name, "pool_name": name, "pool_uuid": uuid, "items": [{
+                                    "pool": name, "pool_uuid": uuid, "name": format!("{name}/fixture-row"),
+                                    "path": "fixture-row", "type": surface,
+                                    "id": "12345678-0000-0000-0000-000000000001",
+                                }],
+                            }).to_string()))
                     }).collect();
                 if bad_manifest {
                     // This entry sorts after both owner responses, so a failed
@@ -313,9 +322,78 @@ fn aggregate_dataset_inventory_checks_text_delivery_without_losing_owner_errors(
                 assert!(!stderr.contains("panicked") && !stderr.contains("fixture-row"), "{stderr}");
             } else {
                 assert!(stderr.is_empty(), "{stderr}");
-                assert_eq!(output.stdout, b"NAME\nfirst/fixture-row\n\nNAME\nsecond/fixture-row\n");
+                let stdout = std::str::from_utf8(&output.stdout).unwrap();
+                let (first, second) = stdout.split_once("\n\n").unwrap();
+                for (report, pool) in [(first, "first"), (second, "second")] {
+                    let mut lines = report.lines();
+                    assert!(lines.next().unwrap().starts_with("NAME"), "{report}");
+                    let row = format!("{pool}/fixture-row");
+                    assert_eq!(lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
+                        [row.as_str(), surface, "-", "-", "-"], "{report}");
+                    assert_eq!(lines.next(), None, "{report}");
+                }
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn aggregate_dataset_text_only_prints_validated_owner_rows() {
+    let report = |pool, uuid, items| LivePoolAdminResponse::ok_machine_json(json!({
+        "ok": true, "pool": pool, "pool_name": pool, "pool_uuid": uuid, "items": items,
+    }).to_string());
+    let row = |pool, uuid, path, kind| json!({
+        "pool": pool, "pool_uuid": uuid, "name": format!("{pool}/{path}"), "path": path,
+        "type": kind, "id": "12345678-0000-0000-0000-000000000001", "used": 2048,
+        "available": 1024, "mountpoint": "/mnt/published filesystem",
+    });
+    let root = tempfile::tempdir().unwrap();
+    let duplicate = row("duplicate", INVALID_JSON, "duplicate-row", "filesystem");
+    let owners = [
+        ("ready", EXACT, report("ready", EXACT, json!([row("ready", EXACT, "verified-row", "filesystem")]))),
+        ("empty", NO_STATUS, report("empty", NO_STATUS, json!([]))),
+        ("stale", "ffffffffffffffffffffffffffffffff", report("stale", EXACT, json!([
+            row("stale", EXACT, "old-row", "filesystem"),
+        ]))),
+        ("unstructured", WRONG_UUID, LivePoolAdminResponse::ok_text("row without identity")),
+        ("mixed", WRONG_NAME, report("mixed", WRONG_NAME, json!([
+            row("mixed", WRONG_NAME, "first-row", "filesystem"),
+            row("mixed", WRONG_NAME, "wrong-type", "volume"),
+        ]))),
+        ("duplicate", INVALID_JSON, report("duplicate", INVALID_JSON, json!([duplicate, duplicate]))),
+    ].map(|(pool, uuid, reply)| {
+        // Observe what the CLI publishes in either protocol mode. The delivery
+        // test separately requires that the new client requests MachineJson.
+        serve_owner_with_accept_budget(root.path(), pool, uuid, LivePoolAdminCommand::DatasetList,
+            None, Duration::from_secs(8), move |mut stream| {
+                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+            })
+    });
+    let output = run_command(root.path(), &["filesystem", "list", "--units", "raw"], false);
+    for owner in owners {
+        owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+    }
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(!stdout.contains("row without identity"), "unvalidated owner text reached stdout: {stdout}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let (table, empty) = stdout.split_once("\n\n").unwrap();
+    assert_eq!(empty, "pool 'empty' has no filesystems\n", "{stdout}");
+    let mut lines = table.lines();
+    assert_eq!(lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ["NAME", "TYPE", "USED", "AVAILABLE", "MOUNTPOINT"], "{stdout}");
+    assert_eq!(lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ["ready/verified-row", "filesystem", "2048", "1024", "/mnt/published", "filesystem"], "{stdout}");
+    assert_eq!(lines.next(), None, "{stdout}");
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 4, "{stderr}");
+    for (pool, uuid, reason) in [
+        ("unstructured", WRONG_UUID, "expected a machine JSON dataset inventory"),
+        ("mixed", WRONG_NAME, "outside the requested Pool or type"),
+        ("duplicate", INVALID_JSON, "duplicate dataset path or ID"),
+        ("stale", "ffffffffffffffffffffffffffffffff", "did not confirm the requested Pool name and UUID"),
+    ] {
+        assert!(stderr.lines().any(|line| line.contains(&format!("{pool} ({uuid})")) && line.contains(reason)), "{stderr}");
     }
 }
 
