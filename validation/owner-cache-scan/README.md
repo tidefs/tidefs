@@ -1892,6 +1892,62 @@ read-only reimport or remount matched.
 | Keep first | `9c9981e134b89cc6537856f36976b707e5a5b082f0e8473ef789b21dbd6a9864` |
 | Unprobed discard | `ea8fe4c2d7384f2c97d181dde1ae1f2da3bf032f53f52c0896573b713477b723` |
 
+#### Replay the return after reader-only reclaim
+
+Run this variant as root in the same private mount and network
+namespaces on a disposable Linux guest. The guest must already have
+cgroup v2 with the memory controller enabled at the root and support
+`memory.reclaim` with a `swappiness` key. Use these flags with the same
+launcher and one round per order:
+
+```sh
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 1 --owner-cache-workset-switch-reclaim
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 1 --owner-cache-workset-switch-reclaim-reverse
+```
+
+Both arms keep the same buffered reads and page probes. Neither arm
+uses per-file discard advice during the working-set passes. Move the
+reader into a fresh cgroup only for the priming and measured reads.
+Run status commands outside that cgroup, as well as all filesystem
+owners and servers. Immediately before returning to A, request 8 MiB
+of proactive reclaim with `swappiness=0` in one arm and skip that
+request in the other. Record pages still resident in each file set
+and file bytes charged to the cgroup before and after the boundary.
+Record `EAGAIN` as a short reclaim without retrying. No memory limit
+or system-wide reclaim setting changes.
+
+Both orders used the same reference guest and TideFS build described
+above. With no reclaim, TideFS and each CephFS client found every file
+in A fully resident on the first return. TideFS recorded no owner
+probes for that pass. The reclaim runs removed 1,991–2,016 of A's
+2,016 pages in the small case; they also removed 60–90 pages from B.
+In the large case reclaim removed 2,048–2,053 of A's 4,064 pages and
+left B intact. These ranges cover TideFS and all three CephFS clients.
+
+| Counter on the first return to A | 63 files: control → reclaim | 127 files: control → reclaim |
+| --- | ---: | ---: |
+| TideFS owner hits / misses | 0 / 0 → 63 / 0 | 0 / 0 → 0 / 65 |
+| OpenZFS ARC data hits / misses | 63 / 0 → 63 / 0 | 127 / 0 → 127 / 0 |
+| CephFS/FUSE, 200 MiB target: object reads | 0 → 0 | 0 → 0 |
+| CephFS/FUSE, 16 MiB target: object reads | 0 → 0 | 0 → 65 |
+
+Both orders gave the same counters in the table. On the larger return,
+TideFS missed on 8,400,896 requested bytes and installed 64 fills,
+evicting 64 entries. On the next pass Linux again served A without an
+owner probe. We did not collect a comparable below-page-cache counter
+for kernel CephFS. For OpenZFS, the reader cgroup reported zero file
+bytes and the reclaim request came back short. This did not force ARC
+to give up 8 MiB. The counters cover different layers and do not
+measure physical reads, equal memory use, or a latency winner.
+
+Across 40 fresh mounts, all 38,000 measured reads, 7,600 priming reads,
+and 5,080 file checks after read-only reimport or remount matched.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| No reclaim first | `1cc77f676999e822f05bf03f8b9a2ec83488616435e53e07e68caeace95544eb` |
+| Reclaim first | `3edbf10af33bfce00d2fcb71c3eb9dd9a4f7fbd4e7fa4d0d4e42092c6c9a37b8` |
+
 ### Compare the same and sibling FUSE receivers during a scan
 
 Moving the scan to the sibling mount lowered overlapping warm-read

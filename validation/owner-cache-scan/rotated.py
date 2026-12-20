@@ -4,8 +4,9 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import ctypes
+import errno
 import importlib.util
 import json
 import mmap
@@ -45,6 +46,8 @@ SWITCH_SETS = (63, scan.HOT)
 SWITCH_KEYS = ('hits', 'misses', 'miss_requested_bytes', 'fills', 'fill_bytes',
                'evictions', 'evicted_bytes', 'scan_bypasses', 'sibling_grants')
 SWITCH_ADVICE = ('discard', 'keep')
+SWITCH_RECLAIM = ('no-reclaim', 'reclaim')
+RECLAIM_BYTES = 8 << 20
 
 
 def verify(root):
@@ -279,6 +282,48 @@ class FilePageResidency:
         return sum(byte & 1 for byte in self.vector)
 
 
+def keyed_counts(path):
+    return {key: int(value) for key, value in map(str.split, path.read_text().splitlines())}
+
+
+@contextmanager
+def charge_reader(group, original):
+    pid = str(os.getpid())
+    (group / 'cgroup.procs').write_text(pid)
+    try:
+        assert (group / 'cgroup.procs').read_text().split() == [pid]
+        yield
+    finally:
+        (original / 'cgroup.procs').write_text(pid)
+        assert not (group / 'cgroup.procs').read_text().strip()
+
+
+def reclaim_snapshot(group, probe, readers, sets):
+    mem = keyed_counts(group / 'memory.stat')
+    return dict(file_bytes=mem['file'], scanned=mem['pgscan'], reclaimed=mem['pgsteal'],
+                events=keyed_counts(group / 'memory.events.local'),
+                resident_pages=[sum(probe.count(readers[i]) for i in indices) for indices in sets])
+
+
+def reclaim_boundary(group, probe, readers, sets, enabled):
+    before = reclaim_snapshot(group, probe, readers, sets)
+    assert not (group / 'cgroup.procs').read_text().strip()
+    result = 'not-requested'
+    if enabled:
+        try:
+            (group / 'memory.reclaim').write_text(f'{RECLAIM_BYTES} swappiness=0')
+        except OSError as error:
+            if error.errno != errno.EAGAIN:
+                raise
+            result = 'short'
+        else:
+            result = 'ok'
+    after = reclaim_snapshot(group, probe, readers, sets)
+    assert before['events'] == after['events'] and not any(after['events'].values()), after
+    return dict(requested_bytes=RECLAIM_BYTES if enabled else 0, result=result,
+                before=before, after=after)
+
+
 def observe_switch_reads(probe, readers, bodies, indices, origin, discard):
     observed = {stage: [0] * (probe.pages + 1)
                 for stage in ('before_advice', 'before_read', 'after_read')}
@@ -307,31 +352,45 @@ def measure_switch(root, carrier, trial, count, stats, advice=None):
     gauges = ('retained_bytes', 'limit_bytes', 'dataset_limit_bytes', 'size', 'c', 'c_min', 'c_max')
     phases = []
     probe = FilePageResidency() if advice is not None else None
+    discard = advice is None or advice == 'discard'
+    group = boundary = None
     with ExitStack() as stack:
+        if advice in SWITCH_RECLAIM:
+            cgroups = Path('/sys/fs/cgroup')
+            original, = (line.removeprefix('0::/').strip() for line in Path('/proc/self/cgroup').read_text().splitlines()
+                         if line.startswith('0::/'))
+            assert 'memory' in (cgroups / 'cgroup.subtree_control').read_text().split()
+            group = Path(tempfile.mkdtemp(prefix='tidefs-workset-reader-', dir=cgroups))
+            stack.callback(group.rmdir)
+        charge_reads = (lambda: charge_reader(group, cgroups / original)) if group is not None else nullcontext
         readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
                    for i in range(len(bodies))]
         for reader in readers:
             os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
             if probe is not None:
                 assert os.fstat(reader.fileno()).st_uid == os.geteuid(), reader.name
-        for _ in range(2):
-            for i in sets[0]:
-                checked_pread(readers[i], bodies[i], discard=advice != 'keep')
+        with charge_reads():
+            for _ in range(2):
+                for i in sets[0]:
+                    checked_pread(readers[i], bodies[i], discard=discard)
         before = stats()
         for epoch, cohort in enumerate((0, 1, 0, 1)):
             for pass_index in range(1 if epoch == 0 else 3):
-                origin = perf_counter_ns() + 10_000_000
-                ticks, steal = cpu_ticks()
-                if probe is None:
-                    reads = paced_reads(readers, bodies, sets[cohort], origin, PACED_WARM_HZ)
-                else:
-                    observation = dict(file_page_histograms=observe_switch_reads(
-                        probe, readers, bodies, sets[cohort], origin, advice == 'discard'))
-                later, later_steal = cpu_ticks()
+                if group is not None and epoch == 2 and pass_index == 0:
+                    boundary = reclaim_boundary(group, probe, readers, sets, advice == 'reclaim')
+                with charge_reads():
+                    origin = perf_counter_ns() + 10_000_000
+                    ticks, steal = cpu_ticks()
+                    if probe is None:
+                        reads = paced_reads(readers, bodies, sets[cohort], origin, PACED_WARM_HZ)
+                    else:
+                        observation = dict(file_page_histograms=observe_switch_reads(
+                            probe, readers, bodies, sets[cohort], origin, discard))
+                    later, later_steal = cpu_ticks()
                 after = stats()
                 counters = {key: after[key] - before[key] for key in after if key not in gauges}
                 assert all(value >= 0 for value in counters.values()), (before, after)
-                if carrier == 'tidefs' and advice != 'keep':
+                if carrier == 'tidefs' and discard:
                     assert counters['hits'] + counters['misses'] == count, counters
                     assert counters['miss_requested_bytes'] == counters['misses'] * scan.WIDTH, counters
                     assert after['retained_bytes'] <= after['dataset_limit_bytes'] and counters['sibling_grants'] == 0
@@ -358,12 +417,15 @@ def measure_switch(root, carrier, trial, count, stats, advice=None):
                 os.posix_fadvise(control.fileno(), 0, scan.WIDTH, os.POSIX_FADV_DONTNEED)
                 control_pages = [before_fault, after_fault, probe.count(control)]
     extra = dict(advice=advice, mapped_control_pages=control_pages) if probe is not None else {}
+    if group is not None:
+        assert boundary is not None
+        extra['reader_reclaim'] = boundary
     print(json.dumps(dict(carrier=carrier, trial=trial, set_files=count, width=scan.WIDTH,
                           checked_prime_reads=2 * count, phases=phases, **extra)), flush=True)
 
 
 def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process, workset_switch,
-        page_residency):
+        page_residency, reader_reclaim):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -406,8 +468,9 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
 
                 for carrier in carriers[shift:] + carriers[:shift]:
                     advice_order = (None,)
-                    if page_residency:
-                        advice_order = (SWITCH_ADVICE[::-1] if bool(trial % 2) != reverse else SWITCH_ADVICE)
+                    if page_residency or reader_reclaim:
+                        modes_for_carrier = SWITCH_RECLAIM if reader_reclaim else SWITCH_ADVICE
+                        advice_order = modes_for_carrier[::-1] if bool(trial % 2) != reverse else modes_for_carrier
                     for advice in advice_order:
                         if carrier == 'tidefs':
                             with tidefs_mount(pool, f'{trial}-{mode}' if advice is None else f'{trial}-{mode}-{advice}') as mounted:
@@ -472,13 +535,16 @@ if __name__ == '__main__':
                        help='pace warm reads during a scan with and without warm page discard')
     group.add_argument('--workset-switch', action='store_true',
                        help='pace first and repeated passes over two alternating working sets')
-    parser.add_argument('--page-residency', action='store_true',
+    diagnostic = parser.add_mutually_exclusive_group()
+    diagnostic.add_argument('--reader-reclaim', action='store_true',
+                            help='pair reader-only reclaim with a no-reclaim control (no timing output)')
+    diagnostic.add_argument('--page-residency', action='store_true',
                         help='pair discarded and kept pages on fresh working-set mounts (no timing output)')
     parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
     parser.add_argument('--paced-process', action='store_true', help='pace warm and scan reads in separate processes')
     args = parser.parse_args()
-    if args.page_residency and not args.workset_switch:
-        parser.error('--page-residency requires --workset-switch')
+    if (args.page_residency or args.reader_reclaim) and not args.workset_switch:
+        parser.error('--page-residency and --reader-reclaim require --workset-switch')
     modes = OVERLAP_MODES if args.ceph_budget else args.overlap_modes
     if args.paced_process and modes != OVERLAP_MODES:
         parser.error('--paced-process requires --overlap or --ceph-budget')
@@ -486,4 +552,5 @@ if __name__ == '__main__':
         parser.error('--reverse requires --overlap, --ceph-budget, --warm-page-advice, or --workset-switch')
     assert __debug__
     run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
-        args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process, args.workset_switch, args.page_residency)
+        args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process, args.workset_switch,
+        args.page_residency, args.reader_reclaim)

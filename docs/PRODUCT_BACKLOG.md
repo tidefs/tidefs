@@ -35840,10 +35840,13 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, replay a working-set switch after reader-only reclaim.**
-Use a private memory cgroup and leave each filesystem owner outside it.
-Compare a single bounded page reclaim before the return to A with a
-no-reclaim control on the current matched carriers. No runtime changes.
+**Check the first return after reader-only reclaim.** The
+[matched replay](../validation/owner-cache-scan/README.md#replay-the-return-after-reader-only-reclaim)
+recorded 63 owner hits on the small TideFS set and 65 owner misses
+on the large set after a single reclaim request. Without reclaim the
+return made no owner probes. OpenZFS ARC was outside the tested reclaim
+boundary; the comparison does not equate total memory or latency.
+The fixture and results landed. No runtime policy changed.
 
 **Separate page-cache reuse from owner working-set reuse.** The
 [matched page-residency replay](../validation/owner-cache-scan/README.md#check-which-cache-serves-the-working-set-reads)
