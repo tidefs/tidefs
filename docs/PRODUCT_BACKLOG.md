@@ -35824,6 +35824,11 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
+**Taken — snajpagent, replay a working-set switch after reader-only reclaim.**
+Use a private memory cgroup and leave each filesystem owner outside it.
+Compare a single bounded page reclaim before the return to A with a
+no-reclaim control on the current matched carriers. No runtime changes.
+
 **Separate page-cache reuse from owner working-set reuse.** The
 [matched page-residency replay](../validation/owner-cache-scan/README.md#check-which-cache-serves-the-working-set-reads)
 found no target pages resident before the advised reads. Without discard,
