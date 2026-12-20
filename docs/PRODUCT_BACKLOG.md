@@ -50797,6 +50797,12 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
+**Taken — a013: inspect exported stock mirror windows after refill.**
+Use an unmodified Linux FUSE owner and inspect both exported members
+without changing their bytes. Compare the longer unlink result with
+rollback and keep. This is the named filesystem refill fixture, not
+mirror-page recovery or volume retirement.
+
 **Retiring a named mirror's discarded file does not restore append credit.**
 The [two-member Linux comparison](../validation/filesystem-rollback-refill/README.md#reverse-order-and-append-window-trace)
 confirmed all 129 original receipts and payload slots went away after
