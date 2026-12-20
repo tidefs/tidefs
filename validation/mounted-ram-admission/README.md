@@ -1380,6 +1380,56 @@ the entry on both builds. The fixture checks written bytes, EOF, and
 the entire file after read-only reimport. It does not measure storage I/O
 or latency.
 
+### Measure owner-cache charge for zero-filled files
+
+The live owner charged a 128 KiB hole the same as a 128 KiB dense file.
+At the 16 MiB dataset limit, 16 arriving files displaced hot dense
+files whether the arrivals contained holes, written zeros, or nonzero
+bytes.
+
+Run the fixture as root in the private mount namespace described above.
+Use a disposable scratch directory and run both orders:
+
+```sh
+python3 -B validation/mounted-ram-admission/sparse-whole-file.py TIDEFSCTL SCRATCH
+python3 -B validation/mounted-ram-admission/sparse-whole-file.py TIDEFSCTL SCRATCH --reverse
+```
+
+Each order uses one exported 256 MiB file-backed member. Start a fresh
+read-only `noatime` FUSE owner for each arm. Read 63 or 127 dense files
+three times, read 16 arriving files three times, return to the anchors
+in a fixed shuffled order, then reread the arrivals. Each read is
+128 KiB and uses per-file discard advice. Match the read count to the
+owner's hits plus misses on each pass.
+
+On Linux `7.0.0-44-generic` with `tidefs/tidefs@cb832aa971`, TideFS
+reported zero `st_blocks` for truncate-created holes and 256 for written
+zeros or dense data. `SEEK_DATA` returned `ENXIO` for both zero-valued
+sets and zero for the dense set. The test records the allocation and
+seek views separately; it does not infer cache admission from either.
+
+| Dense anchors | Arrival misses by pass | Anchor return misses | Final arrival misses | Charge after third arrival pass |
+| --- | ---: | ---: | ---: | ---: |
+| 63 | 16 / 0 / 0 | 0 | 0 | 10,360,976 bytes |
+| 127 | 16 / 16 / 0 | 49 | 0 | 16,657,680 bytes |
+
+All three arrival types and both orders produced these results. With
+63 anchors, the first pass admitted 2 MiB of arrival data with no
+evictions. With 127, TideFS bypassed all 16 first-pass fills, then
+admitted 2 MiB and evicted 16 files on the second pass. Another 49
+misses on the anchor return each requested 128 KiB. No sibling grants
+occurred. This test measures retained charge and owner misses, not
+resident process memory, storage transfers, or latency.
+
+Across 12 workload mounts, all 5,328 exact reads, 192 EOF checks and
+1,332 file checks after read-only reimport matched. Read-only imports
+left the exported member unchanged within each run.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Small set and holes first | `efcfcd7e3fe42cd17f34bc61bc008843b63c16c4a3835f8bbab08fb7162d7dc3` |
+| Large set and dense files first | `54cac7efd78e772889450913e91965b935ce0daecf19b55cc6876527d716c714` |
+
 ### Measure backing reads and admission after an overwrite
 
 With room in the dataset, refresh avoided both nine-read window

@@ -35845,10 +35845,13 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, check zero-filled files at the live payload limit.**
-Compare a returning dense set with matched whole-file arrivals backed
-by holes, explicit zeros, and nonzero data. Check owner residency before
-considering an in-memory representation change. No engine changes.
+**Measure zero-filled files at the live payload limit.** The
+[matched FUSE fixture](../validation/mounted-ram-admission/README.md#measure-owner-cache-charge-for-zero-filled-files)
+found the same 2 MiB of fills for 16 holes, written-zero files, or
+nonzero files, and 49 misses on the dense return near the limit. Test
+an exact bounded in-memory zero representation against this control;
+keep file size, write invalidation, and slot limits. No runtime change
+landed with the measurement.
 
 **Check the first return after reader-only reclaim.** The
 [matched replay](../validation/owner-cache-scan/README.md#replay-the-return-after-reader-only-reclaim)
