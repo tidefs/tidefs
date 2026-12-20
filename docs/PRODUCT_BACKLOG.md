@@ -33623,6 +33623,13 @@ destination and one with only a disjoint reservation still refuse at the
 capacity limit. Store admission, copy barriers and the on-disk format are
 unchanged. This does not test physical exhaustion or power loss.
 
+**Taken — a013: check unrelated pending edits after a copy capacity refusal.**
+Use an ordinary mounted Pool with a previously accepted edit in its live
+commit group. Force `copy_file_range` into the whole-file path to refuse for
+lack of logical capacity. The refusal must leave the accepted edit visible
+and syncable. This does not change successful copy publication, copy
+barriers, or Store replay.
+
 **Local Linux FUSE copies honor current destination `O_APPEND`.**
 Clearing `O_APPEND` after open previously left partial `copy_file_range`
 returning `EBADF`. The registered local path now uses the kernel's append
