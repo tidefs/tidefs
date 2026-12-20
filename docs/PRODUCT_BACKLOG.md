@@ -24602,6 +24602,12 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
+**Taken — attribute mounted sync failures during active append (snajpagent).**
+Hold one posted append at the member barrier. Trace native receipt,
+append completion and the exact local file sync stage returning an
+error. Keep the existing owner fence and exact recovery checks. Scope:
+private hosted provider and ordinary local FUSE, not close or ABI changes.
+
 **Measured privately — clean-file sync under shared WRITE pressure.**
 The [mounted owner trials](design/foreground-storage-redesign.md#exercise-clean-file-sync-with-the-real-pool-owner)
 returned `fsync` on an already durable guard before either retained
