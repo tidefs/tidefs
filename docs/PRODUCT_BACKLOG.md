@@ -35845,6 +35845,11 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
+**Taken — snajpagent, check zero-filled files at the live payload limit.**
+Compare a returning dense set with matched whole-file arrivals backed
+by holes, explicit zeros, and nonzero data. Check owner residency before
+considering an in-memory representation change. No engine changes.
+
 **Check the first return after reader-only reclaim.** The
 [matched replay](../validation/owner-cache-scan/README.md#replay-the-return-after-reader-only-reclaim)
 recorded 63 owner hits on the small TideFS set and 65 owner misses
