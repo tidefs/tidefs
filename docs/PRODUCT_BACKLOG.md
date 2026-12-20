@@ -35880,6 +35880,11 @@ avoided about 6.46 MiB of guest reads after holes or written zeros and
 and the two nonzero controls had no change in guest read bytes. No
 runtime change.
 
+**Taken — snajpagent, compare mounted zero-file reuse across carriers.**
+Replay the same dense working set and zero or nonzero arrivals on the two
+TideFS builds, OpenZFS, and CephFS. Separate application page residency
+from each carrier's own cache or request counters. No runtime change.
+
 **Retain exact all-zero whole-file read results.** The owner can retain
 verified bytes as a length and a cache slot without a per-file payload
 allocation. The [matched test](../validation/mounted-ram-admission/README.md#compare-compact-whole-file-zeros-with-ordinary-retention)
