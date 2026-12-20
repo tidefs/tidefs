@@ -15853,22 +15853,15 @@ writes remain open.
 The claim excludes FUSE-origin funding, shared raw
 admission or manifest design, detached lifetime, and optional fallocate.
 
-**Taken — b851: the first resize of a native sparse file in `generic/014`.**
-The first write correction `bd8ba93ec` passed the [matched candidate rerun](../validation/ordinary-native-vfs/README.md#first-sparse-write-candidate).
-The [exact `7ae7a29a1` offline install and pinned rerun](../validation/offline-transfer/README.md#installed-first-native-sparse-write-on-7ae7a29a1)
-passed 229 mounted checks and confirmed the first `ftruncate` on the
-sparse successor returns `EOPNOTSUPP`. Ext4 passed the pinned row.
-Next: resize that selected sparse layout with unchanged rows before the
-cut, zero in holes, and no allocation for logical growth except any
-required boundary padding. Start with the seeded cut into a hole; retain
-mounted refusal and old/prepared/new views, and use the exact package as
-the new baseline. Random writes to nonempty sparse files and full row
-qualification are still open.
+**The installed native VFS resizes selected sparse files.** The
+[exact `cd2bde38f` offline install and pinned rerun](../validation/offline-transfer/README.md#installed-native-sparse-resize-on-cd2bde38f)
+passed 256 mounted checks without substitutions, including holes, retained
+rows, and native/FUSE recovery views. The seeded `ftruncate` that failed
+on `7ae7a29a1` now succeeds. The native `generic/014` row is still a
+failure; the matched replay reaches the next buffered write below.
 
 **Taken — b851: the next buffered write into a native all-hole file in `generic/014`.**
-The sparse resize on `cd2bde38f` passed the candidate controls; its exact
-QA build, install and matched run are still in progress. The [candidate's
-row replay](../validation/ordinary-native-vfs/README.md#resize-a-selected-native-sparse-file)
+The [installed row replay](../validation/offline-transfer/README.md#installed-native-sparse-resize-on-cd2bde38f)
 with seed `1797735143` first writes 512 bytes at 245,400,011, then cuts to
 166,321,601. Both calls succeed. The next 512-byte buffered write at
 53,220,604 returns `EOPNOTSUPP` inside that all-hole file. Ext4 completes

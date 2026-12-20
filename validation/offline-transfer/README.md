@@ -5784,3 +5784,39 @@ This confirms the [first sparse write of a clean empty native file](../ordinary-
 including first-selector recovery and FUSE readback. It does not qualify
 later sparse writes or resizes, physical power loss, performance, or
 independent release provenance.
+
+### Installed native sparse resize on `cd2bde38f`
+
+On December 20, 2026, VM102 built and rebuilt
+`cd2bde38f39f6890d7f9bbe6298b194d7b404854` (tree
+`cf6f7d1d51b8ea98eb55df3d2c78c7e4b0caf691`) offline against pinned Linux
+7.3.8. The 42-path QA bundle installed into an empty disconnected store.
+The packaged VFS module matched the tested resize module byte for byte.
+All 256 mounted checks used the installed runtime without substitutions:
+27 sparse resize, 27 first sparse write, 36 extension, 23 nonzero shrink,
+37 zero truncate, 12 timestamps, 22 append growth, 10 full sync, and 62
+overwrite faults. The exact source audit checked 289 closed theorems and
+matched the generated namespace expressions.
+
+With pinned xfstests `63a29724a85f1999e49bf0a9bf0d22643b6116e5` and fresh
+2 GiB members, ext4 passed upstream `generic/014`; installed native TideFS
+failed it. The separate seed `74185` completed its write and truncate on
+both carriers. In the 10,000-iteration replay with seed `1797735143`, ext4
+completed the run. TideFS wrote 512 bytes at offset 245,400,011 and cut
+the file to 166,321,601 bytes, leaving a hole with no data rows. The next
+512-byte write at offset 53,220,604 returned `EOPNOTSUPP`. Both carriers
+synced and unmounted cleanly. The failed TideFS row yields no timing claim.
+
+| VM102 retained evidence | SHA-256 |
+| --- | --- |
+| Package (`exact-cd2bde38f-stock.J0hr9t`) | `5df3ef9611032ecaeae8fb6b740b27120c8719994181c5ca8e4d6001ac46ead0` |
+| QA bundle manifest | `d353f7ccb9702454f1395d20ddeaf2aeb65cff50daaeea869512e7e9669df43c` |
+| Installed VFS module | `d581414e5221015491cb9ee0a5f23e1db396436be0d5570c99932b64f1648382` |
+| Mounted checks (`cd2bde38f-installed-native-sparse-resize.0wqjxG`) | `895cb67fc516f23fe423676b1ba86555eed70a57c21b8c558d379d2d6bc84763` |
+| Pinned `generic/014` (`cd2bde38f-installed-generic014.ZoHNGx`) | `82d5f4a94f21507a101d530b8052643ff1f1631bfd6875a1cc8c525e82194787` |
+| Exact source proof (`cd2bde38f-exact-proof.jn9wap`) | `826825cf309eaa4fa4861cb6e0373b86bb3784eaecbca6665895bf575b25a027` |
+
+This confirms the [selected sparse resize](../ordinary-native-vfs/README.md#resize-a-selected-native-sparse-file),
+including native recovery and FUSE readback. The QA signer and same-VM
+rebuild do not establish independent release provenance or qualification
+under physical power loss.
