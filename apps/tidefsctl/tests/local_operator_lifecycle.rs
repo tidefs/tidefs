@@ -26493,3 +26493,110 @@ fn whole_file_copy_spends_only_overlapping_keep_size_reservations() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Linux FUSE, mount permissions, and writable TideFS runtime directories"]
+fn final_file_removal_releases_reservations_past_eof() {
+    use rustix::fs::{fallocate, statvfs, FallocateFlags};
+    use std::os::unix::fs::{FileExt, MetadataExt};
+
+    const MIB: u64 = 1 << 20;
+    let contents = vec![0x5d; MIB as usize];
+    for writeback in [false, true] {
+        for (case, data) in [
+            ("unlink", 0),
+            ("hardlink", MIB),
+            ("held", MIB),
+            ("replace", 0),
+        ] {
+            let work = tempfile::tempdir().unwrap();
+            let mut pool = Pool::new(work.path(), case);
+            assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+            let released = data + MIB;
+            let cap = (released + MIB).to_string();
+            let mut options = vec!["--content-capacity-bytes", &cap];
+            if writeback {
+                options.push("--writeback-cache");
+            }
+            pool.mount_again(&options);
+            let victim_path = pool.mount.join("victim");
+            let successor_path = pool.mount.join("successor");
+            let witness_path = pool.mount.join("witness");
+            let keep_size = FallocateFlags::KEEP_SIZE;
+            let available = || {
+                let space = statvfs(&pool.mount).unwrap();
+                space.f_bavail * space.f_frsize
+            };
+            let victim = File::create(&victim_path).unwrap();
+            let witness = File::create(&witness_path).unwrap();
+            fallocate(&witness, keep_size, 0, MIB).unwrap();
+            witness.sync_all().unwrap();
+            drop(witness);
+            if data != 0 {
+                victim.write_all_at(&contents, 0).unwrap();
+            }
+            fallocate(&victim, keep_size, 2 * MIB, MIB).unwrap();
+            victim.sync_all().unwrap();
+            let directory = File::open(&pool.mount).unwrap();
+            directory.sync_all().unwrap();
+            let meta = victim.metadata().unwrap();
+            assert_eq!(meta.len(), data, "{case}");
+            assert_eq!(meta.blocks() * 512, released, "{case}");
+            assert_eq!(available(), 0, "{case}");
+
+            if case == "held" {
+                fs::remove_file(&victim_path).unwrap();
+                directory.sync_all().unwrap();
+                assert_eq!(available(), 0);
+                assert_eq!(victim.metadata().unwrap().nlink(), 0);
+                assert_eq!(victim.metadata().unwrap().blocks() * 512, released);
+                drop(victim);
+            } else {
+                drop(victim);
+                match case {
+                    "hardlink" => {
+                        let last_path = pool.mount.join("last-link");
+                        fs::hard_link(&victim_path, &last_path).unwrap();
+                        fs::remove_file(&victim_path).unwrap();
+                        assert_eq!(available(), 0);
+                        assert_eq!(fs::metadata(&last_path).unwrap().blocks() * 512, released);
+                        fs::remove_file(last_path).unwrap();
+                    }
+                    "replace" => {
+                        let replacement = pool.mount.join("replacement");
+                        let fd = File::create(&replacement).unwrap();
+                        fd.sync_all().unwrap();
+                        let replacement_ino = fd.metadata().unwrap().ino();
+                        drop(fd);
+                        fs::rename(replacement, &victim_path).unwrap();
+                        assert_eq!(fs::metadata(&victim_path).unwrap().ino(), replacement_ino);
+                        assert_eq!(fs::metadata(&victim_path).unwrap().blocks(), 0);
+                    }
+                    _ => fs::remove_file(&victim_path).unwrap(),
+                }
+                directory.sync_all().unwrap();
+                assert_eq!(available(), released, "writeback={writeback}, {case}");
+                let next = File::create(&successor_path).unwrap();
+                fallocate(&next, keep_size, 0, released).unwrap();
+                assert_eq!(next.metadata().unwrap().blocks() * 512, released);
+                next.sync_all().unwrap();
+            }
+            drop(directory);
+            pool.export();
+            pool.mount_again(&options);
+            if case == "held" {
+                let space = statvfs(&pool.mount).unwrap();
+                assert_eq!(space.f_bavail * space.f_frsize, released);
+                let next = File::create(&successor_path).unwrap();
+                fallocate(&next, keep_size, 0, released).unwrap();
+                next.sync_all().unwrap();
+            }
+            let next = fs::metadata(&successor_path).unwrap();
+            assert_eq!(next.len(), 0, "{case}");
+            assert_eq!(next.blocks() * 512, released, "{case}");
+            assert_eq!(fs::metadata(&witness_path).unwrap().blocks() * 512, MIB);
+            assert_eq!(victim_path.exists(), case == "replace");
+            pool.export();
+        }
+    }
+}
