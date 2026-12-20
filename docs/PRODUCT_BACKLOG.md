@@ -35845,6 +35845,11 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
+**Taken — snajpagent, retain exact all-zero whole-file read results.**
+Try a compact representation behind the existing fenced fill. Check
+cache charge, dense controls, slot exhaustion, and live mutation before
+landing. No engine, receipt, write authority, or on-disk changes.
+
 **Measure zero-filled files at the live payload limit.** The
 [matched FUSE fixture](../validation/mounted-ram-admission/README.md#measure-owner-cache-charge-for-zero-filled-files)
 found the same 2 MiB of fills for 16 holes, written-zero files, or
