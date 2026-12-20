@@ -35855,18 +35855,19 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, retain exact all-zero whole-file read results.**
-Try a compact representation behind the existing fenced fill. Check
-cache charge, dense controls, slot exhaustion, and live mutation before
-landing. No engine, receipt, write authority, or on-disk changes.
+**Retain exact all-zero whole-file read results.** The owner can retain
+verified bytes as a length and a cache slot without a per-file payload
+allocation. The [matched test](../validation/mounted-ram-admission/README.md#compare-compact-whole-file-zeros-with-ordinary-retention)
+cut the dense return from 49 misses to zero after 16 holes or written-zero
+arrivals. Dense controls and the full-slot run matched stock. The mixed
+continuation reduced total misses from 126 to 113 but missed more on the
+last hole return. Writes still invalidate the compact copy.
 
 **Measure zero-filled files at the live payload limit.** The
 [matched FUSE fixture](../validation/mounted-ram-admission/README.md#measure-owner-cache-charge-for-zero-filled-files)
 found the same 2 MiB of fills for 16 holes, written-zero files, or
-nonzero files, and 49 misses on the dense return near the limit. Test
-an exact bounded in-memory zero representation against this control;
-keep file size, write invalidation, and slot limits. No runtime change
-landed with the measurement.
+nonzero files, and 49 misses on the dense return near the limit. This
+measurement was the baseline for the compact representation above.
 
 **Check the first return after reader-only reclaim.** The
 [matched replay](../validation/owner-cache-scan/README.md#replay-the-return-after-reader-only-reclaim)

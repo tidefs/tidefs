@@ -28,6 +28,7 @@ const DISPLACED_PAGES: usize = 8;
 const BITMAP_BYTES: usize = size_of::<u64>();
 const WIDE_BITMAP_BYTES: usize = size_of::<u128>();
 const PAGE_BYTES: usize = WINDOW_UNIT as usize;
+static WHOLE_FILE_ZEROS: [u8; 128 * 1024] = [0; 128 * 1024];
 
 const MAX_CLUSTER_PAYLOAD: usize = 1 << 20;
 // Limit work under the cache and engine locks. Larger disjoint writes
@@ -812,6 +813,8 @@ impl fmt::Display for ReadCacheHistory {
 pub(crate) struct ReadCacheResidency {
     whole_files: u64,
     whole_file_bytes: u64,
+    zero_files: u64,
+    zero_file_logical_bytes: u64,
     windows: u64,
     window_bytes: u64,
     large_windows: u64,
@@ -845,7 +848,8 @@ impl fmt::Display for ReadCacheResidency {
             self.one_window_entries, self.two_window_entries, self.three_window_entries
         )?;
         write!(f, " cluster_entries={} cluster_windows={}", self.cluster_entries, self.cluster_windows)?;
-        write!(f, " large_windows={} large_window_bytes={}", self.large_windows, self.large_window_bytes)
+        write!(f, " large_windows={} large_window_bytes={}", self.large_windows, self.large_window_bytes)?;
+        write!(f, " zero_files={} zero_file_logical_bytes={}", self.zero_files, self.zero_file_logical_bytes)
     }
 }
 
@@ -937,6 +941,8 @@ impl ReadCacheSample {
         let now = &mut self.residency;
         now.whole_files += mount.residency.whole_files;
         now.whole_file_bytes += mount.residency.whole_file_bytes;
+        now.zero_files += mount.residency.zero_files;
+        now.zero_file_logical_bytes += mount.residency.zero_file_logical_bytes;
         now.windows += mount.residency.windows;
         now.window_bytes += mount.residency.window_bytes;
         now.large_windows += mount.residency.large_windows;
@@ -1219,6 +1225,8 @@ impl fmt::Debug for ReadCacheBudget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CopyLayout {
     Complete,
+    // No allocated payload. `page` holds the byte length, not an offset.
+    CompleteZero,
     EofTail,
     // One full page and a short suffix. The higher range is the EOF tail.
     PageAndEofTail,
@@ -1243,6 +1251,10 @@ enum CopyLayout {
 }
 
 impl CopyLayout {
+    fn whole(self) -> bool {
+        matches!(self, Self::Complete | Self::CompleteZero)
+    }
+
     fn clustered(self) -> bool {
         matches!(self, Self::Cluster | Self::PageAndCluster)
     }
@@ -1321,6 +1333,14 @@ struct ReadCacheEntry {
 }
 
 impl ReadCacheEntry {
+    fn whole_bytes(&self) -> Option<&[u8]> {
+        match self.layout {
+            CopyLayout::Complete => Some(&self.bytes),
+            CopyLayout::CompleteZero => Some(&WHOLE_FILE_ZEROS[..self.page as usize]),
+            _ => None,
+        }
+    }
+
     fn lower_page(&self) -> Option<u32> {
         if self.back_pages == 0 {
             Some(0)
@@ -1956,6 +1976,12 @@ impl ReadCache {
                     residency.whole_file_bytes += bytes;
                     0
                 }
+                CopyLayout::CompleteZero => {
+                    residency.whole_files += 1;
+                    residency.zero_files += 1;
+                    residency.zero_file_logical_bytes += u64::from(entry.page);
+                    0
+                }
                 CopyLayout::Window | CopyLayout::EofTail => {
                     residency.one_window_entries += 1;
                     1
@@ -2088,13 +2114,10 @@ impl ReadCache {
     #[allow(dead_code)]
     pub fn get(&mut self, ino: u64) -> Option<&[u8]> {
         let entry = self.data.get_mut(&ino)?;
-        if entry.layout != CopyLayout::Complete {
-            return None;
-        }
-        if !entry.bytes.is_empty() {
+        if !entry.whole_bytes()?.is_empty() {
             entry.record_hit();
         }
-        Some(entry.bytes.as_ref())
+        entry.whole_bytes()
     }
 
     /// Look up a byte range from the cache. Returns the sub-slice on full
@@ -2142,7 +2165,7 @@ impl ReadCache {
             if entry.generation < minimum_generation {
                 return None;
             }
-            if entry.layout != CopyLayout::Complete && !through_eof {
+            if !entry.layout.whole() && !through_eof {
                 return None;
             }
             let base = u64::from(entry.page) * WINDOW_UNIT;
@@ -2150,7 +2173,9 @@ impl ReadCache {
             // when the lower range ends at the higher file offset.
             let lower_half = offset < base;
             let tail_pair = entry.layout == CopyLayout::PageAndEofTail;
-            let (base, source, slot, eof) = if entry.layout.paired() || entry.layout == CopyLayout::PageAndBody || tail_pair {
+            let (base, source, slot, eof) = if let Some(whole) = entry.whole_bytes() {
+                (0, whole, 0, true)
+            } else if entry.layout.paired() || entry.layout == CopyLayout::PageAndBody || tail_pair {
                 let split = if entry.layout.paired() { entry.bytes.len() / 2 } else { PAGE_BYTES };
                 let (lower, higher) = entry.bytes.split_at(split);
                 if lower_half {
@@ -2160,7 +2185,7 @@ impl ReadCache {
                 } else {
                     (base, higher, 1, tail_pair)
                 }
-            } else if matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete | CopyLayout::EofTail) {
+            } else if matches!(entry.layout, CopyLayout::Window | CopyLayout::EofTail) {
                 (base, entry.bytes.as_ref(), 0, entry.layout != CopyLayout::Window)
             } else {
                 let (base, source, slot) = if entry.layout.clustered() {
@@ -2197,7 +2222,7 @@ impl ReadCache {
                             .saturating_add(entry.touch_forward_pages(start, end));
                     }
                 } else if !matches!(entry.layout,
-                    CopyLayout::Complete | CopyLayout::EofTail
+                    CopyLayout::Complete | CopyLayout::CompleteZero | CopyLayout::EofTail
                         | CopyLayout::PageAndBody | CopyLayout::PageAndEofTail)
                 {
                     entry.layout = entry.layout.promote(slot);
@@ -2206,7 +2231,7 @@ impl ReadCache {
             }
             self.stats.hits = self.stats.hits.saturating_add(1);
             self.stats.hit_bytes = self.stats.hit_bytes.saturating_add(served);
-            if entry.layout != CopyLayout::Complete {
+            if !entry.layout.whole() {
                 self.stats.window_hits = self.stats.window_hits.saturating_add(1);
                 self.stats.window_hit_bytes = self.stats.window_hit_bytes.saturating_add(served);
             }
@@ -2463,7 +2488,7 @@ impl ReadCache {
         let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
         let Some(entry) = self.data.get_mut(&ino) else { return Ok(None); };
         let len = data.len();
-        if entry.generation != generation || entry.layout == CopyLayout::Complete {
+        if entry.generation != generation || entry.layout.whole() {
             return Ok(None);
         }
         if entry.layout == CopyLayout::PageAndEofTail {
@@ -2838,6 +2863,9 @@ impl ReadCache {
         if self.bound == 0 || !self.can_admit_len(entry_len) {
             return None;
         }
+        if matches!(shape, FillShape::Complete) && self.try_insert_zero(ino, data, generation).is_some() {
+            return Some(FillFunding::Local);
+        }
         let extension = match shape {
             // The forward caller installs only into a vacant slot, so it
             // never reaches the ordinary extension or replacement policy.
@@ -2992,6 +3020,55 @@ impl ReadCache {
         generation: u64,
         tables: Option<TableRefill>,
     ) {
+        let len = bytes.len();
+        self.install_entry(ino, ReadCacheEntry {
+            bytes,
+            page: shape.page().unwrap_or(0),
+            back_pages: if matches!(shape, FillShape::Forward(_)) {
+                (1_u16 << (len / PAGE_BYTES)) - 2
+            } else {
+                0
+            },
+            layout: match shape {
+                FillShape::Complete => CopyLayout::Complete,
+                FillShape::Window(_) | FillShape::Forward(_) => CopyLayout::Window,
+                FillShape::EofTail(_) => CopyLayout::EofTail,
+            },
+            generation,
+            chances: 0,
+        }, tables);
+    }
+
+    // Spend only spare local slots and table credit. Leave replacement
+    // and sibling funding to ordinary admission if the compact copy won't fit.
+    fn try_insert_zero(&mut self, ino: u64, data: &[u8], generation: u64) -> Option<()> {
+        let len = data.len();
+        let ReadCacheBudget(governor, dataset) = self.budget.as_ref()?;
+        if len < PAGE_BYTES || data[0] != 0 || self.data.len() >= self.bound
+            || self.data.contains_key(&ino) || data != WHOLE_FILE_ZEROS.get(..len)?
+        {
+            return None;
+        }
+        let tables = self.prepare_tables(ino)?;
+        if self.current_bytes + tables.bytes > self.max_bytes {
+            return None;
+        }
+        let old_tables = self.table_bytes();
+        let growth = tables.bytes.saturating_sub(old_tables);
+        if growth != 0 {
+            governor.admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64).ok()?;
+        }
+        let released = old_tables.saturating_sub(tables.bytes);
+        self.recent_fills = 0;
+        self.install_entry(ino, ReadCacheEntry {
+            bytes: Box::default(), generation, page: len as u32, back_pages: 0,
+            layout: CopyLayout::CompleteZero, chances: 0,
+        }, Some(tables));
+        self.release(released);
+        Some(())
+    }
+
+    fn install_entry(&mut self, ino: u64, entry: ReadCacheEntry, tables: Option<TableRefill>) {
         let table_bytes = tables.as_ref().map_or(0, |tables| tables.bytes);
         if let Some(TableRefill { data, order, .. }) = tables {
             if let Some(mut data) = data {
@@ -3003,28 +3080,8 @@ impl ReadCache {
                 self.order = order;
             }
         }
-
-        let len = bytes.len();
-        self.data.insert(
-            ino,
-            ReadCacheEntry {
-                bytes,
-                page: shape.page().unwrap_or(0),
-                back_pages: if matches!(shape, FillShape::Forward(_)) {
-                    (1_u16 << (len / PAGE_BYTES)) - 2
-                } else {
-                    0
-                },
-                layout: match shape {
-                    FillShape::Complete => CopyLayout::Complete,
-                    FillShape::Window(_) | FillShape::Forward(_) => CopyLayout::Window,
-                    FillShape::EofTail(_) => CopyLayout::EofTail,
-                },
-                generation,
-                chances: 0,
-            },
-        );
-        self.current_bytes += len;
+        self.current_bytes += entry.bytes.len();
+        self.data.insert(ino, entry);
         self.order.push_back(ino);
         self.hot_scan.reset();
         debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
@@ -3212,10 +3269,10 @@ impl ReadCache {
     pub(super) fn publish_overwrite(&mut self, ino: u64, start: u64, data: &[u8]) {
         self.revoke_fills(Some(ino));
         let refreshed = self.data.get_mut(&ino).and_then(|entry| {
-            if entry.layout == CopyLayout::Complete {
-                entry.refresh_complete(start, data).map(|copied| (copied, true))
-            } else {
-                entry.refresh_cluster(start, data).map(|copied| (copied, false))
+            match entry.layout {
+                CopyLayout::Complete => entry.refresh_complete(start, data).map(|copied| (copied, true)),
+                CopyLayout::CompleteZero => None,
+                _ => entry.refresh_cluster(start, data).map(|copied| (copied, false)),
             }
         });
         if let Some((copied, complete)) = refreshed {
@@ -6228,6 +6285,63 @@ mod tests {
         }
         b.invalidate(1);
         assert_eq!(b.sample().residency.two_chance_bytes, 0);
+    }
+
+    #[test]
+    fn complete_zero_uses_one_slot_and_no_payload_charge() {
+        let governor = Governor::mounted_read_cache();
+        let partition = [1; 16].into();
+        let mut cache = ReadCache::new(2);
+        assert!(cache.set_budget(governor.clone(), partition));
+        let len = PAGE_BYTES + 1;
+        let mut bytes = vec![0; len];
+        cache.fill(1, None, &bytes, 7);
+        assert_eq!(cache.get(1), Some(bytes.as_slice()));
+        assert_eq!(cache.get_through_eof(1, len as u64 - 2, 4, 7), Some(vec![0, 0]));
+        assert_eq!(cache.get_through_eof(1, len as u64, 4, 7), Some(vec![]));
+        assert_eq!(cache.get_range(1, len as u64 - 2, 4, 7), None);
+        assert_eq!(cache.get_range(1, 0, 1, 8), None);
+        assert_eq!(cache.stats.window_hits, 0);
+        assert_eq!(cache.sample().residency.zero_file_logical_bytes, len as u64);
+        assert_eq!(cache.used_bytes(), 0);
+        assert_eq!(governor.total_used(), cache.table_bytes() as u64);
+        bytes[len - 1] = 1;
+        cache.fill(2, None, &bytes, 7);
+        assert_eq!(cache.get(2), Some(bytes.as_slice()));
+        assert_eq!(cache.used_bytes(), len);
+        assert_eq!(cache.try_insert_zero(3, &WHOLE_FILE_ZEROS[..len], 7), None);
+        assert_eq!(cache.data.len(), 2);
+        assert_eq!(governor.total_used(), (cache.table_bytes() + len) as u64);
+        cache.invalidate(1);
+        assert_eq!(cache.stats.invalidations, 1);
+        assert_eq!(cache.stats.invalidated_bytes, 0);
+        assert_eq!(cache.sample().residency.zero_files, 0);
+        cache.clear();
+        assert_eq!(governor.total_used(), 0);
+    }
+
+    #[test]
+    fn complete_zero_is_evicted_on_overwrite_punch_and_generation_clear() {
+        let mut cache = ReadCache::mounted();
+        assert!(cache.set_budget(Governor::mounted_read_cache(), [1; 16].into()));
+        let data = &WHOLE_FILE_ZEROS[..PAGE_BYTES];
+        cache.fill(1, None, data, LIVE_HISTORY_TAG);
+        let cache = Mutex::new(cache);
+        let pending = FillTicket::reserve(&cache, 1).unwrap();
+        cache.lock().unwrap().publish_overwrite(1, 7, b"new bytes");
+        pending.install(None, data);
+        let mut cache = cache.into_inner().unwrap();
+        assert_eq!(cache.get(1), None);
+        assert_eq!(cache.stats.fill_tickets_revoked, 1);
+        assert_eq!(cache.stats.fills, 1);
+        cache.fill(2, None, data, 7);
+        cache.publish_punch(2, 0, 10, PAGE_BYTES as u64);
+        assert_eq!(cache.get(2), None);
+        cache.fill(3, None, data, 7);
+        cache.clear();
+        assert_eq!(cache.get(3), None);
+        assert_eq!(cache.stats.invalidations, 3);
+        assert_eq!(cache.stats.invalidated_bytes, 0);
     }
 
     fn hot_mounted_set() -> (ReadCache, Governor) {

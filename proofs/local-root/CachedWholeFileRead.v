@@ -2705,3 +2705,40 @@ Proof. intros [-> | ->]; reflexivity. Qed.
 
 Print Assumptions positive_copy_retires_old_read_authority.
 Print Assumptions empty_or_refused_copy_keeps_read_authority.
+
+(* The compact form retains only the checked length and the same fence. *)
+Definition encode_zero (data : list nat) :=
+  if forallb (Nat.eqb 0) data then Some (length data) else None.
+
+Lemma zero_body_exact data :
+  forallb (Nat.eqb 0) data = true -> repeat 0 (length data) = data.
+Proof.
+  induction data as [|x xs IH]; simpl; [reflexivity|].
+  destruct x; simpl; [intros H; now rewrite (IH H)|discriminate].
+Qed.
+
+Theorem compact_zero_same_reply cached current offset size len :
+  encode_zero (bytes cached) = Some len ->
+  cache_reply (File (generation cached) (repeat 0 len)) current offset size =
+  cache_reply cached current offset size.
+Proof.
+  unfold encode_zero. destruct (forallb (Nat.eqb 0) (bytes cached)) eqn:Zero;
+    [|discriminate].
+  intros H; inversion H; subst. rewrite (zero_body_exact _ Zero).
+  now destruct cached.
+Qed.
+
+(* Table credit changes even when there is no per-file payload. *)
+Definition compact_room occupied limit payload new_table cap :=
+  (occupied <? limit) && (payload + new_table <=? cap).
+
+Theorem compact_zero_fits_both_limits occupied limit payload new_table cap :
+  compact_room occupied limit payload new_table cap = true ->
+  S occupied <= limit /\ payload + new_table <= cap.
+Proof.
+  unfold compact_room.
+  rewrite andb_true_iff, Nat.ltb_lt, Nat.leb_le. lia.
+Qed.
+
+Print Assumptions compact_zero_same_reply.
+Print Assumptions compact_zero_fits_both_limits.

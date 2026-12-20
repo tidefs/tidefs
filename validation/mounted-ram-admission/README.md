@@ -1430,6 +1430,50 @@ left the exported member unchanged within each run.
 | Small set and holes first | `efcfcd7e3fe42cd17f34bc61bc008843b63c16c4a3835f8bbab08fb7162d7dc3` |
 | Large set and dense files first | `54cac7efd78e772889450913e91965b935ce0daecf19b55cc6876527d716c714` |
 
+### Compare compact whole-file zeros with ordinary retention
+
+To compare the compact layout with ordinary retention, run both builds
+against the same exported member in each order. The second command
+reverses the size, arrival type and build order.
+
+```sh
+python3 -B validation/mounted-ram-admission/sparse-whole-file.py BEFORE SCRATCH --candidate AFTER
+python3 -B validation/mounted-ram-admission/sparse-whole-file.py BEFORE SCRATCH --candidate AFTER --reverse --candidate-first
+```
+
+On Linux `7.0.0-44-generic`, compared with `tidefs/tidefs@6f8981df2c`:
+
+| Workload | Owner misses after priming, before → after | Charge after third arrival pass, before → after |
+| --- | ---: | ---: |
+| 63 dense anchors, then holes or written zeros | 16 → 16 | 10,360,976 → 8,263,824 bytes |
+| 127 dense anchors, then holes or written zeros | 81 → 16 | 16,657,680 → 16,658,704 bytes |
+| 127 dense anchors, then holes and a dense continuation | 126 → 113 | 16,657,680 → 16,658,704 bytes |
+
+With 127 anchors and only zero-valued arrivals, the compact form kept
+all 143 files. It eliminated 16 second-pass misses on the arrivals and
+49 misses on the anchor return (8,519,680 fewer requested miss bytes).
+The extra 1,024 charged bytes were table growth. The compact files still
+used slots. The dense and last-byte-nonzero controls matched stock, as
+did the 256-slot control with 16 KiB files and no spare slot at arrival.
+
+In the mixed continuation, the second pass over new dense files took
+16 more misses. The dense anchor return took 29 fewer, and the final
+hole return took 16 more. The first repeated hole pass took 16 fewer.
+The totals above include all of those phases. These counts do not measure
+latency, storage transfers or resident process memory.
+
+Across 40 read-only workload mounts and four writable mutation mounts,
+21,012 exact reads, 640 short reads crossing EOF, 652 EOF checks and
+5,288 file checks after read-only reimport matched. The writable tests
+covered a last-byte overwrite, truncate and keep-size hole punch. The
+compact entry was dropped at each mutation before the next read. The
+read-only workload arms left the exported member unchanged.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Before build first | `06d6dde6c93728781f5ff9783c8211cdd905c566ddecfaf2c4a680e3a5c5d880` |
+| Compact build first | `70019fd98dbfc94e46ebd641bd1d0d520a4de57b678f7e13f5bb6434d4ec2cf1` |
+
 ### Measure backing reads and admission after an overwrite
 
 With room in the dataset, refresh avoided both nine-read window

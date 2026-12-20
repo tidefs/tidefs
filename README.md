@@ -410,7 +410,8 @@ bytes served, even for short reads. `miss_requested_bytes` sums the lengths
 of probes that miss, before the read result is known. A miss can return fewer
 bytes at EOF or fail, so this counter is not bytes served or member I/O.
 Older owners omit it. `fills` and `fill_bytes` count accepted
-whole files and partial read windows. `refused_fills` counts rejected
+whole files and partial read windows. `fill_bytes` counts logical bytes
+accepted, including compact zero files. `refused_fills` counts rejected
 attempts. A first partial read makes no fill attempt. `evictions` and
 `evicted_bytes` measure capacity removals. `sibling_evictions` counts the subset displaced by
 another dataset in the same Pool. `invalidations` counts entries discarded by
@@ -597,7 +598,13 @@ To check whether readers return to displaced ranges, compare these
   the pair in the cache and doesn't count as an eviction.
 
 To see what the Pool holds now, check `mounted_read_cache.residency`.
-`whole_files` and `whole_file_bytes` cover complete files. `windows` and
+`whole_files` counts complete files and `whole_file_bytes` counts their
+charged payload. `zero_files` counts compact all-zero files within
+`whole_files`. `zero_file_logical_bytes` sums their file lengths and adds
+nothing to the charged payload. Each compact file still uses a table slot.
+The owner can use this form for a complete read of 4–128 KiB after checking
+every byte, when a slot and any additional table space are available. The
+first fill still uses the normal read and integrity checks. `windows` and
 `window_bytes` cover partial copies, including headers. `table_bytes`
 counts the retained index, including page bitmaps, and the eviction
 queue. Unmounting a child drops its entries from these totals but
