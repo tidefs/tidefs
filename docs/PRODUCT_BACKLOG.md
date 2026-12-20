@@ -24563,6 +24563,12 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
+**Taken — pre-dequeue FUSE admission experiment (snajpagent).**
+Use a disposable nested kernel to test a bounded READ and FSYNC receipt
+lane with two ordinary WRITE frames retained. Keep dependent sync,
+stock transport and connection cleanup as controls. This tests the
+kernel boundary, not a TideFS runtime or installed kernel change.
+
 **Rejected as reserved receive capacity — native FUSE descriptor clones.**
 A clone served a disjoint READ and clean `fsync` while the original
 receiver held a WRITE. It took a second WRITE first when that request
