@@ -24600,6 +24600,13 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
+**Taken — mounted clean-file sync under shared WRITE pressure (snajpagent).**
+Follow a disjoint, already durable file's ordinary `fsync` from native
+receipt through TideFS's live handle and selected-root checks while a
+second Pool holds the WRITE credit and this Pool retains two WRITEs.
+Contrast a same-file sync and check exact owner-loss recovery. Do not
+promote a clean-file result to dirty-file sync, close, or an ABI change.
+
 **Demonstrated in nested Linux — native control receipt separate from READ.**
 The [mounted protocol fixture](design/foreground-storage-redesign.md#reserve-native-fuse-control-receipt-separately-from-read)
 returned a clean disjoint `fsync` while the READ and both WRITE buffers
