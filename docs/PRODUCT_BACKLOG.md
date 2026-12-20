@@ -7226,10 +7226,9 @@ file-backed singleton, corrupting that pointer had let `--force` remove the
 dataset. The strict check now refuses without member writes. Restoring the
 pointer recovers the exact receipt and the original incompatibility refusal.
 
-**Taken — snajpagent a013, recover space after destroying a named filesystem.**
-Own the ordinary singleton destroy-to-reclaim handoff in Pool Runtime and the
-local filesystem retirement worker. Verify cold recovery and reusable bytes
-without touching raw placement geometry or mounted refill admission.
+**Open — recover space after destroying a named filesystem.**
+The ordinary singleton destroy-to-reclaim handoff still needs cold recovery
+and reusable-byte qualification.
 Stock `c0d611e012` still synced 87 MiB in every arm of two paced Linux FUSE
 owner-loss pairs, one in each order. Destroy gained no refill bytes and
 the replacement, control, and foreground files remained exact. See the
@@ -25093,13 +25092,6 @@ writer kept the increase below 64 MiB with the same workload. Output matched
 the collecting encoder; the mount produced an identical stream and an unknown
 base refused without creating a file. The owner still verifies unchanged
 content before omitting it and retains metadata and base keys in memory.
-
-**Taken — snajpagent a013, remove partial offline VFSSEND1 file stages after process loss.**
-Check an exported Linux Pool and a destination supporting unnamed temporary
-files. A sender killed before publication must leave neither an output file
-nor a private staging name. A retry must reproduce the complete stream
-without changing the source. Live sends, VFSSEND2, and remote transports
-are outside this slice.
 
 **Offline VFSSEND1 file sends stage verified records on Linux.**
 With a 96 MiB process address-space limit and one allocator arena, the old
