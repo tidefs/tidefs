@@ -2008,6 +2008,41 @@ and 5,080 file checks after read-only reimport or remount matched.
 | Unlimited first | `b6acc8f05b41f150919c6ca606145147cd851cb5a41592141dfd9167955499b0` |
 | Memory threshold first | `0ae24ac5e61ed3e9f68c1178e14ecd1ed77c00066d515c9b59eae995c2e5718d` |
 
+#### Replay the same owner requests on two TideFS builds
+
+Use this fixture to compare cache policy at the TideFS FUSE owner
+without relying on Linux to reclaim the same file pages twice. Run as
+root on a disposable Linux guest with BTF and `bpftrace`, in the same
+private mount and network namespaces as above. The trace uses kernel
+FUSE request fields; the verified setup used Linux `7.0.0-44-generic`
+and `bpftrace` 0.20.2. Use synthetic scratch data only.
+
+```sh
+python3 -B validation/owner-cache-scan/owner_demand.py STOCK SCRATCH capture --rounds 2 > capture.jsonl
+python3 -B validation/owner-cache-scan/owner_demand.py STOCK SCRATCH stock-replay --replay capture.jsonl --expect-stock > stock.jsonl
+python3 -B validation/owner-cache-scan/owner_demand.py TRIAL SCRATCH trial-replay --replay capture.jsonl > trial.jsonl
+```
+
+Pass an existing scratch directory and fresh output directories. Capture
+uses the same 63- and 127-file sets and reader thresholds as the
+[buffered pressure replay](#switch-working-sets-under-a-reader-memory-threshold).
+The probe records the file index, offset, and length of reads that reach
+FUSE, not file contents. The fixture checks the request count against
+both FUSE send events and the owner's hit and miss deltas. Replay discards
+Linux file pages to submit just those requests, in the same order and
+phases. It verifies the actual request ranges and returned bytes.
+`--expect-stock` also requires the recorded activity counters and charged
+bytes to match on every phase. This is a cache-work comparison; do not
+use it to compare latency or application page-cache behavior.
+
+The stock build at `52f8d053c1` checked 9,120 capture reads across eight
+mounts. All 2,330 requests that reached FUSE, including six partial-file
+ranges, replayed with identical counters and charged bytes per phase.
+Both runs checked all 508 files after read-only reimport. Under pressure,
+the 127-file traces had 254 and 136 misses across the returns to A and B.
+The 63-file traces had no return misses. Judge each trace and both returns
+when comparing a policy, and run a separate one-pass scan control.
+
 ### Compare repeated zero-file reads across mounted filesystems
 
 Use the release build before compact zero retention and the build with
