@@ -33602,6 +33602,13 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+**Taken — a013: check mounted copy into a preallocated destination.**
+Compare a whole-file `copy_file_range` into an empty destination with a
+`KEEP_SIZE` reservation against a positional write using the same reserved
+range and limited filesystem capacity. If copy asks for a second logical
+charge, preserve the existing reservation on that path. Copy dependency
+barriers, Store admission and performance work are outside this slice.
+
 **Local Linux FUSE copies honor current destination `O_APPEND`.**
 Clearing `O_APPEND` after open previously left partial `copy_file_range`
 returning `EBADF`. The registered local path now uses the kernel's append
