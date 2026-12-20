@@ -119,13 +119,16 @@ checkpoint during refill. Both members stayed in serial epoch 0, and the
 next full-size data grant did not fit. The longer unlink refill remains
 unexplained. Do not select a relocation or reserve change on this evidence.
 
-To distinguish a change of window from append consumption without adding
-logging to the live owner, first capture both members' selected range,
-replayed cursor, and live inventory on exported stock after the 110 MiB
-outcome. Compare with the 101 MiB boundary. If the end probes differ, use
-separate fresh runs with a single cut below the divergence, and check that
-those measurements preserve the outcome before narrowing to an admission
-step. A capture that only sees 101 MiB cannot explain the longer arm.
+An [export-only probe of stock](../../validation/filesystem-rollback-refill/README.md#exported-stock-windows-at-the-101-mib-boundary)
+also saw 101 MiB in all three arms and two extra unlink runs, with
+matching serial end states on both members. Live-owner instrumentation
+is not necessary to observe the 101 MiB result. Do not run more copies
+of the same timed fixture to choose a planner change. Reopen this
+comparison when a stock 110 MiB outcome can preserve both exported
+members, or when a concrete source-level difference suggests a matched
+experiment. Inspect the selected range, replayed cursor, and retained
+inventory in the longer arm before attributing the difference to either
+window selection or less append consumption.
 
 If the trace identifies a window stranded on both members, compare the
 existing exclusive-reopen planner with one bounded, whole-frame relocation

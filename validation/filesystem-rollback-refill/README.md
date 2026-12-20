@@ -280,3 +280,39 @@ No planner or reserve change follows from this comparison.
 | Traced CLI | `561fdd4a8f22ef82d639eb09ce53c8ca391218854d5f5f73acc3ceb8963debc4` |
 | Traced export observations | `ef27d96e67e1e75475fe3599f857996786e23032e99b8c23dc7d8cc00eb4555d` |
 | Evidence bundle (runners, diagnostics, build and owner logs) | `46087884bc9118da063e15f8c5cd10af89ab3e519d1dfa73f423474cfaf72a89` |
+
+### Exported stock windows at the 101 MiB boundary
+
+The unmodified `261e4843e8` owner ran the same Linux 6.8.0-147-generic
+fixture and 3/12/35-second idle cuts. A separately built read-only probe
+reported the selected range and replayed cursor only after export.
+Every inspection preserved both member hashes and modification times.
+After refill, every synced file matched on read-only reopen.
+
+All three arms synced 101 MiB, as did two additional unlink runs.
+Both members agreed on each range and cursor in all five runs. At every
+exported cut they were at serial epoch 0, with the same end at byte
+133,955,584. Before refill both removal arms had zero of the 129 original
+receipts and zero payload slots on either member; keep retained all 129.
+
+| Child action | Cursor before refill (bytes) | Range start after refill (bytes) | Cursor after refill (bytes) | Cold append credit after refill (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Keep | 17,648,676 | 123,715,584 | 129,597,656 | 180,367 |
+| Roll back | 18,060,229 | 124,018,688 | 129,836,518 | 0 |
+| Unlink | 18,069,722 | 124,026,880 | 129,845,928 | 0 |
+
+The extra unlink runs ended at cursors 129,862,842 and 129,843,815, with
+no cold append credit. The 101 MiB result occurs without any live-owner
+instrumentation. The earlier 110 MiB unlink runs are still unexplained:
+none of these read-only range captures followed a 110 MiB run. Do not
+infer a live-owner logging effect, an inventory switch in the longer
+runs, or a need to change the reserve from this comparison.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Stock CLI | `5e06a1beda8a2f0240949003a7a976b92deaeadddcb02e428561dc303d6063af` |
+| Export-only probe | `7bb4f5d3fac659bf6337d3165849bc81b2c4d0a2ed00dd8f079714885c554f4b` |
+| Three-arm log | `e756202a5db2b0e060d1329722ee6ba974ecc7b0c27aa2db866fbdef1aa3a386` |
+| Unlink repeat 1 log | `06658a5162d35f9ad2c22dfd722bd5fda962c07ef4dda52c182e58b98b9e1651` |
+| Unlink repeat 2 log | `c2ff3bae4e13316f92d7375a891ff0b01f116412ca3ccdf0922cb2b8cdb05b93` |
+| Evidence bundle (runners, probe, build and observation logs) | `5b662b0bcae806788aa87f0dfd291a6023e43c645be1cd75a0897cc61df3c308` |

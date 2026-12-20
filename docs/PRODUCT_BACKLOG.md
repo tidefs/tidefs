@@ -50804,22 +50804,17 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
-**Taken — a013: inspect exported stock mirror windows after refill.**
-Use an unmodified Linux FUSE owner and inspect both exported members
-without changing their bytes. Compare the longer unlink result with
-rollback and keep. This is the named filesystem refill fixture, not
-mirror-page recovery or volume retirement.
-
 **Retiring a named mirror's discarded file does not restore append credit.**
-The [two-member Linux comparison](../validation/filesystem-rollback-refill/README.md#reverse-order-and-append-window-trace)
-confirmed all 129 original receipts and payload slots went away after
-unlink and rollback. In either arm order, stock synced 110 MiB after
-unlink and 101 MiB after rollback. A diagnostic build synced 101 MiB in
-all arms: both members stayed in serial epoch 0, and the next data grant
-did not fit. All synced files survived read-only reopen. No runtime change
-landed. The longer unlink refill remains unexplained; inspect the
-[stock end states after export](design/pool-writeback-and-reuse.md#find-the-mirror-refill-limit-after-child-retirement)
-before changing the retirement worker, planner, or reserve.
+The [two-member Linux comparison](../validation/filesystem-rollback-refill/README.md#exported-stock-windows-at-the-101-mib-boundary)
+found no remaining receipts or payload slots from the original discarded
+file after unlink or rollback. Earlier stock runs in both arm orders
+synced 110 MiB after unlink and 101 MiB after rollback. With export-only
+inspection, stock synced 101 MiB in all three arms and two extra unlink
+runs; both members stayed in serial epoch 0. Synced files verified after
+read-only reopen. No runtime change landed. The longer unlink refill
+remains unexplained; a [capture of that outcome or a concrete matched
+hypothesis](design/pool-writeback-and-reuse.md#find-the-mirror-refill-limit-after-child-retirement)
+is required before changing retirement, append planning, or reserves.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent
