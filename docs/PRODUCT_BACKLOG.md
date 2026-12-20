@@ -25093,10 +25093,14 @@ the collecting encoder; the mount produced an identical stream and an unknown
 base refused without creating a file. The owner still verifies unchanged
 content before omitting it and retains metadata and base keys in memory.
 
-**Taken — snajpagent a013, qualify offline VFSSEND1 file staging across process loss.**
-Check full and incremental exported-Pool sends to a Linux destination that
-supports unnamed temporary files. An interrupted writer must leave no staging
-name; an explicit release and retry must reproduce the complete stream.
+**Offline VFSSEND1 file sends leave no staging name after writer loss on Linux when the destination supports unnamed files.**
+The full and incremental process-loss checks interrupted writes before
+publication, verified the source was unchanged, and reproduced the stream
+byte for byte after explicitly releasing the import claim. The old named
+staging control left a partial `.tidefs-output-*` stage. Filesystems that
+reject unnamed staging still use the named fallback and do not have this
+crash-cleanup guarantee. The separate VFSSEND2 120 MiB address-space test
+failed at the same allocation with both staging paths.
 
 **Offline VFSSEND1 file sends stage verified records on Linux.**
 With a 96 MiB process address-space limit and one allocator arena, the old

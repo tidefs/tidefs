@@ -12504,7 +12504,7 @@ impl PoolDatasetOwner {
         &mut self, path: &std::path::Path, base: Option<&CommittedRootSummary>,
     ) -> Result<(StagedSnapshotOutput, u64)> {
         self.admit_inspected_send()?;
-        let mut stage = StagedSnapshotOutput::new(Some(path)).map_err(|source| StoreError::Io {
+        let mut stage = StagedSnapshotOutput::new_offline(Some(path)).map_err(|source| StoreError::Io {
             operation: "create VFSSEND1 stage", path: path.to_owned(), source,
         })?;
         let report = self.write_selected_vfssend1(path, &mut stage, base)?;

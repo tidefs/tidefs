@@ -5576,6 +5576,155 @@ fn offline_snapshot_send_stages_below_the_payload_memory_limit() {
 
 #[cfg(feature = "replication-io")]
 #[test]
+fn offline_vfssend1_process_loss_leaves_no_stage_on_tmpfile_filesystems() {
+    use rustix::fs::{open, Mode, OFlags};
+    use rustix::io::Errno;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    const MIB: usize = 1 << 20;
+    const CUT: usize = 2 * MIB + 17;
+    let work = tempfile::tempdir().unwrap();
+    let directory = work.path().join("output");
+    fs::create_dir(&directory).unwrap();
+    // The production fallback cannot promise cleanup after process loss.
+    match open(
+        &directory,
+        OFlags::TMPFILE | OFlags::RDWR,
+        Mode::RUSR | Mode::WUSR,
+    ) {
+        Ok(probe) => drop(probe),
+        Err(Errno::OPNOTSUPP | Errno::INVAL | Errno::ISDIR | Errno::NOENT | Errno::NOSYS) => {
+            eprintln!("skipping process-loss check: destination does not support O_TMPFILE");
+            return;
+        }
+        Err(error) => panic!("probe destination for O_TMPFILE: {error}"),
+    }
+
+    let pool = Pool::new(work.path(), "send-process-loss");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let claim = Path::new("/run/tidefs/import")
+        .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let base = {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path().join("fixture-root"),
+            std::slice::from_ref(&pool.member),
+            &pool.name,
+            PoolRedundancyPolicy::default(),
+            StoreOptions::default(),
+            RootAuthenticationKey::from_bytes32([0x42; 32]),
+            RecoveryPolicy::default(),
+        )
+        .unwrap();
+        fs.create_file("/anchor", 0o644).unwrap();
+        fs.write_file("/anchor", 0, b"retained base").unwrap();
+        fs.sync_all().unwrap();
+        let base = fs.create_snapshot("base").unwrap().source_root;
+        fs.create_file("/payload", 0o644).unwrap();
+        let mut bytes = vec![0; 4 * MIB];
+        blake3::Hasher::new()
+            .update(b"offline VFSSEND1 payload")
+            .finalize_xof()
+            .fill(&mut bytes);
+        fs.write_file("/payload", 0, &bytes).unwrap();
+        fs.sync_all().unwrap();
+        fs.close_mounted().unwrap();
+        base
+    };
+    let base_key: String = [
+        base.transaction_id,
+        base.generation,
+        base.superblock_checksum.get(),
+    ]
+    .into_iter()
+    .flat_map(u64::to_le_bytes)
+    .map(|byte| format!("{byte:02x}"))
+    .collect();
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let destination = directory.join("stream.vfs");
+    for incremental in [false, true] {
+        let send = || {
+            let mut command = ctl();
+            command
+                .args([
+                    "snapshot", "send", &pool.name, "--format", "vfssend1", "--output",
+                ])
+                .arg(&destination)
+                .arg("--devices")
+                .arg(&pool.member);
+            if incremental {
+                command.args(["--incremental", "--from-root", &base_key]);
+            }
+            command
+        };
+        success(send().output().unwrap());
+        let expected = fs::read(&destination).unwrap();
+        assert!(expected.len() > CUT);
+        fs::remove_file(&destination).unwrap();
+
+        let mut interrupted = send();
+        // Unlike an injected I/O error, SIGXFSZ terminates this child without
+        // running Rust destructors after it has started writing the stream.
+        // SAFETY: this changes only the child's limit and signal disposition.
+        unsafe {
+            interrupted.pre_exec(|| {
+                let limit = libc::rlimit {
+                    rlim_cur: CUT as _,
+                    rlim_max: CUT as _,
+                };
+                if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                    || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let stopped = interrupted.output().unwrap();
+        assert_eq!(stopped.status.signal(), Some(libc::SIGXFSZ), "{stopped:?}");
+        assert!(stopped.stdout.is_empty());
+        assert!(!destination.exists());
+        assert!(
+            claim.is_file(),
+            "cut must occur before source claim release"
+        );
+        assert_eq!(digest(), before);
+        let entries: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(entries.is_empty(), "abrupt exit left a stage: {entries:?}");
+
+        let refused = send().output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(claim.is_file());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        success(
+            ctl()
+                .args(["pool", "export", &pool.name, "--devices"])
+                .arg(&pool.member)
+                .output()
+                .unwrap(),
+        );
+        assert!(!claim.exists());
+        success(send().output().unwrap());
+        assert_eq!(fs::read(&destination).unwrap(), expected);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(digest(), before);
+        fs::remove_file(&destination).unwrap();
+    }
+}
+
+#[cfg(feature = "replication-io")]
+#[test]
 fn offline_snapshot_send_reads_committed_roots_without_writing() {
     use tidefs_local_filesystem::{ChangedRecordExport, LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};

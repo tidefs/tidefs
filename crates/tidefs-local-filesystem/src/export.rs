@@ -162,7 +162,8 @@ impl StagedSnapshotOutput {
         Self::new_named(path, true)
     }
 
-    fn new_offline_extract(destination: Option<&Path>) -> io::Result<Self> {
+    /// Stage an offline output without naming it before publication when supported.
+    pub(crate) fn new_offline(destination: Option<&Path>) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
         if let Some(path) = destination {
             use rustix::fs::{open, openat, Mode, OFlags};
@@ -557,7 +558,7 @@ impl LocalFileSystem {
         // installing a snapshot in a mounted live owner.
         self.state = state;
         self.clear_snapshot_extract_caches();
-        let mut output = StagedSnapshotOutput::new_offline_extract(destination).map_err(|source| StoreError::Io {
+        let mut output = StagedSnapshotOutput::new_offline(destination).map_err(|source| StoreError::Io {
             operation: "stage snapshot output",
             path: destination.map_or_else(std::env::temp_dir, Path::to_owned),
             source,
