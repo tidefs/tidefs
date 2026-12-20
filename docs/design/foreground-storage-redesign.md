@@ -14961,6 +14961,80 @@ parallel WRITEs, dirty writeback READs, or comparative performance.
 | Provider witness source and shared object | `535e1165a49437be0e5fbd6c0270aeba36b037034947af236e6f953ad76360f2`, `0071831516163ec9501e186f4cc2e2c2ff6cbd691410c59a32c3c886ba8280fc` |
 | Lookahead arms, READ first and second WRITE first | `5cfa42892f5009e21e1718aea6942b49268cecfaae7bc31ffc85c3d742ad1aa9`, `1210ad2a34f516f38e3ebb3d662ce10ef0b6894b6a7e87c606572d294c30bae1` |
 
+#### A cloned FUSE receiver still consumes the shared pending queue
+
+An extra `/dev/fuse` descriptor can increase concurrency, but it does not
+reserve receive capacity for a request type. The Linux v7.0
+[`FUSE_DEV_IOC_CLONE` implementation](https://github.com/torvalds/linux/blob/v7.0/fs/fuse/dev.c#L2433-L2476)
+installs a new device on the same connection. `fuse_dev_do_read` takes
+ordinary requests from the connection's pending queue; only the
+processing queue belongs to the individual device. Interrupts and
+forget have special handling, but an ordinary READ or FSYNC has no
+separate native dequeue. A shorter read buffer is not an opcode
+filter: Linux can reject it or complete a request with an error. See
+[`fuse_dev_do_read`](https://github.com/torvalds/linux/blob/v7.0/fs/fuse/dev.c#L1323-L1397).
+
+A protocol fixture on Linux `7.0.0-44-generic` opened two descriptors and
+confirmed their common connection through `/proc/self/fdinfo`. It held
+one buffered 4 KiB WRITE in the original descriptor's receive buffer.
+Both descriptors signalled readability with an uncached READ and a
+clean-file `fsync` queued. The fixture used a different inode for each
+call, with file handles already open. Two runs reversed the order of the
+following arms, each on a fresh mount:
+
+| Clone receive capacity | Observed outcome |
+| --- | --- |
+| Spare slot; no second WRITE | The clone received READ and FSYNC and answered both while the original WRITE stayed held. |
+| A second WRITE queued before READ and FSYNC | The clone received that WRITE first. Both buffers held exact WRITE frames, both descriptors were still readable, and all four callers were waiting. After the clone's WRITE drained, READ and FSYNC completed through it while the original WRITE stayed held. |
+
+Both data replies and every held WRITE frame matched the fixture bytes.
+This was a kernel transport test, not a TideFS runtime test. The fixture
+answered a clean `fsync` without storage I/O and did not measure
+throughput. The earlier mounted TideFS result verifies provider routing
+and recovery on the native singleton separately.
+
+Do not budget a clone as a dedicated READ or control lane. Ring FUSE
+shards by [calling CPU](https://github.com/torvalds/linux/blob/v7.0/fs/fuse/dev_uring.c#L1166-L1222),
+not opcode. It leaves interrupts on the native channel but queues
+ordinary READ and FSYNC if all entries on their chosen CPU queue are
+occupied. `FUSE_NOTIFY_RESEND` is also not a selective re-drive:
+[`fuse_resend`](https://github.com/torvalds/linux/blob/v7.0/fs/fuse/dev.c#L1868-L1925)
+requeues the processing requests into the same ordinary pending list.
+These are v7.0 source findings, not new ring or resend measurements.
+
+Separate **drain** from **independent delivery**. On stock native FUSE,
+fund exact retained frames and keep completion and disconnect processing
+runnable. That allows finite drain when the credited jobs can terminate
+without dequeuing more frames. It does not let a disjoint READ or sync
+overtake an arbitrary prefix of WRITEs that cannot retire. Do not solve
+pressure by returning `EAGAIN` to dirty writeback or by raising the bound.
+
+For the stronger guarantee, prototype explicit opcode classification
+before receive on a disposable kernel. Keep this an optional transport
+capability under the same Pool owner, shared WRITE and READ executors,
+and publication rules. Start with fixed WRITE, READ and control receive
+budgets that cannot borrow each other's last slot. Bound kernel admission
+as well as userspace slots. Preserve the inode and handle dependencies
+for sync, release and interruption; an opcode class does not authorize
+reordering a dependent request. If the stock transport can satisfy the
+test by retiring earlier frames independently and losslessly, prefer
+that to requiring a kernel extension.
+
+The first discriminating test is the two-held-WRITE sequence above:
+require an independent READ and a clean FSYNC to reach userspace before
+releasing either WRITE. Keep a dependent `fsync` blocked until its own
+WRITE reaches the durability boundary. Test matching interrupts and
+connection loss with all slots charged. Only after that transport test
+passes, repeat with real TideFS provider work, two Pool owners, exact
+recoverable acknowledgements and bounded resource use. This leaves the
+ordinary mount path and installed kernel unchanged.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Fixture and runner | `5fb8ee5d29428708b6c68f1d324c5ff52cb627bf9162f2b85d172dfa9494d502`, `976ebbf299ef39a046ff446bd7b189e6b4cb0659a418963b7622b08f33928227` |
+| Clone ioctl probe source and binary | `05c4f2accba1ff58215c9d8a61c09afbfe3368cb014fb309c41366383ad82580`, `4107f707008151cbba3e454226c65d73c0b0c1159dd982233d1b44d165badaea` |
+| Spare-first and full-first runs | `51d61405ba20d6c6a73851142c40d7fe767bafaf92ff8116628e0965ec9e183d`, `8565cfae85c7fc987e2351bbcfacb94ab5a9f77711dd21a12aa31bd7c23964ba` |
+
 #### Return execution credit at provider terminal
 
 Changing the FUSE transport does not separate every control from WRITE
