@@ -33672,12 +33672,16 @@ reservation still charged, and the same allocation recovered on reopen.
 The early admission refusal no longer rolls back an older commit group.
 Rollback after staging, copy barriers and Store replay are unchanged.
 
-**Taken — a013: return unwritten grants when a file is finally removed.**
-Check ordinary singleton FUSE last-link removal with a `KEEP_SIZE`
-reservation beyond EOF, including zero-length files. Compare live and
-reopened capacity and prove a new reservation can spend the released
-bytes. This is logical accounting, not mapped open-unlink durability,
-rename barriers, or Store reclaim scheduling.
+**Final file removal returns reservations beyond EOF.** Unlink or
+replacement rename now releases the inode's full extent charge once no
+link or live handle retains it. Content reclaim and selection barriers
+are unchanged. On singleton Linux `6.8.0-147-generic` in Strict and
+Writeback FUSE, stock left a 1 MiB `KEEP_SIZE` grant charged past EOF
+after unlink and clean reopen. The fixed build let a new inode reserve
+those bytes. The mounted regression also checked nonfinal hard links,
+an open unlinked inode, replacement rename, and an unrelated grant.
+It does not check physical reclaim, process loss, or repair of prior
+leaked accounting.
 
 **Local Linux FUSE copies honor current destination `O_APPEND`.**
 Clearing `O_APPEND` after open previously left partial `copy_file_range`
