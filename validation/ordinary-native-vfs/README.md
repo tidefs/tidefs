@@ -323,6 +323,43 @@ The first candidate runner stopped before boot on a relative path to the
 candidate base. Both failures are retained; all mounted candidate results
 above came from the corrected wrapper and offline-built module.
 
+### Write into a selected native all-hole file
+
+The [installed `cd2bde38f` replay](../offline-transfer/README.md#installed-native-sparse-resize-on-cd2bde38f)
+refused the second write inside a nonzero-length, zero-row file. The
+three-boot stock control refused that operation without changing the
+member. The candidate passed 27 focused boots: the same 512-byte write
+stored one 131,072-byte grain, the tiny all-zero crossing stored exactly
+two grains, and the extending write stored one 157-byte tail. Both
+aliases and the held file retained their identity; bytes outside the
+write stayed zero. The first selector error fenced the live owner and
+left the old read-only view, then writable repair and cold native and
+FUSE reads confirmed the selected result. Another 256 native boots
+covered earlier behavior. These runs used the installed `cd2bde38f`
+CLI and kernel with only the native VFS module substituted. The source
+audit checked 293 closed theorems; it is not a mounted recovery proof.
+
+In the pinned `generic/014` replay of seed `1797735143`, the candidate
+completed the previously failing 512-byte write at 53,220,604, then
+extended EOF to 216,295,916. The following 512-byte write at 210,879,314
+failed with `EOPNOTSUPP`: it targets a disjoint hole in a file that now
+has a backed extent. Ext4 passed the unmodified upstream row and the
+10,000-iteration replay. Both guests synced and unmounted cleanly.
+The TideFS upstream row still fails; these results establish no timing.
+
+| VM102 retained result | Checks SHA-256 |
+| --- | --- |
+| Build (`native-all-hole-write-build-retry.QvV1Xt`) | `307597dd083b24f66882debfb1ef0d2bb105a644b53ab25b7f35e13454d6688d` |
+| Candidate VFS module | `4039acf7e5ad4214cf77d5ee0951e45294fbc361027155ed8120b178c0c25791` |
+| Stock and focused candidate (`native-all-hole-write-regression-retry.JWQdln`) | `afb92d2122d9d97980d012cfc08e66fc3b9667908e93bfa526e201503a57eaed` |
+| Prior native regressions (`native-all-hole-write-prior-regression.uNRLdT`) | `5bc9691a10ffd6ac4b5a97263d1d6df971ca919b2b54914380b3015e07536a91` |
+| Pinned `generic/014` (`native-all-hole-write-generic014-retry.emX3Xp`) | `d96435f81ec74c2f5f24e07a195eb89c420154d4c7b029b33af4e3058509f58c` |
+| Source audit (`native-all-hole-write-model.U6r4IK`) | `14fe41783dd3dd883695d441209031f54d83ffa8c2dfb59206698c2b71796658` |
+
+The initial offline module build stopped at an ambiguous trait method;
+no guest booted. The retry explicitly selected the iterator method.
+No physical power cut or independent release provenance was tested.
+
 ## Native creation and growth
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for

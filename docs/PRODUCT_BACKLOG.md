@@ -15860,14 +15860,12 @@ rows, and native/FUSE recovery views. The seeded `ftruncate` that failed
 on `7ae7a29a1` now succeeds. The native `generic/014` row is still a
 failure; the matched replay reaches the next buffered write below.
 
-**Taken — b851: the next buffered write into a native all-hole file in `generic/014`.**
-The [installed row replay](../validation/offline-transfer/README.md#installed-native-sparse-resize-on-cd2bde38f)
-with seed `1797735143` first writes 512 bytes at 245,400,011, then cuts to
-166,321,601. Both calls succeed. The next 512-byte buffered write at
-53,220,604 returns `EOPNOTSUPP` inside that all-hole file. Ext4 completes
-the replay. Scope: one bounded named write on a verified zero-row layout
-with its matching selected empty map. Leave writes into already backed
-sparse files, sync policy, FUSE work, and format changes outside this claim.
+**Native writes now populate absent grains in a selected all-hole file.**
+The [candidate checks](../validation/ordinary-native-vfs/README.md#write-into-a-selected-native-all-hole-file)
+passed 27 focused and 256 prior native boots, including repair and cold
+FUSE readback. The pinned replay advances past the original `EOPNOTSUPP`
+and an EOF extension, then fails on the backed sparse write below.
+Exact installation of the all-hole correction is still to be verified.
 
 **Taken — b851: buffered writes into a backed native sparse file in `generic/014`.**
 After the all-hole correction, the candidate replay of seed `1797735143`
