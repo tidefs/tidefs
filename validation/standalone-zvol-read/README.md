@@ -1126,3 +1126,65 @@ cases successfully. Final optimized CLI SHA-256:
 `02ec03506bb4a31361532f97efb591f48d93782567b7bc36706e1482aebbac17`.
 The final recovery log SHA-256 is
 `a786931c441e988d1520be1087ffc0b455d53fff2b1faa4556656f7294cb45e1`.
+
+## Overlap the three prepared selector activations
+
+The complete direct raw 2+1 roster still stages its receipts, crosses its
+existing prepare barriers, and reads back the exact roster before any
+normal selector changes. After those checks, Pool can run the three
+independent selections together. The local selector order, flush count,
+all-member verification, fence on failure, and wire format are unchanged.
+Without worker permits the calls run inline; genesis, repair and recovery
+are still serial.
+
+VM104 used the same `writes.py --raidz1 --split` carrier as above: 192
+serial 4 KiB `O_DIRECT` overwrites and `fsync`s per trial, three 128 MiB ext4
+loop members, OpenZFS 2.4.1 with cache flushes enabled, and a TideFS worker
+limit of 2. Each run tested all six permutations of the three arms per
+profile. `5c0cd0d188` was the matched control; the matched candidate
+changed only selector scheduling. Every trial reopened the exact full
+8 MiB volume, including holes and a separate guard. The two TideFS arms
+both did 6,384 member flushes and wrote 26,296,320 member bytes through
+export in each run, versus 600 flushes and about 6.5 MB for RAIDZ1.
+
+| VM104 run / profile | Stock MiB/s | Overlap MiB/s | RAIDZ1 MiB/s | Stock / overlap / RAIDZ1 p95 (ms) |
+| --- | ---: | ---: | ---: | --- |
+| Matched / Strict | 0.312 | 0.358 | 5.821 | 13.293 / 11.992 / 0.927 |
+| Matched / Writeback | 0.309 | 0.356 | 5.569 | 13.299 / 12.043 / 0.958 |
+| Repeat / Strict | 0.326 | 0.361 | 5.901 | 13.025 / 12.098 / 0.823 |
+| Repeat / Writeback | 0.320 | 0.362 | 5.900 | 13.038 / 12.122 / 0.817 |
+
+Both Strict and Writeback passed four owner and I/O cases: stop before
+any normal write (old root); stop after member 2's first normal `fdatasync`
+while the other normal writes are held (new root); inject `EIO` on member
+2, refuse the live retry and reopen exactly (new root); and stop after
+acknowledgement (new root). Each case checked read-only member hashes, the
+whole named volume, the retained snapshot, and exact conversion of a 4 MiB
+FUSE file grant. Both zero-worker cases also passed. Stock failed the
+instrumented overlap check with only member 0 reaching the rendezvous;
+that negative check is not a stock recovery failure.
+
+The [Rocq model](../../proofs/local-root/ErasureCanonicalSelection.v)
+checks the abstract selection conditions given exact prepared members
+and a valid normal choice. It does not prove Rust or media conformance;
+the owner stops and injected errors are not power-loss tests. This fixes
+one latency cost, not the OpenZFS performance target or the near-full
+three-round refill gate.
+
+The receiving build on `ed22d588b0` also passed all eight recovery cases
+and both zero-worker cells. It repeated all 36 timing trials against the
+original stock binary and RAIDZ1: 0.308/0.357/5.605 MiB/s (Strict) and
+0.307/0.355/5.473 MiB/s (Writeback), in stock/overlap/RAIDZ1 order.
+This last run checks the receiving CLI, not an isolated comparison of
+its intervening CLI changes. Subsequent independent native kernel
+changes are outside this Linux ublk/FUSE build and test.
+
+| VM104 artifact | SHA-256 |
+| --- | --- |
+| Matched stock CLI | `8346f4eb15e01af1d2d0b3746d4fe08976cfa46ea0b94d00263db9b4ec3a167f` |
+| Matched overlap CLI | `2dc36bfac333e7169b69435cbc4893fa0d3ef598d51f0a6a1c8180359ebd521a` |
+| Receiving CLI | `c0ad966021d5027410002f844f80e134ad3e07799a854914b757c41ed8ac0fd6` |
+| Receiving recovery cuts | `3525eda76d258243b916781bb4f8501b279a008d8a6f153180e5d0425acd069a` |
+| Receiving zero-worker checks | `d52413a4e2dbca8a5f2121cc2ab46ec15e9884e5be46bcff99cbe4b9008a0157` |
+| Receiving Strict timing | `e8901b0f140a6ec15952e3504ee857c88ada339b1b0dab7c133d73f4b7147443` |
+| Receiving Writeback timing | `4f9003dd77e4f6768802ad9d5cf13453b7efdbf30c479de01c7a68dd035fda9e` |

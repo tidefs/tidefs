@@ -2541,6 +2541,12 @@ enum BatchParent<'a, 'external> {
     ProtectedStaging(u64),
 }
 
+enum CanonicalSelectionSchedule {
+    Serial,
+    DirectMirror,
+    DirectErasure,
+}
+
 enum CanonicalWriteStart<'a> {
     RootAppend(&'a mut bool),
     SerialMember(&'a mut bool),
@@ -9077,7 +9083,15 @@ impl Pool {
             self.devices[idx].sync_strict_pool_authority()?;
         }
         self.verify_canonical_roster_prepare(receipt, encoded, prepared, buffered)?;
-        self.select_canonical_roster_receipt(indices, receipt, encoded, prepared, false)
+        let schedule = if indices == [0, 1, 2]
+            && self.has_complete_raw_retirement_erasure()
+            && self.devices.iter().all(|member| member.store().can_overlap_canonical_selection())
+        {
+            CanonicalSelectionSchedule::DirectErasure
+        } else {
+            CanonicalSelectionSchedule::Serial
+        };
+        self.select_canonical_roster_receipt(indices, receipt, encoded, prepared, schedule)
     }
 
     fn verify_canonical_roster_prepare(
@@ -9114,33 +9128,47 @@ impl Pool {
         receipt: &PlacementReceipt,
         encoded: &[u8],
         prepared: &[(usize, u64)],
-        overlap_direct_mirror: bool,
+        schedule: CanonicalSelectionSchedule,
     ) -> Result<()> {
         self.ensure_writable("select canonical roster receipt")?;
         self.close_joined_rebuild_reader();
         self.canonical_root_selection_uncertain = true;
         let result = (|| {
-            if overlap_direct_mirror {
-                let ([(0, left_birth), (1, right_birth)], [left, right]) =
-                    (prepared, self.devices.as_mut_slice())
-                else {
-                    return Err(StoreError::InvalidOptions {
-                        reason: "shared mirror selection lost its direct roster",
-                    });
-                };
-                // Both prepares were read back by the owner before here.
-                // Each Store still orders and checks both local selector copies.
-                // Only the owner accepts the roster after both calls finish.
-                Self::run_direct_member_pair(
-                    &self.worker_budget,
-                    left,
-                    right,
-                    |member| member.store_mut().select_raw_canonical_prepare(*left_birth, encoded),
-                    |member| member.store_mut().select_raw_canonical_prepare(*right_birth, encoded),
-                )?;
-            } else {
-                for &(idx, birth) in prepared {
-                    self.devices[idx].store_mut().select_raw_canonical_prepare(birth, encoded)?;
+            match schedule {
+                CanonicalSelectionSchedule::DirectMirror => {
+                    let ([(0, left_birth), (1, right_birth)], [left, right]) =
+                        (prepared, self.devices.as_mut_slice())
+                    else {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "shared mirror selection lost its direct roster",
+                        });
+                    };
+                    Self::run_direct_member_pair(
+                        &self.worker_budget,
+                        left,
+                        right,
+                        |member| member.store_mut().select_raw_canonical_prepare(*left_birth, encoded),
+                        |member| member.store_mut().select_raw_canonical_prepare(*right_birth, encoded),
+                    )?;
+                }
+                CanonicalSelectionSchedule::DirectErasure => {
+                    let [(0, first), (1, second), (2, third)] = prepared else {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "erasure selection lost its exact prepared roster",
+                        });
+                    };
+                    let births = [*first, *second, *third];
+                    // Every prepare has crossed its existing barrier. A
+                    // Worker still orders both local copies; a cut need not
+                    // expose the selected successor in member index order.
+                    self.run_direct_erasure_members(|index, member| {
+                        member.store_mut().select_raw_canonical_prepare(births[index], encoded)
+                    })?;
+                }
+                CanonicalSelectionSchedule::Serial => {
+                    for &(idx, birth) in prepared {
+                        self.devices[idx].store_mut().select_raw_canonical_prepare(birth, encoded)?;
+                    }
                 }
             }
             self.verify_placement_receipt_publication(indices, receipt)
@@ -9646,7 +9674,7 @@ impl Pool {
         }
         // Read the exact prepared receipt birth and parent before changing
         // either selector copy.
-        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)], false)
+        self.select_canonical_roster_receipt(&[0], receipt, encoded, &[(0, birth)], CanonicalSelectionSchedule::Serial)
     }
 
     fn finish_single_raw_checkpoint_attempt(&mut self, len: usize, succeeded: bool) {
@@ -11172,25 +11200,7 @@ impl Pool {
             && self.has_complete_raw_retirement_erasure()
             && self.devices.iter().all(|member| member.store().can_overlap_prepublication_barrier());
         let result = if overlap {
-            let [first, second, third] = self.devices.as_mut_slice() else { unreachable!("complete roster") };
-            let budget = &self.worker_budget;
-            // Nest the same two-lane join so zero permits runs entirely
-            // inline and one permit runs members 0 and 1 inline beside 2.
-            Self::run_direct_member_pair(
-                budget,
-                &mut (first, second),
-                third,
-                |(first, second)| {
-                    Self::run_direct_member_pair(
-                        budget,
-                        &mut **first,
-                        &mut **second,
-                        Device::sync_prepublication_batch,
-                        Device::sync_prepublication_batch,
-                    )
-                },
-                Device::sync_prepublication_batch,
-            )
+            self.run_direct_erasure_members(|_, member| member.sync_prepublication_batch())
         } else {
             authority_indices.iter().try_for_each(|&idx| self.devices[idx].sync_prepublication_batch())
         };
@@ -12053,6 +12063,30 @@ impl Pool {
         }
     }
 
+    fn run_direct_erasure_members(
+        &mut self,
+        run: impl Fn(usize, &mut Device) -> Result<()> + Sync,
+    ) -> Result<()> {
+        let [first, second, third] = self.devices.as_mut_slice() else {
+            return Err(StoreError::InvalidOptions { reason: "expected three direct Pool members" });
+        };
+        let budget = &self.worker_budget;
+        // Zero permits runs inline. One starts member 2 beside 0 and 1.
+        Self::run_direct_member_pair(
+            budget,
+            &mut (first, second),
+            third,
+            |(first, second)| {
+                Self::run_direct_member_pair(
+                    budget, &mut **first, &mut **second,
+                    |member| run(0, member),
+                    |member| run(1, member),
+                )
+            },
+            |member| run(2, member),
+        )
+    }
+
     fn select_shared_checkpoint(
         &mut self,
         indices: &[usize],
@@ -12072,7 +12106,7 @@ impl Pool {
         for &idx in indices {
             self.devices[idx].clear_prepublication_batch_readback();
         }
-        self.select_canonical_roster_receipt(indices, &receipt, &encoded, &prepared, true)?;
+        self.select_canonical_roster_receipt(indices, &receipt, &encoded, &prepared, CanonicalSelectionSchedule::DirectMirror)?;
         self.cleanup_stale_replicated_copies(receipt.object_key, indices, &receipt);
         self.finish_obsolete_placement_handoff(&obsolete, &receipt);
         self.health = compute_health(&self.devices);
@@ -14908,7 +14942,7 @@ impl Pool {
             });
         }
         let encoded = pending.receipt.encode()?;
-        self.select_canonical_roster_receipt(&indices, &pending.receipt, &encoded, &pending.lagging, false)?;
+        self.select_canonical_roster_receipt(&indices, &pending.receipt, &encoded, &pending.lagging, CanonicalSelectionSchedule::Serial)?;
         self.sync_all()
     }
 

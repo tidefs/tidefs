@@ -51451,15 +51451,16 @@ in Writeback. Both profiles passed owner-loss and injected flush-error
 recovery. RAIDZ1 remained below 1 ms; near-full refill still failed after
 seven synced discards in both profiles. Keep both product gates open.
 
-**Taken — session three, overlap settled raw 2+1 root selection.**
-After the existing prepare barrier and exact roster readback, test running
-independent member selections together on the existing Pool worker budget.
-Keep both local selector writes and barriers, the all-member receipt check,
-and the reopen fence on error. Recovery must accept the prepared successor
-when a higher-index member selected it first and the other members still
-have their exact parent and prepare. Keep repair, genesis and incomplete
-rosters on the serial path. This does not claim FUSE admission, a new
-selector layout or the OpenZFS target.
+**Landed — overlap settled direct raw 2+1 root selection.**
+After the existing prepare barrier and exact roster readback, Pool uses its
+worker budget to select the three members. Each Store still orders and
+verifies both normal copies; Pool joins and verifies every member before
+returning success, and requires reopen on failure. Genesis, repair and
+incomplete rosters stay serial. On VM104, two matched runs gained 11–15%
+throughput for named 4 KiB durable overwrites. Recovery passed when the
+highest-index member selected first, on injected `EIO` and across the
+acknowledgement boundary. The near-full three-round refill and the OpenZFS
+performance target remain open. See the [VM104 results](../validation/standalone-zvol-read/README.md#overlap-the-three-prepared-selector-activations).
 
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)

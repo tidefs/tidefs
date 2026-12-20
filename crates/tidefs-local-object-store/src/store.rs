@@ -9752,6 +9752,15 @@ impl LocalObjectStore {
             && record.payload == payload).then_some(loc.sequence))
     }
 
+    /// Parallel selection retains the normal ordered writes, but cannot
+    /// also repair a member or fold a local intent. Genesis is kept serial.
+    pub(crate) fn can_overlap_canonical_selection(&self) -> bool {
+        self.raw_checkpoint_authority_ready()
+            && self.raw_selectors_need_no_barrier_work()
+            && self.prepared_receipt_activation.is_none()
+            && self.raw_receipt_selection.is_some_and(|choice| choice.receipt().is_some())
+    }
+
     pub(crate) fn select_raw_canonical_prepare(&mut self, sequence: u64, payload: &[u8]) -> Result<()> {
         self.ensure_writable("select prepared canonical receipt")?;
         if self.prepublication_tail_verification_deferred {
