@@ -26395,3 +26395,101 @@ fn offline_pool_set_repeats_are_read_only() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires Linux FUSE, mount permissions, and writable TideFS runtime directories"]
+fn whole_file_copy_spends_only_overlapping_keep_size_reservations() {
+    use rustix::fs::{fallocate, statvfs, FallocateFlags};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{FileExt, MetadataExt};
+
+    const MIB: usize = 1 << 20;
+    const CHUNK: usize = 128 << 10;
+    let source_bytes: Vec<_> = (0..MIB).map(|i| (i ^ (i >> 7)) as u8).collect();
+    for writeback in [false, true] {
+        for (case, source_allocated, reserved, cap, expect_copy) in [
+            ("dense", MIB, MIB, 2 * MIB, true),
+            ("sparse", CHUNK, MIB + CHUNK, MIB + 2 * CHUNK, true),
+            ("unfunded", MIB, 0, MIB, false),
+            ("disjoint", MIB, MIB, 2 * MIB, false),
+        ] {
+            let work = tempfile::tempdir().unwrap();
+            let mut pool = Pool::new(work.path(), case);
+            assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+            let cap = cap.to_string();
+            let mut options = vec!["--content-capacity-bytes", &cap];
+            if writeback {
+                options.push("--writeback-cache");
+            }
+            pool.mount_again(&options);
+            let open = |name| {
+                File::options().create_new(true).read(true).write(true)
+                    .open(pool.mount.join(name)).unwrap()
+            };
+            let src = open("source");
+            let dst = open("destination");
+            let mut expected = vec![0; MIB];
+            if case == "sparse" {
+                src.set_len(MIB as u64).unwrap();
+                let offset = MIB / 2;
+                expected[offset..offset + CHUNK].copy_from_slice(&source_bytes[..CHUNK]);
+                src.write_all_at(&source_bytes[..CHUNK], offset as u64).unwrap();
+            } else {
+                expected.copy_from_slice(&source_bytes);
+                src.write_all_at(&expected, 0).unwrap();
+            }
+            src.sync_all().unwrap();
+            let reserve_start = if case == "disjoint" { MIB as u64 } else { 0 };
+            if reserved != 0 {
+                fallocate(&dst, FallocateFlags::KEEP_SIZE, reserve_start, reserved as u64).unwrap();
+            }
+            dst.sync_all().unwrap();
+            File::open(&pool.mount).unwrap().sync_all().unwrap();
+            assert_eq!(src.metadata().unwrap().blocks() * 512, source_allocated as u64, "{case}");
+            let inode = dst.metadata().unwrap().ino();
+            assert_eq!(dst.metadata().unwrap().len(), 0, "{case}");
+            assert_eq!(dst.metadata().unwrap().blocks() * 512, reserved as u64, "{case}");
+            assert_eq!(statvfs(&pool.mount).unwrap().f_bavail, 0, "{case}");
+            let count = unsafe {
+                libc::copy_file_range(src.as_raw_fd(), &mut 0, dst.as_raw_fd(), &mut 0, MIB, 0)
+            };
+            let error = std::io::Error::last_os_error();
+            if expect_copy {
+                assert_eq!(count, MIB as isize, "{case}, writeback={writeback}: {error}");
+            } else {
+                assert_eq!(count, -1, "{case}, writeback={writeback}");
+                assert_eq!(error.raw_os_error(), Some(libc::ENOSPC), "{case}");
+                expected.clear();
+            }
+            dst.sync_all().unwrap();
+            let check = |mount: &Path| {
+                let dest = mount.join("destination");
+                let meta = fs::metadata(&dest).unwrap();
+                assert_eq!(meta.ino(), inode, "{case}");
+                assert_eq!(meta.blocks() * 512, reserved as u64, "{case}");
+                assert_eq!(fs::read(dest).unwrap(), expected, "{case}, writeback={writeback}");
+                assert_eq!(statvfs(mount).unwrap().f_bavail, 0, "{case}");
+            };
+            check(&pool.mount);
+            drop((src, dst));
+            pool.export();
+            pool.mount_again(&options);
+            check(&pool.mount);
+            if case == "sparse" {
+                let dst = File::options().write(true).open(pool.mount.join("destination")).unwrap();
+                for offset in [0, MIB] {
+                    fallocate(&dst, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
+                        offset as u64, CHUNK as u64).unwrap();
+                }
+                dst.sync_all().unwrap();
+                let meta = dst.metadata().unwrap();
+                assert_eq!(meta.len(), MIB as u64);
+                assert_eq!(meta.blocks() * 512, (MIB - CHUNK) as u64);
+                let stat = statvfs(&pool.mount).unwrap();
+                assert_eq!(stat.f_bavail * stat.f_frsize, (2 * CHUNK) as u64);
+                assert_eq!(fs::read(pool.mount.join("destination")).unwrap(), expected);
+            }
+            pool.export();
+        }
+    }
+}
