@@ -1948,6 +1948,66 @@ and 5,080 file checks after read-only reimport or remount matched.
 | No reclaim first | `1cc77f676999e822f05bf03f8b9a2ec83488616435e53e07e68caeace95544eb` |
 | Reclaim first | `3edbf10af33bfce00d2fcb71c3eb9dd9a4f7fbd4e7fa4d0d4e42092c6c9a37b8` |
 
+#### Switch working sets under a reader memory threshold
+
+This replay tests owner-cache reuse when the reader loses Linux file
+pages during buffered reads. It changes no cache policy. Use the same
+private namespaces and disposable guest as the [reader-only reclaim
+replay](#replay-the-return-after-reader-only-reclaim), with the cgroup v2
+memory controller enabled at the root:
+
+```sh
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 1 --owner-cache-workset-switch-memory-high
+validation/local-read-progress/fixed-ceph-reference.sh TIDEFSCTL SCRATCH 1 --owner-cache-workset-switch-memory-high-reverse
+```
+
+Start a fresh reader cgroup before priming. In one arm, leave
+`memory.high` at `max`; in the other, set it to 12 MiB for 63 files per
+set and 24 MiB for 127. There is no `memory.max` change. Only the reader
+joins the cgroup, and only during priming and measured reads. Status
+commands, filesystem owners, and servers stay outside. Use regular
+buffered `pread` without file advice or a `memory.reclaim` request.
+Record cgroup memory, high events and reclaim counters, `mincore` file
+pages, and the filesystem counters. A separate mapped file checks that
+the observer can see resident pages. The replay does not collect timing.
+
+Both orders ran on Linux `7.0.0-44-generic`, with the TideFS FUSE
+owner from `52f8d053c1`, OpenZFS tools 2.2.2 and module 2.4.1,
+and CephFS/FUSE 19.2.3 and kernel CephFS on the same private Ceph
+cluster as above. With no threshold, TideFS and the CephFS clients
+kept both sets' file pages after the first pass over B. TideFS saw
+no owner reads on return to either set. With the threshold, the
+reader cgroup recorded both high events and reclaimed pages on each
+TideFS and CephFS mount. On TideFS, A lost 1,123 of 2,016 pages in
+both small runs, and 2,283–2,286 of 4,064 pages in the large runs,
+before the first return to A.
+
+| Return passes only (all three A and all three B passes) | 63 files per set | 127 files per set |
+| --- | ---: | ---: |
+| TideFS owner hits / misses | 128 / 0 in both orders | 149 / 76; 24 / 254 |
+| OpenZFS ARC demand-data misses | 0 in both orders | 0 in both orders |
+| CephFS/FUSE, 200 MiB target: object reads | 0 in both orders | 0 in both orders |
+| CephFS/FUSE, 16 MiB target: object reads | 0 in both orders | 255; 138 |
+
+On the first return to A at 127 files, TideFS had no owner hits and
+75 or 127 misses. The first pass over B had filled 127 entries with
+no scan bypasses in both orders. The later return to B had 0 or 127
+misses. Keep the two orders separate when judging a change: similar
+page loss before returning to A did not produce identical demand.
+OpenZFS buffered `pread` left the Linux file-page cache empty and
+registered no reader high events. This replay does not pressure the
+ARC. Kernel CephFS showed file-page loss; this replay has no matching
+request counter below those pages. The counters cover different
+layers and do not compare latency, physical reads, or total memory.
+
+Across 40 fresh mounts, all 38,000 measured reads, 7,600 priming reads,
+and 5,080 file checks after read-only reimport or remount matched.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Unlimited first | `b6acc8f05b41f150919c6ca606145147cd851cb5a41592141dfd9167955499b0` |
+| Memory threshold first | `0ae24ac5e61ed3e9f68c1178e14ecd1ed77c00066d515c9b59eae995c2e5718d` |
+
 ### Compare repeated zero-file reads across mounted filesystems
 
 Use the release build before compact zero retention and the build with

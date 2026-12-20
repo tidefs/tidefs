@@ -47,6 +47,7 @@ SWITCH_KEYS = ('hits', 'misses', 'miss_requested_bytes', 'fills', 'fill_bytes',
                'evictions', 'evicted_bytes', 'scan_bypasses', 'sibling_grants')
 SWITCH_ADVICE = ('discard', 'keep')
 SWITCH_RECLAIM = ('no-reclaim', 'reclaim')
+SWITCH_MEMORY_HIGH = ('unlimited', 'memory-high')
 RECLAIM_BYTES = 8 << 20
 
 
@@ -305,6 +306,12 @@ def reclaim_snapshot(group, probe, readers, sets):
                 resident_pages=[sum(probe.count(readers[i]) for i in indices) for indices in sets])
 
 
+def pressure_snapshot(group, probe, readers, sets):
+    snap = reclaim_snapshot(group, probe, readers, sets)
+    snap['current_bytes'] = int((group / 'memory.current').read_text())
+    return snap
+
+
 def reclaim_boundary(group, probe, readers, sets, enabled):
     before = reclaim_snapshot(group, probe, readers, sets)
     assert not (group / 'cgroup.procs').read_text().strip()
@@ -353,20 +360,27 @@ def measure_switch(root, carrier, trial, count, stats, advice=None):
     phases = []
     probe = FilePageResidency() if advice is not None else None
     discard = advice is None or advice == 'discard'
+    pressure = advice in SWITCH_MEMORY_HIGH
     group = boundary = None
     with ExitStack() as stack:
-        if advice in SWITCH_RECLAIM:
+        if advice in SWITCH_RECLAIM or pressure:
             cgroups = Path('/sys/fs/cgroup')
             original, = (line.removeprefix('0::/').strip() for line in Path('/proc/self/cgroup').read_text().splitlines()
                          if line.startswith('0::/'))
             assert 'memory' in (cgroups / 'cgroup.subtree_control').read_text().split()
             group = Path(tempfile.mkdtemp(prefix='tidefs-workset-reader-', dir=cgroups))
             stack.callback(group.rmdir)
+            if pressure:
+                # Set the threshold before any reads can charge this group.
+                high = str((12 if count == 63 else 24) << 20) if advice == 'memory-high' else 'max'
+                (group / 'memory.high').write_text(high)
+                assert (group / 'memory.high').read_text().strip() == high
         charge_reads = (lambda: charge_reader(group, cgroups / original)) if group is not None else nullcontext
         readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
                    for i in range(len(bodies))]
         for reader in readers:
-            os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+            if not pressure:
+                os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
             if probe is not None:
                 assert os.fstat(reader.fileno()).st_uid == os.geteuid(), reader.name
         with charge_reads():
@@ -374,9 +388,11 @@ def measure_switch(root, carrier, trial, count, stats, advice=None):
                 for i in sets[0]:
                     checked_pread(readers[i], bodies[i], discard=discard)
         before = stats()
+        if pressure:
+            primed = pressure_snapshot(group, probe, readers, sets)
         for epoch, cohort in enumerate((0, 1, 0, 1)):
             for pass_index in range(1 if epoch == 0 else 3):
-                if group is not None and epoch == 2 and pass_index == 0:
+                if advice in SWITCH_RECLAIM and epoch == 2 and pass_index == 0:
                     boundary = reclaim_boundary(group, probe, readers, sets, advice == 'reclaim')
                 with charge_reads():
                     origin = perf_counter_ns() + 10_000_000
@@ -399,6 +415,8 @@ def measure_switch(root, carrier, trial, count, stats, advice=None):
                 if probe is None:
                     observation = dict(syscall=latency(reads),
                                        schedule=schedule_stats(reads, origin, PACED_WARM_HZ))
+                if pressure:
+                    observation['reader_memory'] = pressure_snapshot(group, probe, readers, sets)
                 phases.append(dict(epoch=epoch, cohort=cohort, pass_index=pass_index + 1,
                                    reads=count, **observation, counters=counters,
                                    gauges={key: after[key] for key in gauges if key in after},
@@ -414,10 +432,14 @@ def measure_switch(root, carrier, trial, count, stats, advice=None):
                     assert mapped[:] == scan.data(scan.HOT + scan.MAX_SCAN - 1)
                 after_fault = probe.count(control)
                 assert before_fault == 0 and after_fault == probe.pages, (carrier, before_fault, after_fault)
-                os.posix_fadvise(control.fileno(), 0, scan.WIDTH, os.POSIX_FADV_DONTNEED)
-                control_pages = [before_fault, after_fault, probe.count(control)]
+                control_pages = [before_fault, after_fault]
+                if not pressure:
+                    os.posix_fadvise(control.fileno(), 0, scan.WIDTH, os.POSIX_FADV_DONTNEED)
+                    control_pages.append(probe.count(control))
     extra = dict(advice=advice, mapped_control_pages=control_pages) if probe is not None else {}
-    if group is not None:
+    if pressure:
+        extra['reader_memory_high'] = dict(bytes=None if high == 'max' else int(high), primed=primed)
+    elif group is not None:
         assert boundary is not None
         extra['reader_reclaim'] = boundary
     print(json.dumps(dict(carrier=carrier, trial=trial, set_files=count, width=scan.WIDTH,
@@ -425,7 +447,7 @@ def measure_switch(root, carrier, trial, count, stats, advice=None):
 
 
 def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process, workset_switch,
-        page_residency, reader_reclaim):
+        switch_diagnostic):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -468,8 +490,8 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
 
                 for carrier in carriers[shift:] + carriers[:shift]:
                     advice_order = (None,)
-                    if page_residency or reader_reclaim:
-                        modes_for_carrier = SWITCH_RECLAIM if reader_reclaim else SWITCH_ADVICE
+                    if switch_diagnostic:
+                        modes_for_carrier = switch_diagnostic
                         advice_order = modes_for_carrier[::-1] if bool(trial % 2) != reverse else modes_for_carrier
                     for advice in advice_order:
                         if carrier == 'tidefs':
@@ -536,15 +558,20 @@ if __name__ == '__main__':
     group.add_argument('--workset-switch', action='store_true',
                        help='pace first and repeated passes over two alternating working sets')
     diagnostic = parser.add_mutually_exclusive_group()
-    diagnostic.add_argument('--reader-reclaim', action='store_true',
+    diagnostic.add_argument('--reader-reclaim', action='store_const', const=SWITCH_RECLAIM,
+                            dest='switch_diagnostic',
                             help='pair reader-only reclaim with a no-reclaim control (no timing output)')
-    diagnostic.add_argument('--page-residency', action='store_true',
+    diagnostic.add_argument('--page-residency', action='store_const', const=SWITCH_ADVICE,
+                            dest='switch_diagnostic',
                         help='pair discarded and kept pages on fresh working-set mounts (no timing output)')
+    diagnostic.add_argument('--reader-memory-high', action='store_const', const=SWITCH_MEMORY_HIGH,
+                            dest='switch_diagnostic',
+                            help='compare unadvised reads with and without a reader memory.high threshold')
     parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
     parser.add_argument('--paced-process', action='store_true', help='pace warm and scan reads in separate processes')
     args = parser.parse_args()
-    if (args.page_residency or args.reader_reclaim) and not args.workset_switch:
-        parser.error('--page-residency and --reader-reclaim require --workset-switch')
+    if args.switch_diagnostic and not args.workset_switch:
+        parser.error('working-set diagnostics require --workset-switch')
     modes = OVERLAP_MODES if args.ceph_budget else args.overlap_modes
     if args.paced_process and modes != OVERLAP_MODES:
         parser.error('--paced-process requires --overlap or --ceph-budget')
@@ -553,4 +580,4 @@ if __name__ == '__main__':
     assert __debug__
     run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
         args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process, args.workset_switch,
-        args.page_residency, args.reader_reclaim)
+        args.switch_diagnostic)

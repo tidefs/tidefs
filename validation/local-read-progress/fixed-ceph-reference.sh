@@ -5,7 +5,7 @@ set -euo pipefail
 if [[ $# == 5 ]]; then
     [[ $3 == 2 && $4 == --owner-cache-zero-files && $5 == /* && -x $5 && ! $1 -ef $5 ]]
 else
-    [[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens || $4 == --writable-read-shapes || $4 == --owner-cache-workset-switch || $4 == --owner-cache-workset-switch-reverse || $4 == --owner-cache-workset-switch-pages || $4 == --owner-cache-workset-switch-pages-reverse || $4 == --owner-cache-workset-switch-reclaim || $4 == --owner-cache-workset-switch-reclaim-reverse || $4 == --owner-cache-scan || $4 == --owner-cache-overlap || $4 == --owner-cache-overlap-reverse || $4 == --owner-cache-ceph-budget || $4 == --owner-cache-ceph-budget-reverse || $4 == --owner-cache-ceph-budget-paced || $4 == --owner-cache-ceph-budget-paced-reverse || $4 == --owner-cache-warm-advice || $4 == --owner-cache-warm-advice-reverse || $4 == --fixed-warm-reopens || $4 == --held-warm-reopens || $4 == --held-warm-reopens-reverse || $4 == --mapped-cross-advice ) ) ) ]]
+    [[ ( $# == 3 || ( $# == 4 && ( $4 == --chunk-widths || $4 == --warm-residency || $4 == --xattr-scan || $4 == --directory-listings || $4 == --writable-reopens || $4 == --writable-read-shapes || $4 == --owner-cache-workset-switch || $4 == --owner-cache-workset-switch-reverse || $4 == --owner-cache-workset-switch-pages || $4 == --owner-cache-workset-switch-pages-reverse || $4 == --owner-cache-workset-switch-reclaim || $4 == --owner-cache-workset-switch-reclaim-reverse || $4 == --owner-cache-workset-switch-memory-high || $4 == --owner-cache-workset-switch-memory-high-reverse || $4 == --owner-cache-scan || $4 == --owner-cache-overlap || $4 == --owner-cache-overlap-reverse || $4 == --owner-cache-ceph-budget || $4 == --owner-cache-ceph-budget-reverse || $4 == --owner-cache-ceph-budget-paced || $4 == --owner-cache-ceph-budget-paced-reverse || $4 == --owner-cache-warm-advice || $4 == --owner-cache-warm-advice-reverse || $4 == --fixed-warm-reopens || $4 == --held-warm-reopens || $4 == --held-warm-reopens-reverse || $4 == --mapped-cross-advice ) ) ) ]]
 fi
 [[ $(id -u) == 0 && $1 == /* && $2 == /* ]]
 [[ $3 =~ ^[1-8]$ && -x $1 && -d $2 ]]
@@ -142,6 +142,7 @@ elif [[ ${4:-} == --owner-cache-workset-switch* || ${4:-} == --owner-cache-scan 
     if [[ $4 == --owner-cache-workset-switch* ]]; then args+=(--workset-switch); fi
     if [[ $4 == --owner-cache-workset-switch-pages* ]]; then args+=(--page-residency); fi
     if [[ $4 == --owner-cache-workset-switch-reclaim* ]]; then args+=(--reader-reclaim); fi
+    if [[ $4 == --owner-cache-workset-switch-memory-high* ]]; then args+=(--reader-memory-high); fi
     if [[ $4 == --owner-cache-overlap* ]]; then args+=(--overlap); fi
     if [[ $4 == --owner-cache-ceph-budget* ]]; then args+=(--ceph-budget); fi
     if [[ $4 == --owner-cache-ceph-budget-paced* ]]; then args+=(--paced-process); fi
