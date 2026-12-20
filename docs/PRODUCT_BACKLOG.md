@@ -24602,19 +24602,21 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
-**Taken — mounted clean-file sync under shared WRITE pressure (snajpagent).**
-Follow a disjoint, already durable file's ordinary `fsync` from native
-receipt through TideFS's live handle and selected-root checks while a
-second Pool holds the WRITE credit and this Pool retains two WRITEs.
-Contrast a same-file sync and check exact owner-loss recovery. Do not
-promote a clean-file result to dirty-file sync, close, or an ABI change.
+**Measured privately — clean-file sync under shared WRITE pressure.**
+The [mounted owner trials](design/foreground-storage-redesign.md#exercise-clean-file-sync-with-the-real-pool-owner)
+returned `fsync` on an already durable guard before either retained
+WRITE submitted. The same-file sync did not pass its WRITE. It returned
+`EIO` during one drain in each mode; one unclassified guard sync also
+returned `EAGAIN` after release. Both unposted cuts recovered the exact
+predecessor. Keep the prototype off `master`. Trace and fix the sync
+handoff during active append before qualifying this transport.
 
 **Demonstrated in nested Linux — native control receipt separate from READ.**
 The [mounted protocol fixture](design/foreground-storage-redesign.md#reserve-native-fuse-control-receipt-separately-from-read)
 returned a clean disjoint `fsync` while the READ and both WRITE buffers
 stayed occupied. Combined READ/control receipt waited for the READ to
-drain. Exact interruption and connection loss also passed. This does
-not qualify TideFS control dispatch or bound kernel admission.
+drain. Exact interruption and connection loss also passed. The protocol
+test does not qualify TideFS control dispatch or bound kernel admission.
 
 **Measured with two real Pool owners — classified READ under WRITE pressure.**
 A disjoint READ reached the shared provider while another Pool held the

@@ -15263,6 +15263,47 @@ through their dependency and publication checks.
 | Overlay, fixture, model | `c6fb983ec861c1097d84bf75108ce65515ea0730c888dbf61379eda5f7900954`, `e33a41ce2c6204fc39533dbdcfeb4c9d4bc62ab25244230c411345e25cfab34a`, `a8ff811c7c5f9bdddb9f1a2250f776d43a82054fc464992359d5b59a1f83f358` |
 | Forward and reverse transcripts | `1e125f097dcb4975c0bdef0101a60d9bed35c3174958bdb5141b93e532a08999`, `37d3b585e3f0d2edfd1b0b0d7d1ef4ccb96786fcbaa861975d1582633c72e3f7` |
 
+#### Exercise clean-file sync with the real Pool owner
+
+An ordinary `fsync` on an already durable guard file completed through
+TideFS while another Pool held the only shared WRITE credit and the
+local owner retained two WRITEs. The classified owner received
+`FUSE_FSYNC` on a separate descriptor and ran the usual handler on its
+session thread. It did not synthesize a reply. Neither retained WRITE
+submitted and neither selector copy changed before the guard returned.
+The readers also returned exact bytes through the shared READ provider.
+The fixture did not hold a READ receive buffer while testing this sync.
+
+The private adapter allowed early dispatch only for the fixture's guard
+inode. It required disjoint retained WRITEs and no outstanding hosted
+WRITE or waiting append. The normal handler still checked the live
+handle and ran the file's dirty-state and sync checks. The model covers
+the early dispatch conditions. It does not prove that the guard is
+clean or that the handler returned a durable acknowledgement.
+
+| Arm | Observed outcome |
+| --- | --- |
+| Classification off | When the workload reached both retained WRITEs, the guard sync waited for release. Two runs drained and recovered exact synced bytes. Another returned `EAGAIN` on the guard and `EIO` on the same-file sync after release. An earlier boot timed out before the hold was established and provided no comparison. |
+| Separate control descriptor | The guard completed before release in both runs. The same-file sync stayed behind its WRITE; it returned `EIO` in one drain. The other run completed both syncs and recovered exact synced files after owner loss. |
+| Owner loss before submit | Both runs recovered B's exact predecessor while A still held the credit. Neither retained WRITE nor the same-file sync reported success. After A drained and synced, its successor survived owner loss. |
+
+The failed drains rule out release qualification. The private source
+refuses some operations while the raw append frontier is reserved and
+maps that refusal to `EAGAIN`. The traces do not yet identify which
+stage of these syncs returned each error. The next test must observe
+request receipt, append terminal completion, and the precise stage of
+the sync error before changing dispatch. Keep dirty-file sync, close,
+and bounded kernel admission open. The diskless tmpfs fixture tests
+process loss, not power loss or matched throughput.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Booted kernel and initramfs | `d8d08708262bedf30c55cbff4d0724cc54e701e66487f7792c58c1c6823fd330`, `93c57c4cac1f5af373e37bc603de7a108ea2a6aa61abd8e115f0fc6c14f602c5` |
+| Mounted CLI and provider | `11b7d01b48584a60ac5737d9c377810df998c52e03f0fd73d298f1c4195d78fc`, `a7e56d331ddddd0328cbf335ce5430b4dfc3fbb205b85bc2bc9f87dd577302e9` |
+| Adapter overlay, fixture, model | `602c81d055f00311ac0f3c4c434a417b464c8be6465a8a490462878ba7077f46`, `09aa1148fa5b4e08751e2eeeb6e30fe937caf025ed1cff724ec77aaf3cfddafb`, `594ceecc138de4bf07774781d633dac477809421b6d6784cae4fa42ccbab84e7` |
+| Off, on, and owner-loss successful transcripts | `8d18c907d4f6a73861ef6d7ac95a1c15498a5d8c051bf4ff995c12c77ae8769c`, `d501b1edb2b11353ae112d453dc5f944f23acdd40ae2393ac070d3996d2546ca`, `00560c1ea7626ac2de06c729b818131b687c87d3c58771bba86b304ecca95995` |
+| Off and on failed drains | `41ce62c15440cfca2023d2b0362ae7672344157422003efcd758c08d61ea6bc3`, `af38dd3e9bdd6746877d13eabf1ff19b85b7f91753b11effbf6c807190a2bc83` |
+
 #### Exercise classified receive with two Pool owners
 
 In a private mounted trial, Pool B completed a disjoint 64 KiB READ
