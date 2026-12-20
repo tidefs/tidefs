@@ -11761,34 +11761,15 @@ impl PoolDatasetOwner {
         let content_reader = self.mounted_content_reader();
         let layout = content_reader.read_layout(inode_id, record)?;
         let mut recorded = false;
-        match layout {
-            ContentLayout::Inline(content) => {
-                let len = u64::try_from(content.bytes.len()).map_err(|_| {
-                    FileSystemError::SizeOverflow {
-                        requested: u64::MAX,
-                    }
+        layout.for_each_materialized_range(|offset, length| {
+            Arc::make_mut(&mut self.filesystem.extent_allocator)
+                .allocate_extent(inode_id.get(), offset, length, None)
+                .map_err(|_| FileSystemError::CorruptState {
+                    reason: "could not record a cloned data extent",
                 })?;
-                if len > 0 {
-                    let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
-                        .allocate_extent(inode_id.0, 0, len, None);
-                    recorded = true;
-                }
-            }
-            ContentLayout::Chunked(manifest) => {
-                for chunk_ref in manifest.chunks {
-                    if chunk_ref.is_hole() {
-                        continue;
-                    }
-                    let offset = content_chunk_start(manifest.chunk_size, chunk_ref.chunk_index)?;
-                    let len = u64::from(chunk_ref.len);
-                    if len > 0 {
-                        let _ = Arc::make_mut(&mut self.filesystem.extent_allocator)
-                            .allocate_extent(inode_id.0, offset, len, None);
-                        recorded = true;
-                    }
-                }
-            }
-        }
+            recorded = true;
+            Ok(())
+        })?;
         if recorded {
             self.filesystem.state.dirty_extent_maps.insert(inode_id);
         }
@@ -13434,7 +13415,7 @@ impl PoolDatasetOwner {
         debug_assert_eq!(tick, planned_tick);
         debug_assert_eq!(inode_id, planned_inode_id);
         if let Err(err) =
-            self.account_new_file_content(inode_id, materialized_bytes, allocation_bytes, tick)
+            self.account_new_file_content(inode_id, materialized_bytes, 0, allocation_bytes, tick)
         {
             self.rollback_mutation_delta();
             return Err(err);
@@ -15037,16 +15018,24 @@ impl PoolDatasetOwner {
         &mut self,
         _inode_id: InodeId,
         content_bytes: u64,
+        replaced_reservation_bytes: u64,
         _allocation_bytes: u64,
         _tick: u64,
     ) -> Result<()> {
         if content_bytes > 0 {
-            let handle = self.reserve_with_hierarchy(content_bytes)?;
+            // Reservation credit is logical. The Store still needs room to
+            // publish all the new content before the new inode can select it.
+            self.store.ensure_physical_capacity(content_bytes)
+                .map_err(|error| self.map_physical_capacity_error(error))?;
+            let handle = self.reserve_dataset_replacement(content_bytes, replaced_reservation_bytes)?;
             handle.commit();
             self.filesystem
                 .state
                 .space_accounting
-                .accumulate_delta(SpaceDelta::new_write(content_bytes));
+                .accumulate_delta(SpaceDelta {
+                    reserved_delta: -(replaced_reservation_bytes as i64),
+                    ..SpaceDelta::new_write(content_bytes)
+                });
             self.filesystem
                 .state
                 .space_accounting

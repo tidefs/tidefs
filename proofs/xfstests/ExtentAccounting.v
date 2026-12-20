@@ -76,3 +76,52 @@ Example silent_loss_can_underflow :
   let charged_twice := plus (total witness) (charge_change true overwrite witness) in
   snd (plus charged_twice (charge_change true (range 0 3 (fun _ => Hole)) surviving)) = -1.
 Proof. reflexivity. Qed.
+
+(* Copy into a destination with zero EOF: its old bytes are holes or
+   unwritten. Only materialized source ranges replace that reservation.
+   Physical Pool admission prices the copy independently. *)
+Definition copy_materialized (materialized : nat -> bool) i old :=
+  if materialized i then Pending else old.
+
+Theorem sparse_copy_keeps_unwritten_elsewhere materialized i old :
+  materialized i = false -> copy_materialized materialized i old = old.
+Proof. now intros H; unfold copy_materialized; rewrite H. Qed.
+
+Fixpoint copy_counts (materialized : nat -> bool) i cells : Z * Z :=
+  match cells with
+  | [] => (0,0)
+  | k :: ks =>
+    let (data, reserved) := copy_counts materialized (S i) ks in
+    if materialized i then (1 + data, snd (charged k) + reserved)
+    else (data, reserved)
+  end.
+
+Theorem copy_converts_only_overlapping_reservations materialized i cells :
+  Forall (fun k => k = Hole \/ k = Unwritten) cells ->
+  let (materialized_bytes, credit) := copy_counts materialized i cells in
+  delta (copy_materialized materialized) i cells = (materialized_bytes, - credit)
+  /\ 0 <= credit <= materialized_bytes.
+Proof.
+  intro Empty. revert i. induction Empty as [|k ks [HoleCase|ReserveCase] Rest IH]; intro i;
+    try (cbn; intuition lia).
+  all: specialize (IH (S i)); cbn [delta copy_counts];
+    destruct (copy_counts materialized (S i) ks) as [data reserved];
+    destruct IH as [Delta Credit]; rewrite Delta;
+    unfold copy_materialized; destruct (materialized i); subst k.
+  all: split; [unfold plus, minus; cbn [charged fst snd]; f_equal; lia | cbn [charged snd]; lia].
+Qed.
+
+Definition admit_copy (physical : bool) available data credit :=
+  (physical && (data - credit <=? available))%bool.
+
+Theorem fully_reserved_copy_needs_no_new_logical_bytes physical data :
+  admit_copy physical 0 data data = physical.
+Proof. unfold admit_copy. replace (data - data) with 0 by lia; now destruct physical. Qed.
+
+Theorem credit_cannot_override_physical_refusal available data credit :
+  admit_copy false available data credit = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions copy_converts_only_overlapping_reservations.
+Print Assumptions fully_reserved_copy_needs_no_new_logical_bytes.
+Print Assumptions credit_cannot_override_physical_refusal.

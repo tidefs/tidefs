@@ -2313,6 +2313,27 @@ pub(crate) fn decode_content_layout(bytes: &[u8]) -> Result<ContentLayout> {
 }
 
 impl ContentLayout {
+    pub(crate) fn for_each_materialized_range(
+        &self,
+        mut visit: impl FnMut(u64, u64) -> Result<()>,
+    ) -> Result<()> {
+        match self {
+            Self::Inline(content) if !content.bytes.is_empty() => {
+                visit(0, content.bytes.len() as u64)?;
+            }
+            Self::Inline(_) => (),
+            Self::Chunked(manifest) => {
+                for chunk in &manifest.chunks {
+                    if !chunk.is_hole() && chunk.len != 0 {
+                        let offset = content_chunk_start(manifest.chunk_size, chunk.chunk_index)?;
+                        visit(offset, u64::from(chunk.len))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A sparse map with no named rows has no positions to reinterpret.
     /// Honor previously selected grains on every nonempty map.
     pub(crate) fn grant_write_grain(&self) -> u32 {

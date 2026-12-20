@@ -7548,6 +7548,16 @@ impl VfsLocalFileSystem {
         fs.ensure_content_capacity_with_planned_inode(Some(dest_fh.inode_id), entries)
             .map_err(|e| map_errno(&e))?;
 
+        // A zero-size destination can still have unwritten extents. Only
+        // credit the ranges that the source manifest will materialize.
+        let mut replaced_reservation_bytes = 0;
+        if fs.extent_allocator.has_extents(dest_fh.inode_id.get()) {
+            source_layout.for_each_materialized_range(|offset, length| {
+                replaced_reservation_bytes += fs.accounted_extent_bytes(dest_fh.inode_id, offset, length).1;
+                Ok(())
+            }).map_err(|err| map_errno(&err))?;
+        }
+
         fs.begin_mutation("clone VFS file content")
             .map_err(|e| map_errno(&e))?;
         let tick = fs.bump_generation();
@@ -7558,6 +7568,7 @@ impl VfsLocalFileSystem {
         if let Err(err) = fs.account_new_file_content(
             dest_fh.inode_id,
             materialized_bytes,
+            replaced_reservation_bytes,
             allocation_bytes,
             tick,
         ) {
