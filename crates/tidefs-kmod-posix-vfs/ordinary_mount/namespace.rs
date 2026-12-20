@@ -66,9 +66,9 @@ impl Attr {
         self == *expected
     }
 
-    pub(super) fn matches_truncate(mut self, next: &Self, eof: u64, allocated: u64, timestamp: i64) -> bool {
+    pub(super) fn matches_truncate(mut self, next: &Self, eof: u64, blocks: u64, timestamp: i64) -> bool {
         self.size = eof;
-        self.blocks = allocated.div_ceil(512); // dense prefix, then unallocated holes
+        self.blocks = blocks;
         self.times[1] = timestamp;
         self.times[2] = timestamp;
         self == *next

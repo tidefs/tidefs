@@ -74,7 +74,7 @@ impl<'a> Map<'a> {
         if inode == 0
             || birth == 0
             || birth > transaction
-            || count == 0
+            || next_id == 0
             || count > (MAX_BYTES - TRACK) / ID_BYTES
         {
             return Err(dirty());
@@ -94,7 +94,7 @@ impl<'a> Map<'a> {
         } else {
             count
         };
-        if u32_at(bytes, inner + 13)? as usize != units
+        if (count == 0 && paged) || u32_at(bytes, inner + 13)? as usize != units
             || bytes.len() != start + units * if paged { PAGE } else { ENTRY }
         {
             return Err(unsupported());

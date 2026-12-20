@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Edit native file length or populate the first sparse grains.
 use super::{
-    content::File,
+    content::{Extent, File},
     envelope::{self, metadata_key, u64_at},
     fold::{
         alloc, append_row, extent_key, push, replace_edge, set64, successor, verify_prepared_graph,
@@ -55,6 +55,43 @@ fn tail(file: &File, offset: u64) -> Result<&[u8]> {
         return Err(unsupported());
     }
     Ok(data)
+}
+
+// Classify against actual verified rows, not their ordinal in the layout.
+// A partial row at the prior EOF must be padded during growth, but when
+// EOF lies in a hole all existing rows remain unchanged.
+fn resize_rows(file: &File, prior: u64, eof: u64) -> Result<(usize, Option<&Extent>)> {
+    let cut = prior.min(eof);
+    let mut keep = file.partition_point(|extent| extent.start < cut);
+    let Some(last) = keep.checked_sub(1).and_then(|i| file.get(i)) else {
+        return Ok((keep, None));
+    };
+    let len = last.len as u64;
+    let end = last.start.checked_add(len).ok_or_else(dirty)?;
+    if end > prior || len == 0 || len > GRAIN || last.start % GRAIN != 0 {
+        return Err(unsupported());
+    }
+    let replace = end > cut || (eof > prior && end == prior && len < GRAIN);
+    if replace { keep -= 1; }
+    Ok((keep, replace.then_some(last)))
+}
+
+fn extent_bytes(file: &[Extent]) -> Result<u64> {
+    file.iter().try_fold(0u64, |sum, extent| {
+        sum.checked_add(extent.len as u64).ok_or(code::EOVERFLOW)
+    })
+}
+
+fn resized_boundary_len(row: &Extent, eof: u64) -> u64 {
+    (eof - row.start).min(GRAIN)
+}
+
+pub(super) fn resize_blocks(file: &File, prior: u64, eof: u64) -> Result<u64> {
+    let (keep, boundary) = resize_rows(file, prior, eof)?;
+    let boundary_blocks = boundary.map_or(0, |row| resized_boundary_len(row, eof).div_ceil(512));
+    file[..keep].iter().try_fold(boundary_blocks, |sum, extent| {
+        sum.checked_add((extent.len as u64).div_ceil(512)).ok_or(code::EOVERFLOW)
+    })
 }
 
 fn chunk_key(id: [u8; 16], inode: u64, version: u64, index: u64) -> [u8; 32] {
@@ -111,30 +148,31 @@ fn plan_edit(
         r.offset.checked_add(r.bytes.len() as u64).filter(|&n| n <= i64::MAX as u64)
             .ok_or(code::EOVERFLOW)?
     };
-    let stable = usize::try_from(size.min(prior) / GRAIN).map_err(|_| unsupported())?;
-    let old_count = usize::try_from(prior.div_ceil(GRAIN)).map_err(|_| unsupported())?;
-    if file.len() != old_count {
-        return Err(unsupported()); // sparse predecessor
-    }
-    let mut pad = KVVec::new();
-    let (first, second) = if resize_to.is_some() {
-        if size < r.offset {
-            let len = (size % GRAIN) as usize;
-            let prefix = if len == 0 { &[][..] } else {
-                let extent = file.get(stable).ok_or_else(unsupported)?;
-                if extent.start != stable as u64 * GRAIN { return Err(unsupported()); }
-                extent.resident()?.get(..len).ok_or_else(unsupported)?
+    let pad;
+    let (stable, index, first, second) = if resize_to.is_some() {
+        let (keep, boundary) = resize_rows(file, prior, size)?;
+        let (index, first) = if let Some(extent) = boundary {
+            let len = resized_boundary_len(extent, size) as usize;
+            let data = extent.resident()?;
+            if data.len() != extent.len { return Err(dirty()); }
+            let parts = if size < prior {
+                (&[][..], data.get(..len).ok_or_else(dirty)?)
+            } else {
+                let add = len.checked_sub(data.len()).filter(|&n| n != 0).ok_or_else(dirty)?;
+                pad = KVVec::from_elem(0, add, GFP_KERNEL)?;
+                (data, &pad[..])
             };
-            ((&[][..], prefix), (&[][..], &[][..]))
+            (extent.start / GRAIN, parts)
         } else {
-            let prev = tail(file, r.offset)?;
-            if !prev.is_empty() {
-                let added = (size - r.offset).min(GRAIN - prev.len() as u64) as usize;
-                pad = KVVec::from_elem(0, added, GFP_KERNEL)?;
-            }
-            ((prev, &pad[..]), (&[][..], &[][..]))
-        }
+            // No chunk accompanies a cut inside a hole or an unbacked extension.
+            (0, (&[][..], &[][..]))
+        };
+        (keep, index, first, (&[][..], &[][..]))
     } else {
+        let stable = usize::try_from(prior / GRAIN).map_err(|_| unsupported())?;
+        if file.len() as u64 != prior.div_ceil(GRAIN) {
+            return Err(unsupported()); // sparse nonempty append stays outside this lane
+        }
         let prev = if sparse_start {
             pad = KVVec::from_elem(0, (r.offset % GRAIN) as usize, GFP_KERNEL)?;
             &pad[..]
@@ -142,7 +180,18 @@ fn plan_edit(
             tail(file, r.offset)?
         };
         let split = r.bytes.len().min(GRAIN as usize - prev.len());
-        ((prev, &r.bytes[..split]), (&[][..], &r.bytes[split..]))
+        (stable, r.offset / GRAIN, (prev, &r.bytes[..split]), (&[][..], &r.bytes[split..]))
+    };
+    let (stored, retained_bytes) = if resize_to.is_some() {
+        let bytes = extent_bytes(&file[..stable])?
+            .checked_add((first.0.len() + first.1.len()) as u64)
+            .ok_or(code::EOVERFLOW)?;
+        (extent_bytes(file)?, bytes)
+    } else if sparse_start {
+        (0, (first.0.len() + r.bytes.len()) as u64)
+    } else {
+        // The dense append contract already establishes these totals.
+        (prior, size)
     };
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
     if generation != reference.generation.checked_add(1).ok_or(code::EOVERFLOW)? {
@@ -193,7 +242,6 @@ fn plan_edit(
         tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
     }
     let [inode_key, sb_key, manifest_key] = keys.ok_or(code::ENOSPC)?;
-    let index = if sparse_start { r.offset / GRAIN } else { stable as u64 };
     let mut chunks = KVVec::new();
     for (i, old_data, next_data) in [
         (index, first.0, first.1),
@@ -224,13 +272,8 @@ fn plan_edit(
             file,
             size,
             prior_size: prior,
-            retained_bytes: if resize_to.is_some() && size > r.offset {
-                r.offset + pad.len() as u64
-            } else if sparse_start {
-                pad.len() as u64 + r.bytes.len() as u64
-            } else {
-                size
-            },
+            stored,
+            retained_bytes,
             stable,
             old_layout,
             new_layout,
@@ -251,6 +294,7 @@ struct Plan<'a> {
     file: &'a File,
     size: u64,
     prior_size: u64,
+    stored: u64,
     retained_bytes: u64,
     stable: usize,
     old_layout: [u8; 32],
@@ -282,12 +326,12 @@ fn layout(
         {
             return Err(unsupported());
         }
-        // Namespace admission already verified the full payload, version, and
-        // placement for each row. Reject holes or misalignment before reusing it.
+        // The layout lists materialized rows only. Namespace admission
+        // verifies their ordering and content; preserve their actual indices.
         for (i, row) in old[LAYOUT_HEADER..].chunks_exact(CHUNK_ROW).enumerate() {
             let index = u64_at(row, 0)?;
             let version = u64_at(row, 8)?;
-            if index != i as u64 || version == 0 || o.file[i].start != index * GRAIN {
+            if version == 0 || index.checked_mul(GRAIN) != Some(o.file[i].start) {
                 return Err(unsupported());
             }
             if i >= o.stable {
@@ -361,7 +405,7 @@ fn prepare(
             o.id,
             r.inode,
             u64_at(&layout, at + 8)?,
-            (o.stable - 1) as u64,
+            u64_at(&layout, at)?,
         ))
     } else {
         None
@@ -373,10 +417,10 @@ fn prepare(
     }
     for offset in [tail + 12, tail + 20] {
         let total = u64_at(&sb, offset)?;
-        let total = if o.retained_bytes < o.prior_size {
-            total.checked_sub(o.prior_size - o.retained_bytes).ok_or_else(dirty)?
+        let total = if o.retained_bytes < o.stored {
+            total.checked_sub(o.stored - o.retained_bytes).ok_or_else(dirty)?
         } else {
-            total.checked_add(o.retained_bytes - o.prior_size).ok_or(code::EOVERFLOW)?
+            total.checked_add(o.retained_bytes - o.stored).ok_or(code::EOVERFLOW)?
         };
         set64(&mut sb, offset, total);
     }
@@ -711,33 +755,29 @@ fn recover_resize(
         if eof == 0 || eof == prior || u64_at(&data, 60)? != next.generation {
             return Ok(false);
         }
+        let (_, birth, _, file) = state.namespace.truncate_base(inode)?;
+        if prior == 0 { return Ok(false); } // ordinary append can start empty
+        let (_, boundary) = resize_rows(file, prior, eof)?;
         if eof > prior {
-            if prior == 0 { return Ok(false); } // ordinary append can start empty
             if let Some(chunk) = last {
                 if u64_at(chunk, 12)? != inode { return Err(dirty()); }
-                let index = u64_at(chunk, 28)?;
-                let len = u64_at(chunk, 36)?;
-                let end = index.checked_mul(GRAIN).and_then(|start| start.checked_add(len))
-                    .ok_or_else(dirty)?;
-                if end >= eof {
-                    // A zero pad ending at EOF can also be produced by a
-                    // dense append. Reconstruct the resize if the entire
-                    // suffix is that pad; exact graph comparison decides.
-                    let extent = CHUNK_HEADER + (prior % GRAIN) as usize;
-                    if end != eof || prior % GRAIN == 0 || index != prior / GRAIN
-                        || !chunk.get(extent..).is_some_and(|tail| tail.iter().all(|&b| b == 0))
-                    {
-                        return Ok(false);
-                    }
+                let Some(extent) = boundary else { return Ok(false); };
+                // A zero pad can also be produced by dense append. Treat it
+                // as resize only when it is the exact expected padded row.
+                let pad_at = CHUNK_HEADER + extent.len;
+                if u64_at(chunk, 28)? != extent.start / GRAIN
+                    || u64_at(chunk, 36)? != resized_boundary_len(extent, eof)
+                    || !chunk.get(pad_at..).is_some_and(|tail| tail.iter().all(|&b| b == 0))
+                {
+                    return Ok(false);
                 }
             }
         }
-        let (_, birth, _, _) = state.namespace.truncate_base(inode)?;
-        if edit.is_some() { return Err(dirty()); }
-        edit = Some((Resize { inode, birth, eof, timestamp: u64_at(&data, MTIME_OFFSET)? as i64 }, prior));
+        if last.is_some() != boundary.is_some() || edit.is_some() { return Err(dirty()); }
+        edit = Some((Resize { inode, birth, eof, timestamp: u64_at(&data, MTIME_OFFSET)? as i64 }, boundary.is_some()));
     }
-    let Some((edit, prior)) = edit else { return Ok(false); };
-    let first = inode_seq.checked_sub(if edit.eof.min(prior) % GRAIN == 0 { 0 } else { 2 }).ok_or_else(dirty)?;
+    let Some((edit, boundary)) = edit else { return Ok(false); };
+    let first = inode_seq.checked_sub(if boundary { 2 } else { 0 }).ok_or_else(dirty)?;
     let birth = p.placement.checked_sub((p.sequence - first) / 2).filter(|&x| x != 0).ok_or_else(dirty)?;
     let (graph, _) = resize(held, reference, selected, state, &edit, key, Some((first, birth)))?;
     verify_prepared_graph(held, row, reference, &graph)?;

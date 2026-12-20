@@ -1466,12 +1466,12 @@ unsafe extern "C" fn tidefs_ordinary_truncate(
                 return Err(ordinary::unsupported());
             }
             let resident = live.current.as_ref().unwrap_or(&state.namespace);
-            let (old, birth, _, _) = resident.truncate_base(inode)?;
+            let (old, birth, _, file) = resident.truncate_base(inode)?;
             let request = times::Times {
                 inode, atime: None, mtime: Some(stamp), ctime: stamp, truncate_birth: Some(birth),
             };
             let resize = growth::Resize { inode, birth, eof, timestamp: stamp };
-            let allocated = eof.min(old.size().div_ceil(wire::NATIVE_GROWTH_GRAIN) * wire::NATIVE_GROWTH_GRAIN);
+            let blocks = if eof == 0 { 0 } else { growth::resize_blocks(file, old.size(), eof)? };
             let edit = if eof == 0 { Mutation::Times(&request) } else { Mutation::Resize(&resize) };
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
@@ -1481,7 +1481,7 @@ unsafe extern "C" fn tidefs_ordinary_truncate(
                 &mut live.frontier, resident,
             ).and_then(|(ns, writer)| {
                 let (attr, actual_birth, _, _) = ns.truncate_base(inode)?;
-                if birth != actual_birth || !old.matches_truncate(&attr, eof, allocated, stamp) {
+                if birth != actual_birth || !old.matches_truncate(&attr, eof, blocks, stamp) {
                     return Err(ordinary::dirty());
                 }
                 *out = attr;

@@ -148,3 +148,45 @@ Qed.
 Theorem sparse_write_uses_only_two_grains grain head payload :
   head < grain -> payload <= grain -> head + payload < 2 * grain.
 Proof. lia. Qed.
+
+(* The resize planner visits only verified materialized ranges. Classifying
+   a straddling row by its actual endpoints is independent of alignment. *)
+Definition stored_before cut (row : nat * nat) :=
+  Nat.min cut (fst row + snd row) - fst row.
+Definition boundary_at cut (row : nat * nat) :=
+  (fst row <? cut) && (cut <? fst row + snd row).
+Definition stored_prefix cut (rows : list (nat * nat)) :=
+  fold_right (fun row total => stored_before cut row + total) 0 rows.
+
+Theorem sparse_cut_in_hole_stages_no_boundary cut rows :
+  Forall (fun row => cut <= fst row \/ fst row + snd row <= cut) rows ->
+  List.filter (boundary_at cut) rows = nil.
+Proof.
+  intros H; induction H as [|r rs Gap Rest IH]; cbn [List.filter]; [reflexivity|].
+  unfold boundary_at; destruct Gap as [Before|After].
+  - rewrite (proj2 (Nat.ltb_ge _ _) Before); exact IH.
+  - rewrite (proj2 (Nat.ltb_ge _ _) After), andb_false_r; exact IH.
+Qed.
+
+Theorem sparse_boundary_keeps_exact_row_prefix cut row :
+  boundary_at cut row = true -> stored_before cut row = cut - fst row.
+Proof.
+  unfold boundary_at, stored_before. intros H. apply andb_true_iff in H as [_ R].
+  apply Nat.ltb_lt in R. rewrite Nat.min_l; lia.
+Qed.
+
+Theorem sparse_cut_drops_all_rows_at_or_after_eof cut rows :
+  Forall (fun row => cut <= fst row) rows -> stored_prefix cut rows = 0.
+Proof.
+  intros H; induction H as [|r rs Le Rest IH]; [reflexivity|].
+  cbn [stored_prefix fold_right]. fold (stored_prefix cut rs). rewrite IH.
+  unfold stored_before. pose proof (Nat.le_min_l cut (fst r + snd r)). lia.
+Qed.
+
+Theorem sparse_charge_is_stored_bytes_not_eof cut rows :
+  stored_prefix cut rows <= fold_right (fun row total => snd row + total) 0 rows.
+Proof.
+  induction rows as [|r rs IH]; [reflexivity|].
+  cbn [stored_prefix fold_right]. fold (stored_prefix cut rs).
+  unfold stored_before. pose proof (Nat.le_min_r cut (fst r + snd r)). lia.
+Qed.
