@@ -146,6 +146,37 @@ new resize model theorems, and matched the generated namespace expressions
 The model assumes admitted range writes already projected; it does not
 establish product support for resizing over pending writes.
 
+## Nonzero native shrink
+
+The exact `c456a3132` install refused aligned pathname `truncate` and
+unaligned `ftruncate` on a native-grown file, leaving the member unchanged
+(5 boots, `c456a3132-native-shrink-baseline.JUpEdf`, ledger
+`266fcf6a309e96170f795030e5c312f5339f14a0fed3f95482361a13657829af`).
+
+Use `--shrink-only` on the correction. It shrinks a native-grown four-chunk
+file through a pathname alias or a held file descriptor. It checks the full
+retained prefix and exact EOF, the original inode, descriptor offset and
+birth, a separate guard file, and the result of a distinct refill. It
+faults the first normal selector, checks the unchanged cold predecessor,
+then verifies writable repair and cold native and read-only FUSE handback.
+The aligned cut stages no data payload, and the unaligned cut stages
+one 317-byte boundary payload. Both keep the original first chunk and its
+raw location. The fixture scans only its own records; the mounted readers
+verify the selected view.
+
+The native candidate module on the `c456a3132` QA runtime passed 82 boots
+(23 shrink, 37 zero truncate, 22 append growth), ledger
+`a6b6b3406a0908b400b9424b78c4dfb4001574fa5a02b338734377fe30d58552`.
+The stricter payload census independently repeated all 23 shrink boots,
+ledger `622e28a37ea881a41600faa8e775adb2e7d5870163c3ccd88205e24434605124`.
+The namespace check audited 280 closed theorems and matched the generated
+expressions, ledger `362cf2f12be2c5a3a33f14203530e83e13392ec853c8dfec497ce5fc38bef00d`.
+
+The path requires a clean dense file on the ordinary native writer, with
+exclusive selected allocation rows and an inline root manifest. This is
+not sparse resize, pending-range resize, physical power loss or a
+performance result.
+
 ## Native creation and growth
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for

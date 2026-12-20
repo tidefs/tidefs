@@ -17,7 +17,9 @@ FILESYSTEM_AUTHENTICATED_ROOT_BYTES = 224
 
 symlink_unlink_only = sys.argv[-1] == '--symlink-unlink-only'
 times_only = sys.argv[-1] == '--explicit-times-only'
-truncate_only = sys.argv[-1] == '--truncate-zero-only'
+shrink_baseline = sys.argv[-1] == '--shrink-baseline-only'
+shrink_only = sys.argv[-1] == '--shrink-only'
+truncate_only = sys.argv[-1] == '--truncate-zero-only' or shrink_baseline or shrink_only
 symlink_only = sys.argv[-1] == '--symlink-only'
 admission_only = sys.argv[-1] == '--read-only-admission-only'
 owner_output_only = sys.argv[-1] == '--owner-output-only'
@@ -40,7 +42,7 @@ read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-p
 if symlink_only or symlink_unlink_only or times_only or truncate_only or live_read_only or admission_only or cross_only or dir_move_only or exchange_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--exchange-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--truncate-zero-only|--ingest-reclaim-refusal-only|--owner-output-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--exchange-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--truncate-zero-only|--shrink-only|--shrink-baseline-only|--ingest-reclaim-refusal-only|--owner-output-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -209,8 +211,10 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
         assert re.fullmatch(r'M3:dir-move source=\d+ guard=\d+ victim=\d+', signals[0]), (signals, output[-6000:])
         output += '\n' + signals.pop(0) + '\n'
     if phase.startswith('truncate') and phase != 'truncateseed':
-        name = phase.removeprefix('truncate').replace('fuse', 'cold')
-        err = 5 if name == 'fault' else 0
+        name = phase.removeprefix('truncate')
+        if name.startswith('fuse'):
+            name = 'cold' + name[4:]
+        err = {'fault': 5, 'refuse': 95}.get(name, 0)
         assert signals and re.fullmatch(rf'LENGTH:{name} errno={err} inode=\d+ guard=\d+', signals[0]), (
             signals, output[-6000:])
         output += '\n' + signals.pop(0) + '\n'
@@ -2368,11 +2372,34 @@ if times_only:
     raise SystemExit(0)
 
 
+def shrink_layout(path, inode, eof):
+    # Locate the fixture's selected layout and its existing owned chunks;
+    # native and FUSE boots, not this census, authenticate the view.
+    raw = path.read_bytes()
+    by_key = {}
+    layouts = []
+    at = raw.find(b'VLOSREC1')
+    while at >= 0:
+        body = at + 96
+        if raw[at + 12:at + 16] == b'\x60\0\0\0':
+            record = raw[body:body + u64(raw, at + 24)] if raw[body:body+8] in (b'VFSCMAN2', b'VFSCHNK1') else b''
+            if record[:8] == b'VFSCHNK1' and u64(record, 12) == inode:
+                by_key[(u64(record, 28), u64(record, 20))] = (at, record)
+            elif record[:8] == b'VFSCMAN2' and (u64(record, 12), u64(record, 28)) == (inode, eof):
+                layouts.append((u64(raw, at + 16), record))
+        at = raw.find(b'VLOSREC1', at + 8)
+    assert layouts
+    _, layout = max(layouts)
+    rows = [layout[at:at+40] for at in range(52, len(layout), 40)]
+    selected = [(row, by_key[(u64(row, 0), u64(row, 8))]) for row in rows]
+    return selected, sum(version == u64(layout, 20) for _, version in by_key)
+
+
 def named_truncate_zero():
     seed = work / 'truncate-seed.raw'
     with seed.open('xb') as f:
         f.truncate(128 << 20)
-    boot(seed, 'inline', 'truncateseed')
+    boot(seed, 'inline', 'truncateseed', extra='tidefs_length_op=shrinkseed' if shrink_only or shrink_baseline else '')
     slots = (282624, 286720, 290816)
 
     def selectors(path):
@@ -2399,11 +2426,22 @@ def named_truncate_zero():
     conf = evidence / 'truncate-first-normal.conf'
     conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                     f'sector = "{slots[seq & 1] // 512}"\n')
-    for operation in ('otrunc', 'readtrunc', 'fzero', 'pathzero'):
-        for fault in (False, True):
+    ops = ('aligned', 'unaligned') if shrink_only or shrink_baseline else ('otrunc', 'readtrunc', 'fzero', 'pathzero')
+    for operation in ops:
+        for fault in ((False,) if shrink_baseline else (False, True)):
             tag = f'truncate-{operation}-{"prepared" if fault else "ack"}'
             path = work / f'{tag}.raw'
             sp.run(['cp', '--sparse=always', seed, path], check=True)
+            if shrink_baseline:
+                with path.open('rb') as f:
+                    before = hashlib.file_digest(f, 'sha256').digest()
+                ident = run(path, 'refuse', tag, operation)
+                with path.open('rb') as f:
+                    assert hashlib.file_digest(f, 'sha256').digest() == before
+                cold(path, 'coldold', tag, operation, ident)
+                path.unlink()
+                print(f'PASS named shrink baseline {operation}: unchanged member')
+                continue
             ident = run(path, 'fault' if fault else 'ack', tag, operation,
                         f'blkdebug:{conf}:{path}' if fault else None)
             selected = selectors(path)
@@ -2416,6 +2454,24 @@ def named_truncate_zero():
             assert selectors(path) == [new] * 3
             for phase in ('coldnew', 'fusenew'):
                 cold(path, phase, tag, operation, ident)
+            if shrink_only:
+                target = int(ident[0]); eof = 131072 + (317 if operation == 'unaligned' else 0)
+                before, _ = shrink_layout(seed, target, 3 * 131072 + 19)
+                after, fresh = shrink_layout(path, target, eof)
+                assert len(before) == 4 and len(after) == (2 if operation == 'unaligned' else 1)
+                assert after[0] == before[0] # same full prefix row and raw location
+                rewrites = int(operation == 'unaligned')
+                if rewrites:
+                    assert len(after[1][1][1]) == 44 + 317
+                    assert after[1][1][1][44:] == before[1][1][1][44:44+317]
+                # Count staged payloads too, not only the retained references.
+                assert fresh == rewrites
+                print(f'{operation}: retained first object, {rewrites} boundary payload replacements')
+                if not fault:
+                    assert run(path, 'refill', tag, operation) == ident
+                    assert u64(selectors(path)[2], 0) == seq + 1
+                    for phase in ('coldrefill', 'fuserefill'):
+                        cold(path, phase, tag, operation, ident)
             if operation == 'fzero' and not fault:
                 assert run(path, 'empty', tag, operation) == ident
                 assert u64(selectors(path)[2], 0) == seq + 1
@@ -2424,7 +2480,8 @@ def named_truncate_zero():
                 for phase in ('coldrefill', 'fuserefill'):
                     cold(path, phase, tag, operation, ident)
             path.unlink()
-            print(f'PASS named zero-length {operation} {"prepared" if fault else "ack"}')
+            label = 'shrink' if shrink_only else 'zero-length'
+            print(f'PASS named {label} {operation} {"prepared" if fault else "ack"}')
     seed.unlink()
 
 

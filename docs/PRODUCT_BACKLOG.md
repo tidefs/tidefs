@@ -15829,10 +15829,11 @@ writer. It publishes the new EOF with removal of selected data ownership
 and preserves the inode, aliases and retained descriptors. The [exact
 `c456a3132` QA install](../validation/offline-transfer/README.md#installed-native-zero-length-truncation-on-c456a3132)
 passed all 143 boots, without substitutions.
-Next: [nonzero shrink on the clean native writer](design/foreground-storage-redesign.md#remove-truncated-mappings-before-publishing-the-new-size),
-with exact retained prefix through a hard alias, aligned/unaligned cuts,
-recovery and native/FUSE handback. Sparse extension and resize over pending
-writes remain open. The claim excludes FUSE-origin funding, shared raw
+[Clean dense nonzero shrink](../validation/ordinary-native-vfs/README.md#nonzero-native-shrink)
+passed aligned and unaligned cuts with an unchanged full prefix object,
+recovery and native/FUSE handback in the test-only module. Exact package
+confirmation is pending. Sparse extension and resize over pending writes
+remain open. The claim excludes FUSE-origin funding, shared raw
 admission or manifest design, detached lifetime, and optional fallocate.
 
 **Ordinary native exchange fails the installed baseline.** The

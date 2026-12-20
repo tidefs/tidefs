@@ -164,7 +164,7 @@ linkseed|linkfuse|linknative|linkdamaged|linkdamagewrite|linkupdate|linknativeaf
         tidefsctl pool export "$p" --owner kernel;;
     esac
     echo "M3:ordinary-named-$phase-verified";;
-truncateseed|truncateack|truncatefault|truncatecoldold|truncaterepair|truncatecoldnew|truncatefusenew|truncateempty|truncaterefill|truncatecoldrefill|truncatefuserefill)
+truncateseed|truncateack|truncatefault|truncaterefuse|truncatecoldold|truncaterepair|truncatecoldnew|truncatefusenew|truncateempty|truncaterefill|truncatecoldrefill|truncatefuserefill)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     export LENGTH_OP=$($bb sed -n 's/.* tidefs_length_op=\([a-z]*\).*/\1/p' /proc/cmdline)
     [ "$($bb cat /sys/block/vda/size)" = 262144 ]

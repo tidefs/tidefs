@@ -12,8 +12,8 @@
 #include <unistd.h>
 
 #define CK(v) do { if (!(v)) { fprintf(stderr, "truncate:%d: %s (%s)\n", __LINE__, #v, strerror(errno)); exit(1); } } while (0)
-enum { PREV = 8192, NEXT = 233 };
-static unsigned char old[PREV], next[NEXT], buf[PREV];
+enum { PREV = 8192, NEXT = 233, GRAIN = 131072, WIDE = 3 * GRAIN + 19 };
+static unsigned char old[WIDE], next[NEXT], buf[WIDE];
 static const unsigned char guard_bytes[] = "unrelated owner data\n";
 
 static int getfd(const char *p, int flags)
@@ -66,26 +66,35 @@ int main(int argc, char **argv)
     const char *op = getenv("LENGTH_OP");
     CK(argc == 2 && op && chdir("/child") == 0);
     const char *mode = argv[1];
-    for (size_t i = 0; i < PREV; i++) old[i] = 1 + (i*37 + i/521) % 251;
+    const int shrink = !strcmp(op, "aligned") || !strcmp(op, "unaligned");
+    const size_t former = shrink || !strcmp(op, "shrinkseed") ? WIDE : PREV;
+    const size_t cut = !strcmp(op, "aligned") ? GRAIN : shrink ? GRAIN + 317 : 0;
+    for (size_t i = 0; i < former; i++) old[i] = 1 + (i*37 + i/521) % 251;
     for (size_t i = 0; i < NEXT; i++) next[i] = (i*19) % 181;
     if (!strcmp(mode, "seed")) {
         int a = getfd("target", O_WRONLY | O_CREAT | O_EXCL);
         int g = getfd("guard", O_WRONLY | O_CREAT | O_EXCL);
-        CK(write(a, old, PREV) == PREV && close(a) == 0);
+        for (size_t at = 0; at < former;) {
+            size_t n = former - at < GRAIN ? former - at : GRAIN;
+            CK(pwrite(a, old + at, n, at) == (ssize_t)n);
+            at += n;
+        }
+        CK(fsync(a) == 0 && close(a) == 0);
         CK(write(g, guard_bytes, sizeof guard_bytes) == sizeof guard_bytes && close(g) == 0);
         CK(link("target", "alias") == 0);
         return 0;
     }
     const int fault = !strcmp(mode, "fault"), ack = !strcmp(mode, "ack");
+    const int refuse = !strcmp(mode, "refuse");
     const int refill = !strcmp(mode, "refill"), empty = !strcmp(mode, "empty");
-    int a = getfd("target", ack || fault || refill || empty ? O_RDWR : O_RDONLY);
+    int a = getfd("target", ack || fault || refill || empty || refuse ? O_RDWR : O_RDONLY);
     int g = getfd("guard", O_RDONLY), alias = getfd("alias", O_RDONLY);
     ino_t guard = file(g, guard_bytes, sizeof guard_bytes, 1), ino;
-    if (ack || fault || refill || empty) {
+    if (ack || fault || refill || empty || refuse) {
         struct stat pre, post;
         CK(fstat(a, &pre) == 0);
-        ino = file(a, old, ack || fault ? PREV : 0, 2);
-        CK(file(alias, old, ack || fault ? PREV : 0, 2) == ino);
+        ino = file(a, old, ack || fault || refuse ? former : cut, 2);
+        CK(file(alias, old, ack || fault || refuse ? former : cut, 2) == ino);
         CK(lseek(a, 7111, SEEK_SET) == 7111);
         struct timespec start, finish;
         struct statx birth_pre, birth_post;
@@ -93,12 +102,15 @@ int main(int argc, char **argv)
         CK(birth_pre.stx_mask & STATX_BTIME);
         if (ack) {
             refused_operations(alias);
-            CK(file(a, old, PREV, 2) == ino);
+            CK(file(a, old, former, 2) == ino);
         }
         CK(clock_gettime(CLOCK_REALTIME_COARSE, &start) == 0);
         int rc = 0;
         if (refill) {
-            CK(pwrite(a, next, NEXT, 0) == NEXT);
+            CK(pwrite(a, next, NEXT, cut) == NEXT);
+            memcpy(old + cut, next, NEXT);
+        } else if (shrink) {
+            rc = !strcmp(op, "aligned") ? truncate("alias", cut) : ftruncate(a, cut);
         } else if (empty || !strcmp(op, "fzero")) {
             rc = ftruncate(a, 0);
         } else if (!strcmp(op, "pathzero")) {
@@ -113,12 +125,19 @@ int main(int argc, char **argv)
             CK(fstat(a, &post) < 0 && errno == EIO);
             CK(pread(alias, buf, 1, 0) < 0 && errno == EIO);
             marker(mode, EIO, ino, guard);
+        } else if (refuse) {
+            CK(shrink && rc < 0 && errno == EOPNOTSUPP);
+            CK(file(a, old, former, 2) == ino && file(alias, old, former, 2) == ino);
+            CK(fstat(a, &post) == 0 && compare(pre.st_mtim, post.st_mtim) == 0 &&
+               compare(pre.st_ctim, post.st_ctim) == 0 && lseek(a, 0, SEEK_CUR) == 7111);
+            marker(mode, EOPNOTSUPP, ino, guard);
         } else {
             CK(rc >= 0);
-            CK(file(a, next, refill ? NEXT : 0, 2) == ino);
-            CK(file(alias, next, refill ? NEXT : 0, 2) == ino);
+            size_t expected = cut + (refill ? NEXT : 0);
+            CK(file(a, old, expected, 2) == ino);
+            CK(file(alias, old, expected, 2) == ino);
             CK(fstat(a, &post) == 0 && pre.st_uid == post.st_uid && pre.st_gid == post.st_gid);
-            CK(post.st_size != 0 || post.st_blocks == 0);
+            CK(post.st_blocks == (post.st_size + 511) / 512);
             CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &birth_post) == 0);
             CK((birth_post.stx_mask & STATX_BTIME) &&
                birth_pre.stx_btime.tv_sec == birth_post.stx_btime.tv_sec &&
@@ -136,10 +155,10 @@ int main(int argc, char **argv)
     }
     CK(!strcmp(mode, "coldold") || !strcmp(mode, "coldnew") || !strcmp(mode, "coldrefill") || !strcmp(mode, "repair"));
     const int before = !strcmp(mode, "coldold"), after_refill = !strcmp(mode, "coldrefill");
-    size_t size = before ? PREV : after_refill ? NEXT : 0;
-    const unsigned char *bytes = after_refill ? next : old;
-    ino = file(a, bytes, size, 2);
-    CK(file(alias, bytes, size, 2) == ino && ino != guard);
+    size_t size = before ? former : cut + (after_refill ? NEXT : 0);
+    if (after_refill) memcpy(old + cut, next, NEXT);
+    ino = file(a, old, size, 2);
+    CK(file(alias, old, size, 2) == ino && ino != guard);
     if (strcmp(mode, "repair"))
         CK(truncate("alias", 0) < 0 && errno == EROFS);
     CK(close(a) == 0 && close(g) == 0 && close(alias) == 0);
