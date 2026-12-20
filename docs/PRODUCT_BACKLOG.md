@@ -15826,8 +15826,9 @@ then re-extension, and pathname shrink.
 
 The first correction targets truncation to zero on the clean native
 writer. It publishes the new EOF with removal of selected data ownership
-and preserves the inode, aliases and retained descriptors. The test-only
-module regression passed; exact package confirmation is still required.
+and preserves the inode, aliases and retained descriptors. The [exact
+`c456a3132` QA install](../validation/offline-transfer/README.md#installed-native-zero-length-truncation-on-c456a3132)
+passed all 143 boots, without substitutions.
 Next: [nonzero shrink on the clean native writer](design/foreground-storage-redesign.md#remove-truncated-mappings-before-publishing-the-new-size),
 with exact retained prefix through a hard alias, aligned/unaligned cuts,
 recovery and native/FUSE handback. Sparse extension and resize over pending

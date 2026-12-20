@@ -5664,3 +5664,29 @@ power loss, or independent release provenance.
 | QA bundle manifest | `8406ba83cb0a1b225d0393d64885e91fea5145877f53d8835977b1707431c881` |
 | Package and receiver checks (`exact-24b0c6360-stock.d50WdG`) | `c097751df540ae796c0a25d3c46e458bc451c55ec30fadf091eebc9840e1c78c` |
 | Mounted checks (`24b0c6360-installed-rename-stack.1WC3wr`) | `dcd49562fa95416ade62ea14dfb4f9990ef402a534f418687303e44876f7821f` |
+
+### Installed native zero-length truncation on `c456a3132`
+
+On December 20, 2026, VM102 built and rebuilt
+`c456a3132d5aaaa8eca589c14bbdb2c6a1d10de2` (tree
+`f985380744a3634f110c4a76df900b86dc15b0e0`) offline against pinned Linux
+7.3.8. The QA-signed closure installed into an empty disconnected store;
+unsigned and wrong-revision imports failed. The packaged native VFS module
+matched the tested module byte for byte. A second fresh install used the
+archive's runner and installed CLI, kernel and module without substitution.
+All 143 boots passed: 37 zero-length truncation, 12 explicit timestamps,
+22 sync-growth, 10 full-sync and 62 overwrite-fault boots. The exact
+source check audited 278 closed theorems and matched the generated
+namespace expressions.
+
+| VM102 retained evidence | SHA-256 |
+| --- | --- |
+| Package (`exact-c456a3132-stock.xlo4Fp`) | `7af58f0cede7c8a97ac5c5cfeee343fbf153161990ab6ef6e85d3efb2c12ba75` |
+| QA bundle manifest | `ab1e221553c8968ed8d67f27856f772bc4468083bf111a2b2199ca1a1b212803` |
+| Installed VFS module | `6529d692f73937351af183e448d14c61dbc723cd945ad953555514d07b6bf188` |
+| Mounted checks (`c456a3132-installed-native-truncate.m9JDLw`) | `4533e6740be12a6ba1640a01c3d51a7411abbf1e1aba4f7ccc3e45c4511a1e94` |
+| Exact source proof (`c456a3132-native-resize-proof.3HnhYl`, sealed checks) | `6ead45dd3e524db8d241d2228691022806155fcb0270bc3ba52ca5d3ab545364` |
+
+This confirms the [clean native zero-length path](../ordinary-native-vfs/README.md#zero-length-native-truncation),
+not nonzero shrink, sparse extension, resize over pending ranges, power
+loss, performance or independent release provenance.
