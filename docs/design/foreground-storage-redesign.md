@@ -7415,6 +7415,52 @@ then snapshot release and a second reopen. A byte-damaged surviving frame
 must refuse before writeback, selection or release. A smaller append with
 more reads or no sustained refill is not by itself a performance win.
 
+#### Fill the first sparse grain of an empty native file
+
+The [installed `generic/014` baseline](../../validation/ordinary-native-vfs/README.md#native-sparse-write-baseline-generic014)
+found `EOPNOTSUPP` before the first resize. Close that correctness gap on
+an existing empty named inode first. This is not a new layout or a remedy
+for the failed native throughput gate. The limit is one accepted write of
+at most 128 KiB, so it intersects at most two grains even when it starts
+far beyond EOF. Select a sparse layout for that inode with entries only
+for the intersected grains. Store explicit zeroes from the start of the
+first grain to the write start. The next grain, if any, starts with user
+bytes; neither materialize the skipped grains nor charge them to the map
+or superblock. Use the existing checked write position, link and set-ID
+restrictions, one current Pool publisher and existing selected ordering.
+Check the write end and require exact write staging capacity before
+mutation. Reuse the normal EOF append when the offset is zero.
+
+The prepared selector need not recover the submitted syscall position:
+no syscall is resumed during recovery. It must recover the exact file
+image. On an empty predecessor, the existing last-chunk sequence and at
+most one immediately preceding new chunk determine the contiguous stored
+bytes and the start grain. The inode and EOF must agree with those rows.
+If the combined stored prefix and payload is longer than the write limit,
+remove exactly the excess from the front only if it is all zero and the
+next position is still in the first grain. Otherwise use the entire
+first grain prefix, including explicit zeros. This canonical replay
+request uses at most the write limit, may differ from the original offset
+within the first grain, and must replan exactly the witnessed graph
+before sealing. Do not recover a prepared graph by treating an absent or
+invalid object as a hole. Leave dense append, dense resize, existing
+pending-prefix handling and old reader admission unchanged.
+
+With the current layout a single 512-byte distant write can cost almost
+128 KiB of payload when it lands near a grain boundary. It must not cost
+bytes proportional to its position. Two grains and the fixed metadata
+bound are acceptable for a narrow correctness correction, not for
+repeated small random writes on cheap disks. A page-cache-only workaround
+would not test the installed publication path; widening the old overwrite
+intent would change its replay contract; new mixed spans still require
+the shared reader, patch, recovery and retirement work above. Keep the
+initial graph format unchanged. Compare against ext4 on the pinned row
+for correctness; record retained allocation and selector cuts separately.
+Reject the correction if it allocates a skipped grain, changes another
+inode, needs a second publication, or cannot recover identically through
+both mounted readers. Do not call the pinned row passed until all its
+repeat writes and resizes complete, or use a partial row for timing.
+
 #### Count allocation rebuilds and cold hydration on the mounted writer
 
 A mounted 4 KiB overwrite rebuilt 34 allocation rows in a dense 32 MiB
