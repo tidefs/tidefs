@@ -25094,6 +25094,13 @@ the collecting encoder; the mount produced an identical stream and an unknown
 base refused without creating a file. The owner still verifies unchanged
 content before omitting it and retains metadata and base keys in memory.
 
+**Taken — snajpagent a013, remove partial offline VFSSEND1 file stages after process loss.**
+Check an exported Linux Pool and a destination supporting unnamed temporary
+files. A sender killed before publication must leave neither an output file
+nor a private staging name. A retry must reproduce the complete stream
+without changing the source. Live sends, VFSSEND2, and remote transports
+are outside this slice.
+
 **Offline VFSSEND1 file sends stage verified records on Linux.**
 With a 96 MiB process address-space limit and one allocator arena, the old
 CLI failed to export a 56 MiB payload. Full and incremental sends now pass
