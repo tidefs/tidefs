@@ -36227,6 +36227,11 @@ when polling the idle Pool. Activity-only replies were smaller, but
 the test did not isolate a same-Pool cache-lock cost. Leave sampling
 and admission unchanged.
 
+**Taken — snajpagent, stop an idle cache watch when its output closes.**
+Check the live `pool status --cache-activity-only --watch-ms` CLI on a
+mounted Pool. Keep the existing cadence, gap behavior and import pin.
+No change to the owner, cache policy or protocol.
+
 **Keep an active cache watch through a full owner socket queue.**
 On Linux, an established watch skips the poll when the owner cannot
 queue its connection. It keeps the same Pool and import, emits no JSON
