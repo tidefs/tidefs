@@ -7556,14 +7556,21 @@ metadata suffix. Do not add a new file format or transaction boundary.
 
 Recovery can use the same zero-row predecessor and the one or two new
 adjacent rows. After checking their staged identity and coordinates,
-replay a contiguous window that yields the exact same row bytes and
-EOF. Include stored zeros if the materialized span fits the write bound;
-otherwise skip only the excess leading bytes, requiring those bytes to
-be zero. The first row must still be touched. The staged successor's EOF
-and complete, re-planned graph must match before selection. This is a
-canonical replay of bytes and EOF, not a reconstruction of user request
-boundaries. It must not classify an unchanged-EOF data edit as resize,
-or a missing or failed data read as a hole.
+replay the shortest contiguous window containing all nonzero staged
+bytes and touching each staged row. For two adjacent rows the anchors
+are the last byte in the first grain and the first byte in the second.
+An all-zero single row needs one byte. If EOF increased, include the
+last byte of the new EOF even if it is zero, so the accepted write end
+still determines the same size. With one nonzero row, keep only the
+nonzero span and any EOF anchor; with one all-zero row and no EOF
+anchor, choose its first byte. Refuse a window longer than the write
+bound or inconsistent staged EOF. On an admissible input, every
+required byte or anchor for the split or extending write lies inside
+the original window; neither padded edge has to be replayed. That
+matters for a tiny split write that materializes two full grains.
+The staged successor's EOF and complete, re-planned graph must match
+before selection. Do not recover user request boundaries, reinterpret
+an unchanged-EOF edit as resize, or treat a failed data read as a hole.
 
 First prove the bounded projection and replay properties. Then exercise
 the exact two-write seed, a bounded split write and an in-hole row
