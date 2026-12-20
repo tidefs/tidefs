@@ -15163,6 +15163,60 @@ kernel nor TideFS runtime changed in this experiment.
 | Fixture and model | `b8ec512a2b576f64e1b2ded71b80d6ce5a8a7984973d9b3fbe4be5e58747ded6`, `cd36a31e3eb754096e2e734b635d2c2195e50de9fce307358ba85e82faf0418b` |
 | Forward and reverse serial transcripts | `481fc323fd1ef259cc7b75c80c8d5378f082fd2e32b37ed9ac0fe94efb5f58d6`, `820c14eacd37b7a09305e5f6504d45dde73b6ef7fcf90628f60337bc7f9574ed` |
 
+#### Exercise classified receive with two Pool owners
+
+In a private mounted trial, Pool B completed a disjoint 64 KiB READ
+through the shared READ provider while Pool A held the only WRITE
+credit and both of B's WRITE receive buffers stayed occupied. With
+classification off, the same request stayed queued until A released
+the credit. In both arms A also read through the shared provider while
+its own WRITE was stalled at the member barrier.
+
+The fixture used ordinary buffered file syscalls, two TideFS owner
+processes, and one shared provider process with separate READ and WRITE
+lanes. A's provider stopped before `fdatasync`. B held one WRITE before
+admission and a second WRITE in lookahead. Both arms processed a disjoint
+`GETXATTR security.capability` through the usual TideFS handler when
+Linux issued it before B's second WRITE. The fixture identified the
+opcode in the lookahead buffer rather than assuming it was WRITE.
+For the classified arm, the owner dispatched the READ from the auxiliary
+descriptor on the same session thread. The deferred reply kept the
+original descriptor. The fixture checked the bytes and witnessed a
+65,804-byte member `pread64` on a READ worker before releasing A.
+
+| Arm | Observed outcome in both run orders |
+| --- | --- |
+| Classification off | B's READ stayed out of the provider while the two WRITEs filled native receipt. After release both WRITEs dispatched once, the READ completed, and read-only reimport after owner loss returned the synced bytes. |
+| Classification on | B's READ completed while neither of B's WRITEs had posted, the WRITE credit remained busy, and both of B's selector copies were unchanged. After release both WRITEs dispatched once and the synced bytes survived owner loss. |
+| Owner loss before B submits | B returned the READ, then lost its owner with both WRITEs still unposted. Neither caller reported a successful WRITE. B's read-only reimport returned the empty predecessor and exact guard and probe before A drained. A's synced successor survived a subsequent owner loss. |
+
+Two earlier arms exposed separate delays. A capability query occupied
+the bulk lookahead slot and the conservative dispatch rule parked the
+READ behind it. In another run the READ returned its exact bytes while
+the subsequent `FLUSH` on file close kept the actor alive. The final
+fixture observes the READ syscall before letting its actor close the
+file. It makes no claim that `close`, `fsync`, or other controls stay
+runnable at full capacity. The model checks parked-frame identity and
+exclusion behind older conflicting or unclassified frames. It does not
+establish the kernel lifecycle or the storage recovery algorithm.
+
+The private transport and marker-gated provider route remain off
+`master`. The trial used tmpfs-backed member images in diskless nested
+Linux; the loss tests establish process recovery, not power-loss
+recovery or a throughput gain. A production candidate still needs a
+bounded admission and control design that covers prerequisite metadata
+and file close, and real routing beyond marker-gated operations. Keep
+one publication authority per Pool and require the matched OpenZFS gate.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Booted kernel and initramfs | `64bbde1b7e2c0fe4970e6f76dda3531500843472ee5c1db66580ffa18a1dc5b0`, `aeddec500899986ffc61ed8dafa7667f2359ec73ea98c75bc04bd3b8ebd1b024` |
+| Booted TideFS CLI and provider | `28053efaf29180282460f95a39bbda09a1f6b6486274972cc7123ac4af889160`, `a7e56d331ddddd0328cbf335ce5430b4dfc3fbb205b85bc2bc9f87dd577302e9` |
+| Adapter overlay, fixture, model | `3c7e74eaf08beef6101a92a2369fb9f715dfd304a76648332488e2748dd1b4e1`, `0242415e9d31600cd8bf3947677ff07d34f418e9ad54d8e39a7c5b096ad0431b`, `900b675778ba38849fb44cd0d1025ff07a76bc9c7c730741b3b7ae159b42001b` |
+| Off and owner-loss transcripts, identical in both orders | `57830da332a21cac2e0094d1a81d586954084383d376c893fce7915478e06eb7`, `382f1431d0604cdb378c8d75ff3bf993c7c99788c0cdc9a426d23c0106c222e9` |
+| On transcripts, forward and reverse | `fe06b479368379b3e3860467ffb238125387af7601bd3bd8e593c630bdb3aef0`, `8bd0679dffaad525bde941c344b8e28feac0875e3fbbd1c71bd75b49ded86597` |
+| Diagnostic capability and close transcripts | `6949a6bd346f19a0f0e95f87cd34d115515800ecb0b48d01e513f1ae9af7d37c`, `fe7ccc9077d0af3773613310cb9b45c5bda78e984af8866e4ae731a380881486` |
+
 #### Return execution credit at provider terminal
 
 Changing the FUSE transport does not separate every control from WRITE

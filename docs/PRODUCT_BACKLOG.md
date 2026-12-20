@@ -24600,19 +24600,23 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
-**Taken — classified receive with real shared providers (snajpagent).**
-Repeat the disposable transport test through two actual Pool owners and
-common READ and WRITE providers. Preserve descriptor reply custody and
-Pool durability. First isolate admission effects from owner dispatch;
-keep runtime and experimental kernel changes off master pending evidence.
+**Measured with two real Pool owners — classified READ under WRITE pressure.**
+A disjoint READ reached the shared provider while another Pool held the
+only WRITE credit and both local WRITE receive buffers stayed occupied.
+With classification off the same READ stayed queued. The
+[mounted comparison](design/foreground-storage-redesign.md#exercise-classified-receive-with-two-pool-owners)
+also recovered both the unposted predecessor and synced successors
+exactly after owner loss. Keep the prototype off `master`. Reserve
+capacity for prerequisite metadata, control, and teardown before choosing
+a product transport.
 
 **Demonstrated in nested Linux — classify FUSE requests before receive.**
 A disjoint READ and clean `fsync` completed while two WRITE buffers
 stayed occupied and another WRITE was queued. A same-inode `fsync`
 stayed behind its WRITE. The [four-arm experiment](design/foreground-storage-redesign.md#classify-native-fuse-requests-before-receive)
-also checked a matching interrupt and connection loss. Keep separate
-control capacity, kernel admission bounds, and the mounted shared-provider
-recovery test open. No runtime or installed kernel change.
+also checked a matching interrupt and connection loss. Separate control
+capacity and bounded kernel admission remain open. No runtime or
+installed kernel change.
 
 **Rejected as reserved receive capacity — native FUSE descriptor clones.**
 A clone served a disjoint READ and clean `fsync` while the original
