@@ -15322,6 +15322,38 @@ through their dependency and publication checks.
 | Overlay, fixture, model | `c6fb983ec861c1097d84bf75108ce65515ea0730c888dbf61379eda5f7900954`, `e33a41ce2c6204fc39533dbdcfeb4c9d4bc62ab25244230c411345e25cfab34a`, `a8ff811c7c5f9bdddb9f1a2250f776d43a82054fc464992359d5b59a1f83f358` |
 | Forward and reverse transcripts | `1e125f097dcb4975c0bdef0101a60d9bed35c3174958bdb5141b93e532a08999`, `37d3b585e3f0d2edfd1b0b0d7d1ef4ccb96786fcbaa861975d1582633c72e3f7` |
 
+#### Attribute sync errors while an append is posted
+
+A mounted stage trace held one accepted append at its member `fdatasync`
+barrier, then synchronized a clean guard and the previously accepted
+file. Both requests reached the ordinary FUSE callback while the append
+frontier remained reserved.
+
+| Request | Exact failing stage | Returned errno |
+| --- | --- | --- |
+| Clean guard | Preflush reported `Unchanged`; owner sync admission refused `reserve raw append frontier` with `WouldBlock`. | `EAGAIN` |
+| Previously accepted file | Preflush called the engine flush. Its owner admission reported the same `WouldBlock`; `flush_file_handle` converted it through the close-flush errno policy. | `EIO` |
+
+Neither path reached root synchronization. Tracker settlement reported no
+failure. The append had not become terminal. After its terminal completion,
+fresh syncs for the guard, accepted file, and appended file passed preflush,
+owner admission, root sync, engine completion, and tracker settlement. A cold
+read-only import after owner loss contained the exact successors.
+
+A control cut issued no sync. A second cut issued both failing syncs. Both
+recovered the same prior accepted file, an empty uncompleted append target,
+and the unchanged guard. This establishes that the sync errors did not
+publish or tear data. It does not make an errno reply a suitable filesystem
+contract. Ordinary `fsync` must remain pending until the append reaches a
+terminal state, then revalidate the handle and run its usual durability path.
+The session thread cannot block because it owns deferred append polling and
+reply completion.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Traced CLI, provider, initramfs | `54c93acce60cf6d1eddf56dc0e865ac34cccae223cf37ab63658bcd5991e852d`, `a7e56d331ddddd0328cbf335ce5430b4dfc3fbb205b85bc2bc9f87dd577302e9`, `89ffbeb8b95e82624e2ea507e0497c29aee854bc0ba0cacfa7b33e66da82cb01` |
+| Nested kernel | `d8d08708262bedf30c55cbff4d0724cc54e701e66487f7792c58c1c6823fd330` |
+
 #### Exercise clean-file sync with the real Pool owner
 
 An ordinary `fsync` on an already durable guard file completed through

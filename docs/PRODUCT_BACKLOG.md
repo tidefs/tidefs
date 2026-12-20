@@ -24613,11 +24613,21 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
-**Taken — attribute mounted sync failures during active append (snajpagent).**
-Hold one posted append at the member barrier. Trace native receipt,
-append completion and the exact local file sync stage returning an
-error. Keep the existing owner fence and exact recovery checks. Scope:
-private hosted provider and ordinary local FUSE, not close or ABI changes.
+**Measured privately — active append explains both sync errors.**
+The [stage-attribution trial](design/foreground-storage-redesign.md#attribute-sync-errors-while-an-append-is-posted)
+held one posted append at its member barrier. A clean peer `fsync`
+reached the owner and returned the explicit pending-frontier `EAGAIN`.
+A dirty file returned `EIO` because its preflush mapped that same
+`EAGAIN` through the FUSE flush errno policy. Neither error came from
+media, the final root sync, or tracker settlement. After append terminal
+completion, fresh syncs passed every stage and exact owner-loss recovery.
+
+**Taken — defer mounted sync behind a posted append (snajpagent).**
+Keep `fsync` replies pending while the private hosted append is
+nonterminal. Complete them through the ordinary handler after append
+terminal completion, with bounded custody, exact-handle revalidation,
+connection-loss settlement and no session-thread wait. Test clean and
+dirty files plus process loss. Keep the prototype off `master`.
 
 **Measured privately — clean-file sync under shared WRITE pressure.**
 The [mounted owner trials](design/foreground-storage-redesign.md#exercise-clean-file-sync-with-the-real-pool-owner)
