@@ -190,3 +190,63 @@ Proof.
   cbn [stored_prefix fold_right]. fold (stored_prefix cut rs).
   unfold stored_before. pose proof (Nat.le_min_r cut (fst r + snd r)). lia.
 Qed.
+
+(* Nonzero bytes, a grain crossing and a new EOF can all require positions
+   in the replay. The all-zero single row uses one byte as its seed. *)
+Definition replay_left seed required := fold_right Nat.min seed required.
+Definition replay_right seed required := fold_right Nat.max seed required.
+
+Theorem all_hole_replay_fits_write seed required start stop :
+  start <= seed < stop ->
+  Forall (fun pos => start <= pos < stop) required ->
+  start <= replay_left seed required /\
+  replay_left seed required <= replay_right seed required /\
+  replay_right seed required < stop /\
+  replay_right seed required + 1 - replay_left seed required <= stop - start.
+Proof.
+  intros S H. induction H as [|pos rest P R IH].
+  - cbn [replay_left replay_right fold_right]; lia.
+  - cbn [replay_left replay_right fold_right].
+    fold (replay_left seed rest). fold (replay_right seed rest).
+    destruct IH as [L [M [U W]]].
+    pose proof (Nat.le_min_r pos (replay_left seed rest)).
+    pose proof (Nat.le_max_r pos (replay_right seed rest)).
+    assert (start <= Nat.min pos (replay_left seed rest)) by (apply Nat.min_glb; lia).
+    assert (Nat.max pos (replay_right seed rest) < stop)
+      by (apply Nat.max_lub_lt; lia). lia.
+Qed.
+
+Theorem all_hole_replay_contains_required seed required pos :
+  pos = seed \/ In pos required ->
+  replay_left seed required <= pos <= replay_right seed required.
+Proof.
+  induction required as [|r rs IH]; cbn [In replay_left replay_right fold_right].
+  - intros [->|[]]; lia.
+  - fold (replay_left seed rs). fold (replay_right seed rs).
+    intros [S|[R|T]].
+    + specialize (IH (or_introl S)); lia.
+    + subst r; lia.
+    + specialize (IH (or_intror T)); lia.
+Qed.
+
+Theorem all_hole_replay_preserves_byte (Byte : Type) (zero : Byte)
+    (value : nat -> Byte) (nonzero : nat -> bool) seed required pos :
+  (forall n, nonzero n = false -> value n = zero) ->
+  (forall n, nonzero n = true -> n = seed \/ In n required) ->
+  (if (replay_left seed required <=? pos) && (pos <=? replay_right seed required)
+   then value pos else zero) = value pos.
+Proof.
+  intros Zero Required. destruct (nonzero pos) eqn:N.
+  - specialize (Required pos N). apply all_hole_replay_contains_required in Required.
+    destruct Required as [L R]; apply Nat.leb_le in L, R. now rewrite L, R.
+  - rewrite (Zero pos N). now destruct (_ && _).
+Qed.
+
+Theorem all_hole_replay_keeps_eof old stop replay_stop :
+  replay_stop <= stop -> (old < stop -> replay_stop = stop) ->
+  Nat.max old replay_stop = Nat.max old stop.
+Proof.
+  intros R E. destruct (Nat.lt_ge_cases old stop) as [L|G].
+  - now rewrite (E L).
+  - rewrite !Nat.max_l; lia.
+Qed.

@@ -225,6 +225,106 @@ static void sparse_resize(const char *op, const char *mode)
     CK(close(g) == 0 && close(alias) == 0 && close(a) == 0);
 }
 
+static void hole_write_view(int fd, off_t start, size_t count, off_t eof)
+{
+    const off_t end = start + (off_t)count;
+    struct stat s;
+    CK(fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size == eof);
+    CK(s.st_nlink == 2 && (s.st_mode & 0777) == 0640);
+    blkcnt_t blocks = 0;
+    if (count) {
+        off_t lo = start / GRAIN * GRAIN;
+        off_t hi = (end - 1) / GRAIN * GRAIN + GRAIN;
+        if (hi > eof) hi = eof;
+        blocks = (hi - lo + 511) / 512;
+    }
+    CK(s.st_blocks == blocks);
+    for (off_t at = 0; at < eof;) {
+        const size_t n = eof - at > 32*1024 ? 32*1024 : (size_t)(eof - at);
+        CK(pread(fd, buf, n, at) == (ssize_t)n);
+        for (size_t i = 0; i < n; i++) {
+            off_t pos = at + (off_t)i;
+            CK(buf[i] == (pos < start || pos >= end ? 0 : payload[pos - start]));
+        }
+        at += n;
+    }
+    CK(pread(fd, buf, 1, eof) == 0);
+}
+
+static void hole_write(const char *op, const char *mode)
+{
+    const int replay = !strcmp(op, "holewriteseed"), split = !strcmp(op, "holewritesplit");
+    CK(replay || split || !strcmp(op, "holewriteextend"));
+    const off_t prior = replay ? 166321601 : split ? 7 * GRAIN + 19 : 6 * GRAIN + 119;
+    const off_t start = replay ? 53220604 : split ? 4 * GRAIN - 7 : prior - 19;
+    const size_t count = replay ? 512 : split ? 17 : 57;
+    const off_t eof = replay || split ? prior : start + (off_t)count;
+    if (!strcmp(mode, "seed")) {
+        const off_t displaced = replay ? 245400011 : 10 * GRAIN + 17;
+        int a = getfd("target", O_RDWR | O_CREAT | O_EXCL);
+        int g = getfd("guard", O_WRONLY | O_CREAT | O_EXCL);
+        CK(link("target", "alias") == 0);
+        payload[0] = 123;
+        if (replay) {
+            long pos = displaced;
+            memcpy(payload, &pos, sizeof pos);
+            memcpy(payload + 256, &pos, sizeof pos);
+        }
+        CK(lseek(a, displaced, SEEK_SET) == displaced && write(a, payload, 512) == 512);
+        CK(ftruncate(a, prior) == 0 && fsync(a) == 0 && close(a) == 0);
+        CK(write(g, guard_bytes, sizeof guard_bytes) == sizeof guard_bytes && close(g) == 0);
+        return;
+    }
+    if (replay) {
+        long pos = start;
+        memcpy(payload, &pos, sizeof pos);
+        memcpy(payload + 256, &pos, sizeof pos);
+    } else if (!split) {
+        /* The extending write ends in zeros; replay must carry the EOF anchor. */
+        payload[3] = 171;
+    }
+    const int ack = !strcmp(mode, "ack"), fault = !strcmp(mode, "fault"), refuse = !strcmp(mode, "refuse");
+    const int edit = ack || fault || refuse, oldview = !strcmp(mode, "coldold");
+    int a = getfd("target", edit ? O_RDWR : O_RDONLY), alias = getfd("alias", O_RDONLY);
+    int g = getfd("guard", O_RDONLY);
+    ino_t guard = file(g, guard_bytes, sizeof guard_bytes, 1);
+    struct stat pre, post, linked;
+    CK(fstat(a, &pre) == 0 && fstat(alias, &linked) == 0 && pre.st_ino == linked.st_ino);
+    int err = 0;
+    if (edit) {
+        hole_write_view(a, start, 0, prior);
+        CK(lseek(a, replay ? start : 37, SEEK_SET) == (replay ? start : 37));
+        struct statx one, two;
+        CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &one) == 0 && (one.stx_mask & STATX_BTIME));
+        ssize_t result = replay ? write(a, payload, count) : pwrite(a, payload, count, start);
+        if (fault) {
+            CK(result < 0 && errno == EIO);
+            CK(fstat(a, &post) < 0 && errno == EIO);
+            CK(pread(alias, buf, 1, 0) < 0 && errno == EIO);
+            err = EIO;
+        } else {
+            if (refuse) { CK(result < 0 && errno == EOPNOTSUPP); err = EOPNOTSUPP; }
+            else CK(result == (ssize_t)count);
+            hole_write_view(a, start, ack ? count : 0, ack ? eof : prior);
+            hole_write_view(alias, start, ack ? count : 0, ack ? eof : prior);
+            CK(fstat(a, &post) == 0 && post.st_ino == pre.st_ino);
+            CK(post.st_uid == pre.st_uid && post.st_gid == pre.st_gid);
+            CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &two) == 0 && (two.stx_mask & STATX_BTIME));
+            CK(one.stx_btime.tv_sec == two.stx_btime.tv_sec && one.stx_btime.tv_nsec == two.stx_btime.tv_nsec);
+            if (refuse) CK(compare(pre.st_mtim, post.st_mtim) == 0 && compare(pre.st_ctim, post.st_ctim) == 0);
+            CK(lseek(a, 0, SEEK_CUR) == (replay ? start + (ack ? (off_t)count : 0) : 37));
+        }
+    } else {
+        CK(oldview || !strcmp(mode, "repair") || !strcmp(mode, "coldnew"));
+        hole_write_view(a, start, oldview ? 0 : count, oldview ? prior : eof);
+        hole_write_view(alias, start, oldview ? 0 : count, oldview ? prior : eof);
+        if (strcmp(mode, "repair")) CK(truncate("alias", 0) < 0 && errno == EROFS);
+    }
+    if (!fault) CK(file(g, guard_bytes, sizeof guard_bytes, 1) == guard);
+    marker(mode, err, pre.st_ino, guard);
+    CK(close(g) == 0 && close(alias) == 0 && close(a) == 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *op = getenv("LENGTH_OP");
@@ -232,6 +332,10 @@ int main(int argc, char **argv)
     const char *mode = argv[1];
     if (!strcmp(op, "cuthole") || !strcmp(op, "cliprow") || !strcmp(op, "holeextend")) {
         sparse_resize(op, mode);
+        return 0;
+    }
+    if (!strncmp(op, "holewrite", 9)) {
+        hole_write(op, mode);
         return 0;
     }
     if (!strncmp(op, "sparse", 6)) {

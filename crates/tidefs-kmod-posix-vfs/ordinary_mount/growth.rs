@@ -76,6 +76,13 @@ fn resize_rows(file: &File, prior: u64, eof: u64) -> Result<(usize, Option<&Exte
     Ok((keep, replace.then_some(last)))
 }
 
+fn fill_hole_row(len: usize, start: usize, bytes: &[u8]) -> Result<KVVec<u8>> {
+    let mut row = KVVec::from_elem(0, len, GFP_KERNEL)?;
+    let end = start.checked_add(bytes.len()).ok_or(code::EOVERFLOW)?;
+    row.get_mut(start..end).ok_or_else(dirty)?.copy_from_slice(bytes);
+    Ok(row)
+}
+
 fn extent_bytes(file: &[Extent]) -> Result<u64> {
     file.iter().try_fold(0u64, |sum, extent| {
         sum.checked_add(extent.len as u64).ok_or(code::EOVERFLOW)
@@ -140,15 +147,18 @@ fn plan_edit(
     }
     let (version, file, old_stamp) = state.namespace.named_growth_base(r.inode, r.offset)?;
     let prior = state.namespace.size(r.inode)?;
+    let hole_write = resize_to.is_none() && prior != 0 && file.is_empty();
     let sparse_start = resize_to.is_none() && prior == 0 && r.offset != 0;
     if resize_to.is_none() && (r.bytes.len() > LIMIT || r.timestamp < old_stamp) {
         return Err(unsupported());
     }
     let size = if let Some(eof) = resize_to { eof } else {
         r.offset.checked_add(r.bytes.len() as u64).filter(|&n| n <= i64::MAX as u64)
-            .ok_or(code::EOVERFLOW)?
+            .ok_or(code::EOVERFLOW)?.max(prior)
     };
     let pad;
+    let left;
+    let right;
     let (stable, index, first, second) = if resize_to.is_some() {
         let (keep, boundary) = resize_rows(file, prior, size)?;
         let (index, first) = if let Some(extent) = boundary {
@@ -168,6 +178,18 @@ fn plan_edit(
             (0, (&[][..], &[][..]))
         };
         (keep, index, first, (&[][..], &[][..]))
+    } else if hole_write {
+        let index = r.offset / GRAIN;
+        let start = index * GRAIN;
+        let head = (r.offset - start) as usize;
+        let split = r.bytes.len().min(LIMIT - head);
+        left = fill_hole_row((size - start).min(GRAIN) as usize, head, &r.bytes[..split])?;
+        right = if split < r.bytes.len() {
+            fill_hole_row((size - start - GRAIN).min(GRAIN) as usize, 0, &r.bytes[split..])?
+        } else {
+            KVVec::new()
+        };
+        (0, index, (&[][..], &left[..]), (&[][..], &right[..]))
     } else {
         let stable = usize::try_from(prior / GRAIN).map_err(|_| unsupported())?;
         if file.len() as u64 != prior.div_ceil(GRAIN) {
@@ -187,6 +209,8 @@ fn plan_edit(
             .checked_add((first.0.len() + first.1.len()) as u64)
             .ok_or(code::EOVERFLOW)?;
         (extent_bytes(file)?, bytes)
+    } else if hole_write {
+        (0, (first.1.len() + second.1.len()) as u64)
     } else if sparse_start {
         (0, (first.0.len() + r.bytes.len()) as u64)
     } else {
@@ -654,6 +678,10 @@ pub(super) fn recover(
     let inode = u64_at(&last, 12)?;
     let old_size = state.namespace.size(inode)?;
     let (_, file, _) = state.namespace.growth_base(inode, old_size)?;
+    if old_size != 0 && file.is_empty() {
+        return recover_hole_write(held, row, reference, selected, next, state, key, started,
+                                  &manifest, &last, last_seq, inode, old_size);
+    }
     let prev = tail(file, old_size)?;
     let last_index = u64_at(&last, 28)?;
     let earlier_seq = last_seq.checked_sub(2).ok_or_else(dirty)?;
@@ -729,6 +757,78 @@ pub(super) fn recover(
         key,
         Some((first, birth)),
     )?;
+    verify_prepared_graph(held, row, reference, &graph)?;
+    p.seal(held, started)
+}
+
+// Only a selected all-hole predecessor reaches this path. The reconstructed
+// write must cover all nonzero bytes, both sides of any grain crossing, and
+// the last new byte if the write extended EOF.
+#[inline(never)]
+fn recover_hole_write(
+    held: &VerifiedPoolRoot<'_>, row: usize, reference: Dataset, selected: &wire::Commit,
+    next: &wire::Commit, state: &envelope::Verified, key: &[u8; 32], started: &mut bool,
+    manifest: &[u8], last: &[u8], last_seq: u64, inode: u64, old_size: u64,
+) -> Result<()> {
+    let p = held.prepared.as_ref().ok_or_else(dirty)?;
+    let staged_inode = held.objects().read_receipted(
+        metadata_key(reference.id, &wire::inode_name(next.transaction, inode)), 144,
+    )?;
+    let eof = u64_at(&staged_inode, 52)?;
+    if eof < old_size || eof > i64::MAX as u64 { return Err(dirty()); }
+    let first_seq = last_seq.checked_sub(2).ok_or_else(dirty)?;
+    let earlier = match staged_chunk(held, manifest, first_seq)? {
+        Some(chunk) if u64_at(&chunk, 20)? == next.generation => Some(chunk),
+        _ => None,
+    };
+    let last_index = u64_at(last, 28)?;
+    let checked = |chunk: &[u8], index: u64| -> Result<()> {
+        let start = index.checked_mul(GRAIN).filter(|&x| x < eof).ok_or_else(dirty)?;
+        let len = (eof - start).min(GRAIN);
+        if u64_at(chunk, 12)? != inode || u64_at(chunk, 28)? != index
+            || u64_at(chunk, 36)? != len || chunk.len() != CHUNK_HEADER + len as usize
+        {
+            return Err(dirty());
+        }
+        Ok(())
+    };
+    checked(last, last_index)?;
+    let (index, first, a, b) = if let Some(chunk) = &earlier {
+        let index = last_index.checked_sub(1).ok_or_else(dirty)?;
+        checked(chunk, index)?;
+        (index, first_seq, &chunk[CHUNK_HEADER..], &last[CHUNK_HEADER..])
+    } else {
+        (last_index, last_seq, &last[CHUNK_HEADER..], &[][..])
+    };
+    let base = index * GRAIN;
+    let len = a.len() + b.len();
+    let mut start = len;
+    let mut end = 0;
+    for (i, &byte) in Iterator::chain(a.iter(), b).enumerate() {
+        if byte != 0 {
+            start = start.min(i);
+            end = i + 1;
+        }
+    }
+    if !b.is_empty() {
+        start = start.min(a.len() - 1);
+        end = end.max(a.len() + 1);
+    }
+    if eof > old_size {
+        if base.checked_add(len as u64) != Some(eof) { return Err(dirty()); }
+        start = start.min(len - 1);
+        end = len;
+    }
+    if end == 0 { (start, end) = (0, 1); }
+    if end - start > LIMIT { return Err(dirty()); }
+    let mut bytes = alloc(&a[start.min(a.len())..end.min(a.len())])?;
+    bytes.extend_from_slice(&b[start.saturating_sub(a.len())..end.saturating_sub(a.len())], GFP_KERNEL)?;
+    let birth = p.placement.checked_sub((p.sequence - first) / 2)
+        .filter(|&x| x != 0).ok_or_else(dirty)?;
+    let request = Extend {
+        inode, offset: base + start as u64, timestamp: u64_at(&staged_inode, MTIME_OFFSET)?, bytes: &bytes,
+    };
+    let (graph, _) = plan(held, reference, selected, state, &request, key, Some((first, birth)))?;
     verify_prepared_graph(held, row, reference, &graph)?;
     p.seal(held, started)
 }

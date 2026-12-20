@@ -25,7 +25,9 @@ sparse_baseline = sys.argv[-1] == '--sparse-first-baseline-only'
 sparse_only = sys.argv[-1] == '--sparse-first-only'
 sparse_resize_baseline = sys.argv[-1] == '--sparse-resize-baseline-only'
 sparse_resize_only = sys.argv[-1] == '--sparse-resize-only'
-truncate_only = sparse_resize_baseline or sparse_resize_only or extend_baseline or extend_only or sys.argv[-1] == '--truncate-zero-only' or shrink_baseline or shrink_only or sparse_baseline or sparse_only
+hole_write_baseline = sys.argv[-1] == '--hole-write-baseline-only'
+hole_write_only = sys.argv[-1] == '--hole-write-only'
+truncate_only = hole_write_baseline or hole_write_only or sparse_resize_baseline or sparse_resize_only or extend_baseline or extend_only or sys.argv[-1] == '--truncate-zero-only' or shrink_baseline or shrink_only or sparse_baseline or sparse_only
 symlink_only = sys.argv[-1] == '--symlink-only'
 admission_only = sys.argv[-1] == '--read-only-admission-only'
 owner_output_only = sys.argv[-1] == '--owner-output-only'
@@ -2413,7 +2415,8 @@ def named_resize():
     extension = extend_baseline or extend_only
     sparse = sparse_only or sparse_baseline
     sparse_resize = sparse_resize_baseline or sparse_resize_only
-    seed = None if extension or sparse or sparse_resize else make_seed('shrinkseed' if shrink_only or shrink_baseline else '')
+    hole_write = hole_write_baseline or hole_write_only
+    seed = None if extension or sparse or sparse_resize or hole_write else make_seed('shrinkseed' if shrink_only or shrink_baseline else '')
     slots = (282624, 286720, 290816)
 
     def selectors(path):
@@ -2434,7 +2437,9 @@ def named_resize():
         with path.open('rb') as f:
             assert hashlib.file_digest(f, 'sha256').digest() == before
 
-    if sparse_resize:
+    if hole_write:
+        ops = ('holewriteseed',) if hole_write_baseline else ('holewriteseed', 'holewritesplit', 'holewriteextend')
+    elif sparse_resize:
         ops = ('cuthole', 'cliprow') if sparse_resize_baseline else ('cuthole', 'cliprow', 'holeextend')
     elif sparse:
         ops = ('sparseprobe', 'sparseseeded', 'sparsesplit')
@@ -2443,14 +2448,14 @@ def named_resize():
     else:
         ops = ('aligned', 'unaligned') if shrink_only or shrink_baseline else ('otrunc', 'readtrunc', 'fzero', 'pathzero')
     for operation in ops:
-        base = make_seed(operation) if extension or sparse or sparse_resize else seed
+        base = make_seed(operation) if extension or sparse or sparse_resize or hole_write else seed
         old = selectors(base)
         assert old == [old[0]] * 3 and old[0] != bytes(RAW_CHOICE_BYTES)
         seq = u64(old[0], 0) + 1
         conf = evidence / f'{operation}-first-normal.conf'
         conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                         f'sector = "{slots[seq & 1] // 512}"\n')
-        baseline = shrink_baseline or extend_baseline or sparse_baseline or sparse_resize_baseline
+        baseline = shrink_baseline or extend_baseline or sparse_baseline or sparse_resize_baseline or hole_write_baseline
         for fault in ((False,) if baseline else (False, True)):
             tag = f'truncate-{operation}-{"prepared" if fault else "ack"}'
             path = work / f'{tag}.raw'
@@ -2463,7 +2468,7 @@ def named_resize():
                     assert hashlib.file_digest(f, 'sha256').digest() == before
                 cold(path, 'coldold', tag, operation, ident)
                 path.unlink()
-                label = 'sparse-resize' if sparse_resize_baseline else 'sparse-first' if sparse_baseline else 'extension' if extend_baseline else 'shrink'
+                label = 'hole-write' if hole_write_baseline else 'sparse-resize' if sparse_resize_baseline else 'sparse-first' if sparse_baseline else 'extension' if extend_baseline else 'shrink'
                 print(f'PASS named {label} baseline {operation}: unchanged member')
                 continue
             ident = run(path, 'fault' if fault else 'ack', tag, operation,
@@ -2536,6 +2541,20 @@ def named_resize():
                 else:
                     assert len(before) == int(operation == 'cuthole') and not after and fresh == 0
                 print(f'{operation}: selected {len(after)} materialized rows, {fresh} new payloads')
+            if hole_write_only:
+                grain = 131072
+                old_eof, start, count = {'holewriteseed': (166321601, 53220604, 512),
+                                         'holewritesplit': (7 * grain + 19, 4 * grain - 7, 17),
+                                         'holewriteextend': (6 * grain + 119, 6 * grain + 100, 57)}[operation]
+                eof = max(old_eof, start + count)
+                prior, _ = shrink_layout(base, int(ident[0]), old_eof)
+                # Non-extending edits share the predecessor EOF. The fixture
+                # selects the latest layout by sequence from each image.
+                after, fresh = shrink_layout(path, int(ident[0]), eof)
+                expected = list(range(start // grain, (start + count - 1) // grain + 1))
+                assert not prior and fresh == len(expected)
+                assert [u64(row, 0) for row, _ in after] == expected
+                print(f'{operation}: selected {fresh} new payloads, {sum(len(c) - 44 for _, (_, c) in after)} bytes')
             if operation == 'fzero' and not fault:
                 assert run(path, 'empty', tag, operation) == ident
                 assert u64(selectors(path)[2], 0) == seq + 1
@@ -2544,9 +2563,9 @@ def named_resize():
                 for phase in ('coldrefill', 'fuserefill'):
                     cold(path, phase, tag, operation, ident)
             path.unlink()
-            label = 'sparse-resize' if sparse_resize_only else 'sparse-first' if sparse_only else 'extension' if extend_only else 'shrink' if shrink_only else 'zero-length'
+            label = 'hole-write' if hole_write_only else 'sparse-resize' if sparse_resize_only else 'sparse-first' if sparse_only else 'extension' if extend_only else 'shrink' if shrink_only else 'zero-length'
             print(f'PASS named {label} {operation} {"prepared" if fault else "ack"}')
-        if extension or sparse or sparse_resize:
+        if extension or sparse or sparse_resize or hole_write:
             base.unlink()
     if seed is not None:
         seed.unlink()

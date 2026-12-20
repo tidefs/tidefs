@@ -554,9 +554,15 @@ impl Namespace {
         ))
     }
 
-    // A non-EOF start is supported only for an initially empty named file.
+    // Positions other than EOF are considered only for a verified all-hole file.
+    // The edit planner still requires the corresponding selected empty map.
     pub(super) fn named_growth_base(&self, n: u64, offset: u64) -> Result<(u64, &File, u64)> {
-        self.growth_base(n, if self.size(n)? == 0 { 0 } else { offset })
+        let size = self.size(n)?;
+        let base = self.growth_base(n, size)?;
+        if offset != size && !base.1.is_empty() {
+            return Err(unsupported());
+        }
+        Ok(base)
     }
 
     /// Exact inode incarnation and dense allocated base of a selected append.

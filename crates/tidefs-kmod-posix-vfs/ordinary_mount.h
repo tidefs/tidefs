@@ -424,7 +424,11 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 	rc = generic_write_checks(iocb, from);
 	if (rc <= 0)
 		goto unlock;
-	grow = !i_size_read(inode) || iocb->ki_pos == i_size_read(inode);
+	/* Zero cached blocks only choose the lane. Rust must admit the
+	 * selected zero-row layout and allocation map before publishing.
+	 */
+	grow = !i_size_read(inode) || iocb->ki_pos == i_size_read(inode) ||
+	       !inode->i_blocks;
 	if (!grow && !detached && (rc != len || len > 4096 ||
 		      !(iocb->ki_flags & (IOCB_DSYNC | IOCB_SYNC)))) {
 		rc = -EOPNOTSUPP;
