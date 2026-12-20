@@ -35823,10 +35823,12 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, verify the page-cache control in the mounted working-set comparison.**
-Sample application file pages before and after discard advice on the existing
-isolated TideFS, OpenZFS and CephFS carriers. Separate application page
-residency from owner, ARC and object-request activity. No runtime changes.
+**Separate page-cache reuse from owner working-set reuse.** The
+[matched page-residency replay](../validation/owner-cache-scan/README.md#check-which-cache-serves-the-working-set-reads)
+found no target pages resident before the advised reads. Without discard,
+Linux served TideFS's repeated passes without probing its owner cache;
+OpenZFS still recorded ARC demand reads. Use the two modes for separate
+questions; neither establishes equal memory use. No runtime changes.
 
 **Keep packed-entry eviction after a hole punch.** The
 [matched root FUSE replay](../validation/mounted-ram-admission/README.md#check-packed-cache-retention-after-hole-punch)

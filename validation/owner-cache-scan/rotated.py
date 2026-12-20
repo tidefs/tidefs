@@ -5,8 +5,10 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
+import ctypes
 import importlib.util
 import json
+import mmap
 from multiprocessing import get_context
 import os
 from pathlib import Path
@@ -42,6 +44,7 @@ PACED_WARM_HZ = 300
 SWITCH_SETS = (63, scan.HOT)
 SWITCH_KEYS = ('hits', 'misses', 'miss_requested_bytes', 'fills', 'fill_bytes',
                'evictions', 'evicted_bytes', 'scan_bypasses', 'sibling_grants')
+SWITCH_ADVICE = ('discard', 'keep')
 
 
 def verify(root):
@@ -248,7 +251,54 @@ def switch_stats(pool):
     }
 
 
-def measure_switch(root, carrier, trial, count, stats):
+class FilePageResidency:
+    def __init__(self):
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.map = libc.mmap
+        self.map.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
+                             ctypes.c_int, ctypes.c_long)
+        self.map.restype = ctypes.c_void_p
+        self.unmap = libc.munmap
+        self.unmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+        self.mincore = libc.mincore
+        self.mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte))
+        self.pages = scan.WIDTH // os.sysconf('SC_PAGE_SIZE')
+        self.vector = (ctypes.c_ubyte * self.pages)()
+
+    def count(self, reader):
+        # Map without accessing file data. Unmap before advice or pread.
+        address = self.map(None, scan.WIDTH, 0, mmap.MAP_SHARED, reader.fileno(), 0)
+        if address == ctypes.c_void_p(-1).value:
+            raise OSError(ctypes.get_errno(), 'mmap for mincore', reader.name)
+        try:
+            if self.mincore(address, scan.WIDTH, self.vector) != 0:
+                raise OSError(ctypes.get_errno(), 'mincore', reader.name)
+        finally:
+            if self.unmap(address, scan.WIDTH) != 0:
+                raise OSError(ctypes.get_errno(), 'munmap after mincore', reader.name)
+        return sum(byte & 1 for byte in self.vector)
+
+
+def observe_switch_reads(probe, readers, bodies, indices, origin, discard):
+    observed = {stage: [0] * (probe.pages + 1)
+                for stage in ('before_advice', 'before_read', 'after_read')}
+    for slot, i in enumerate(indices):
+        delay = offer(origin, slot, PACED_WARM_HZ) - perf_counter_ns()
+        if delay > 0:
+            sleep(delay / 1e9)
+        reader = readers[i]
+        before = probe.count(reader)
+        if discard:
+            os.posix_fadvise(reader.fileno(), 0, scan.WIDTH, os.POSIX_FADV_DONTNEED)
+        ready = probe.count(reader) if discard else before
+        checked_pread(reader, bodies[i], discard=False)
+        observed['before_advice'][before] += 1
+        observed['before_read'][ready] += 1
+        observed['after_read'][probe.count(reader)] += 1
+    return observed
+
+
+def measure_switch(root, carrier, trial, count, stats, advice=None):
     bodies = [scan.data(i) for i in range(2 * count)]
     sets = [list(range(start, start + count)) for start in (0, count)]
     rng = random.Random(420 + trial)
@@ -256,41 +306,64 @@ def measure_switch(root, carrier, trial, count, stats):
         rng.shuffle(group)
     gauges = ('retained_bytes', 'limit_bytes', 'dataset_limit_bytes', 'size', 'c', 'c_min', 'c_max')
     phases = []
+    probe = FilePageResidency() if advice is not None else None
     with ExitStack() as stack:
         readers = [stack.enter_context((root / f'entry-{i}').open('rb', buffering=0))
                    for i in range(len(bodies))]
         for reader in readers:
             os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+            if probe is not None:
+                assert os.fstat(reader.fileno()).st_uid == os.geteuid(), reader.name
         for _ in range(2):
             for i in sets[0]:
-                checked_pread(readers[i], bodies[i])
+                checked_pread(readers[i], bodies[i], discard=advice != 'keep')
         before = stats()
         for epoch, cohort in enumerate((0, 1, 0, 1)):
             for pass_index in range(1 if epoch == 0 else 3):
                 origin = perf_counter_ns() + 10_000_000
                 ticks, steal = cpu_ticks()
-                reads = paced_reads(readers, bodies, sets[cohort], origin, PACED_WARM_HZ)
+                if probe is None:
+                    reads = paced_reads(readers, bodies, sets[cohort], origin, PACED_WARM_HZ)
+                else:
+                    observation = dict(file_page_histograms=observe_switch_reads(
+                        probe, readers, bodies, sets[cohort], origin, advice == 'discard'))
                 later, later_steal = cpu_ticks()
                 after = stats()
                 counters = {key: after[key] - before[key] for key in after if key not in gauges}
                 assert all(value >= 0 for value in counters.values()), (before, after)
-                if carrier == 'tidefs':
+                if carrier == 'tidefs' and advice != 'keep':
                     assert counters['hits'] + counters['misses'] == count, counters
                     assert counters['miss_requested_bytes'] == counters['misses'] * scan.WIDTH, counters
                     assert after['retained_bytes'] <= after['dataset_limit_bytes'] and counters['sibling_grants'] == 0
                     if epoch == 0:
                         assert counters['hits'] == count and counters['evictions'] == 0, counters
+                if probe is None:
+                    observation = dict(syscall=latency(reads),
+                                       schedule=schedule_stats(reads, origin, PACED_WARM_HZ))
                 phases.append(dict(epoch=epoch, cohort=cohort, pass_index=pass_index + 1,
-                                   reads=len(reads), syscall=latency(reads),
-                                   schedule=schedule_stats(reads, origin, PACED_WARM_HZ), counters=counters,
+                                   reads=count, **observation, counters=counters,
                                    gauges={key: after[key] for key in gauges if key in after},
                                    cpu_ticks=later - ticks, steal_ticks=later_steal - steal))
                 before = after
+        if probe is not None:
+            # Fault a separate file after the experiment to distinguish an
+            # empty page cache from an observer that always reports zero.
+            with (root / f'entry-{scan.HOT + scan.MAX_SCAN - 1}').open('rb', buffering=0) as control:
+                assert os.fstat(control.fileno()).st_uid == os.geteuid(), control.name
+                before_fault = probe.count(control)
+                with mmap.mmap(control.fileno(), scan.WIDTH, access=mmap.ACCESS_READ) as mapped:
+                    assert mapped[:] == scan.data(scan.HOT + scan.MAX_SCAN - 1)
+                after_fault = probe.count(control)
+                assert before_fault == 0 and after_fault == probe.pages, (carrier, before_fault, after_fault)
+                os.posix_fadvise(control.fileno(), 0, scan.WIDTH, os.POSIX_FADV_DONTNEED)
+                control_pages = [before_fault, after_fault, probe.count(control)]
+    extra = dict(advice=advice, mapped_control_pages=control_pages) if probe is not None else {}
     print(json.dumps(dict(carrier=carrier, trial=trial, set_files=count, width=scan.WIDTH,
-                          checked_prime_reads=2 * count, phases=phases)), flush=True)
+                          checked_prime_reads=2 * count, phases=phases, **extra)), flush=True)
 
 
-def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process, workset_switch):
+def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process, workset_switch,
+        page_residency):
     scan.require_private_runtime()
     assert os.readlink('/proc/self/ns/net') != os.readlink('/proc/1/ns/net')
     assert os.sysconf('SC_PAGE_SIZE') == 4096
@@ -322,9 +395,9 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
                 slot = modes.index(mode) if overlap_modes or workset_switch else i
                 shift = (trial + 2 * slot) % (len(carriers) if workset_switch else len(CARRIERS))
 
-                def measure(root, carrier, stats):
+                def measure(root, carrier, stats, advice):
                     if workset_switch:
-                        measure_switch(root / 'scan', carrier, trial, mode, stats)
+                        measure_switch(root / 'scan', carrier, trial, mode, stats, advice)
                     elif overlap_modes:
                         measure_overlap(root / 'scan', carrier, trial, mode, stats, paced_process)
                     else:
@@ -332,40 +405,44 @@ def run(cli, runtime, rounds, overlap_modes, reverse, ceph_budget, paced_process
                                      verify_protection=carrier == 'tidefs', verify_reuse=False)
 
                 for carrier in carriers[shift:] + carriers[:shift]:
-                    if carrier == 'tidefs':
-                        with tidefs_mount(pool, f'{trial}-{mode}') as mounted:
-                            def stats():
-                                if workset_switch:
-                                    return switch_stats(pool)
-                                if overlap_modes:
-                                    status = pool.status()
-                                    if ceph_budget:
-                                        assert status['mounted_read_cache']['dataset_limit_bytes'] == DATASET_BYTES
-                                    report = check_status(status)
-                                    assert report is not None
-                                    return report
-                                return scan.tide_stats(pool)
-                            assert stats()['retained_bytes'] == 0
-                            measure(mounted, carrier, stats)
-                    elif carrier == 'openzfs':
-                        with zfs_mount(zfs, member, zfs_point) as mounted:
-                            measure(mounted, carrier, scan.arc_stats)
-                    else:
-                        kernel = carrier == 'ceph-kernel'
-                        point = kernel_point if kernel else fuse_point
-                        target = DATASET_BYTES if carrier == CEPH_BUDGET_ARM else None
-                        with reference.ceph_mount(runtime, point, kernel=kernel, object_cache_bytes=target) as mounted:
-                            socket = runtime / 'client.bench.asok'
-                            if not kernel:
-                                assert socket.is_socket(), socket
-                                scope = ({'set_files': mode} if workset_switch else
-                                         {'mode': mode} if overlap_modes else {'scan_files': mode})
-                                observed = ceph_config(socket)
-                                if ceph_budget or workset_switch:
-                                    assert observed == (target if target is not None else 200 << 20), observed
-                                print(json.dumps(dict(carrier=carrier, trial=trial, **scope,
-                                                      client_oc_size=observed)), flush=True)
-                            measure(mounted, carrier, (lambda: {}) if kernel else (lambda: scan.ceph_stats(socket)))
+                    advice_order = (None,)
+                    if page_residency:
+                        advice_order = (SWITCH_ADVICE[::-1] if bool(trial % 2) != reverse else SWITCH_ADVICE)
+                    for advice in advice_order:
+                        if carrier == 'tidefs':
+                            with tidefs_mount(pool, f'{trial}-{mode}' if advice is None else f'{trial}-{mode}-{advice}') as mounted:
+                                def stats():
+                                    if workset_switch:
+                                        return switch_stats(pool)
+                                    if overlap_modes:
+                                        status = pool.status()
+                                        if ceph_budget:
+                                            assert status['mounted_read_cache']['dataset_limit_bytes'] == DATASET_BYTES
+                                        report = check_status(status)
+                                        assert report is not None
+                                        return report
+                                    return scan.tide_stats(pool)
+                                assert stats()['retained_bytes'] == 0
+                                measure(mounted, carrier, stats, advice)
+                        elif carrier == 'openzfs':
+                            with zfs_mount(zfs, member, zfs_point) as mounted:
+                                measure(mounted, carrier, scan.arc_stats, advice)
+                        else:
+                            kernel = carrier == 'ceph-kernel'
+                            point = kernel_point if kernel else fuse_point
+                            target = DATASET_BYTES if carrier == CEPH_BUDGET_ARM else None
+                            with reference.ceph_mount(runtime, point, kernel=kernel, object_cache_bytes=target) as mounted:
+                                socket = runtime / 'client.bench.asok'
+                                if not kernel:
+                                    assert socket.is_socket(), socket
+                                    scope = ({'set_files': mode} if workset_switch else
+                                             {'mode': mode} if overlap_modes else {'scan_files': mode})
+                                    observed = ceph_config(socket)
+                                    if ceph_budget or workset_switch:
+                                        assert observed == (target if target is not None else 200 << 20), observed
+                                    print(json.dumps(dict(carrier=carrier, trial=trial, **scope,
+                                                          client_oc_size=observed)), flush=True)
+                                measure(mounted, carrier, (lambda: {}) if kernel else (lambda: scan.ceph_stats(socket)), advice)
         with tidefs_mount(pool, 'verify', read_only=True) as mounted:
             verify(mounted / 'scan')
         with zfs_mount(zfs, member, zfs_point, read_only=True) as mounted:
@@ -395,9 +472,13 @@ if __name__ == '__main__':
                        help='pace warm reads during a scan with and without warm page discard')
     group.add_argument('--workset-switch', action='store_true',
                        help='pace first and repeated passes over two alternating working sets')
+    parser.add_argument('--page-residency', action='store_true',
+                        help='pair discarded and kept pages on fresh working-set mounts (no timing output)')
     parser.add_argument('--reverse', action='store_true', help='reverse the starting workload and carrier list')
     parser.add_argument('--paced-process', action='store_true', help='pace warm and scan reads in separate processes')
     args = parser.parse_args()
+    if args.page_residency and not args.workset_switch:
+        parser.error('--page-residency requires --workset-switch')
     modes = OVERLAP_MODES if args.ceph_budget else args.overlap_modes
     if args.paced_process and modes != OVERLAP_MODES:
         parser.error('--paced-process requires --overlap or --ceph-budget')
@@ -405,4 +486,4 @@ if __name__ == '__main__':
         parser.error('--reverse requires --overlap, --ceph-budget, --warm-page-advice, or --workset-switch')
     assert __debug__
     run(args.tidefs.resolve(strict=True), args.ceph_runtime.resolve(strict=True),
-        args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process, args.workset_switch)
+        args.rounds, modes, args.reverse, args.ceph_budget, args.paced_process, args.workset_switch, args.page_residency)

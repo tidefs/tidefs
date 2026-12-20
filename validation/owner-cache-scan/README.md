@@ -1850,6 +1850,48 @@ OpenZFS or CephFS.
 | Forward run | `eaf270e6cfe70ee3090a49db56c08bd5d7226c9433bfe73331247e3d457ed6f6` |
 | Reverse run | `2b3fc79206859075b463831c2d3b384fcb9214bdbb1e4cd3b65c40a776a34663` |
 
+#### Check which cache serves the working-set reads
+
+Run the same workload with `--owner-cache-workset-switch-pages` and
+`--owner-cache-workset-switch-pages-reverse` instead of the two flags
+above. Use a fresh mount for each discard and keep run. Only the discard
+run requests `POSIX_FADV_DONTNEED`. Both runs use `POSIX_FADV_RANDOM`
+on the open file descriptor. This mode reports counts, not latency.
+
+`mincore` samples the 32 Linux file pages of each 128 KiB read before
+advice, just before `pread`, and after it. The fixture unmaps each probe
+without accessing its data. After each run it checks the probe with a
+separate file: all 32 pages become resident after reading them through
+an `mmap`, including on OpenZFS. `mincore` does not report ARC, owner
+cache, or Ceph object-cache residency.
+
+With discard advice, none of the 19,000 probed reads found a resident
+Linux file page just before `pread`. Each TideFS read reached the owner.
+Without discard, TideFS and each CephFS client had all 32 file pages
+resident before every measured read except the first pass over B. TideFS
+recorded no owner probes for those resident reads. OpenZFS's buffered
+`pread` did not populate Linux file pages in either mode, and its ARC
+recorded demand reads in both.
+
+For 127 files per set, TideFS owner misses totaled 635 with discard
+and 127 without it. The 16 MiB CephFS/FUSE client sent 381 and 127 object
+reads, respectively. Neither number counts device reads. This is why the
+discard results describe a working set that reaches each filesystem's
+read path, not an ordinary warm buffered application. The two modes
+do not equate total memory use across the carriers.
+
+Both orders reproduced the page counts. One no-probe discard run
+reproduced the TideFS cache activity, OpenZFS demand-data misses, and
+CephFS/FUSE object read counts per pass. Across the three runs, all
+47,500 measured reads, 9,500 priming reads, and 7,620 file checks after
+read-only reimport or remount matched.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Discard first | `044f78acd38f9641746d725b566cb0d34ca65960181f753ff7ed716ba6c55031` |
+| Keep first | `9c9981e134b89cc6537856f36976b707e5a5b082f0e8473ef789b21dbd6a9864` |
+| Unprobed discard | `ea8fe4c2d7384f2c97d181dde1ae1f2da3bf032f53f52c0896573b713477b723` |
+
 ### Compare the same and sibling FUSE receivers during a scan
 
 Moving the scan to the sibling mount lowered overlapping warm-read
