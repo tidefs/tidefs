@@ -25010,11 +25010,15 @@ limit, the live mount still served reads during delivery, and the kill left
 no spool path. A kill before stdout starts can still leave a spool.
 Explicit file output is unchanged.
 
-**Taken — a013: project file allocation from the exported snapshot root.**
-Check ordinary Linux `snapshot export` file attributes when the live
-file has a different extent map or no longer exists. Match the saved
-EOF, bytes and allocated blocks without changing the member or the
-snapshot export claim. This does not cover volume snapshots.
+**Snapshot export reports the saved file allocation.** Linux FUSE now
+reports allocated blocks from the retained filesystem root, not the live
+extent map. The mounted regression failed on the stock build and passed
+with the fix. It checks exact bytes, EOF, inode identity and block counts
+through both paths and open descriptors after live truncation, unlink,
+hole filling and removal of a 1 MiB unwritten grant beyond EOF. Separate
+root, named filesystem and mirror export checks preserved read-only member
+access and released the import claim after unmount. This is file attribute
+reporting, not a change to Pool capacity or volume snapshots.
 
 **Live snapshot extraction to an explicit file preserves holes on Linux.**
 The old owner ran out of space extracting a 128 MiB sparse file into an 8 MiB
