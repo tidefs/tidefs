@@ -275,6 +275,54 @@ test retains the nonempty-file refusal. The first matched rerun wrapper
 stopped before boot due to a relative checksum path. The final row used
 the same candidate module as the 217 successful boots.
 
+### Resize a selected native sparse file
+
+The [installed `7ae7a29a1` row](../offline-transfer/README.md#installed-first-native-sparse-write-on-7ae7a29a1)
+first fails when shrinking a file whose first write landed beyond EOF.
+Two focused stock controls, cutting inside a hole and inside a stored
+row, returned `EOPNOTSUPP` and left the member byte-for-byte unchanged.
+The focused successor tests seed through the native writer and check:
+
+| Operation | Exact selected result |
+| --- | --- |
+| Seed `74185`'s unaligned cut at 4,908,378 | No data rows or new payload; both aliases read zeros up to the new EOF. |
+| Cut at 7 grains + 317 bytes through the second selected row | Retain the full row at index 6 with the same object and physical position; stage only the 317-byte prefix at index 7. |
+| Extend the resulting all-hole file by 4 grains + 17 bytes | Keep a selected zero-row layout and extent map; no data payload. |
+
+The 27 candidate boots cover successful selection and the first selector
+error, fencing, an unchanged read-only predecessor, exact writable repair,
+and native and FUSE cold handback. They check bytes, aliases, birth time,
+file position and a neighboring inode. The module was substituted into the
+otherwise exact `7ae7a29a1` CLI/kernel runtime; the boots are not evidence
+for an exact installed sparse-resize revision. The source audit checked
+289 closed theorems; it models row projection and allocation, not kernel,
+member, or physical-power semantics.
+
+The pinned row on that candidate still fails. The separate seed `74185`
+now completes both `write(512)` and `ftruncate(4908378)`, but the upstream
+row reports `write: Operation not supported` with seed `1797735143`. Ext4
+passes the row. Replaying that exact seed shows the first 512-byte write
+at 245,400,011 and the following cut to 166,321,601 both succeed. The
+next `write(512)` at 53,220,604, inside the resulting all-hole file,
+returns `EOPNOTSUPP`; ext4 completes all 10,000 iterations. Both guests
+sync and unmount cleanly. The candidate also passed all 229 prior native
+VFS boots. These results do not qualify a performance claim.
+
+| VM102 retained result | Checks SHA-256 |
+| --- | --- |
+| Unchanged installed baseline (`native-sparse-resize-installed-baseline.ftuCiJ`) | `7a0b369cbd4d6ecf8c9809b9b29225091314193a1b54a55724ff2f9c87c7b764` |
+| Resize build (`native-sparse-resize-build-retry.d1MsMK`) | `a872614431844b57e9d0beb3130e0e4a59a5bd6419a5cda720f3ec61429fb36d` |
+| Resize model (`native-sparse-resize-model.67DL2n`) | `81eef4a1d8bbaa7bc90b9fa7b7ed4ddf1cacf25d98ff5d37fb3bc912ad231383` |
+| Focused candidate (`native-sparse-resize-regression-wrapper-retry.NSeVmM`) | `bfd50fa698270f318a7bb779c90b804aaff15d8770aa75015035f729da0150b2` |
+| Matched pinned row (`native-sparse-resize-generic014.iukPun`) | `08c97ca3dcc380f93b0f211cec3412a1d39ba8df536fc90e3ceeb71bb6667eec` |
+| Matched failing seed (`native-sparse-resize-row-seed.1w8ppc`) | `d542b14ad230df551f70d8c426e0aa837bbe7d65c9a21ddaf85ad0adaf1b2c33` |
+| Prior native regressions (`native-sparse-resize-prior-regression.KLiOFc`) | `8cdfbe47b78fb21e1b7bc974f63ca2ababa6b8a2b651def45de5a37ce0312629` |
+
+The first build refused an unused initialization under warnings-as-errors.
+The first candidate runner stopped before boot on a relative path to the
+candidate base. Both failures are retained; all mounted candidate results
+above came from the corrected wrapper and offline-built module.
+
 ## Native creation and growth
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for

@@ -140,11 +140,100 @@ static void sparse_first(const char *op, const char *mode)
     CK(close(g) == 0 && close(alias) == 0 && close(a) == 0);
 }
 
+/* Start from the first native sparse write, not a FUSE substitute. The
+ * cross-grain seed exposes a nonzero first row index and a retained row. */
+static void sparse_resize_view(int fd, off_t start, size_t count, off_t eof)
+{
+    const off_t data_end = start + (off_t)count;
+    struct stat s;
+    CK(fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size == eof);
+    CK(s.st_nlink == 2 && (s.st_mode & 0777) == 0640);
+    const off_t first = start / GRAIN * GRAIN;
+    const off_t kept = eof < data_end ? eof : data_end;
+    CK(s.st_blocks == (kept > first ? (kept - first + 511) / 512 : 0));
+    for (off_t at = 0; at < eof;) {
+        const size_t n = eof - at > 32*1024 ? 32*1024 : (size_t)(eof - at);
+        CK(pread(fd, buf, n, at) == (ssize_t)n);
+        for (size_t i = 0; i < n; i++) {
+            off_t pos = at + (off_t)i;
+            CK(buf[i] == (pos < start || pos >= data_end ? 0 : payload[pos - start]));
+        }
+        at += n;
+    }
+    CK(pread(fd, buf, 1, eof) == 0);
+}
+
+static void sparse_resize(const char *op, const char *mode)
+{
+    const int through = !strcmp(op, "cliprow"), allhole = !strcmp(op, "holeextend");
+    CK(through || allhole || !strcmp(op, "cuthole"));
+    const off_t start = through ? 7 * GRAIN - 13 : 9811781;
+    const size_t count = through ? GRAIN : 512;
+    const off_t prior = allhole ? 4908378 : start + (off_t)count;
+    const off_t cut = through ? 7 * GRAIN + 317 : allhole ? 4908378 + 4 * GRAIN + 17 : 4908378;
+    for (size_t i = 0; i < count; i++) payload[i] = 1 + (i*37 + i/521) % 251;
+    if (!strcmp(mode, "seed")) {
+        int a = getfd("target", O_RDWR | O_CREAT | O_EXCL);
+        int g = getfd("guard", O_WRONLY | O_CREAT | O_EXCL);
+        CK(link("target", "alias") == 0);
+        CK(lseek(a, start, SEEK_SET) == start && write(a, payload, count) == (ssize_t)count);
+        if (allhole) CK(ftruncate(a, prior) == 0);
+        CK(fsync(a) == 0 && close(a) == 0);
+        CK(write(g, guard_bytes, sizeof guard_bytes) == sizeof guard_bytes && close(g) == 0);
+        return;
+    }
+    const int ack = !strcmp(mode, "ack"), fault = !strcmp(mode, "fault"), refuse = !strcmp(mode, "refuse");
+    const int edit = ack || fault || refuse, oldview = !strcmp(mode, "coldold");
+    int a = getfd("target", edit ? O_RDWR : O_RDONLY), alias = getfd("alias", O_RDONLY);
+    int g = getfd("guard", O_RDONLY);
+    ino_t guard = file(g, guard_bytes, sizeof guard_bytes, 1);
+    struct stat pre, post, linked;
+    CK(fstat(a, &pre) == 0 && fstat(alias, &linked) == 0 && pre.st_ino == linked.st_ino);
+    int err = 0;
+    if (edit) {
+        sparse_resize_view(a, start, count, prior);
+        sparse_resize_view(alias, start, count, prior);
+        CK(lseek(a, 37, SEEK_SET) == 37);
+        struct statx one, two;
+        CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &one) == 0 && (one.stx_mask & STATX_BTIME));
+        int rc = ftruncate(a, cut);
+        if (fault) {
+            CK(rc < 0 && errno == EIO);
+            CK(fstat(a, &post) < 0 && errno == EIO);
+            CK(pread(alias, buf, 1, 0) < 0 && errno == EIO);
+            err = EIO;
+        } else {
+            if (refuse) { CK(rc < 0 && errno == EOPNOTSUPP); err = EOPNOTSUPP; }
+            else CK(rc == 0);
+            sparse_resize_view(a, start, count, ack ? cut : prior);
+            sparse_resize_view(alias, start, count, ack ? cut : prior);
+            CK(fstat(a, &post) == 0 && post.st_ino == pre.st_ino);
+            CK(post.st_uid == pre.st_uid && post.st_gid == pre.st_gid);
+            CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &two) == 0 && (two.stx_mask & STATX_BTIME));
+            CK(one.stx_btime.tv_sec == two.stx_btime.tv_sec && one.stx_btime.tv_nsec == two.stx_btime.tv_nsec);
+            if (refuse) CK(compare(pre.st_mtim, post.st_mtim) == 0 && compare(pre.st_ctim, post.st_ctim) == 0);
+            CK(lseek(a, 0, SEEK_CUR) == 37);
+        }
+    } else {
+        CK(oldview || !strcmp(mode, "repair") || !strcmp(mode, "coldnew"));
+        sparse_resize_view(a, start, count, oldview ? prior : cut);
+        sparse_resize_view(alias, start, count, oldview ? prior : cut);
+        if (strcmp(mode, "repair")) CK(truncate("alias", 0) < 0 && errno == EROFS);
+    }
+    if (!fault) CK(file(g, guard_bytes, sizeof guard_bytes, 1) == guard);
+    marker(mode, err, pre.st_ino, guard);
+    CK(close(g) == 0 && close(alias) == 0 && close(a) == 0);
+}
+
 int main(int argc, char **argv)
 {
     const char *op = getenv("LENGTH_OP");
     CK(argc == 2 && op && chdir("/child") == 0);
     const char *mode = argv[1];
+    if (!strcmp(op, "cuthole") || !strcmp(op, "cliprow") || !strcmp(op, "holeextend")) {
+        sparse_resize(op, mode);
+        return 0;
+    }
     if (!strncmp(op, "sparse", 6)) {
         sparse_first(op, mode);
         return 0;
