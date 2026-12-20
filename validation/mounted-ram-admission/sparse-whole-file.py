@@ -14,7 +14,7 @@ from random import Random
 import subprocess as sp
 from tempfile import TemporaryDirectory
 
-from overlap_fixture import PAGE, WHOLE, open_reader, read, sample
+from overlap_fixture import BackingReads, PAGE, WHOLE, open_reader, read, sample
 from run import Pool, configure, require_private_runtime
 
 KINDS = ('hole', 'written-zero', 'dense')
@@ -55,12 +55,17 @@ def member_digest(pool):
         return file_digest(member, 'sha256').hexdigest()
 
 
-def arm(pool, anchor_count, anchors, group, kind, reverse, build, *, continuation=None):
+def arm(pool, anchor_count, anchors, group, kind, reverse, build, *, continuation=None, backing=None):
     label = f'{anchor_count}-{kind}-{build}'
     pool.mount(label, '--read-only', '--options', 'noatime')
     selected = dict(list(anchors.items())[:anchor_count])
     files = selected | group | (continuation or {})
     rows = {}
+    measured = ('arrival-1', 'arrival-2', 'arrival-3', 'anchor-return', 'arrival-return',
+                'dense-continuation-1', 'dense-continuation-2')
+    io = BackingReads(pool, backing, *measured) if backing else None
+    if io:
+        backing_pages = pool.member.stat().st_size // os.sysconf('SC_PAGE_SIZE')
     with ExitStack() as stack:
         fds = {name: open_reader(stack, pool, name) for name in files}
         layout = {'first_data': [first_data(fds[name]) for name in group],
@@ -75,8 +80,10 @@ def arm(pool, anchor_count, anchors, group, kind, reverse, build, *, continuatio
 
         def sweep(label, sequence):
             nonlocal before
+            start = io.start(label) if io and label in measured else None
             for name in sequence:
                 read(fds[name], files[name])
+            traffic = io.finish(start) if start is not None else None
             after, resident, charge = sample(pool)
             delta = {key: after[key] - before[key] for key in FIELDS}
             assert delta['hits'] + delta['misses'] == len(sequence), (label, delta)
@@ -88,6 +95,10 @@ def arm(pool, anchor_count, anchors, group, kind, reverse, build, *, continuatio
                                zero_files=resident.get('zero_files', 0),
                                zero_bytes=resident.get('zero_file_logical_bytes', 0),
                                table_bytes=resident['table_bytes'], two_chance_bytes=resident['two_chance_bytes'])
+            if traffic is not None:
+                expected = 0 if backing == 'ext4-cold' else backing_pages
+                assert traffic['resident_member_pages_before_pass'] == expected, (label, traffic)
+                rows[label]['backing'] = traffic
             before = after
             return resident
 
@@ -175,9 +186,14 @@ def payload(kind, index):
 
 def main(args):
     require_private_runtime()
+    if args.backing:
+        fs = sp.check_output(['findmnt', '-n', '-o', 'FSTYPE', '-T', args.scratch], text=True, timeout=5).strip()
+        assert fs == 'ext4', (args.scratch, fs)
     configure('one')
     anchors = {f'anchor-{i}': bytes([i+1]) * WHOLE for i in range(127)}
     kinds = (*KINDS, 'late-nonzero') if args.candidate else KINDS
+    if args.arrival_kind:
+        kinds = (args.arrival_kind,)
     arrivals = {kind: {f'{kind}-{i}': payload(kind, i) for i in range(ARRIVALS)} for kind in kinds}
     builds = [('before', args.cli), ('candidate', args.candidate)] if args.candidate else [('single', args.cli)]
     if args.candidate_first:
@@ -187,20 +203,27 @@ def main(args):
         slot_group = {f'slot-hole-{i}': bytes(4 * PAGE) for i in range(ARRIVALS)}
         pool = Pool(args.cli, Path(root) / 'pool', b's')
         try:
-            seed_anchors = anchors | slot_anchors if args.candidate else anchors
-            seed_arrivals = arrivals | {'hole': arrivals['hole'] | slot_group} if args.candidate else arrivals
+            seed_anchors = anchors | slot_anchors if args.candidate and not args.backing else anchors
+            seed_arrivals = arrivals | {'hole': arrivals['hole'] | slot_group} if args.candidate and not args.backing else arrivals
             seed(pool, seed_anchors, seed_arrivals)
             sealed = member_digest(pool)
-            sizes = (127, 63) if args.reverse else (63, 127)
+            sizes = (127,) if args.backing else ((127, 63) if args.reverse else (63, 127))
             order = kinds[::-1] if args.reverse else kinds
             for n in sizes:
                 for kind in order:
                     for build, cli in builds:
                         pool.cli = cli
-                        result = arm(pool, n, anchors, arrivals[kind], kind, args.reverse, build)
+                        result = arm(pool, n, anchors, arrivals[kind], kind, args.reverse, build, backing=args.backing)
                         assert member_digest(pool) == sealed
                         print(json.dumps(result), flush=True)
-            if args.candidate:
+            if args.backing and not args.arrival_kind:
+                for build, cli in builds:
+                    pool.cli = cli
+                    result = arm(pool, 127, anchors, arrivals['hole'], 'hole-then-dense',
+                                 args.reverse, build, continuation=arrivals['dense'], backing=args.backing)
+                    assert member_digest(pool) == sealed
+                    print(json.dumps(result), flush=True)
+            if args.candidate and not args.backing:
                 for build, cli in builds:
                     pool.cli = cli
                     result = arm(pool, 256, slot_anchors, slot_group, 'hole', args.reverse, build)
@@ -230,8 +253,14 @@ if __name__ == '__main__':
     parser.add_argument('--reverse', action='store_true', help='reverse the size and arrival order')
     parser.add_argument('--candidate', type=lambda name: Path(name).resolve(strict=True))
     parser.add_argument('--candidate-first', action='store_true')
+    parser.add_argument('--backing', choices=('ext4-cold', 'ext4-warm'),
+                        help='measure backing reads after priming 127 anchors on a private ext4 member')
+    parser.add_argument('--arrival-kind', choices=(*KINDS, 'late-nonzero'),
+                        help='limit the ext4 backing run to one arrival type')
     args = parser.parse_args()
-    if args.candidate_first and args.candidate is None:
-        parser.error('--candidate-first requires --candidate')
+    if (args.candidate_first or args.backing) and args.candidate is None:
+        parser.error('--candidate-first and --backing require --candidate')
+    if args.arrival_kind and not args.backing:
+        parser.error('--arrival-kind requires --backing')
     assert __debug__
     main(args)

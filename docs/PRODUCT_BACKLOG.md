@@ -35873,10 +35873,12 @@ original files incurred more misses than the trial saved. Leaving
 the remnant at zero chances on creation does not make it revocable
 after a hit. Keep the current eviction rule for this case.
 
-**Taken — snajpagent, measure backing reads after compact zero fills.**
-Replay the mounted zero and nonzero workloads on the same ext4 member
-with verified cold and warm backing pages. Separate owner misses from
-storage traffic. No runtime change.
+**Measure backing reads after compact zero fills.** The [matched ext4
+replay](../validation/mounted-ram-admission/README.md#measure-backing-reads-avoided-by-compact-whole-file-zeros)
+avoided about 6.46 MiB of guest reads after holes or written zeros and
+1.69–1.71 MiB after holes followed by a dense continuation. Warm backing
+and the two nonzero controls had no change in guest read bytes. No
+runtime change.
 
 **Retain exact all-zero whole-file read results.** The owner can retain
 verified bytes as a length and a cache slot without a per-file payload

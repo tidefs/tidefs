@@ -1474,6 +1474,60 @@ read-only workload arms left the exported member unchanged.
 | Before build first | `06d6dde6c93728781f5ff9783c8211cdd905c566ddecfaf2c4a680e3a5c5d880` |
 | Compact build first | `70019fd98dbfc94e46ebd641bd1d0d520a4de57b678f7e13f5bb6434d4ec2cf1` |
 
+### Measure backing reads avoided by compact whole-file zeros
+
+Use a private scratch directory on an ext4 guest partition. Supply the
+same two builds as in the compact whole-file comparison. Run cold and
+warm, starting with each build in turn:
+
+```sh
+for mode in ext4-cold ext4-warm; do
+    python3 -B validation/mounted-ram-admission/sparse-whole-file.py BEFORE SCRATCH --candidate AFTER --backing "$mode"
+    python3 -B validation/mounted-ram-admission/sparse-whole-file.py BEFORE SCRATCH --candidate AFTER --backing "$mode" --reverse --candidate-first
+done
+```
+
+This mode primes 127 dense files of 128 KiB against the 16 MiB dataset
+cache limit. Before each measured pass, it changes only the disposable
+256 MiB member's page residency and checks it with `mincore`: zero of
+65,536 pages for cold or all 65,536 for warm. It still drops each FUSE
+file's client pages before each read, and requires one owner probe per
+read. `--arrival-kind written-zero` limits this run to one test pair.
+
+The Linux `7.0.0-44-generic` runs used the compact layout from
+`tidefs/tidefs@a103c6dcd7` against `tidefs/tidefs@6f8981df2c`. The owner
+process's `read_bytes` and the guest partition's completed read bytes
+agreed in every measured pass. The table covers the passes after priming.
+
+| Arrival workload | Cold guest read bytes avoided, before first / compact first | Warm guest read bytes, before → after |
+| --- | ---: | ---: |
+| Holes | 6,787,072 / 6,770,688 | 0 → 0 |
+| Written zeros | 6,782,976 / 6,778,880 | 0 → 0 |
+| Dense | 0 / 0 | 0 → 0 |
+| Last-byte nonzero | 0 / 0 | 0 → 0 |
+| Holes, then another dense set | 1,789,952 / 1,773,568 | 0 → 0 |
+
+In each zero-only workload, the 49 misses on the dense return accounted
+for 6,692,864–6,709,248 cold guest bytes before the change and zero after.
+The rest of the savings came from the second pass over the zero files.
+In the mixed continuation, the second new dense pass cost about 2.08 MiB
+more and the last hole reread cost 76 KiB more. The anchor return more
+than offset those additional reads. Backing warmth changed neither the
+owner activity nor residency for a given build and workload. These
+counters do not measure host-device transfers or latency.
+
+The 40 workload mounts passed 23,136 exact sweep reads (7,896 in 216
+measured passes), 640 short reads crossing EOF and 640 EOF checks. On
+separate read-only reimports, all 5,848 file checks passed. The exported
+member stayed byte-identical across the arms in each run.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Cold, before first | `ba5e23e32503ec7629b2caeb5a05118195f2ba707fd848a00cd0975b1e31e937` |
+| Cold, compact first | `54fb0dea5a4e98ce567a82d02c3af17b89f124ada551e1b7fdd3955e53d46e54` |
+| Warm, before first | `46bc0f8a0e1bc36c341d612dc85c07c09c17287be932eafa37e7d881dbe32f3f` |
+| Warm, compact first | `a869a0162b871f96d207773bd262278c5a8ff796ce106eb746a3c63c9800ced1` |
+
 ### Measure backing reads and admission after an overwrite
 
 With room in the dataset, refresh avoided both nine-read window
