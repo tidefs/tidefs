@@ -33,7 +33,7 @@ int tidefs_ordinary_grow(const void *mount, u64 ino, u64 at, const u8 *bytes, si
 			 u64 timestamp, struct tidefs_ordinary_attr *attr);
 int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
 int tidefs_ordinary_namespace_ready(const void *mount);
-int tidefs_ordinary_truncate(const void *mount, u64 ino, s64 stamp,
+int tidefs_ordinary_truncate(const void *mount, u64 ino, u64 eof, s64 stamp,
                              struct tidefs_ordinary_attr *out);
 int tidefs_ordinary_set_times(const void *mount, u64 ino, u8 fields, s64 atime,
                               s64 mtime, s64 ctime, struct tidefs_ordinary_attr *out);
@@ -565,7 +565,7 @@ static int tidefs_ordinary_truncate_named(struct mnt_idmap *idmap,
 	 * Do not turn privilege stripping or a combined metadata edit into a
 	 * size-only operation. Linux has already checked O_TRUNC write access.
 	 */
-	if (attrs->ia_size != 0 || (attrs->ia_valid & ~allowed) ||
+	if (attrs->ia_size < 0 || (attrs->ia_valid & ~allowed) ||
 	    (inode->i_mode & (S_ISUID | S_ISGID)) ||
 	    ((attrs->ia_valid & ATTR_OPEN) && !(attrs->ia_valid & ATTR_FILE)) ||
 	    ((attrs->ia_valid & ATTR_FILE) && !(attrs->ia_valid & ATTR_OPEN) &&
@@ -577,7 +577,7 @@ static int tidefs_ordinary_truncate_named(struct mnt_idmap *idmap,
 	if (!tidefs_ordinary_ns(attrs->ia_ctime, &stamp))
 		return -EOVERFLOW;
 	mutex_lock(&view->io);
-	rc = tidefs_ordinary_truncate(view->state, inode->i_ino, stamp, &applied);
+	rc = tidefs_ordinary_truncate(view->state, inode->i_ino, attrs->ia_size, stamp, &applied);
 	if (!rc) {
 		i_size_write(inode, applied.size);
 		inode->i_blocks = applied.blocks;

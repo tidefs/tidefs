@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Append to a dense ordinary native file without rewriting full chunks.
+//! Edit the EOF of a dense native file without rewriting retained full chunks.
 use super::{
     content::File,
     envelope::{self, metadata_key, u64_at},
@@ -22,7 +22,7 @@ use crate::{
     },
     volume_keys_wire,
 };
-use kernel::{error::code, prelude::*};
+use kernel::{error::code, prelude::*, rbtree::{RBTree, RBTreeNode}};
 
 const GRAIN: u64 = 131_072; // TIDEFS_ORDINARY_GROW_MAX in the Linux adapter
 const LIMIT: usize = GRAIN as usize;
@@ -30,6 +30,13 @@ const FIXED_OBJECTS: usize = 6;
 const LAYOUT_HEADER: usize = 52;
 const CHUNK_ROW: usize = 40;
 const CHUNK_HEADER: usize = 44;
+
+pub(super) struct Shrink {
+    pub(super) inode: u64,
+    pub(super) birth: u64,
+    pub(super) eof: u64,
+    pub(super) timestamp: i64,
+}
 
 pub(super) struct Extend<'a> {
     pub(super) inode: u64,
@@ -64,31 +71,62 @@ pub(super) fn plan(
     key: &[u8; 32],
     recovery: Option<(u64, u64)>,
 ) -> Result<(KVVec<NewObject>, u64)> {
+    plan_edit(held, reference, selected, state, r, None, key, recovery)
+}
+
+#[inline(never)]
+pub(super) fn shrink(
+    held: &VerifiedPoolRoot<'_>, reference: Dataset, selected: &wire::Commit,
+    state: &envelope::Verified, r: &Shrink, key: &[u8; 32], recovery: Option<(u64, u64)>,
+) -> Result<(KVVec<NewObject>, u64)> {
+    let (attr, birth, _, _) = state.namespace.truncate_base(r.inode)?;
+    if birth != r.birth || r.eof == 0 || r.eof >= attr.size() {
+        return Err(unsupported());
+    }
+    let edit = Extend { inode: r.inode, offset: attr.size(), timestamp: r.timestamp as u64, bytes: &[] };
+    plan_edit(held, reference, selected, state, &edit, Some(r.eof), key, recovery)
+}
+
+#[inline(never)]
+fn plan_edit(
+    held: &VerifiedPoolRoot<'_>, reference: Dataset, selected: &wire::Commit,
+    state: &envelope::Verified, r: &Extend<'_>, shrink_to: Option<u64>,
+    key: &[u8; 32], recovery: Option<(u64, u64)>,
+) -> Result<(KVVec<NewObject>, u64)> {
     let root = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     if !state.inline
         || !root.reclaim_cursors.is_empty()
         || root.datasets().any(|d| d.kind == 3)
-        || r.bytes.is_empty()
-        || r.timestamp > i64::MAX as u64
+        || (shrink_to.is_none() && (r.bytes.is_empty() || r.timestamp > i64::MAX as u64))
     {
         return Err(unsupported());
     }
     let (version, file, old_stamp) = state.namespace.growth_base(r.inode, r.offset)?;
-    if r.bytes.len() > LIMIT || r.timestamp < old_stamp {
+    if shrink_to.is_none() && (r.bytes.len() > LIMIT || r.timestamp < old_stamp) {
         return Err(unsupported());
     }
-    let size = r
-        .offset
-        .checked_add(r.bytes.len() as u64)
-        .filter(|&n| n <= i64::MAX as u64)
-        .ok_or(code::EOVERFLOW)?;
-    let stable = usize::try_from(r.offset / GRAIN).map_err(|_| unsupported())?;
+    let size = if let Some(eof) = shrink_to { eof } else {
+        r.offset.checked_add(r.bytes.len() as u64).filter(|&n| n <= i64::MAX as u64)
+            .ok_or(code::EOVERFLOW)?
+    };
+    let stable = usize::try_from(size.min(r.offset) / GRAIN).map_err(|_| unsupported())?;
     let old_count = usize::try_from(r.offset.div_ceil(GRAIN)).map_err(|_| unsupported())?;
     if file.len() != old_count {
         return Err(unsupported()); // sparse predecessor
     }
-    let prev = tail(file, r.offset)?;
-    let split = r.bytes.len().min(GRAIN as usize - prev.len());
+    let (first, second) = if shrink_to.is_some() {
+        let len = (size % GRAIN) as usize;
+        let prefix = if len == 0 { &[][..] } else {
+            let extent = file.get(stable).ok_or_else(unsupported)?;
+            if extent.start != stable as u64 * GRAIN { return Err(unsupported()); }
+            extent.resident()?.get(..len).ok_or_else(unsupported)?
+        };
+        ((&[][..], prefix), (&[][..], &[][..]))
+    } else {
+        let prev = tail(file, r.offset)?;
+        let split = r.bytes.len().min(GRAIN as usize - prev.len());
+        ((prev, &r.bytes[..split]), (&[][..], &r.bytes[split..]))
+    };
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
     if generation != reference.generation.checked_add(1).ok_or(code::EOVERFLOW)? {
         return Err(unsupported());
@@ -141,8 +179,8 @@ pub(super) fn plan(
     let index = stable as u64;
     let mut chunks = KVVec::new();
     for (i, old_data, next_data) in [
-        (index, prev, &r.bytes[..split]),
-        (index + 1, &[][..], &r.bytes[split..]),
+        (index, first.0, first.1),
+        (index + 1, second.0, second.1),
     ] {
         if next_data.is_empty() {
             continue;
@@ -168,6 +206,7 @@ pub(super) fn plan(
             version,
             file,
             size,
+            shrink: shrink_to.is_some(),
             stable,
             old_layout,
             new_layout,
@@ -187,6 +226,7 @@ struct Plan<'a> {
     version: u64,
     file: &'a File,
     size: u64,
+    shrink: bool,
     stable: usize,
     old_layout: [u8; 32],
     new_layout: [u8; 32],
@@ -204,11 +244,11 @@ fn layout(
     r: &Extend<'_>,
     o: &Plan<'_>,
     chunks: &[NewObject],
-) -> Result<(KVVec<u8>, Option<[u8; 32]>)> {
+) -> Result<(KVVec<u8>, RBTree<[u8; 32], ()>)> {
     let count = o.stable + chunks.len();
     let stop = LAYOUT_HEADER + o.stable * CHUNK_ROW;
     let mut layout = KVVec::from_elem(0, LAYOUT_HEADER + count * CHUNK_ROW, GFP_KERNEL)?;
-    let mut drop = None;
+    let mut drop = RBTree::new();
     if let Some(old) = old {
         if !old.starts_with(&wire::CONTENT_MANIFEST_SPARSE_MAGIC)
             || u32_at(old, 36)? != GRAIN as u32
@@ -225,8 +265,9 @@ fn layout(
             if index != i as u64 || version == 0 || o.file[i].start != index * GRAIN {
                 return Err(unsupported());
             }
-            if i == o.stable {
-                drop = Some(chunk_key(o.id, r.inode, version, index));
+            if i >= o.stable {
+                let key = chunk_key(o.id, r.inode, version, index);
+                drop.insert(RBTreeNode::new(key, (), GFP_KERNEL)?);
             }
         }
         layout[LAYOUT_HEADER..stop].copy_from_slice(&old[LAYOUT_HEADER..stop]);
@@ -288,6 +329,7 @@ fn prepare(
         )?);
     }
     let (layout, drop) = layout(prior.as_deref(), r, &o, &graph)?;
+    let dropped = drop.iter().count();
     let last_stable = if o.stable > 0 {
         let at = LAYOUT_HEADER + (o.stable - 1) * CHUNK_ROW;
         Some(chunk_key(
@@ -305,9 +347,12 @@ fn prepare(
         return Err(unsupported());
     }
     for offset in [tail + 12, tail + 20] {
-        let total = u64_at(&sb, offset)?
-            .checked_add(r.bytes.len() as u64)
-            .ok_or(code::EOVERFLOW)?;
+        let total = u64_at(&sb, offset)?;
+        let total = if o.shrink {
+            total.checked_sub(r.offset - o.size).ok_or_else(dirty)?
+        } else {
+            total.checked_add(r.bytes.len() as u64).ok_or(code::EOVERFLOW)?
+        };
         set64(&mut sb, offset, total);
     }
     set64(&mut sb, 20, o.generation);
@@ -317,7 +362,7 @@ fn prepare(
     let mut map_index = None;
     let mut sb_index = None;
     let mut old_map = None;
-    let mut dropped_chunk = false;
+    let mut dropped_chunks = 0;
     let mut staged_chunks = false;
     let inode_row = state.namespace.inode_row(r.inode)?;
     for (i, row) in state.manifest[wire::MANIFEST_HEADER..]
@@ -371,8 +416,8 @@ fn prepare(
                 staged_chunks = true;
                 continue;
             }
-            5 if Some(k) == drop => {
-                dropped_chunk = true;
+            5 if drop.get(&k).is_some() => {
+                dropped_chunks += 1;
                 continue;
             }
             7 => {
@@ -388,10 +433,10 @@ fn prepare(
                     }
                     for (n, extent) in o.file.iter().enumerate() {
                         let entry = map.entry(n);
-                        let data = extent.resident()?;
                         if u64_at(entry, 0)? != extent.start
-                            || u64_at(entry, 8)? != data.len() as u64
-                            || (n == o.stable && entry[26..58] != *blake3::hash(data).as_bytes())
+                            || u64_at(entry, 8)? != extent.len as u64
+                            || (n == o.stable && (!o.shrink || !graph.is_empty())
+                                && entry[26..58] != *blake3::hash(extent.resident()?).as_bytes())
                         {
                             return Err(unsupported());
                         }
@@ -419,7 +464,7 @@ fn prepare(
         manifest.extend_from_slice(row, GFP_KERNEL)?;
     }
     if !staged_chunks
-        || dropped_chunk != drop.is_some()
+        || dropped_chunks != dropped
         || manifest.len() > wire::MANIFEST_INLINE_BYTES
     {
         return Err(unsupported());
@@ -459,7 +504,7 @@ fn prepare(
     let count = (manifest.len() - wire::MANIFEST_HEADER) / wire::MANIFEST_ROW_BYTES;
     if count as u64
         != selected.manifest_entries + (if initial { 2 } else { 0 }) + graph.len() as u64
-            - u64::from(dropped_chunk)
+            - dropped_chunks as u64
     {
         return Err(dirty());
     }
@@ -529,6 +574,9 @@ pub(super) fn recover(
         metadata_key(id, &wire::manifest_name(next.transaction)),
         wire::MANIFEST_INLINE_BYTES,
     )?;
+    if recover_shrink(held, row, reference, selected, next, state, key, started, &manifest)? {
+        return Ok(());
+    }
     let last = staged_chunk(held, &manifest, last_seq)?;
     let inode = u64_at(&last, 12)?;
     let old_size = state.namespace.size(inode)?;
@@ -588,4 +636,38 @@ pub(super) fn recover(
     )?;
     verify_prepared_graph(held, row, reference, &graph)?;
     p.seal(held, started)
+}
+
+#[inline(never)]
+fn recover_shrink(
+    held: &VerifiedPoolRoot<'_>, row: usize, reference: Dataset, selected: &wire::Commit,
+    next: &wire::Commit, state: &envelope::Verified, key: &[u8; 32], started: &mut bool,
+    manifest: &[u8],
+) -> Result<bool> {
+    let p = held.prepared.as_ref().ok_or_else(dirty)?;
+    let inode_seq = p.sequence.checked_sub(2 * FIXED_OBJECTS as u64).ok_or_else(dirty)?;
+    let objects = held.objects();
+    let rows = manifest.get(wire::MANIFEST_HEADER..).ok_or_else(dirty)?;
+    let mut edit = None;
+    for edge in rows.chunks_exact(wire::MANIFEST_ROW_BYTES) {
+        if edge[0] != 2 || held.index.sequence(edge[4..36].try_into().map_err(|_| dirty())?) != Some(inode_seq) {
+            continue;
+        }
+        let data = read_edge(&objects, edge, 144)?;
+        let inode = u64_at(&data, 12)?;
+        let eof = u64_at(&data, 52)?;
+        if eof == 0 || eof >= state.namespace.size(inode)? || u64_at(&data, 60)? != next.generation {
+            return Ok(false);
+        }
+        let (_, birth, _, _) = state.namespace.truncate_base(inode)?;
+        if edit.is_some() { return Err(dirty()); }
+        edit = Some(Shrink { inode, birth, eof, timestamp: u64_at(&data, MTIME_OFFSET)? as i64 });
+    }
+    let Some(edit) = edit else { return Ok(false); };
+    let first = inode_seq.checked_sub(if edit.eof % GRAIN == 0 { 0 } else { 2 }).ok_or_else(dirty)?;
+    let birth = p.placement.checked_sub((p.sequence - first) / 2).filter(|&x| x != 0).ok_or_else(dirty)?;
+    let (graph, _) = shrink(held, reference, selected, state, &edit, key, Some((first, birth)))?;
+    verify_prepared_graph(held, row, reference, &graph)?;
+    p.seal(held, started)?;
+    Ok(true)
 }

@@ -93,6 +93,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'NativeDirectoryMove.counts_transfer_only_on_crossing',
                 'NativeDirectoryMove.selecting_exact_move_keeps_subtree',
                 'NativeDirectoryMove.nonmatching_move_cannot_replace_predecessor',
+                'AuthenticatedMappingResize.at_most_one_chunk_straddles',
+                'AuthenticatedMappingResize.aligned_cut_needs_no_boundary_rewrite',
                 'NativeNamedResize.failed_publication_keeps_view',
                 'NativeNamedResize.stale_incarnation_cannot_resize',
                 'NativeNamedResize.new_eof_is_exact',
@@ -176,7 +178,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
                 'VolumeResize.changed_budget', 'VolumeResize.growth_preserves',
                 'VolumeResize.observe_exact', 'VolumeResize.mixed_no_writer', 'VolumeResize.change_requires_clean']
-    (work / 'Audit.v').write_text('Require Import NativeNamedResize Rename RenameRust RenameEffects NativeRename NativeCrossRename NativeMoveAccounting NativeMovePaths NativeManifestSplit NativeMoveSplitJoin NativeMoveJoin NativeMoveLeaf NativeMoveReadback NativeRetainedPairs NativeHardLink NativeAliasUnlink NativeAliasMove NativeAppendOffset NativeDirectoryMove NativeDirectoryReplacement NativeExchange NativeLinkedCheckpoint NativePendingAlias NativeReplace NativeLinkedVictim NativeRmdir NativeSuccessorHandoff NativeRetainedFrontier NativeManifestRows NativeDirSync NativeResidentChunk MountedReplacement NativeDetached NativeWritableVictim LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import AuthenticatedMappingResize NativeNamedResize Rename RenameRust RenameEffects NativeRename NativeCrossRename NativeMoveAccounting NativeMovePaths NativeManifestSplit NativeMoveSplitJoin NativeMoveJoin NativeMoveLeaf NativeMoveReadback NativeRetainedPairs NativeHardLink NativeAliasUnlink NativeAliasMove NativeAppendOffset NativeDirectoryMove NativeDirectoryReplacement NativeExchange NativeLinkedCheckpoint NativePendingAlias NativeReplace NativeLinkedVictim NativeRmdir NativeSuccessorHandoff NativeRetainedFrontier NativeManifestRows NativeDirSync NativeResidentChunk MountedReplacement NativeDetached NativeWritableVictim LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

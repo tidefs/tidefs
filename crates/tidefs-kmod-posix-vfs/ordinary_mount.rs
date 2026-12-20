@@ -192,6 +192,7 @@ fn verify_published(
 enum Mutation<'a> {
     Create(&'a create::Create<'a>),
     Grow(&'a growth::Extend<'a>),
+    Shrink(&'a growth::Shrink),
     Rename(&'a rename::Rename<'a>),
     Unlink(&'a unlink::Unlink<'a>),
     Times(&'a times::Times),
@@ -274,6 +275,10 @@ fn plan_mutation(
             let (graph, birth) = growth::plan(&held, reference, &root, &state, r, key, None)?;
             (graph, Some(birth))
         }
+        Mutation::Shrink(r) => {
+            let (graph, birth) = growth::shrink(&held, reference, &root, &state, r, key, None)?;
+            (graph, Some(birth))
+        },
         Mutation::Rename(r) => (
             rename::plan(&held, reference, &root, &state, r, key, None,
                 pending.as_ref().map(|(file, birth)| (file, *birth)))?,
@@ -1446,7 +1451,7 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
 
 #[no_mangle]
 unsafe extern "C" fn tidefs_ordinary_truncate(
-    mount: *const c_void, inode: u64, stamp: i64, out: *mut namespace::Attr,
+    mount: *const c_void, inode: u64, eof: u64, stamp: i64, out: *mut namespace::Attr,
 ) -> i32 {
     // SAFETY: C pins the inode and mount, owns the inode and I/O locks,
     // checks legal setattr flags and supplies private result storage.
@@ -1465,15 +1470,17 @@ unsafe extern "C" fn tidefs_ordinary_truncate(
             let request = times::Times {
                 inode, atime: None, mtime: Some(stamp), ctime: stamp, truncate_birth: Some(birth),
             };
+            let shrink = growth::Shrink { inode, birth, eof, timestamp: stamp };
+            let edit = if eof == 0 { Mutation::Times(&request) } else { Mutation::Shrink(&shrink) };
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
             let mut started = false;
             let operation = mutate(
-                member, target, &live.key, Mutation::Times(&request), &mut started,
+                member, target, &live.key, edit, &mut started,
                 &mut live.frontier, resident,
             ).and_then(|(ns, writer)| {
                 let (attr, actual_birth, _, _) = ns.truncate_base(inode)?;
-                if birth != actual_birth || !old.matches_truncate(&attr, stamp) {
+                if birth != actual_birth || !old.matches_truncate(&attr, eof, stamp) {
                     return Err(ordinary::dirty());
                 }
                 *out = attr;

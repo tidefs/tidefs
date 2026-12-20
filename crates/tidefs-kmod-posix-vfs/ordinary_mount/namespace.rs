@@ -66,9 +66,9 @@ impl Attr {
         self == *expected
     }
 
-    pub(super) fn matches_truncate(mut self, next: &Self, timestamp: i64) -> bool {
-        self.size = 0;
-        self.blocks = 0;
+    pub(super) fn matches_truncate(mut self, next: &Self, eof: u64, timestamp: i64) -> bool {
+        self.size = eof;
+        self.blocks = eof.div_ceil(512); // admitted dense native prefix
         self.times[1] = timestamp;
         self.times[2] = timestamp;
         self == *next
