@@ -448,8 +448,12 @@ impl LocalFileSystem {
         read_cache_budget: tidefs_cache_core::Governor,
     ) -> Result<SnapshotExportSession> {
         let (summary, exported_state) = self.load_snapshot_export_state(snapshot_name.as_ref())?;
+        // Inode attributes must use the allocation map from the same root
+        // as the namespace and contents, not from the live filesystem.
+        let allocator = crate::allocator_from_committed_extents(&exported_state)?;
         self.stop_background_scheduler();
         self.state = exported_state;
+        self.extent_allocator = std::sync::Arc::new(allocator);
         self.auto_commit = false;
         let owner = SharedPoolDatasetOwner::with_read_cache_budget(self, read_cache_budget);
         let mut engine = VfsLocalFileSystem::from_shared_filesystem(owner).with_read_only();
