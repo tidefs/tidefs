@@ -1164,81 +1164,55 @@ pub(crate) fn report_inventory(
     }
     pools.sort_unstable();
     pools.dedup();
-    let list_pools = command == "pool" && operation == "list";
-    let status_pools = command == "pool" && operation == "status";
+    let list_pools = (command, operation) == ("pool", "list");
+    let status_pools = (command, operation) == ("pool", "status");
+    let owner_operation = if list_pools { "status" } else { operation };
+    let owner_json = json || list_pools;
     let mut rows = Vec::new();
     let mut found = false;
     let mut text_output = Ok(());
-    for uuid in pools {
-        let manifest = match read_manifest_if_exists(&owner_manifest_path(&root, &uuid)) {
-            Ok(Some(manifest)) => manifest,
+    // Avoid serial connection deadlines without starting a thread or holding a
+    // response buffer for every registered Pool. Merge in UUID order, not
+    // reply order, and keep stdout outside the workers.
+    const READOUTS_AT_ONCE: usize = 4;
+    let readouts = pools.chunks(READOUTS_AT_ONCE).flat_map(|batch| {
+        let get = |uuid| read_inventory_owner(&root, command, owner_operation, owner_json, &args, uuid);
+        if let &[uuid] = batch {
+            return vec![(uuid, get(uuid))];
+        }
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = batch.iter().map(|&uuid| (uuid,
+                std::thread::Builder::new().spawn_scoped(scope, move || get(uuid)),
+            )).collect();
+            workers.into_iter().map(|(uuid, worker)| {
+                let result = match worker {
+                    Ok(worker) => worker.join().unwrap_or_else(|_| Err(format!(
+                        "{}: inventory readout worker failed", hex_uuid(&uuid),
+                    ))),
+                    // If the host cannot create a thread, this slot can run on
+                    // the caller without increasing the batch's concurrency.
+                    Err(_) => get(uuid),
+                };
+                (uuid, result)
+            }).collect::<Vec<_>>()
+        })
+    });
+    for (uuid, result) in readouts {
+        let (pool, response) = match result {
+            Ok(Some(observation)) => observation,
             Ok(None) => continue,
-            Err(err) => {
-                errors.push(request_error_message(err));
+            Err(error) => {
+                errors.push(error);
                 continue;
             }
-        };
-        // The socket protocol is the userspace carrier, not a kernel UAPI client.
-        if !matches!(
-            manifest_owner_kind(&manifest),
-            Some("fuse" | "ublk" | "daemon" | "userspace") | None
-        ) {
-            continue;
-        }
-        let Some(pool) =
-            manifest_pool_name(&manifest).filter(|_| manifest_uuid_matches(&manifest, &uuid))
-        else {
-            errors.push(format!(
-                "invalid live-owner manifest identity for {}",
-                hex_uuid(&uuid)
-            ));
-            continue;
         };
         let route = LivePoolRoute {
             command,
-            operation: if list_pools { "status" } else { operation },
-            pool,
+            operation: owner_operation,
+            pool: &pool,
             pool_uuid: Some(uuid),
-            json: json || list_pools,
+            json: owner_json,
             args: args.clone(),
-        };
-        let result = manifest_socket_endpoint(&manifest, &route).and_then(|path| {
-            match try_connect_owner_socket(&path) {
-                Ok(stream) => {
-                    let request = live_owner_request(&route)?;
-                    exchange_live_owner_readout(stream, &request, "inventory").map(Some)
-                }
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-                    ) =>
-                {
-                    Ok(None)
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    Err(LiveOwnerRequestError::Unavailable(format!(
-                        "connect {}: live owner connection queue is full; retry inventory",
-                        path.display()
-                    )))
-                }
-                Err(err) => Err(LiveOwnerRequestError::Unavailable(format!(
-                    "connect {}: {err}",
-                    path.display()
-                ))),
-            }
-        });
-        let response = match result {
-            Ok(Some(response)) => response,
-            Ok(None) => continue,
-            Err(err) => {
-                errors.push(format!(
-                    "{pool} ({}): {}",
-                    hex_uuid(&uuid),
-                    request_error_message(err)
-                ));
-                continue;
-            }
         };
         let result = if response.exit_code != 0 {
             match response.body {
@@ -1337,6 +1311,42 @@ pub(crate) fn report_inventory(
     if !errors.is_empty() {
         process::exit(1);
     }
+}
+
+fn read_inventory_owner(
+    root: &Path,
+    command: &str,
+    operation: &str,
+    json: bool,
+    args: &LivePoolAdminArgs,
+    uuid: [u8; 16],
+) -> Result<Option<(String, LivePoolAdminResponse)>, String> {
+    let Some(manifest) = read_manifest_if_exists(&owner_manifest_path(root, &uuid))
+        .map_err(request_error_message)? else {
+        return Ok(None);
+    };
+    // The socket protocol is the userspace carrier, not a kernel UAPI client.
+    if !matches!(manifest_owner_kind(&manifest), Some("fuse" | "ublk" | "daemon" | "userspace") | None) {
+        return Ok(None);
+    }
+    let pool = manifest_pool_name(&manifest).filter(|_| manifest_uuid_matches(&manifest, &uuid))
+        .ok_or_else(|| format!("invalid live-owner manifest identity for {}", hex_uuid(&uuid)))?;
+    let route = LivePoolRoute { command, operation, pool, pool_uuid: Some(uuid), json, args: args.clone() };
+    let result = manifest_socket_endpoint(&manifest, &route).and_then(|path| {
+        match try_connect_owner_socket(&path) {
+            Ok(stream) => {
+                let request = live_owner_request(&route)?;
+                exchange_live_owner_readout(stream, &request, "inventory").map(Some)
+            }
+            Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => Err(LiveOwnerRequestError::Unavailable(format!(
+                "connect {}: live owner connection queue is full; retry inventory", path.display(),
+            ))),
+            Err(err) => Err(LiveOwnerRequestError::Unavailable(format!("connect {}: {err}", path.display()))),
+        }
+    });
+    result.map(|response| response.map(|reply| (pool.to_owned(), reply)))
+        .map_err(|error| format!("{pool} ({}): {}", hex_uuid(&uuid), request_error_message(error)))
 }
 
 enum AggregateDatasetInventoryText {
