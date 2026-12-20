@@ -50797,21 +50797,15 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
-**Taken — a013: trace named mirror append credit during parent refill.**
-Repeat the both-member retirement and refill comparison in reverse arm
-order. Compare actual synced refill and both members' bounded append and
-inventory observations. Work on the Linux mounted two-member filesystem
-fixture only; not erasure selection, mirror prepare recovery, or native
-refill.
-
 **Retiring a named mirror's discarded file does not restore append credit.**
-The [two-member Linux inspection](../validation/filesystem-rollback-refill/README.md#both-member-inventories-and-the-refill-boundary)
-found all 129 original receipts and payload slots gone after unlink and
-rollback. Both started parent refill with nearly identical append credit,
-yet keep and rollback synced 101 MiB while unlink synced 110 MiB in that
-run. All synced files survived read-only reopen. The shorter run still
-synced 101 MiB in all three arms. The missing rollback refill remains open:
-[trace both append windows through refill](design/pool-writeback-and-reuse.md#find-the-mirror-refill-limit-after-child-retirement)
+The [two-member Linux comparison](../validation/filesystem-rollback-refill/README.md#reverse-order-and-append-window-trace)
+confirmed all 129 original receipts and payload slots went away after
+unlink and rollback. In either arm order, stock synced 110 MiB after
+unlink and 101 MiB after rollback. A diagnostic build synced 101 MiB in
+all arms: both members stayed in serial epoch 0, and the next data grant
+did not fit. All synced files survived read-only reopen. No runtime change
+landed. The longer unlink refill remains unexplained; inspect the
+[stock end states after export](design/pool-writeback-and-reuse.md#find-the-mirror-refill-limit-after-child-retirement)
 before changing the retirement worker, planner, or reserve.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the

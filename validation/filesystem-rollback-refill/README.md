@@ -233,3 +233,50 @@ gain. It does not qualify a latency, reclaim deadline, or power-loss result.
 | Exact CLI | `9ffc1f4c95db0ab42dbef3aad0f59e8acdc0474c21a501aa6dd147347990068c` |
 | Original runner log | `5a785906baae4222b93c0b037262bdd22cfe5c01a4996bf16a19b7d623010ff5` |
 | Two-member inspection log | `ce46749044250ce3b981d54df383ee6d30fe9e7c13d17aaadee8d525baf5abda` |
+
+### Reverse order and append-window trace
+
+Repeat the same 3/12/35-second idle cuts on `261e4843e8` with Linux
+`6.8.0-147-generic`, Rust 1.88.0, and two 128 MiB regular-file members.
+The stock run used unlink, rollback, then keep. A separate build of the
+same source added diagnostics and ran keep, rollback, then unlink.
+Before refill, both removal arms in both runs had zero of the original
+129 receipts and zero of their payload slots on either member. Keep
+retained all 129. Every synced refill file matched after read-only reopen.
+
+| Child action | Stock pre-refill credit (bytes) | Stock synced parent refill (MiB) | Traced pre-refill credit (bytes) | Traced synced parent refill (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Keep | 112,133,341 | 101 | 112,129,041 | 101 |
+| Roll back | 111,709,187 | 101 | 111,711,103 | 101 |
+| Unlink | 111,715,330 | 110 | 111,717,556 | 101 |
+
+In the traced run, all three arms refused the write for file 101
+(zero-based) at the filesystem payload capacity check. The priced request
+was 1,058,023 bytes, with zero other payload claims. The two members in
+each arm agreed on the range and cursor. All stayed in serial epoch 0:
+the range start advanced, but the end stayed at byte 133,955,584 and no
+inventory checkpoint switched during refill. The remaining bytes include
+space unavailable for the next data grant; they are not append credit.
+
+| Child action | Cursor before refill (bytes) | Cursor at refusal (bytes) | Raw tail at refusal, per member (bytes) | Available for the data grant (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Keep | 17,648,982 | 129,521,204 | 4,434,380 | 256,819 |
+| Roll back | 18,066,920 | 129,773,124 | 4,182,460 | 4,899 |
+| Unlink | 18,060,467 | 129,760,576 | 4,195,008 | 17,447 |
+
+Stock reproduced the earlier 9 MiB difference in the opposite order;
+the trace explains the shared 101 MiB boundary, not the 110 MiB outcome.
+After stock unlink refilled 110 MiB, the live payload per member was
+119,260,717 bytes and cold append credit was 736,637 bytes. Neither a
+selected window switch in that arm nor a comparable difference in append
+cost was observed directly. The traced and stock runs also differed in
+arm order, and do not establish that tracing caused the difference.
+No planner or reserve change follows from this comparison.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Stock CLI | `4659dd482765a10684aa3123d1fe75beedb6ca62a5d1c29eca8891f82e478332` |
+| Stock log | `17ca7bd6790a366010949328144cc24e3f17a9795fbcedae1d6d25f365f29d3a` |
+| Traced CLI | `561fdd4a8f22ef82d639eb09ce53c8ca391218854d5f5f73acc3ceb8963debc4` |
+| Traced export observations | `ef27d96e67e1e75475fe3599f857996786e23032e99b8c23dc7d8cc00eb4555d` |
+| Evidence bundle (runners, diagnostics, build and owner logs) | `46087884bc9118da063e15f8c5cd10af89ab3e519d1dfa73f423474cfaf72a89` |

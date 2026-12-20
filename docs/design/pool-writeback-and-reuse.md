@@ -112,14 +112,20 @@ had already dropped every exact record of the discarded file. Treat this
 as a limit in the remaining writes, not as evidence to drain more of that
 file or to count all non-live bytes as writable.
 
-Repeat the longer run in both arm orders with the keep control. On each
-member, trace the selected append range and cursor before and after each
-inventory switch, the live frames retained or moved, and the funded demand
-and outcome of the last data and metadata requests. Distinguish a smaller
-selected append window, use of that window by surviving or new obligations,
-and refusal of a large request while smaller framed writes still fit.
-Stop if the unlink gain does not repeat; report the repeat and its variance
-rather than choosing a mechanism from the first run.
+The [reverse-order repeat and trace](../../validation/filesystem-rollback-refill/README.md#reverse-order-and-append-window-trace)
+reproduced the 9 MiB difference on stock, but the diagnostic build refilled
+101 MiB in every arm. None of the traced arms selected an inventory
+checkpoint during refill. Both members stayed in serial epoch 0, and the
+next full-size data grant did not fit. The longer unlink refill remains
+unexplained. Do not select a relocation or reserve change on this evidence.
+
+To distinguish a change of window from append consumption without adding
+logging to the live owner, first capture both members' selected range,
+replayed cursor, and live inventory on exported stock after the 110 MiB
+outcome. Compare with the 101 MiB boundary. If the end probes differ, use
+separate fresh runs with a single cut below the divergence, and check that
+those measurements preserve the outcome before narrowing to an admission
+step. A capture that only sees 101 MiB cannot explain the longer arm.
 
 If the trace identifies a window stranded on both members, compare the
 existing exclusive-reopen planner with one bounded, whole-frame relocation
