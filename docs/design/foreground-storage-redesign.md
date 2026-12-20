@@ -15057,6 +15057,66 @@ ordinary mount path and installed kernel unchanged.
 | Clone ioctl probe source and binary | `05c4f2accba1ff58215c9d8a61c09afbfe3368cb014fb309c41366383ad82580`, `4107f707008151cbba3e454226c65d73c0b0c1159dd982233d1b44d165badaea` |
 | Spare-first and full-first runs | `51d61405ba20d6c6a73851142c40d7fe767bafaf92ff8116628e0965ec9e183d`, `8565cfae85c7fc987e2351bbcfacb94ab5a9f77711dd21a12aa31bd7c23964ba` |
 
+#### Classify native FUSE requests before receive
+
+A disposable Linux 7.3.8 kernel delivered a disjoint READ and a
+clean-file FSYNC with both WRITE buffers occupied and a third WRITE
+still queued. An unclassified clone on the same kernel took the queued
+WRITE first. The transport can reserve delivery capacity before it
+hands a frame to userspace.
+
+The prototype put READ and FSYNC in one auxiliary FIFO at kernel
+enqueue. It also sent interrupts to the auxiliary descriptor. Ordinary
+receivers kept the other requests, including FORGET. Replies used the
+original per-device processing queues. A second attempt to enable an
+auxiliary descriptor on the same connection failed with `EBUSY`.
+The private kernel disabled ring FUSE; the experiment does not define a
+public ioctl or change TideFS mount negotiation.
+
+Two nested boots ran all four arms in opposite orders, each on a fresh
+mount. Each held WRITE was a byte-checked 4 KiB buffered write-through
+frame. The READ used an uncached page; the caller checked all returned
+bytes. The fixture started with open handles on distinct inodes and
+checked the kernel waiting count before receiving the queued requests.
+
+| Arm | Observed outcome |
+| --- | --- |
+| Opt-in off | The third receiver took the queued WRITE. The READ and FSYNC completed only after that WRITE drained. |
+| Classified receive | The READ and clean FSYNC completed through the auxiliary descriptor before either held WRITE was answered. The third WRITE stayed queued. A same-inode `fsync` did not reach the auxiliary descriptor until its own WRITE was answered. The other WRITE stayed held while both the dependent FSYNC and the third WRITE retired. |
+| Signal | With both WRITE buffers held, the auxiliary descriptor received an interrupt naming the first WRITE's exact unique ID. The original descriptor answered that WRITE with `EINTR`; the second WRITE was still pending. |
+| Connection loss | Closing the auxiliary descriptor ended all five waiting calls without a successful reply: two held WRITEs, one queued WRITE, one queued READ, and one queued FSYNC. The waiting count dropped to zero. |
+
+This test checked the kernel's same-inode ordering up to the WRITE
+reply. The fixture has no storage and answers FSYNC from memory. It
+does not show that the TideFS owner has reached a durable root, or that
+it can serve a READ while write publication is stalled. The Rocq model
+checks class selection and preservation of request identity in the
+abstract queue. It does not prove the kernel request lifecycle. The
+first boot with the original fixture passed the delivery checks but
+failed teardown after the interrupt arm: `close()` can return with
+asynchronous RELEASE still pending. The final fixture drains those
+requests before checking for zero waiters and unmounting.
+
+Do not adopt the two-class prototype as the product transport. It
+bounds the three fixture buffers, not kernel admission. READ and
+FSYNC share their last slot with interrupts, so an occupied auxiliary
+slot can still block a control. Require independent capacity for
+control and a bounded intake contract. Test reply custody, lookup and
+forget lifetime, resend, timeout and teardown before choosing an ABI.
+If a stock receive path can retire funded WRITE frames independently,
+keep that path for finite drain. To qualify the stronger guarantee,
+repeat the saturation test with the actual shared READ and WRITE
+providers and two Pool owners. Verify disjoint byte-exact reads and
+recoverable acknowledgements across process loss. Neither the installed
+kernel nor TideFS runtime changed in this experiment.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Linux 7.3.8 source archive and private overlay | `92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec`, `0bd615e03a98591363142a4cc29a81eb134bc8886b024028e06170f6cd8af926` |
+| Tested kernel and initramfs | `e9ea2b2fe4260e056c712450339039d8ad4440f2e66a6190b489c7354860660b`, `bfa442ea4a3b78f7585b56693daf4e70dbbbba301cbdce3fb86ec8b9cbc96916` |
+| Fixture and model | `b8ec512a2b576f64e1b2ded71b80d6ce5a8a7984973d9b3fbe4be5e58747ded6`, `cd36a31e3eb754096e2e734b635d2c2195e50de9fce307358ba85e82faf0418b` |
+| Forward and reverse serial transcripts | `481fc323fd1ef259cc7b75c80c8d5378f082fd2e32b37ed9ac0fe94efb5f58d6`, `820c14eacd37b7a09305e5f6504d45dde73b6ef7fcf90628f60337bc7f9574ed` |
+
 #### Return execution credit at provider terminal
 
 Changing the FUSE transport does not separate every control from WRITE
