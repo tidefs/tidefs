@@ -15836,9 +15836,10 @@ passed all 166 boots without substitutions.
 [Clean dense extension](../validation/ordinary-native-vfs/README.md#sparse-native-extension)
 now preserves the prefix and exposes zeros through `ftruncate` and
 pathname `truncate`, including re-extension after shrinking. The candidate
-passed 36 focused boots; exact-package confirmation is pending. Extension
-of an empty or already sparse file, writes into the new hole, and resize
-over pending writes remain open.
+passed 36 focused boots, and the [exact `d6cc9c28e` QA install](../validation/offline-transfer/README.md#installed-native-sparse-extension-on-d6cc9c28e)
+passed all 202 boots without substitutions. Extension of an empty or
+already sparse file, writes into the new hole, and resize over pending
+writes remain open.
 The claim excludes FUSE-origin funding, shared raw
 admission or manifest design, detached lifetime, and optional fallocate.
 

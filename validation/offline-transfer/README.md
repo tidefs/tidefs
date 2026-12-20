@@ -5717,3 +5717,35 @@ This confirms [clean dense native shrink](../ordinary-native-vfs/README.md#nonze
 including first-selector recovery and FUSE readback. It does not qualify
 sparse extension, resize over pending ranges, power loss, performance,
 or independent release provenance.
+
+### Installed native sparse extension on `d6cc9c28e`
+
+On December 20, 2026, VM102 built and rebuilt
+`d6cc9c28ed441d81418b3b98eef7c8566aa92b91` (tree
+`c6a7b17d97a4400d177bbecc12b9d79c168b3246`) offline against pinned Linux
+7.3.8. The 42-path QA closure installed into an empty disconnected store;
+unsigned and wrong-revision imports failed. The packaged native VFS module
+matched the tested module byte for byte. A separate fresh store ran the
+archived regression driver with the installed runtime and no substitutions.
+All 202 boots passed: 36 extension, 23 nonzero shrink, 37 zero truncate,
+12 explicit timestamps, 22 append growth, 10 full sync, and 62 overwrite
+faults. The exact source check audited 282 closed theorems and matched
+the generated namespace expressions.
+
+| VM102 retained evidence | SHA-256 |
+| --- | --- |
+| Package (`exact-d6cc9c28e-stock.RVIO9f`) | `2e5b635a075b8a086fa9c7d43d2b621461c2bbf4be6edfd174ec9d7b52cecf8b` |
+| QA bundle manifest | `004c514b7ba6a1f6247dc36b85afaf04cf4848baca377690a636580ea7817e77` |
+| Installed VFS module | `c88da8dbda63eb7f93bcb6aa7686825ff20e513c01ce636276dc7c4620cb9643` |
+| Mounted checks (`d6cc9c28e-installed-native-extension-retry.zNfLHG`) | `d95ef0c3c8a32f56e25ac85bbc07df5c9a43e1297b610b4e8dfde2b862afe167` |
+| Exact source proof (`d6cc9c28e-native-extension-proof.46mw51`) | `6d41e96af49f5c7df7c190d106b9f8ec49af77df5b1459cc907d8f0305e911f6` |
+
+The first mounted wrapper (`d6cc9c28e-installed-native-extension.Atuv6x`)
+installed and verified the package but omitted the comparison checksum
+file and stopped before the first boot. The retry included that file;
+it used the same package and did not substitute a module.
+
+This confirms [native sparse extension from a clean dense predecessor](../ordinary-native-vfs/README.md#sparse-native-extension),
+including first-selector recovery and FUSE readback. It does not qualify
+later sparse writes or resizes, physical power loss, performance, or
+independent release provenance.
