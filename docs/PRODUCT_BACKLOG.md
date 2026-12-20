@@ -33632,12 +33632,16 @@ destination and one with only a disjoint reservation still refuse at the
 capacity limit. Store admission, copy barriers and the on-disk format are
 unchanged. This does not test physical exhaustion or power loss.
 
-**Taken — a013: check unrelated pending edits after a copy capacity refusal.**
-Use an ordinary mounted Pool with a previously accepted edit in its live
-commit group. Force `copy_file_range` into the whole-file path to refuse for
-lack of logical capacity. The refusal must leave the accepted edit visible
-and syncable. This does not change successful copy publication, copy
-barriers, or Store replay.
+**Whole-file copy admission refusal preserves earlier accepted work.**
+With a 2 MiB content cap on Linux `6.8.0-147-generic`, stock `043d0320e1`
+accepted an unrelated 1 MiB `KEEP_SIZE` reservation, then discarded it when
+Strict FUSE refused a whole-file copy with `ENOSPC`. The free-space counter
+rose immediately; the reservation was absent after sync, export and reopen.
+The no-copy control kept it. With `28d130d81a`, both Strict and
+Writeback FUSE returned `ENOSPC` with the destination still empty, the
+reservation still charged, and the same allocation recovered on reopen.
+The early admission refusal no longer rolls back an older commit group.
+Rollback after staging, copy barriers and Store replay are unchanged.
 
 **Local Linux FUSE copies honor current destination `O_APPEND`.**
 Clearing `O_APPEND` after open previously left partial `copy_file_range`
