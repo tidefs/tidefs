@@ -15843,6 +15843,18 @@ writes remain open.
 The claim excludes FUSE-origin funding, shared raw
 admission or manifest design, detached lifetime, and optional fallocate.
 
+**Taken — b851: the first native sparse write in `generic/014`.**
+The [installed `d6cc9c28e` comparison](../validation/ordinary-native-vfs/README.md#native-sparse-write-baseline-generic014)
+found a new earliest failure: the 512-byte write after a seek past EOF
+returned `EOPNOTSUPP` before the workload's first `ftruncate`. Fix the
+ordinary write iterator and its existing publication/recovery path for
+an initially empty, linked inode. The first slice must admit both the
+row's 50 KiB `pwrite` probe and its seeded 512-byte write at distant
+positions, preserving a hole over the skipped full grains. Use the
+existing sparse layout and allocation map; do not extend the overwrite
+intent's contract past EOF or add a new selector. This does not claim the
+next sparse resize or the broader random-write sequence.
+
 **Ordinary native exchange fails the installed baseline.** The
 [matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)
 ran 42 boots on the exact `802936265` package and pinned kernel. Native

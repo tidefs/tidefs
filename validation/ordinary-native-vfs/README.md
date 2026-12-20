@@ -205,6 +205,41 @@ The tested scope is a clean, nonempty dense predecessor on the ordinary
 native writer. The test does not qualify subsequent sparse writes or
 resizes, pending ranges, physical power loss or performance.
 
+## Native sparse write baseline (`generic/014`)
+
+On December 20, 2026, `d6cc9c28e` ran the pinned xfstests row at
+`63a29724a85f1999e49bf0a9bf0d22643b6116e5` on Linux 7.3.8, with a
+fresh 2 GiB virtio member per arm. The native arm used the exact installed
+QA runtime. Ext4's upstream `check generic/014` exited 0 and reported a
+pass. TideFS failed the row: `xfs_io`'s 50 KiB `pwrite` probe and the first
+`truncfile` write both reported `Operation not supported`. The runner
+adapts the `none` mount source; it does not supply a TideFS fsck.
+
+In a separate seeded one-iteration diagnostic (`74185`), both arms opened
+and sought to byte 9,811,781. Ext4 wrote 512 bytes and then truncated to
+4,908,378. TideFS rejected the 512-byte write with `EOPNOTSUPP` and never
+reached the resize. The ext4 helper printed a progress dot immediately
+before the seeded status, so the wrapper's anchored parser missed that
+status and returned 1; the raw console confirms the ext4 row, helper,
+sync and unmount completed. Retained VM102 checks:
+`d6cc9c28e-installed-generic014-retry.yJHQfa`, SHA-256
+`cf39d890ead7738eb760653c1fd618e2fab9c77e202971c18f29c26078962364`.
+This comparison identifies a missing write, not a performance result.
+
+For the first correction, generate only the grains intersecting the
+accepted write from an empty predecessor. Within those grains, the
+verified predecessor bytes are zeros; whole gaps have no rows. The
+current layout materializes from the start of a touched grain, so
+charge the stored prefix and payload, not the distant logical EOF.
+Preserve the inode, aliases, and the Linux-resolved write offset. Use the
+current mutation ordering and reserve exact staging before publishing;
+apply the same replan in prepared recovery. Keep out-of-EOF writes out
+of the existing data-only overwrite prefix. Admission of subsequent
+sparse predecessors, page/manifest scaling and a faster mixed-range
+format are separate work. The mounted check must read the hole and
+payload and verify allocation, writable repair, and cold native and
+FUSE views. A row pass still requires the full upstream sequence.
+
 ## Native creation and growth
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
