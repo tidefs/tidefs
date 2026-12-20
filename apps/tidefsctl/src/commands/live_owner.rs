@@ -1210,7 +1210,8 @@ pub(crate) fn report_inventory(
     let list_pools = (command, operation) == ("pool", "list");
     let status_pools = (command, operation) == ("pool", "status");
     let owner_operation = if list_pools { "status" } else { operation };
-    let owner_json = json || list_pools;
+    let list_datasets = (command, operation) == ("dataset", "list");
+    let owner_json = json || list_pools || list_datasets;
     let mut rows = Vec::new();
     let mut found = false;
     let mut text_output = Ok(());
@@ -1297,14 +1298,14 @@ pub(crate) fn report_inventory(
                 })
                 .map_err(request_error_message)
         } else {
-            aggregate_dataset_inventory_text(response.body, &route).map(|report| {
+            aggregate_dataset_inventory_text(&response.body, &route).map(|report| {
                 if text_output.is_ok() {
                     text_output = (|| {
                         let mut stdout = io::stdout().lock();
                         if found {
                             writeln!(stdout)?;
                         }
-                        report.write_to(&mut stdout)
+                        writeln!(stdout, "{report}")
                     })();
                 }
             })
@@ -1392,47 +1393,32 @@ fn read_inventory_owner(
         .map_err(|error| format!("{pool} ({}): {}", hex_uuid(&uuid), request_error_message(error)))
 }
 
-enum AggregateDatasetInventoryText {
-    Lines(Vec<String>),
-    Bytes(Vec<u8>),
-}
-
-impl AggregateDatasetInventoryText {
-    fn write_to(self, out: &mut impl Write) -> io::Result<()> {
-        match self {
-            Self::Lines(lines) => {
-                for line in lines {
-                    writeln!(out, "{line}")?;
-                }
-                Ok(())
-            }
-            Self::Bytes(bytes) => out.write_all(&bytes),
-        }
-    }
-}
-
 fn aggregate_dataset_inventory_text(
-    body: LivePoolAdminResponseBody,
+    body: &LivePoolAdminResponseBody,
     route: &LivePoolRoute<'_>,
-) -> Result<AggregateDatasetInventoryText, String> {
-    use AggregateDatasetInventoryText::{Bytes, Lines};
-    Ok(match body {
-        LivePoolAdminResponseBody::Text(text) => Lines(vec![text]),
-        LivePoolAdminResponseBody::Empty => Lines(Vec::new()),
-        LivePoolAdminResponseBody::MachineJson(encoded) => {
-            let value = parse_live_owner_machine_json(&encoded).map_err(request_error_message)?;
-            Lines(live_owner_machine_json_human_lines(route, &value))
-        }
-        LivePoolAdminResponseBody::BytesHex { bytes_hex, bytes: declared_bytes } => {
-            Bytes(decode_live_owner_bytes(&bytes_hex, declared_bytes).map_err(request_error_message)?)
-        }
-        LivePoolAdminResponseBody::Error { message, machine_json } => {
-            if let Some(encoded) = machine_json {
-                parse_live_owner_machine_json(&encoded).map_err(request_error_message)?;
-            }
-            return Err(message);
-        }
-    })
+) -> Result<String, String> {
+    let value = parse_live_dataset_inventory(body, route).map_err(request_error_message)?;
+    let items = value["items"].as_array().expect("validated dataset items array");
+    if items.is_empty() {
+        let objects = match route.args.0.get("type") {
+            Some(LivePoolAdminArg::String(kind)) => match kind.as_str() {
+                "filesystem" => "filesystems",
+                "volume" => "volumes",
+                "snapshot" => "snapshots",
+                _ => "objects",
+            },
+            _ => "objects",
+        };
+        return Ok(format!("pool '{}' has no {objects}", route.pool));
+    }
+    let rows = items.iter().map(|row| tidefs_vfs_engine::DatasetInventoryRow {
+        name: row["name"].as_str().expect("validated dataset name").to_owned(),
+        kind: row["type"].as_str().expect("validated dataset type").to_owned(),
+        used: row["used"].as_u64(),
+        available: row["available"].as_u64(),
+        mountpoint: row["mountpoint"].as_str(),
+    });
+    Ok(tidefs_vfs_engine::dataset_inventory_table(rows, crate::output::units()))
 }
 
 fn parse_identified_status_reply(
