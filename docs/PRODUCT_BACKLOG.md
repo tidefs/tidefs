@@ -24622,12 +24622,14 @@ A dirty file returned `EIO` because its preflush mapped that same
 media, the final root sync, or tracker settlement. After append terminal
 completion, fresh syncs passed every stage and exact owner-loss recovery.
 
-**Taken — defer mounted sync behind a posted append (snajpagent).**
-Keep `fsync` replies pending while the private hosted append is
-nonterminal. Complete them through the ordinary handler after append
-terminal completion, with bounded custody, exact-handle revalidation,
-connection-loss settlement and no session-thread wait. Test clean and
-dirty files plus process loss. Keep the prototype off `master`.
+**Measured privately — defer mounted sync behind a posted append.**
+The [bounded deferred-sync trial](design/foreground-storage-redesign.md#defer-file-sync-until-the-posted-append-completes)
+kept the original clean and dirty `fsync` calls pending. They passed the
+ordinary handler after append completion, and exact bytes survived
+owner loss without a second sync. Targeted interruption and unposted
+owner loss also passed. Keep the prototype off `master`: the third
+sync returns `EBUSY` in the fixture. The product needs bounded
+admission without synthetic `fsync` errors under ordinary load.
 
 **Measured privately — clean-file sync under shared WRITE pressure.**
 The [mounted owner trials](design/foreground-storage-redesign.md#exercise-clean-file-sync-with-the-real-pool-owner)

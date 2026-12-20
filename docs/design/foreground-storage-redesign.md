@@ -15322,6 +15322,36 @@ through their dependency and publication checks.
 | Overlay, fixture, model | `c6fb983ec861c1097d84bf75108ce65515ea0730c888dbf61379eda5f7900954`, `e33a41ce2c6204fc39533dbdcfeb4c9d4bc62ab25244230c411345e25cfab34a`, `a8ff811c7c5f9bdddb9f1a2250f776d43a82054fc464992359d5b59a1f83f358` |
 | Forward and reverse transcripts | `1e125f097dcb4975c0bdef0101a60d9bed35c3174958bdb5141b93e532a08999`, `37d3b585e3f0d2edfd1b0b0d7d1ef4ccb96786fcbaa861975d1582633c72e3f7` |
 
+#### Defer file sync until the posted append completes
+
+The private owner kept both the clean and dirty `fsync` replies pending
+while the posted append held its frontier. The session continued to poll
+provider completion. After the append completed, the same owner resolved
+the saved file handles and ran the ordinary preflush and sync path. The
+fixture issued no second sync before the recovery check.
+
+| Arm | Observed outcome |
+| --- | --- |
+| Drain | Both original calls returned success after append completion. Cold read-only import recovered both exact successors and the guard. |
+| Interrupt | A signal interrupted the exact deferred guard request with `EINTR` before release. The dirty peer stayed pending, then completed and recovered exact bytes. |
+| Owner loss | Neither sync nor the incomplete append reported success. Cold import recovered the prior files and unchanged guard. |
+| Full deferred queue | A third sync on a distinct inode returned `EBUSY`; both parked requests retained their replies. A third sync on the same inode did not reach this queue in the initial fixture. |
+
+Each primary arm passed in both boot orders. The model checks the
+abstract two-entry capacity and terminal/cancellation predicates; it
+does not prove the adapter or kernel. This remains a private trial.
+A fixed userspace queue with `EBUSY` on overflow is not a product
+admission contract. Reserve bounded control receipt without shedding
+ordinary syncs or blocking the session that collects append completion.
+The current results do not qualify combined receipt pressure, close,
+sustained throughput, or physical-media power loss.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Mounted CLI and initramfs | `e53e608c23cc536c2c68b75c658cefc415ec30cba60664f0fee7b39c1604f191`, `601013754520caa8d257f09d9c92a2a43b59d2c95d89decd67307051f268de39` |
+| Fixture and model | `89daccd644735105884c520378bad783d1f86f7ab381c5d79af7f6edca7798d8`, `334b865a2c0554cec221312878fc9ec0a19fe11311aeb58e9fb03c68fbe8966f` |
+| Drain, interrupt, and cut | `ae068973113b5fdde39fdb3b48e523789729c880c9df5bcb910da1bb4b6ca891`, `0f1dfb6511ba0260e83a3b1c654d6e4c17fc85e1ff5eee399ce7f91bf2167b93`, `461dd18c91c14b96af8f64369de05b0e433571f5da0bc6e080c3fea4e1bd9cd7` |
+
 #### Attribute sync errors while an append is posted
 
 A mounted stage trace held one accepted append at its member `fdatasync`
