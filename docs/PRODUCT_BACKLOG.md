@@ -50773,21 +50773,15 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
-**Taken — a013: explain named mirror refill after child rollback.**
-Repeat Linux FUSE parent refill after verified child retirement on a complete
-file-backed mirror. Match keep and removal arms, check both members' physical
-space and the write refusal, and distinguish surviving placement from write
-admission. This does not take recurring mirror-page recovery, volume
-rollback, or native or mapped-singleton refill.
-
-**Named mirror rollback retired receipts before refill but did not increase usable space.**
-On Linux, child idle reclaim retired all 129 original two-target receipts
-and cleared their queue entries before refill. Keeping, unlinking, or
-rolling back the file still left room for 101 MiB of synced parent writes
-in all six arms, with and without child idle rotation. Both witnesses and
-the retained snapshot verified. The [mirror receipt cuts](../validation/filesystem-rollback-refill/README.md#named-filesystem-on-a-complete-mirror)
-separate queue completion from physical reuse; they do not identify the
-mirror allocator limit.
+**Retiring a named mirror's discarded file does not restore append credit.**
+The [two-member Linux inspection](../validation/filesystem-rollback-refill/README.md#both-member-inventories-and-the-refill-boundary)
+found all 129 original receipts and payload slots gone after unlink and
+rollback. Both started parent refill with nearly identical append credit,
+yet keep and rollback synced 101 MiB while unlink synced 110 MiB in that
+run. All synced files survived read-only reopen. The shorter run still
+synced 101 MiB in all three arms. The missing rollback refill remains open:
+[trace both append windows through refill](design/pool-writeback-and-reuse.md#find-the-mirror-refill-limit-after-child-retirement)
+before changing the retirement worker, planner, or reserve.
 
 The matched 512 MiB turnover attempt on a 64 MiB image did not reach the
 cut. The orphan-fix image hit `ENOSPC` on write 158; its immediate parent

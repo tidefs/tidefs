@@ -194,3 +194,42 @@ can be reused, or why this workload reached `ENOSPC`.
 | --- | --- |
 | Parent | `b259410a61a1c08252d8037933a0012ab5b49c34553af6ced3115503192bd1de` |
 | Child idle enabled | `60f699dc7937db273f25331d6a691ea792200bc1f59ae4a8c2c8c5e2e14e74f6` |
+
+### Both member inventories and the refill boundary
+
+On Linux `6.8.0-147-generic`, the unchanged three-second runner at
+`3e9d07b314` again synced 101 MiB in all three arms. A second run on the same
+CLI added clean export and read-only inspection after the action and each
+of three additional idle periods (3, 12, and 35 seconds). It captured the
+16 MiB file's exact descriptor and 128 chunk keys before the action. Every
+probe left both member hashes and modification times unchanged.
+
+| Child action | Original payload slots on each member before refill | Live payload bytes per member before refill | Cold Pool append credit before refill (bytes) | Synced parent refill (MiB) | Live `pool status` available at refusal (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Keep | 129 | 17,096,004 | 112,129,059 | 101 | 260,912 |
+| Roll back | 0 | 342,423 | 111,711,545 | 101 | 12,609 |
+| Unlink | 0 | 343,317 | 111,710,643 | 110 | 826,545 |
+
+Both removal arms started with 129 exact two-target receipts and payload
+slots on both members. Rollback had 113, 35, then zero after each idle
+period; unlink had 113, 51, then zero. The keep arm retained all 129.
+Rollback released the file's live payload on both members without growing
+the available append credit. Unlink started refill with almost the same
+append credit as rollback but accepted nine more synced files. All three
+arms stopped at the write, not at `fsync`; both seed witnesses and the
+retained snapshot were verified before refill, and every synced refill
+file and the parent witness matched after a fresh read-only import.
+
+The credit is the Pool's bound on new data in the selected append windows,
+not the sum of unused physical bytes. Its cold value after final export
+was 184,828 bytes for keep, zero for rollback, and 741,677 for unlink. The
+two removal arms demonstrate that absence of the discarded file does not
+predict capacity later in refill. This single ordered run does not show
+which inventory switch or intervening obligations account for the unlink
+gain. It does not qualify a latency, reclaim deadline, or power-loss result.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Exact CLI | `9ffc1f4c95db0ab42dbef3aad0f59e8acdc0474c21a501aa6dd147347990068c` |
+| Original runner log | `5a785906baae4222b93c0b037262bdd22cfe5c01a4996bf16a19b7d623010ff5` |
+| Two-member inspection log | `ce46749044250ce3b981d54df383ee6d30fe9e7c13d17aaadee8d525baf5abda` |

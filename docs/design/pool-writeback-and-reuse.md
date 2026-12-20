@@ -103,6 +103,37 @@ format or replay path. This is deliberately not a mechanism for a mostly
 live mixed tree: moving a large survivor set would spend both the old and
 new footprint and repeat the foreground capacity problem.
 
+### Find the mirror refill limit after child retirement
+
+The [two-member FUSE comparison](../../validation/filesystem-rollback-refill/README.md#both-member-inventories-and-the-refill-boundary)
+found nearly identical append credit after unlink and rollback, but a
+9 MiB difference in synced parent refill in the longer run. Both members
+had already dropped every exact record of the discarded file. Treat this
+as a limit in the remaining writes, not as evidence to drain more of that
+file or to count all non-live bytes as writable.
+
+Repeat the longer run in both arm orders with the keep control. On each
+member, trace the selected append range and cursor before and after each
+inventory switch, the live frames retained or moved, and the funded demand
+and outcome of the last data and metadata requests. Distinguish a smaller
+selected append window, use of that window by surviving or new obligations,
+and refusal of a large request while smaller framed writes still fit.
+Stop if the unlink gain does not repeat; report the repeat and its variance
+rather than choosing a mechanism from the first run.
+
+If the trace identifies a window stranded on both members, compare the
+existing exclusive-reopen planner with one bounded, whole-frame relocation
+before refill. Require exact disjoint staging on both selected predecessors,
+preservation of the data and recovery reserves, and verified selections on
+both members before admitting the larger data grant. If a valid staging
+range does not exist on either member, leave the old windows selected.
+A cut between member selections must preserve strict reads and let a new
+owner settle the existing transition. Do not copy a large retained graph
+or relocate in every small retirement turn. Measure copied bytes and
+foreground sync p95 as well as synced refill. If the limiting refusal instead
+comes from the live claims or new obligations, a wider-window fixture alone
+will not qualify that change.
+
 ### Sync the accepted conversion of a file reservation
 
 After FUSE accepts an overwrite of an unwritten reservation, the owner
