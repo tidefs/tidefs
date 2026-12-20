@@ -25007,6 +25007,12 @@ limit, the live mount still served reads during delivery, and the kill left
 no spool path. A kill before stdout starts can still leave a spool.
 Explicit file output is unchanged.
 
+**Taken — a013: project file allocation from the exported snapshot root.**
+Check ordinary Linux `snapshot export` file attributes when the live
+file has a different extent map or no longer exists. Match the saved
+EOF, bytes and allocated blocks without changing the member or the
+snapshot export claim. This does not cover volume snapshots.
+
 **Live snapshot extraction to an explicit file preserves holes on Linux.**
 The old owner ran out of space extracting a 128 MiB sparse file into an 8 MiB
 tmpfs. The new owner completed the same extraction with the exact bytes. It
