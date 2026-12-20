@@ -7461,6 +7461,67 @@ inode, needs a second publication, or cannot recover identically through
 both mounted readers. Do not call the pinned row passed until all its
 repeat writes and resizes complete, or use a partial row for timing.
 
+#### Resize the verified sparse layout, not a dense prefix
+
+The seeded `generic/014` write at 9,811,781 leaves one materialized
+row beginning at 9,699,328. The next `ftruncate(4,908,378)` cuts in a
+hole and removes that entire row. Misalignment alone does not require
+a replacement. Classify the edit using the verified rows of the
+selected inode, and use the same classification for live planning and
+prepared recovery. A missing row in a verified layout is a hole; a
+failed row or receipt read is an error.
+
+For shrink, retain exactly the rows ending at or before the cut and
+copy the verified prefix of the one row that straddles the cut, if
+any. For extension, keep the full rows and pad the last partial row
+only if it actually reaches the prior EOF. Stop padding at the lesser
+of the new EOF and the end of that grain. Preserve each retained row's
+logical index, data birth and allocator identity. Calculate the change
+in allocated data from retained and replaced row lengths, not from the
+change in EOF. Compute `st_blocks` from materialized lengths, rounded
+in 512-byte units per row. Check sums and grain coordinates against
+bounds before publication; on its own a discontinuity is not damage.
+
+A nonzero all-hole successor still has a layout and extent map. On
+December 20, 2026, the `7ae7a29a1` FUSE writer completed the seeded cut
+on a fresh member. Cold FUSE and native mounts independently observed
+zero blocks, zero bytes throughout the new live range, and the same
+inode through two aliases. Both read-only mounts left the member
+unchanged. The fixture census found a 52-byte `VFSCMAN2` and a 63-byte
+inline `VFSEMAP1`, each with zero rows. The pre-cut layout and map each
+had one row. The stage used package-matching binaries and pinned Linux
+7.3.8, not a native resize implementation. VM102 evidence:
+`exact-sparse-fuse-census.THyWRt`, strict ledger
+`6b045dfff03d125cd449d9ca551e9bc2c86891aa233fc19aeaefa6c94cb0cc2d`.
+The boot wrapper completed four mounts but its first census expected
+three inodes instead of two; the ledger includes the untouched boot
+evidence and the corrected read-only census.
+
+Use that existing zero-row encoding, not an absent selected map, for
+this native successor. Accept it only as a checked inline empty map
+with no ID entries or deferred frees and a valid next ID. The resize
+planner must still require the selected predecessor map to match its
+verified data rows, including when both have zero rows. Keep normal
+refusals for unsupported ownership and pending edits. Do not teach
+append or arbitrary in-hole writes to use the resize lane. The inode,
+map, layout, superblock, manifest and commit remain the same six
+metadata objects. At most one data object precedes them. Recovery
+uses the staged inode and verified predecessor to determine whether
+that one data object must exist, then matches the entire prepared graph
+before sealing. Reject a mis-sized boundary or a missing required
+object; do not make a hole from a failed read.
+
+The fixture checks the unaligned no-payload cut, a cut through an
+actual row, and extension from an admitted zero-row layout. It must
+check retained allocations, aliases, a neighboring inode, read-only
+old views and writable exact repair after the first selector error,
+then native and FUSE cold handback. Changes are proportional to
+materialized rows, not logical EOF. This still reads and reconstructs
+the bounded metadata graph on the ordinary path; it is not evidence
+for throughput parity or a reason to expand the current read or write
+limits. A wider byte-range format or shared publisher redesign would
+not be needed to correct this result and is outside this slice.
+
 #### Count allocation rebuilds and cold hydration on the mounted writer
 
 A mounted 4 KiB overwrite rebuilt 34 allocation rows in a dense 32 MiB
