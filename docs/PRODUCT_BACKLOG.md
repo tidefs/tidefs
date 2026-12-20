@@ -33643,6 +33643,13 @@ reservation still charged, and the same allocation recovered on reopen.
 The early admission refusal no longer rolls back an older commit group.
 Rollback after staging, copy barriers and Store replay are unchanged.
 
+**Taken — a013: return unwritten grants when a file is finally removed.**
+Check ordinary singleton FUSE last-link removal with a `KEEP_SIZE`
+reservation beyond EOF, including zero-length files. Compare live and
+reopened capacity and prove a new reservation can spend the released
+bytes. This is logical accounting, not mapped open-unlink durability,
+rename barriers, or Store reclaim scheduling.
+
 **Local Linux FUSE copies honor current destination `O_APPEND`.**
 Clearing `O_APPEND` after open previously left partial `copy_file_range`
 returning `EBADF`. The registered local path now uses the kernel's append
