@@ -50773,6 +50773,13 @@ cold read-only reopen found no current receipt. The parent and child data
 and the retained snapshot verified. Degraded mirrors do not enter the
 rotation. This does not measure mirror refill capacity.
 
+**Taken — a013: trace named mirror append credit during parent refill.**
+Repeat the both-member retirement and refill comparison in reverse arm
+order. Compare actual synced refill and both members' bounded append and
+inventory observations. Work on the Linux mounted two-member filesystem
+fixture only; not erasure selection, mirror prepare recovery, or native
+refill.
+
 **Retiring a named mirror's discarded file does not restore append credit.**
 The [two-member Linux inspection](../validation/filesystem-rollback-refill/README.md#both-member-inventories-and-the-refill-boundary)
 found all 129 original receipts and payload slots gone after unlink and
