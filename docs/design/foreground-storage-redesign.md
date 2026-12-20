@@ -7581,6 +7581,55 @@ writes on already materialized sparse predecessors until the pinned
 row identifies the next concrete failure. Re-run the previous native
 cases and the entire pinned sequence before evaluating any timing.
 
+#### Insert touched hole rows without moving backed rows
+
+The all-hole candidate advanced the same `generic/014` replay. It wrote
+512 bytes at 53,220,604, then extended EOF to 216,295,916. The next
+512-byte write at 210,879,314 returns `EOPNOTSUPP`; the earlier grain
+is still backed, and the next write is entirely inside a disjoint hole.
+Ext4 completed the replay. Fix that operation without changing the
+acknowledgement point or copying the surviving row's payload.
+
+Use the bounded named publisher when the complete accepted range in a
+verified eligible sparse predecessor touches only absent grains. Route
+from the selected inode and sparse coverage, not from `i_blocks` as
+proof. Keep the existing dense sync-data paths, dirty/pending refusals,
+and a pre-publication refusal for a range touching a backed row in this
+slice. Select the same zero padding and EOF as for an all-hole edit.
+If extending would leave an existing short row short of its new
+canonical end, refuse here rather than silently changing that row.
+The ordinary resize or existing dense append handle their own cases.
+
+Keep three orders separate. The sparse content layout and inner VXPM map
+are in increasing logical offset; merge new rows into their position
+and retain the old rows byte for byte. The VXMP tracking table is in
+increasing extent ID, as in its userspace serializer, so append the new
+IDs there without renumbering surviving entries. Physical allocator
+locators must be nonoverlapping for this path; the newly allocated span
+starts beyond all selected ends. Logical order is not a physical-order
+proof after inserting a lower grain. Bind tracking IDs to their inner
+rows by checked logical coordinates and lengths rather than by index;
+leave existing fold admission for shared ingest locators distinct.
+Before changing the shared decoder, prove that the two projections
+produce one bijective matching and the resulting retained and new
+logical ranges remain disjoint. Keep page/row bounds and exact high
+water. Do not broaden to shared extent mutation or change any bytes
+in the format itself.
+
+Append the same selector suffix and rebuild the exact graph on repair.
+Extract only new staged grains, require the same hole predicate against
+the verified old layout, and reuse the replay window's nonzero and
+boundary/EOF anchors. Confirm every surviving data reference and its
+allocator row remain unchanged. Exercise the observed higher insertion
+and a lower insertion (the order differs), including held alias bytes,
+block count, failed selector, writable repair, and cold native and FUSE
+readback. Read and remove an installed result to cover other current
+consumers of the map; don't relax a check that those consumers still
+need. Verify rejection of a backed range is unchanged in the same
+control. The pinned real row determines the next failure, not this
+model. This bounded update still walks selected metadata; it is not a
+performance result or the solution for arbitrary scattered load.
+
 #### Count allocation rebuilds and cold hydration on the mounted writer
 
 A mounted 4 KiB overwrite rebuilt 34 allocation rows in a dense 32 MiB
