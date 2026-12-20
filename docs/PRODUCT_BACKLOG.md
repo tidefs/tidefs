@@ -51363,9 +51363,18 @@ even though no member had more than 29 omissions. Every trial started at
 and retained snapshot without read-only writes. Neither layout qualifies;
 the packed run stopped before selector-cut tests. Packed matrix SHA-256:
 `1b7f08dcfbf759120c7dead793a9853493b07d507028a937688cead239603ced`.
+Marking dependencies from the coupled volume publisher for reclaim discovery
+also failed the mounted gate: four of six trials passed on a private build
+that also incorporated the shipped parallel dependency seal. In Strict, the
+third discard refused at byte 786,432 after two synced 256 KiB ranges;
+the next refill accepted only 256 KiB. In Writeback, the first refill was
+4,456,448 bytes short. All six held the first-fill floor and recovered the
+exact accepted image, converted file grant and retained snapshot. This is
+not an isolated timing or causality comparison. Matrix SHA-256:
+`37148ece14626ed46f62df866366dee06ad64319d632b006f142c08acc6bfd51`.
 Next require distinct, physically funded control and Data placement for
-consecutive selecting turns; neither fewer inventory bytes nor a passing
-first turn is the acceptance test.
+consecutive selecting turns; neither fewer inventory bytes, discovering more
+retire candidates nor a passing first turn establishes repeatable reuse.
 
 The full 2+1 refill gate remains open. Session three owns the shared raw
 inventory page layout and the matching Store and native checkpoint readers
