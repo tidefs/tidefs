@@ -5749,3 +5749,38 @@ This confirms [native sparse extension from a clean dense predecessor](../ordina
 including first-selector recovery and FUSE readback. It does not qualify
 later sparse writes or resizes, physical power loss, performance, or
 independent release provenance.
+
+### Installed first native sparse write on `7ae7a29a1`
+
+On December 20, 2026, VM102 built and rebuilt
+`7ae7a29a11a3450e310c1d9f74805e7eba6d4a8a` (tree
+`b3bed4992bf720664038c2e8dadbfd60b5a98d0e`) offline against pinned Linux
+7.3.8. The 42-path QA closure installed into an empty disconnected store;
+unsigned and wrong-revision imports failed. The packaged native VFS module
+matched the tested module byte for byte. All 229 boots used the installed
+runtime without substitutions: 27 first sparse write, 36 extension, 23
+nonzero shrink, 37 zero truncate, 12 timestamps, 22 append growth, 10 full
+sync, and 62 overwrite faults. The exact source audit checked 285 closed
+theorems and matched the generated namespace expressions.
+
+The matched pinned `generic/014` rerun used two fresh 2 GiB members with
+ext4 and the installed native filesystem. Ext4 passed the unmodified
+upstream row. TideFS completed the sparse write probe and the separate
+seed `74185`'s 512-byte `write` at 9,811,781; it then returned
+`EOPNOTSUPP` on `ftruncate(4,908,378)`. Ext4 completed both calls. Both
+arms synced and unmounted cleanly. The TideFS row is still a failure.
+The match confirms the next behavior to fix, not a row timing.
+
+| VM102 retained evidence | SHA-256 |
+| --- | --- |
+| Package (`exact-7ae7a29a1-stock.f4v3Lz`) | `a2cccfd6579eacad951dec44399cd779bdc6792c4a654b62c26ed11fe1290cb6` |
+| QA bundle manifest | `bdf1f0d1b533df7093ba0468b24c22542d4ef8504dc77b83e71af0d5738fbb09` |
+| Installed VFS module | `bdfc0c84d5d5957471364e10fe4570a649ad11d5de4f779447e6aa90e3294052` |
+| Mounted checks (`7ae7a29a1-installed-native-sparse-first.xLGD6g`) | `5f183e260f2af45bb1ddbed24227104a3cc5329765494973e631983b25530262` |
+| Pinned `generic/014` (`7ae7a29a1-installed-generic014.t2dqvE`) | `27648e732362a839b45312d66a9a63dddc76063f2df88b8c72d520e18a47b66a` |
+| Exact source proof (`7ae7a29a1-exact-proof.zf2aDP`) | `a70d910ee7e9cdc61635932eff4095b18455bc850b73db6efd81f08109d99534` |
+
+This confirms the [first sparse write of a clean empty native file](../ordinary-native-vfs/README.md#first-sparse-write-candidate),
+including first-selector recovery and FUSE readback. It does not qualify
+later sparse writes or resizes, physical power loss, performance, or
+independent release provenance.

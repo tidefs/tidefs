@@ -15855,7 +15855,9 @@ admission or manifest design, detached lifetime, and optional fallocate.
 
 **Taken — b851: the first resize of a native sparse file in `generic/014`.**
 The first write correction `bd8ba93ec` passed the [matched candidate rerun](../validation/ordinary-native-vfs/README.md#first-sparse-write-candidate).
-The first `ftruncate` on the sparse successor now returns `EOPNOTSUPP`.
+The [exact `7ae7a29a1` offline install and pinned rerun](../validation/offline-transfer/README.md#installed-first-native-sparse-write-on-7ae7a29a1)
+passed 229 mounted checks and confirmed the first `ftruncate` on the
+sparse successor returns `EOPNOTSUPP`. Ext4 passed the pinned row.
 Next: resize that selected sparse layout with unchanged rows before the
 cut, zero in holes, and no allocation for logical growth except any
 required boundary padding. Start with the seeded cut into a hole; retain
