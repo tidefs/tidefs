@@ -1474,6 +1474,61 @@ read-only workload arms left the exported member unchanged.
 | Before build first | `06d6dde6c93728781f5ff9783c8211cdd905c566ddecfaf2c4a680e3a5c5d880` |
 | Compact build first | `70019fd98dbfc94e46ebd641bd1d0d520a4de57b678f7e13f5bb6434d4ec2cf1` |
 
+### Check compact zero retention after bounded overwrites
+
+On the ordinary local Linux FUSE root mounted with `noatime`, a
+successful in-file overwrite of at most 16 KiB can keep an already
+resident compact zero entry. The owner checks the entire accepted
+payload for zeros and revokes pending fills for that inode before
+keeping the entry. The write still goes through the engine. Nonzero,
+extending, and over-limit writes still discard the compact entry;
+keep-size punch is unchanged. The retained entry keeps its original
+charge and EOF. It does not increment the copied-byte refresh counters.
+
+Use the release build before the change and a build with it. Run from
+the checkout in the [private Linux FUSE runtime](#verify-on-linux-fuse),
+with room for two 256 MiB files on memory-backed scratch:
+
+```sh
+python3 -B validation/mounted-ram-admission/zero-overwrite.py BEFORE AFTER SCRATCH
+```
+
+The fixture copies one sealed member before each writable mount, runs
+both build orders, and verifies the files after a read-only reimport.
+Each arm primes 63 or 127 dense files and 16 complete zero files, all
+128 KiB. It rewrites the last 7 bytes, 4 KiB, 16 KiB, and 7 bytes of each
+zero file in successive rounds, with `fsync` after each write. The
+127-file run reads eight new dense files twice, then returns to the
+shuffled original dense set, before the third zero-file reread. The
+keep arm reads without file advice; the discard arm drops clean Linux
+pages and checks that every sweep read reaches the owner. Separate
+controls check a zero write into a dense file, a nonzero write into a
+zero file, a one-byte extension, and a 16 KiB + 1 byte zero write.
+
+On Linux `7.0.0-44-generic`, the two builds used the same source at
+`tidefs/tidefs@de4fdeb4db` except for the compact overwrite change.
+Both build orders agreed (counts per arm, after priming):
+
+| Dense files primed | Linux file pages | Owner misses, before → after | Requested miss bytes avoided |
+| --- | --- | ---: | ---: |
+| 63 | Discarded | 64 → 0 | 8 MiB |
+| 127 | Discarded | 113 → 65 | 6 MiB |
+| 63 | Kept | 0 → 0 | 0 |
+| 127 | Kept | 8 → 8 | 0 |
+
+With 127 dense files and page discard, both builds missed on 16 reads
+of new dense files and 33 reads on the dense return. The return still
+evicted all 16 retained zero entries, so their next reads missed in
+both builds. Evictions rose from 41 to 57, with the same 5,373,952
+bytes evicted; the extra 16 entries had no payload. With buffered
+pages kept, neither build probed the owner on a zero-file reread.
+These counters measure owner work, not latency or device I/O.
+
+All 7,288 full reads, 272 short reads, 272 EOF checks, and 1,920 file
+checks after read-only reimport matched. The dense, nonzero, extending,
+and over-limit controls agreed on both builds. The JSONL output SHA-256
+is `c41034380bd2d49dda77acf11fd54ceb377d57189313bea42b1668d35757e5ba`.
+
 ### Measure backing reads avoided by compact whole-file zeros
 
 Use a private scratch directory on an ext4 guest partition. Supply the

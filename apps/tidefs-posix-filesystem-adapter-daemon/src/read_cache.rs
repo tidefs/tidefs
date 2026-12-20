@@ -3271,7 +3271,15 @@ impl ReadCache {
         let refreshed = self.data.get_mut(&ino).and_then(|entry| {
             match entry.layout {
                 CopyLayout::Complete => entry.refresh_complete(start, data).map(|copied| (copied, true)),
-                CopyLayout::CompleteZero => None,
+                CopyLayout::CompleteZero => {
+                    // This copy has no bytes to refresh. Keep its old EOF only
+                    // if the entire accepted write is zero and inside it.
+                    let len = data.len();
+                    (!data.is_empty() && len <= MAX_OVERWRITE_REFRESH
+                        && start.checked_add(len as u64).is_some_and(|end| end <= u64::from(entry.page))
+                        && data == &WHOLE_FILE_ZEROS[..len])
+                        .then_some((0, false))
+                }
                 _ => entry.refresh_cluster(start, data).map(|copied| (copied, false)),
             }
         });
@@ -6321,6 +6329,40 @@ mod tests {
     }
 
     #[test]
+    fn bounded_zero_overwrite_preserves_charge_eof_and_revokes_fills() {
+        let mut cache = ReadCache::mounted();
+        let governor = Governor::mounted_read_cache();
+        assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+        let data = &WHOLE_FILE_ZEROS[..2 * MAX_OVERWRITE_REFRESH];
+        cache.fill(1, None, data, LIVE_HISTORY_TAG);
+        let charge = governor.total_used();
+        let cache = Mutex::new(cache);
+        let pending = FillTicket::reserve(&cache, 1).unwrap();
+        let other = FillTicket::reserve(&cache, 2).unwrap();
+        cache.lock().unwrap().publish_overwrite(1, MAX_OVERWRITE_REFRESH as u64,
+                                               &data[..MAX_OVERWRITE_REFRESH]);
+        pending.install(None, &vec![1; data.len()]);
+        {
+            let mut cache = cache.lock().unwrap();
+            assert_eq!(cache.get(1), Some(data));
+            assert_eq!(cache.stats.fill_tickets_revoked, 1);
+            assert_eq!(cache.stats.fills, 1);
+            assert_eq!(cache.stats.invalidations, 0);
+            assert_eq!(cache.stats.file_refreshes + cache.stats.window_refreshes, 0);
+            assert_eq!(governor.total_used(), charge);
+        }
+        other.install(None, data);
+        let mut cache = cache.into_inner().unwrap();
+        assert_eq!(cache.get(2), Some(data));
+        for (start, width) in [(0, 0), (0, MAX_OVERWRITE_REFRESH + 1),
+                               (data.len() as u64 - 1, 2), (u64::MAX, 1)] {
+            cache.fill(1, None, data, LIVE_HISTORY_TAG);
+            cache.publish_overwrite(1, start, &data[..width]);
+            assert_eq!(cache.get(1), None, "start={start} width={width}");
+        }
+    }
+
+    #[test]
     fn complete_zero_is_evicted_on_overwrite_punch_and_generation_clear() {
         let mut cache = ReadCache::mounted();
         assert!(cache.set_budget(Governor::mounted_read_cache(), [1; 16].into()));
@@ -6328,7 +6370,7 @@ mod tests {
         cache.fill(1, None, data, LIVE_HISTORY_TAG);
         let cache = Mutex::new(cache);
         let pending = FillTicket::reserve(&cache, 1).unwrap();
-        cache.lock().unwrap().publish_overwrite(1, 7, b"new bytes");
+        cache.lock().unwrap().publish_overwrite(1, 7, b"\0\0\0\x01");
         pending.install(None, data);
         let mut cache = cache.into_inner().unwrap();
         assert_eq!(cache.get(1), None);

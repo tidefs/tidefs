@@ -2742,3 +2742,64 @@ Qed.
 
 Print Assumptions compact_zero_same_reply.
 Print Assumptions compact_zero_fits_both_limits.
+
+(* The adapter already published a complete write under the engine lock.
+   Model only an overwrite whose end stays within the old file. *)
+Definition overwrite_body (old : list nat) offset patch :=
+  firstn offset old ++ patch ++ skipn (offset + length patch) old.
+
+Definition zero_overwrite_allowed eof offset bound (patch : list nat) :=
+  (0 <? length patch) && (length patch <=? bound) &&
+  (offset + length patch <=? eof) && forallb (Nat.eqb 0) patch.
+
+Definition zero_overwrite_publish eof offset bound (patch : list nat) :=
+  (if zero_overwrite_allowed eof offset bound patch then Some eof else None,
+   false). (* An old fill for the written inode may no longer publish. *)
+
+Lemma firstn_zero_body n eof :
+  n <= eof -> firstn n (repeat 0 eof) = repeat 0 n.
+Proof.
+  revert eof; induction n as [|n IH]; destruct eof as [|eof]; simpl; intros H;
+    try reflexivity; try lia.
+  f_equal. apply IH. lia.
+Qed.
+
+Lemma skipn_zero_body n eof :
+  skipn n (repeat 0 eof) = repeat 0 (eof - n).
+Proof.
+  revert eof; induction n as [|n IH]; destruct eof; simpl; try reflexivity.
+  apply IH.
+Qed.
+
+Theorem retained_zero_overwrite_keeps_bytes_and_fences_old_fill
+    eof offset bound patch retained pending :
+  zero_overwrite_publish eof offset bound patch = (Some retained, pending) ->
+  retained = eof /\ pending = false /\
+  overwrite_body (repeat 0 eof) offset patch = repeat 0 retained.
+Proof.
+  unfold zero_overwrite_publish.
+  destruct (zero_overwrite_allowed eof offset bound patch) eqn:Allowed;
+    [|discriminate].
+  intros H; inversion H; subst retained pending; clear H.
+  split; [reflexivity|]. split; [reflexivity|].
+  unfold zero_overwrite_allowed in Allowed.
+  repeat rewrite andb_true_iff in Allowed.
+  destruct Allowed as [[[_ _] Extent] Zero].
+  apply Nat.leb_le in Extent.
+  unfold overwrite_body.
+  rewrite firstn_zero_body by lia.
+  rewrite skipn_zero_body.
+  set (width := length patch) in *.
+  rewrite <- (zero_body_exact _ Zero).
+  fold width.
+  rewrite app_assoc, <- !repeat_app.
+  f_equal. lia.
+Qed.
+
+Theorem rejected_zero_overwrite_retires_bytes_and_old_fill eof offset bound patch :
+  zero_overwrite_allowed eof offset bound patch = false ->
+  zero_overwrite_publish eof offset bound patch = (None, false).
+Proof. unfold zero_overwrite_publish; now intros ->. Qed.
+
+Print Assumptions retained_zero_overwrite_keeps_bytes_and_fences_old_fill.
+Print Assumptions rejected_zero_overwrite_retires_bytes_and_old_fill.
