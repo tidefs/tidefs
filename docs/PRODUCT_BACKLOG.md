@@ -35900,6 +35900,12 @@ resident after hole or written-zero arrivals in both discard orders. With
 Linux pages retained, neither TideFS build probes its owner on return.
 The counters measure different layers, not a latency or device-I/O win.
 
+**Taken — snajpagent, preserve compact zero entries after bounded zero overwrites.**
+Use only the existing accepted overwrite publication path. Preserve the fill
+fence, logical EOF, byte checks, and cache charge. Verify on the mounted owner
+with dense, nonzero, and extending overwrite controls. Keep-size punch is out
+of scope.
+
 **Retain exact all-zero whole-file read results.** The owner can retain
 verified bytes as a length and a cache slot without a per-file payload
 allocation. The [matched test](../validation/mounted-ram-admission/README.md#compare-compact-whole-file-zeros-with-ordinary-retention)
