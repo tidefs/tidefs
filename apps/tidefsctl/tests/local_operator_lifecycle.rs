@@ -17283,6 +17283,128 @@ fn snapshot_export_selects_the_exact_named_filesystem() {
     check_snapshot_export(false, Some("projects/app"));
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn snapshot_export_reports_saved_file_allocation() {
+    use rustix::fs::{fallocate, FallocateFlags};
+    use std::os::unix::fs::{FileExt, MetadataExt};
+
+    const MIB: u64 = 1 << 20;
+    const DATA: usize = 128 << 10;
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "snapshot-file-allocation");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+
+    // Keep distinct saved and live maps for the same inode, and also a
+    // saved inode with no live map and an unwritten reservation beyond EOF.
+    let payload = vec![0x6a; DATA];
+    let cases = [
+        ("truncated", 2 * MIB, DATA as u64 / 512),
+        ("removed", 2 * MIB, DATA as u64 / 512),
+        ("grown", 2 * MIB, 0),
+        ("reserved", 0, MIB / 512),
+    ];
+    let mut saved_inodes = Vec::new();
+    for (name, eof, blocks) in cases {
+        let file = File::create(pool.mount.join(name)).unwrap();
+        file.set_len(eof).unwrap();
+        match name {
+            "truncated" | "removed" => file.write_all_at(&payload, MIB).unwrap(),
+            "reserved" => fallocate(&file, FallocateFlags::KEEP_SIZE, 4 * MIB, MIB).unwrap(),
+            _ => {}
+        }
+        file.sync_all().unwrap();
+        let metadata = file.metadata().unwrap();
+        assert_eq!((metadata.len(), metadata.blocks()), (eof, blocks), "{name}");
+        saved_inodes.push(metadata.ino());
+    }
+    let snapshot = format!("{}@saved", pool.name);
+    success(
+        ctl()
+            .args(["snapshot", "create", &snapshot])
+            .output()
+            .unwrap(),
+    );
+
+    for name in ["truncated", "reserved", "grown"] {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(pool.mount.join(name))
+            .unwrap();
+        if name == "grown" {
+            file.write_all_at(&payload, 0).unwrap();
+        } else {
+            file.set_len(0).unwrap();
+        }
+        file.sync_all().unwrap();
+        let blocks = if name == "grown" {
+            DATA as u64 / 512
+        } else {
+            0
+        };
+        assert_eq!(file.metadata().unwrap().blocks(), blocks, "live {name}");
+    }
+    fs::remove_file(pool.mount.join("removed")).unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    pool.mount = work.path().join("saved");
+    let log_path = work.path().join("snapshot.log");
+    let log = File::create(&log_path).unwrap();
+    pool.child = Some(
+        ctl()
+            .args(["snapshot", "export", &snapshot])
+            .arg(&pool.mount)
+            .arg("--devices")
+            .arg(&pool.member)
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !Command::new("mountpoint")
+        .arg("-q")
+        .arg(&pool.mount)
+        .status()
+        .unwrap()
+        .success()
+    {
+        assert!(
+            pool.child.as_mut().unwrap().try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "snapshot export not ready: {}",
+            fs::read_to_string(&log_path).unwrap()
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    for ((name, eof, blocks), inode) in cases.into_iter().zip(saved_inodes) {
+        let path = pool.mount.join(name);
+        let mut expected = vec![0; eof as usize];
+        if matches!(name, "truncated" | "removed") {
+            expected[MIB as usize..MIB as usize + DATA].copy_from_slice(&payload);
+        }
+        assert!(
+            fs::read(&path).unwrap() == expected,
+            "saved bytes for {name}"
+        );
+        for metadata in [
+            fs::metadata(&path).unwrap(),
+            File::open(&path).unwrap().metadata().unwrap(),
+        ] {
+            assert_eq!(metadata.ino(), inode, "saved inode for {name}");
+            assert_eq!(metadata.len(), eof, "saved EOF for {name}");
+            assert_eq!(metadata.blocks(), blocks, "saved blocks for {name}");
+        }
+    }
+    assert!(Command::new("umount")
+        .arg(&pool.mount)
+        .status()
+        .unwrap()
+        .success());
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+}
+
 fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
