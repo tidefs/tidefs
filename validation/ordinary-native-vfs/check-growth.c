@@ -167,7 +167,15 @@ int main(int argc, char **argv)
         check_file(fd, old);
         off_t pos = lseek(fd, 0, SEEK_END);
         CHECK(pos == (old ? (off_t)sizeof(prefix) - 1 : 0));
-        CHECK(pwrite(fd, "x", 1, pos + 1) == -1 && errno == EOPNOTSUPP);
+        if (old) {
+            CHECK(pwrite(fd, "x", 1, pos + 1) == -1 && errno == EOPNOTSUPP);
+        } else {
+            /* The empty-file sparse write has a separate positive arm. */
+            int ro = openat(dir, "subdir/grow", O_RDONLY);
+            CHECK(ro >= 0);
+            CHECK(pwrite(ro, "x", 1, pos + 1) == -1 && errno == EBADF);
+            CHECK(close(ro) == 0);
+        }
         CHECK(lseek(fd, 0, SEEK_CUR) == pos);
         check_file(fd, old);
         const char *data = old ? suffix : prefix;

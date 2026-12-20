@@ -240,6 +240,41 @@ format are separate work. The mounted check must read the hole and
 payload and verify allocation, writable repair, and cold native and
 FUSE views. A row pass still requires the full upstream sequence.
 
+### First sparse write candidate
+
+The correction at `bd8ba93ecd6aa2869d82cf89f9e3e6f797fb7190` was tested with an offline-built VFS
+module and the otherwise exact `d6cc9c28e` software and Linux 7.3.8.
+Nine stock controls verified refusal with byte-unchanged members. The
+candidate passed 217 boots: 27 first-write, 36 extension, 23 shrink,
+37 zero truncate, 22 append growth, 10 full sync, and 62 overwrite
+faults. The 27 first-write boots include short and 50 KiB writes beyond
+EOF and a 128 KiB write straddling a grain; each checks one publication,
+first-selector failure and repair, byte-exact holes and data, identity,
+allocation and cold native and FUSE readback. The 512-byte seeded write
+stored 112,965 bytes including padding, without materializing earlier
+whole grains. The proof check audited 285 closed theorems and matched the
+generated namespace expressions. This is not exact installed evidence
+for the corrected source or a small-write performance result.
+
+The matched pinned row still fails. On the candidate, the 50 KiB probe
+no longer reports an error, and the separate seed `74185` writes all
+512 bytes at offset 9,811,781; `ftruncate(4908378)` then returns
+`EOPNOTSUPP`. Ext4 passes the row and both seeded calls. This isolates
+sparse resize as the next failure, not a row pass or a timing comparison.
+
+| VM102 retained result | Checks SHA-256 |
+| --- | --- |
+| Candidate build (`native-sparse-first-accounting-build.Eh7CKD`) | `4fd08b5c4e26dce797aa161f20b29f4266da395a4b758128a616b826c8354139` |
+| Mounted controls and candidate (`native-sparse-first-regression-current.xXeBTw`) | `22c0e583d0fd2eafc2989310b3b91a56037e505846cde364eeeb3e00d4683381` |
+| Matched pinned row (`native-sparse-first-generic014-fixed.iCOYwn`) | `c2df98a6410aba7297b74a2efb39a0d2d6f2244c36f8080df10887f219cc4bb5` |
+
+The first candidate rejected a valid seek because its allocation delta
+used the seek position as the old size. After correction a historical
+growth test still expected that empty-file write to fail; the updated
+test retains the nonempty-file refusal. The first matched rerun wrapper
+stopped before boot due to a relative checksum path. The final row used
+the same candidate module as the 217 successful boots.
+
 ## Native creation and growth
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for

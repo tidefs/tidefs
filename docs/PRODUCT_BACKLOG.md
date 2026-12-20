@@ -15853,17 +15853,15 @@ writes remain open.
 The claim excludes FUSE-origin funding, shared raw
 admission or manifest design, detached lifetime, and optional fallocate.
 
-**Taken — b851: the first native sparse write in `generic/014`.**
-The [installed `d6cc9c28e` comparison](../validation/ordinary-native-vfs/README.md#native-sparse-write-baseline-generic014)
-found a new earliest failure: the 512-byte write after a seek past EOF
-returned `EOPNOTSUPP` before the workload's first `ftruncate`. Fix the
-ordinary write iterator and its existing publication/recovery path for
-an initially empty, linked inode. The first slice must admit both the
-row's 50 KiB `pwrite` probe and its seeded 512-byte write at distant
-positions, preserving a hole over the skipped full grains. Use the
-existing sparse layout and allocation map; do not extend the overwrite
-intent's contract past EOF or add a new selector. This does not claim the
-next sparse resize or the broader random-write sequence.
+**Taken — b851: the first resize of a native sparse file in `generic/014`.**
+The first write correction `bd8ba93ec` passed the [matched candidate rerun](../validation/ordinary-native-vfs/README.md#first-sparse-write-candidate).
+The first `ftruncate` on the sparse successor now returns `EOPNOTSUPP`.
+Next: resize that selected sparse layout with unchanged rows before the
+cut, zero in holes, and no allocation for logical growth except any
+required boundary padding. Start with the seeded cut into a hole; retain
+mounted refusal and old/prepared/new views, and use the exact package as
+the new baseline. Random writes to nonempty sparse files and full row
+qualification are still open.
 
 **Ordinary native exchange fails the installed baseline.** The
 [matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)

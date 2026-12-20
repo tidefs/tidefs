@@ -21,7 +21,9 @@ shrink_baseline = sys.argv[-1] == '--shrink-baseline-only'
 shrink_only = sys.argv[-1] == '--shrink-only'
 extend_baseline = sys.argv[-1] == '--extend-baseline-only'
 extend_only = sys.argv[-1] == '--extend-only'
-truncate_only = extend_baseline or extend_only or sys.argv[-1] == '--truncate-zero-only' or shrink_baseline or shrink_only
+sparse_baseline = sys.argv[-1] == '--sparse-first-baseline-only'
+sparse_only = sys.argv[-1] == '--sparse-first-only'
+truncate_only = extend_baseline or extend_only or sys.argv[-1] == '--truncate-zero-only' or shrink_baseline or shrink_only or sparse_baseline or sparse_only
 symlink_only = sys.argv[-1] == '--symlink-only'
 admission_only = sys.argv[-1] == '--read-only-admission-only'
 owner_output_only = sys.argv[-1] == '--owner-output-only'
@@ -44,7 +46,7 @@ read_only_prefix_only = read_only_refusal_only or sys.argv[-1] == '--read-only-p
 if symlink_only or symlink_unlink_only or times_only or truncate_only or live_read_only or admission_only or cross_only or dir_move_only or exchange_only or link_only or unlink_only or read_only_prefix_only or read_only_covered_only or full_sync_only or sync_growth_only or reuse_empty_only or overwrite_faults_only or refill_frontier_only or reclaim_refusal_only or owner_output_only:
     sys.argv.pop()
 if len(sys.argv) not in (8, 9):
-    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--exchange-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--truncate-zero-only|--shrink-only|--shrink-baseline-only|--extend-only|--extend-baseline-only|--ingest-reclaim-refusal-only|--owner-output-only]')
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block] [--read-only-admission-only|--cross-rename-only|--directory-move-only|--directory-replacement-only|--exchange-only|--hard-link-only|--alias-unlink-only|--read-only-prefix-only|--read-only-prefix-refusal-only|--read-only-covered-only|--overwrite-faults-only|--refill-frontier-only|--full-sync-only|--sync-growth-only|--reuse-empty-only|--live-read-damage-only|--symlink-only|--symlink-unlink-only|--explicit-times-only|--truncate-zero-only|--shrink-only|--shrink-baseline-only|--extend-only|--extend-baseline-only|--sparse-first-only|--sparse-first-baseline-only|--ingest-reclaim-refusal-only|--owner-output-only]')
 src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
 block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
 init = Path(__file__).with_name('init')
@@ -2407,7 +2409,8 @@ def named_resize():
         return path
 
     extension = extend_baseline or extend_only
-    seed = None if extension else make_seed('shrinkseed' if shrink_only or shrink_baseline else '')
+    sparse = sparse_only or sparse_baseline
+    seed = None if extension or sparse else make_seed('shrinkseed' if shrink_only or shrink_baseline else '')
     slots = (282624, 286720, 290816)
 
     def selectors(path):
@@ -2428,23 +2431,25 @@ def named_resize():
         with path.open('rb') as f:
             assert hashlib.file_digest(f, 'sha256').digest() == before
 
-    if extension:
+    if sparse:
+        ops = ('sparseprobe', 'sparseseeded', 'sparsesplit')
+    elif extension:
         ops = ('extalign', 'extpartial', 'extagain', 'extshort')
     else:
         ops = ('aligned', 'unaligned') if shrink_only or shrink_baseline else ('otrunc', 'readtrunc', 'fzero', 'pathzero')
     for operation in ops:
-        base = make_seed(operation) if extension else seed
+        base = make_seed(operation) if extension or sparse else seed
         old = selectors(base)
         assert old == [old[0]] * 3 and old[0] != bytes(RAW_CHOICE_BYTES)
         seq = u64(old[0], 0) + 1
         conf = evidence / f'{operation}-first-normal.conf'
         conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                         f'sector = "{slots[seq & 1] // 512}"\n')
-        for fault in ((False,) if shrink_baseline or extend_baseline else (False, True)):
+        for fault in ((False,) if shrink_baseline or extend_baseline or sparse_baseline else (False, True)):
             tag = f'truncate-{operation}-{"prepared" if fault else "ack"}'
             path = work / f'{tag}.raw'
             sp.run(['cp', '--sparse=always', base, path], check=True)
-            if shrink_baseline or extend_baseline:
+            if shrink_baseline or extend_baseline or sparse_baseline:
                 with path.open('rb') as f:
                     before = hashlib.file_digest(f, 'sha256').digest()
                 ident = run(path, 'refuse', tag, operation)
@@ -2452,7 +2457,7 @@ def named_resize():
                     assert hashlib.file_digest(f, 'sha256').digest() == before
                 cold(path, 'coldold', tag, operation, ident)
                 path.unlink()
-                label = 'extension' if extend_baseline else 'shrink'
+                label = 'sparse-first' if sparse_baseline else 'extension' if extend_baseline else 'shrink'
                 print(f'PASS named {label} baseline {operation}: unchanged member')
                 continue
             ident = run(path, 'fault' if fault else 'ack', tag, operation,
@@ -2499,6 +2504,16 @@ def named_resize():
                     pad = min(eof - old_size, grain - tail)
                     assert after[-1][1][1][44:] == before[-1][1][1][44:] + bytes(pad)
                 print(f'{operation}: retained {whole} full objects, {fresh} padded boundary payloads')
+            if sparse_only:
+                grain = 131072
+                start, size = {'sparseprobe': (1638400, 51200), 'sparseseeded': (9811781, 512),
+                               'sparsesplit': (7 * grain - 13, grain)}[operation]
+                after, fresh = shrink_layout(path, int(ident[0]), start + size)
+                expected = list(range(start // grain, (start + size - 1) // grain + 1))
+                assert [u64(row, 0) for row, _ in after] == expected and fresh == len(expected)
+                body = b''.join(chunk[44:] for _, (_, chunk) in after)
+                assert body == bytes(start % grain) + bytes(1 + (i*37 + i//521) % 251 for i in range(size))
+                print(f'{operation}: selected {len(expected)} touched grains, {len(body)} stored payload bytes')
             if operation == 'fzero' and not fault:
                 assert run(path, 'empty', tag, operation) == ident
                 assert u64(selectors(path)[2], 0) == seq + 1
@@ -2507,9 +2522,9 @@ def named_resize():
                 for phase in ('coldrefill', 'fuserefill'):
                     cold(path, phase, tag, operation, ident)
             path.unlink()
-            label = 'extension' if extend_only else 'shrink' if shrink_only else 'zero-length'
+            label = 'sparse-first' if sparse_only else 'extension' if extend_only else 'shrink' if shrink_only else 'zero-length'
             print(f'PASS named {label} {operation} {"prepared" if fault else "ack"}')
-        if extension:
+        if extension or sparse:
             base.unlink()
     if seed is not None:
         seed.unlink()
