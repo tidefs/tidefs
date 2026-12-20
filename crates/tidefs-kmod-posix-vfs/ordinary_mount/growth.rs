@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Edit the EOF of a dense native file without rewriting retained full chunks.
+//! Edit native file length or populate the first sparse grains.
 use super::{
     content::File,
     envelope::{self, metadata_key, u64_at},
@@ -101,7 +101,9 @@ fn plan_edit(
     {
         return Err(unsupported());
     }
-    let (version, file, old_stamp) = state.namespace.growth_base(r.inode, r.offset)?;
+    let (version, file, old_stamp) = state.namespace.named_growth_base(r.inode, r.offset)?;
+    let prior = state.namespace.size(r.inode)?;
+    let sparse_start = resize_to.is_none() && prior == 0 && r.offset != 0;
     if resize_to.is_none() && (r.bytes.len() > LIMIT || r.timestamp < old_stamp) {
         return Err(unsupported());
     }
@@ -109,8 +111,8 @@ fn plan_edit(
         r.offset.checked_add(r.bytes.len() as u64).filter(|&n| n <= i64::MAX as u64)
             .ok_or(code::EOVERFLOW)?
     };
-    let stable = usize::try_from(size.min(r.offset) / GRAIN).map_err(|_| unsupported())?;
-    let old_count = usize::try_from(r.offset.div_ceil(GRAIN)).map_err(|_| unsupported())?;
+    let stable = usize::try_from(size.min(prior) / GRAIN).map_err(|_| unsupported())?;
+    let old_count = usize::try_from(prior.div_ceil(GRAIN)).map_err(|_| unsupported())?;
     if file.len() != old_count {
         return Err(unsupported()); // sparse predecessor
     }
@@ -133,7 +135,12 @@ fn plan_edit(
             ((prev, &pad[..]), (&[][..], &[][..]))
         }
     } else {
-        let prev = tail(file, r.offset)?;
+        let prev = if sparse_start {
+            pad = KVVec::from_elem(0, (r.offset % GRAIN) as usize, GFP_KERNEL)?;
+            &pad[..]
+        } else {
+            tail(file, r.offset)?
+        };
         let split = r.bytes.len().min(GRAIN as usize - prev.len());
         ((prev, &r.bytes[..split]), (&[][..], &r.bytes[split..]))
     };
@@ -186,7 +193,7 @@ fn plan_edit(
         tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
     }
     let [inode_key, sb_key, manifest_key] = keys.ok_or(code::ENOSPC)?;
-    let index = stable as u64;
+    let index = if sparse_start { r.offset / GRAIN } else { stable as u64 };
     let mut chunks = KVVec::new();
     for (i, old_data, next_data) in [
         (index, first.0, first.1),
@@ -216,8 +223,11 @@ fn plan_edit(
             version,
             file,
             size,
+            prior_size: prior,
             retained_bytes: if resize_to.is_some() && size > r.offset {
                 r.offset + pad.len() as u64
+            } else if sparse_start {
+                pad.len() as u64 + r.bytes.len() as u64
             } else {
                 size
             },
@@ -240,6 +250,7 @@ struct Plan<'a> {
     version: u64,
     file: &'a File,
     size: u64,
+    prior_size: u64,
     retained_bytes: u64,
     stable: usize,
     old_layout: [u8; 32],
@@ -304,7 +315,7 @@ fn layout(
         let at = stop + i * CHUNK_ROW;
         layout[at + 16..at + 20].copy_from_slice(&(u64_at(&data.bytes, 36)? as u32).to_le_bytes());
         for (at, value) in [
-            (at, (o.stable + i) as u64),
+            (at, u64_at(&data.bytes, 28)?),
             (at + 8, o.generation),
             (at + 24, checksum64(&data.bytes)),
             (
@@ -329,7 +340,7 @@ fn prepare(
     o: Plan<'_>,
 ) -> Result<KVVec<NewObject>> {
     let objects = held.objects();
-    let initial = r.offset == 0;
+    let initial = o.prior_size == 0;
     let mut prior = None;
     if !initial {
         let edge = state.manifest[wire::MANIFEST_HEADER..]
@@ -362,10 +373,10 @@ fn prepare(
     }
     for offset in [tail + 12, tail + 20] {
         let total = u64_at(&sb, offset)?;
-        let total = if o.retained_bytes < r.offset {
-            total.checked_sub(r.offset - o.retained_bytes).ok_or_else(dirty)?
+        let total = if o.retained_bytes < o.prior_size {
+            total.checked_sub(o.prior_size - o.retained_bytes).ok_or_else(dirty)?
         } else {
-            total.checked_add(o.retained_bytes - r.offset).ok_or(code::EOVERFLOW)?
+            total.checked_add(o.retained_bytes - o.prior_size).ok_or(code::EOVERFLOW)?
         };
         set64(&mut sb, offset, total);
     }
@@ -600,18 +611,29 @@ pub(super) fn recover(
     let old_size = state.namespace.size(inode)?;
     let (_, file, _) = state.namespace.growth_base(inode, old_size)?;
     let prev = tail(file, old_size)?;
-    let index = old_size / GRAIN;
     let last_index = u64_at(&last, 28)?;
-    let first = match last_index.checked_sub(index) {
-        Some(0) => last_seq,
-        Some(1) if !prev.is_empty() => last_seq.checked_sub(2).ok_or_else(dirty)?,
-        _ => return Err(dirty()),
-    };
-    let earlier = if last_seq != first {
-        Some(staged_chunk(held, &manifest, first)?.ok_or_else(dirty)?)
+    let earlier_seq = last_seq.checked_sub(2).ok_or_else(dirty)?;
+    let earlier = if old_size == 0 {
+        // Unlike a dense append, the first index need not equal old_size/GRAIN.
+        match staged_chunk(held, &manifest, earlier_seq)? {
+            Some(chunk) if u64_at(&chunk, 20)? == next.generation => {
+                if u64_at(&chunk, 12)? != inode || u64_at(&chunk, 28)?.checked_add(1) != Some(last_index)
+                    || chunk.len() != CHUNK_HEADER + LIMIT
+                {
+                    return Err(dirty());
+                }
+                Some(chunk)
+            }
+            _ => None,
+        }
     } else {
-        None
+        match last_index.checked_sub(old_size / GRAIN) {
+            Some(0) => None,
+            Some(1) if !prev.is_empty() => Some(staged_chunk(held, &manifest, earlier_seq)?.ok_or_else(dirty)?),
+            _ => return Err(dirty()),
+        }
     };
+    let first = if earlier.is_some() { earlier_seq } else { last_seq };
     let data = earlier
         .as_deref()
         .unwrap_or(&last)
@@ -621,13 +643,24 @@ pub(super) fn recover(
         .strip_prefix(prev)
         .filter(|n| !n.is_empty())
         .ok_or_else(dirty)?;
-    let mut append = alloc(stored)?;
-    if earlier.is_some() {
-        append.extend_from_slice(last.get(CHUNK_HEADER..).ok_or_else(dirty)?, GFP_KERNEL)?;
-    }
-    if append.len() > LIMIT {
-        return Err(dirty());
-    }
+    let final_bytes = if earlier.is_some() { last.get(CHUNK_HEADER..).ok_or_else(dirty)? } else { &[] };
+    let skip = (stored.len() + final_bytes.len()).saturating_sub(LIMIT);
+    let offset = if old_size == 0 {
+        // The syscall need not be reconstructed. Drop only the minimum
+        // padding needed to replay at most one write and recheck the graph.
+        if skip >= stored.len() || skip >= LIMIT || stored[..skip].iter().any(|&b| b != 0) {
+            return Err(dirty());
+        }
+        u64_at(earlier.as_deref().unwrap_or(&last), 28)?
+            .checked_mul(GRAIN)
+            .and_then(|start| start.checked_add(skip as u64))
+            .ok_or_else(dirty)?
+    } else {
+        if skip != 0 { return Err(dirty()); }
+        old_size
+    };
+    let mut append = alloc(&stored[skip..])?;
+    append.extend_from_slice(final_bytes, GFP_KERNEL)?;
     let birth = p
         .placement
         .checked_sub((p.sequence - first) / 2)
@@ -639,7 +672,7 @@ pub(super) fn recover(
     )?;
     let req = Extend {
         inode,
-        offset: old_size,
+        offset,
         timestamp: u64_at(&staged_inode, MTIME_OFFSET)?,
         bytes: &append,
     };

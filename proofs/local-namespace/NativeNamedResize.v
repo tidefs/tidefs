@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool Lia.
+From Stdlib Require Import Arith Bool Lia List.
 Require Import AuthenticatedMappingResize.
 
 (* The selected layout is an extensional map of verified bytes. None inside
@@ -124,3 +124,27 @@ Qed.
 Theorem aligned_extension_allocates_no_payload prior eof :
   padding prior eof prior = 0.
 Proof. unfold padding. rewrite Nat.sub_diag. apply Nat.min_0_r. Qed.
+
+(* Empty predecessor: skip only leading zero padding when the materialized
+   prefix exceeds one write. Full grains before the first row remain absent. *)
+Definition sparse_replay_skip limit head payload := head + payload - limit.
+
+Theorem sparse_replay_fits_original_prefix limit head payload :
+  0 < payload -> payload <= limit ->
+  let skip := sparse_replay_skip limit head payload in
+  skip <= head /\ 0 < head + payload - skip <= limit.
+Proof. unfold sparse_replay_skip; lia. Qed.
+
+Theorem sparse_replay_materializes_same_bytes (Byte : Type) (zero : Byte) head skip
+    (payload : list Byte) :
+  skip <= head ->
+  List.repeat zero skip ++ (List.repeat zero (head - skip) ++ payload) =
+  List.repeat zero head ++ payload.
+Proof.
+  intros H. rewrite List.app_assoc, <- List.repeat_app.
+  now replace (skip + (head - skip)) with head by lia.
+Qed.
+
+Theorem sparse_write_uses_only_two_grains grain head payload :
+  head < grain -> payload <= grain -> head + payload < 2 * grain.
+Proof. lia. Qed.

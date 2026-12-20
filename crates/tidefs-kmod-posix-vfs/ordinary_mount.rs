@@ -1854,7 +1854,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
                 .current
                 .as_ref()
                 .unwrap_or(&state.namespace)
-                .growth_base(inode, offset)?;
+                .named_growth_base(inode, offset)?;
             let request = growth::Extend {
                 inode,
                 offset,

@@ -554,6 +554,11 @@ impl Namespace {
         ))
     }
 
+    // A non-EOF start is supported only for an initially empty named file.
+    pub(super) fn named_growth_base(&self, n: u64, offset: u64) -> Result<(u64, &File, u64)> {
+        self.growth_base(n, if self.size(n)? == 0 { 0 } else { offset })
+    }
+
     /// Exact inode incarnation and dense allocated base of a selected append.
     pub(super) fn append_base(&self, n: u64, eof: u64) -> Result<(u64, u64, u64)> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
