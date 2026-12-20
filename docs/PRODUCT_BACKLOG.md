@@ -35942,6 +35942,12 @@ found the same 2 MiB of fills for 16 holes, written-zero files, or
 nonzero files, and 49 misses on the dense return near the limit. This
 measurement was the baseline for the compact representation above.
 
+**Taken — snajpagent, locate dense owner misses during buffered working-set switches.**
+Compare an unlimited reader with a reader-only Linux memory pressure limit
+set before priming. Verify kernel file-page loss and count the demand that
+reaches the TideFS FUSE owner and the mounted reference clients. No cache
+policy change until the comparison isolates the failing phase.
+
 **Check the first return after reader-only reclaim.** The
 [matched replay](../validation/owner-cache-scan/README.md#replay-the-return-after-reader-only-reclaim)
 recorded 63 owner hits on the small TideFS set and 65 owner misses
