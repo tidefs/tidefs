@@ -2043,6 +2043,39 @@ the 127-file traces had 254 and 136 misses across the returns to A and B.
 The 63-file traces had no return misses. Judge each trace and both returns
 when comparing a policy, and run a separate one-pass scan control.
 
+#### Check a permanent switch as well as a one-pass scan
+
+After replaying a capture, use synthetic controls to check whether a
+replacement policy turns a switch to B into a stream of repeat misses.
+Run both builds on fresh mounts in the same private environment:
+
+```sh
+python3 -B validation/owner-cache-scan/owner_controls.py > controls.jsonl
+python3 -B validation/owner-cache-scan/owner_demand.py STOCK SCRATCH stock-controls --replay controls.jsonl > stock-controls.jsonl
+python3 -B validation/owner-cache-scan/owner_demand.py TRIAL SCRATCH trial-controls --replay controls.jsonl > trial-controls.jsonl
+```
+
+Run the trial first on the repeat, and generate the controls with
+`--reverse` to reverse the mount order. Do not pass `--expect-stock` for
+these generated requests: they do not contain recorded stock counters.
+The replay still checks actual FUSE ranges, counters, and returned bytes.
+
+The controls use 128 KiB dense files. Two arms read A once and B three
+times, first in order, then with a shuffled order and a different first
+B reread. Two arms scan B once before returning to A twice, after either
+one or three owner passes over A. The 63-file switch checks the case in
+which both sets fit. Compare the first B reread (`B2`) even if `B3` hits.
+
+A trial that sometimes chose a different cold victim to preserve the
+oldest 32 files reduced the two captured A/B returns from 254 to 238
+and 136 to 74 owner misses, under the same 16 MiB dataset limit.
+In both permanent-switch controls, the first B reread went from zero
+to 32 misses (4 MiB of additional requested bytes). The next reread hit
+throughout. The cold-scan control moved 32 misses from the first A
+return to the second, saving none. Both builds bypassed all 127 fills
+in the warm scan, and the 63-file switch still fit. The trial did not
+ship. These counts do not measure latency or device I/O.
+
 ### Compare repeated zero-file reads across mounted filesystems
 
 Use the release build before compact zero retention and the build with
