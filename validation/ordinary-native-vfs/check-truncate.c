@@ -12,8 +12,8 @@
 #include <unistd.h>
 
 #define CK(v) do { if (!(v)) { fprintf(stderr, "truncate:%d: %s (%s)\n", __LINE__, #v, strerror(errno)); exit(1); } } while (0)
-enum { PREV = 8192, NEXT = 233, GRAIN = 131072, WIDE = 3 * GRAIN + 19 };
-static unsigned char old[WIDE], next[NEXT], buf[WIDE];
+enum { PREV = 8192, NEXT = 233, GRAIN = 131072, WIDE = 3 * GRAIN + 19, EXTENDED = 4 * GRAIN + 17 };
+static unsigned char old[EXTENDED], next[NEXT], buf[EXTENDED];
 static const unsigned char guard_bytes[] = "unrelated owner data\n";
 
 static int getfd(const char *p, int flags)
@@ -67,21 +67,29 @@ int main(int argc, char **argv)
     CK(argc == 2 && op && chdir("/child") == 0);
     const char *mode = argv[1];
     const int shrink = !strcmp(op, "aligned") || !strcmp(op, "unaligned");
-    const size_t former = shrink || !strcmp(op, "shrinkseed") ? WIDE : PREV;
-    const size_t cut = !strcmp(op, "aligned") ? GRAIN : shrink ? GRAIN + 317 : 0;
-    for (size_t i = 0; i < former; i++) old[i] = 1 + (i*37 + i/521) % 251;
+    const int extend = !strncmp(op, "ext", 3);
+    const int extalign = !strcmp(op, "extalign"), extagain = !strcmp(op, "extagain");
+    const size_t former = extend ? (extalign ? 2 * GRAIN : extagain ? GRAIN + 317 : 2 * GRAIN + 317)
+                                 : shrink || !strcmp(op, "shrinkseed") ? WIDE : PREV;
+    const size_t cut = !strcmp(op, "extshort") ? former + 79
+                       : extend ? EXTENDED : !strcmp(op, "aligned") ? GRAIN : shrink ? GRAIN + 317 : 0;
+    const size_t seed_size = extagain && !strcmp(mode, "seed") ? WIDE : former;
+    const size_t boundary = ((former + GRAIN - 1) / GRAIN) * GRAIN;
+    const size_t materialized = extend && boundary < cut ? boundary : cut;
+    for (size_t i = 0; i < seed_size; i++) old[i] = 1 + (i*37 + i/521) % 251;
     for (size_t i = 0; i < NEXT; i++) next[i] = (i*19) % 181;
     if (!strcmp(mode, "seed")) {
         int a = getfd("target", O_WRONLY | O_CREAT | O_EXCL);
         int g = getfd("guard", O_WRONLY | O_CREAT | O_EXCL);
-        for (size_t at = 0; at < former;) {
-            size_t n = former - at < GRAIN ? former - at : GRAIN;
+        for (size_t at = 0; at < seed_size;) {
+            size_t n = seed_size - at < GRAIN ? seed_size - at : GRAIN;
             CK(pwrite(a, old + at, n, at) == (ssize_t)n);
             at += n;
         }
         CK(fsync(a) == 0 && close(a) == 0);
         CK(write(g, guard_bytes, sizeof guard_bytes) == sizeof guard_bytes && close(g) == 0);
         CK(link("target", "alias") == 0);
+        if (extagain) CK(truncate("alias", former) == 0);
         return 0;
     }
     const int fault = !strcmp(mode, "fault"), ack = !strcmp(mode, "ack");
@@ -109,8 +117,8 @@ int main(int argc, char **argv)
         if (refill) {
             CK(pwrite(a, next, NEXT, cut) == NEXT);
             memcpy(old + cut, next, NEXT);
-        } else if (shrink) {
-            rc = !strcmp(op, "aligned") ? truncate("alias", cut) : ftruncate(a, cut);
+        } else if (shrink || extend) {
+            rc = extalign || !strcmp(op, "aligned") ? truncate("alias", cut) : ftruncate(a, cut);
         } else if (empty || !strcmp(op, "fzero")) {
             rc = ftruncate(a, 0);
         } else if (!strcmp(op, "pathzero")) {
@@ -126,7 +134,7 @@ int main(int argc, char **argv)
             CK(pread(alias, buf, 1, 0) < 0 && errno == EIO);
             marker(mode, EIO, ino, guard);
         } else if (refuse) {
-            CK(shrink && rc < 0 && errno == EOPNOTSUPP);
+            CK((shrink || extend) && rc < 0 && errno == EOPNOTSUPP);
             CK(file(a, old, former, 2) == ino && file(alias, old, former, 2) == ino);
             CK(fstat(a, &post) == 0 && compare(pre.st_mtim, post.st_mtim) == 0 &&
                compare(pre.st_ctim, post.st_ctim) == 0 && lseek(a, 0, SEEK_CUR) == 7111);
@@ -137,7 +145,7 @@ int main(int argc, char **argv)
             CK(file(a, old, expected, 2) == ino);
             CK(file(alias, old, expected, 2) == ino);
             CK(fstat(a, &post) == 0 && pre.st_uid == post.st_uid && pre.st_gid == post.st_gid);
-            CK(post.st_blocks == (post.st_size + 511) / 512);
+            CK(post.st_blocks == (blkcnt_t)((materialized + (refill ? NEXT : 0) + 511) / 512));
             CK(statx(a, "", AT_EMPTY_PATH, STATX_BTIME, &birth_post) == 0);
             CK((birth_post.stx_mask & STATX_BTIME) &&
                birth_pre.stx_btime.tv_sec == birth_post.stx_btime.tv_sec &&
@@ -159,6 +167,11 @@ int main(int argc, char **argv)
     if (after_refill) memcpy(old + cut, next, NEXT);
     ino = file(a, old, size, 2);
     CK(file(alias, old, size, 2) == ino && ino != guard);
+    if (extend) {
+        struct stat st;
+        CK(fstat(a, &st) == 0);
+        CK(st.st_blocks == (blkcnt_t)(((before ? former : materialized) + 511) / 512));
+    }
     if (strcmp(mode, "repair"))
         CK(truncate("alias", 0) < 0 && errno == EROFS);
     CK(close(a) == 0 && close(g) == 0 && close(alias) == 0);

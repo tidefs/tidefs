@@ -320,7 +320,7 @@ int main(int argc, char **argv)
     fd = open(argv[2], O_RDWR | O_CLOEXEC);
     REQUIRE(fd >= 0);
     REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == EOPNOTSUPP);
-    REQUIRE(ftruncate(fd, sizeof(old) + 1) == -1 && errno == EOPNOTSUPP);
+    REQUIRE(ftruncate(buffered, sizeof(old) + 1) == -1 && errno == EINVAL);
     REQUIRE(close(fd) == 0);
     fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
     REQUIRE(fd >= 0);

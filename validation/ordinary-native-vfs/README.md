@@ -177,6 +177,34 @@ exclusive selected allocation rows and an inline root manifest. This is
 not sparse resize, pending-range resize, physical power loss or a
 performance result.
 
+## Sparse native extension
+
+The exact `5d9184b16` install refused aligned pathname `truncate`,
+unaligned `ftruncate`, and extension after shrinking a native-grown file.
+All three refusals left the member unchanged (9 boots,
+`5d9184b16-native-extend-baseline.Dan1q8`, checks
+`f80ab92fabff600d7918c1c059a9e7e08b27e5f4a2f2d8117719df6ebebde599`).
+
+Use `--extend-only` to exercise those three paths and extension ending
+inside the old partial chunk. The fixture checks live aliases and held
+descriptors, exact bytes and EOF, blocks, and cold native and FUSE readback.
+It faults the first normal selector, verifies the read-only predecessor,
+then verifies repair and the cold successor. All full prefix objects keep
+their locations. Aligned extension writes no payload; unaligned extension
+pads one boundary chunk; no whole-hole chunk is allocated. Re-extension
+after shrinking does not recover the removed bytes.
+
+The candidate module passed 180 boots on the installed `5d9184b16` QA
+runtime (36 extension, 23 shrink, 37 zero truncate, 22 append growth and
+62 overwrite faults), `native-file-extension-regression.B16VUc`, checks
+`81e1cf76c3830be5966d34c1309deee4050467eb2ab889bad880e93330e2ac74`.
+The namespace check audited 282 closed theorems and matched the generated
+expressions, `native-file-extension-proof.dRkffz`, checks
+`681dfd87c9ff0d47f7e7e142795ee5b775c74539b1faa538893a6cd6a69a010a`.
+The tested scope is a clean, nonempty dense predecessor on the ordinary
+native writer. The test does not qualify subsequent sparse writes or
+resizes, pending ranges, physical power loss or performance.
+
 ## Native creation and growth
 
 The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
