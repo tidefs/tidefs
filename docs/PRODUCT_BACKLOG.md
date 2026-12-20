@@ -24562,6 +24562,12 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
+**Taken — classify native FUSE before admitting bulk writes (snajpagent).**
+Check the pinned Linux dequeue contract and test whether a cloned native
+receiver can service READ and `fsync` while the first receiver holds a
+WRITE. This is a carrier acceptance test, not a second shared-ring or
+transaction-buffer implementation.
+
 **Rejected as a control-progress guarantee — bounded native lookahead.**
 A spare buffer passed a clean disjoint `fsync` and a matching interrupt
 while a WRITE waited. One more WRITE filled that buffer and blocked
