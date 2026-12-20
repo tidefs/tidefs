@@ -8701,10 +8701,15 @@ CLI checks the Pool, dataset name and type, and property selection before
 printing values. Failed replies cannot publish property values. Text and
 offline property reads are unchanged.
 
-**Taken — a013: validate aggregate human dataset inventory.**
-Use the same identified rows for aggregate text and JSON dataset,
-filesystem, and volume listings. Keep healthy Pool rows and named errors
-on a partial failure. Scoped and offline listings are not in this slice.
+**Aggregate dataset text lists only verified Pool rows.** On Linux, the
+stock CLI printed an owner reply with no Pool identity. Aggregate `dataset`,
+`filesystem`, and `volume list` now validate the same structured reply as
+JSON before rendering each Pool's table. Wrong-Pool, mixed-type, duplicate,
+and unstructured replies produce named errors without hiding healthy rows.
+All 73 focused CLI tests passed; two mounted FUSE Pools kept byte-identical
+output in raw, binary, decimal, and JSON modes and exported cleanly. Scoped
+and offline listings are unchanged. Fix `124e33ab3b`; regression `a8deb5995c`;
+Linux evidence SHA-256 `eba5e2e8d6cec9b64130b2e7591167948b860b11e91c1f4c084e3f6b78fbbe13`.
 
 **Live dataset inventory JSON rejects duplicate paths and dataset IDs.**
 The CLI requires canonical dataset IDs and reserves the root ID for the root
