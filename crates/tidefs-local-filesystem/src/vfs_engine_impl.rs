@@ -7558,23 +7558,17 @@ impl VfsLocalFileSystem {
             }).map_err(|err| map_errno(&err))?;
         }
 
-        fs.begin_mutation("clone VFS file content")
-            .map_err(|e| map_errno(&e))?;
-        let tick = fs.bump_generation();
-        debug_assert_eq!(tick, planned_tick);
-        dest_record.data_version = tick;
-        dest_record.metadata_version = tick;
-        PoolDatasetOwner::advance_subtree_revision(&mut dest_record);
-        if let Err(err) = fs.account_new_file_content(
-            dest_fh.inode_id,
+        fs.begin_clone_mutation(
+            "clone VFS file content",
+            &dest_record,
             materialized_bytes,
             replaced_reservation_bytes,
             allocation_bytes,
-            tick,
-        ) {
-            fs.rollback_mutation_delta();
-            return Err(map_errno(&err));
-        }
+        )
+        .map_err(|err| map_errno(&err))?;
+        let tick = fs.bump_generation();
+        debug_assert_eq!(tick, planned_tick);
+        PoolDatasetOwner::advance_subtree_revision(&mut dest_record);
         let result = {
             let fs = &mut *fs;
             let dedup_enabled = fs.dedup_enabled;

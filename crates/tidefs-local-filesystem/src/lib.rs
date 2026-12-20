@@ -13402,24 +13402,22 @@ impl PoolDatasetOwner {
         self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(planned_inode_id))?;
         self.ensure_content_capacity_with_planned_inode(None, entries)?;
 
-        self.begin_mutation("reflink file")?; // was: let previous_state = self.filesystem.state.clone()
-                                              // Re-verify dest parent exists after lock acquisition.
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
-            self.rollback_mutation_delta();
             return Err(FileSystemError::NotFound {
                 path: dest_path.to_string(),
             });
         }
+        self.begin_clone_mutation(
+            "reflink file",
+            &dest_record,
+            materialized_bytes,
+            0,
+            allocation_bytes,
+        )?;
         let tick = self.bump_generation();
         let inode_id = self.allocate_inode_id();
         debug_assert_eq!(tick, planned_tick);
         debug_assert_eq!(inode_id, planned_inode_id);
-        if let Err(err) =
-            self.account_new_file_content(inode_id, materialized_bytes, 0, allocation_bytes, tick)
-        {
-            self.rollback_mutation_delta();
-            return Err(err);
-        }
 
         // Zero-copy reflink: store dedup redirects at destination chunk keys.
         let result = {
@@ -15014,21 +15012,35 @@ impl PoolDatasetOwner {
         })
     }
 
-    fn account_new_file_content(
+    fn begin_clone_mutation(
         &mut self,
-        _inode_id: InodeId,
+        operation: &'static str,
+        _dest: &InodeRecord,
         content_bytes: u64,
         replaced_reservation_bytes: u64,
         _allocation_bytes: u64,
-        _tick: u64,
     ) -> Result<()> {
+        let opened_group = self.filesystem.mutation_delta.is_none();
+        let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
+        self.begin_mutation(operation)?;
         if content_bytes > 0 {
             // Reservation credit is logical. The Store still needs room to
             // publish all the new content before the new inode can select it.
-            self.store.ensure_physical_capacity(content_bytes)
-                .map_err(|error| self.map_physical_capacity_error(error))?;
-            let handle = self.reserve_dataset_replacement(content_bytes, replaced_reservation_bytes)?;
-            handle.commit();
+            let admission = self.store.ensure_physical_capacity(content_bytes)
+                .map_err(|error| self.map_physical_capacity_error(error))
+                .and_then(|()| {
+                    self.reserve_dataset_replacement(content_bytes, replaced_reservation_bytes)
+                        .map(CapacityReservationHandle::commit)
+                });
+            if let Err(err) = admission {
+                // No clone state was staged. Leave earlier work and its
+                // rollback baseline intact.
+                if opened_group {
+                    self.discard_mutation_delta();
+                }
+                self.filesystem.mutation_recorded_commit_group_write = was_recorded;
+                return Err(err);
+            }
             self.filesystem
                 .state
                 .space_accounting
@@ -15045,7 +15057,7 @@ impl PoolDatasetOwner {
         #[cfg(feature = "policy-observation")]
         {
             let new_blocks = _allocation_bytes.div_ceil(u64::from(content_chunk_size()));
-            self.record_policy_allocation_claim(_inode_id, new_blocks, _tick);
+            self.record_policy_allocation_claim(_dest.inode_id, new_blocks, _dest.data_version);
         }
 
         Ok(())
