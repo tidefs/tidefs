@@ -35,6 +35,35 @@ Theorem live_usage_releases_only_final_charge : forall committed pending removed
   live_usage committed (pending - removed) = (live_usage committed pending - removed)%Z.
 Proof. unfold live_usage; lia. Qed.
 
+(* Final inode removal releases extent charges, not just the readable prefix.
+   KEEP_SIZE reservations may begin beyond EOF and still consume capacity. *)
+Record final_inode_charge := {
+  final_data_bytes : nat;
+  final_reserved_before_eof : nat;
+  final_reserved_past_eof : nat;
+}.
+
+Definition final_extent_charge inode :=
+  final_data_bytes inode + final_reserved_before_eof inode +
+    final_reserved_past_eof inode.
+
+Definition eof_clipped_charge inode :=
+  final_data_bytes inode + final_reserved_before_eof inode.
+
+Definition usage_after_inode_removal other inode (linked held : bool) :=
+  if linked || held then other + final_extent_charge inode else other.
+
+Theorem final_removal_releases_data_and_reservations_past_eof other inode :
+  usage_after_inode_removal other inode false false = other /\
+  other + final_extent_charge inode - usage_after_inode_removal other inode false false =
+    eof_clipped_charge inode + final_reserved_past_eof inode.
+Proof. unfold usage_after_inode_removal, final_extent_charge, eof_clipped_charge; simpl; lia. Qed.
+
+Theorem linked_or_held_inode_preserves_charge other inode linked held :
+  linked || held = true ->
+  usage_after_inode_removal other inode linked held = other + final_extent_charge inode.
+Proof. unfold usage_after_inode_removal; now intros ->. Qed.
+
 (* Direct replacement publishes one dense image. Extent coverage and the
    exact logical delta describe that same image. Other inodes' logical
    bytes and reservations are outside the edit. The commit machinery
@@ -99,6 +128,8 @@ Print Assumptions no_future_accounting_on_predecessor.
 Print Assumptions selected_accounting_is_exact.
 Print Assumptions live_usage_is_stable_across_publication.
 Print Assumptions live_usage_releases_only_final_charge.
+Print Assumptions final_removal_releases_data_and_reservations_past_eof.
+Print Assumptions linked_or_held_inode_preserves_charge.
 Print Assumptions direct_replace_updates_only_old_file_charge.
 Print Assumptions direct_replace_refusal_keeps_predecessor.
 Print Assumptions direct_replace_selection_agrees_with_extent_map.

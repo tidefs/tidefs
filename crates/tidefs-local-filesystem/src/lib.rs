@@ -11371,7 +11371,7 @@ impl PoolDatasetOwner {
         }
         drop(queue);
         for record in &retained_records {
-            self.account_final_orphan_release(record);
+            self.account_final_inode_release(record);
         }
         Ok(inserted)
     }
@@ -17680,32 +17680,10 @@ impl PoolDatasetOwner {
         };
 
         self.begin_namespace_mutation("unlink namespace child", &mut orphan_md_permit)?;
-        // Accumulate space delta for unlink only when this removes the last link.
-        // File size can include sparse holes; only data extents release logical
-        // bytes, while unwritten extents release reservation bytes.
-        if !was_multilinked && !retain_last_link_inode && record.size > 0 {
-            let (data_bytes, reserved_bytes) =
-                self.accounted_extent_bytes(entry.inode_id, 0, record.size);
-            let projected = self
-                .state
-                .space_accounting
-                .projected_counters_after_pending();
-            let logical_free = data_bytes.min(projected.logical_used_bytes);
-            let reserved_free = reserved_bytes.min(projected.reserved_bytes);
-            if logical_free > 0 || reserved_free > 0 {
-                self.filesystem
-                    .state
-                    .space_accounting
-                    .accumulate_delta(SpaceDelta::new_punch_hole(logical_free, reserved_free));
-            }
-            let physical_free = data_bytes.saturating_add(reserved_bytes);
-            if physical_free > 0 {
-                self.filesystem
-                    .state
-                    .space_accounting
-                    .track_physical_free(physical_free);
-                self.filesystem.dataset_capacity.record_free(physical_free);
-            }
+        // Final removal releases all extents. KEEP_SIZE reservations can live
+        // beyond EOF and are not represented by the inode size.
+        if !was_multilinked && !retain_last_link_inode {
+            self.account_final_inode_release(&record);
         }
         // Re-verify parent exists after lock acquisition
         if !self.filesystem.state.inodes.contains_key(&parent_id) {
@@ -17802,12 +17780,9 @@ impl PoolDatasetOwner {
         self.commit_mutation(())
     }
 
-    fn account_final_orphan_release(&mut self, record: &InodeRecord) {
-        if record.size == 0 {
-            return;
-        }
+    fn account_final_inode_release(&mut self, record: &InodeRecord) {
         let (data_bytes, reserved_bytes) =
-            self.accounted_extent_bytes(record.inode_id, 0, record.size);
+            self.accounted_extent_bytes(record.inode_id, 0, u64::MAX);
         let projected = self
             .state
             .space_accounting
@@ -17864,7 +17839,7 @@ impl PoolDatasetOwner {
             self.mark_dir_dirty(inode_id);
             Arc::make_mut(&mut self.filesystem.state.directories).remove(&inode_id);
         }
-        self.account_final_orphan_release(&record);
+        self.account_final_inode_release(&record);
         self.record_reclaim_delta(inode_id, record.size);
         self.record_inode_tombstone(inode_id);
         if let Some(stored) = Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&inode_id) {
@@ -18306,29 +18281,7 @@ impl PoolDatasetOwner {
                         .insert(target.inode_id.get());
                 } else {
                     // Last link with no live handle — remove the inode entirely.
-                    if target_record.size > 0 {
-                        let (data_bytes, reserved_bytes) =
-                            self.accounted_extent_bytes(target.inode_id, 0, target_record.size);
-                        let projected = self
-                            .state
-                            .space_accounting
-                            .projected_counters_after_pending();
-                        let logical_free = data_bytes.min(projected.logical_used_bytes);
-                        let reserved_free = reserved_bytes.min(projected.reserved_bytes);
-                        if logical_free > 0 || reserved_free > 0 {
-                            self.filesystem.state.space_accounting.accumulate_delta(
-                                SpaceDelta::new_punch_hole(logical_free, reserved_free),
-                            );
-                        }
-                        let physical_free = data_bytes.saturating_add(reserved_bytes);
-                        if physical_free > 0 {
-                            self.filesystem
-                                .state
-                                .space_accounting
-                                .track_physical_free(physical_free);
-                            self.filesystem.dataset_capacity.record_free(physical_free);
-                        }
-                    }
+                    self.account_final_inode_release(&target_record);
                     // Record nlink=0 in state so record_reclaim_delta can iterate
                     // chunk keys for dedup refcount decrement (#6167).
                     if let Some(stored) =
