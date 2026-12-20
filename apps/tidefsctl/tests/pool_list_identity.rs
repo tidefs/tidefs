@@ -93,6 +93,18 @@ fn serve_owner(
     mode: LivePoolAdminOutput,
     reply: impl FnOnce(UnixStream) + Send + 'static,
 ) -> thread::JoinHandle<()> {
+    serve_owner_with_accept_budget(root, name, uuid, expected_command, mode, Duration::from_secs(8), reply)
+}
+
+fn serve_owner_with_accept_budget(
+    root: &Path,
+    name: &'static str,
+    uuid: &str,
+    expected_command: LivePoolAdminCommand,
+    mode: LivePoolAdminOutput,
+    accept_budget: Duration,
+    reply: impl FnOnce(UnixStream) + Send + 'static,
+) -> thread::JoinHandle<()> {
     let directory = root.join(uuid);
     fs::create_dir(&directory).unwrap();
     let socket = directory.join("owner.sock");
@@ -108,7 +120,7 @@ fn serve_owner(
     .unwrap();
     let uuid = uuid.to_owned();
     thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + accept_budget;
         loop {
             let (stream, _) = loop {
                 match listener.accept() {
@@ -143,10 +155,14 @@ fn serve_owner(
 }
 
 fn inventory_command(root: &Path, args: &[&str], json: bool) -> Command {
+    inventory_command_with_timeout(root, args, json, "8s")
+}
+
+fn inventory_command_with_timeout(root: &Path, args: &[&str], json: bool, deadline: &str) -> Command {
     let mut command = Command::new("timeout");
     command
         .args([
-            "8s",
+            deadline,
             "unshare",
             "--mount",
             "--propagation",
@@ -2120,6 +2136,68 @@ fn pool_list_preserves_live_rows_when_an_owner_queue_is_full() {
         };
         assert!(error.contains(&format!("busy ({BUSY})")), "{error}");
         assert!(error.contains("connection queue is full; retry inventory"), "{error}");
+    }
+}
+
+#[test]
+#[ignore = "requires mount namespaces and an existing /run/tidefs/pools mount target"]
+fn aggregate_inventory_overlaps_silent_owners_and_keeps_verified_rows() {
+    const FIRST: &str = "00000000000000000000000000000001";
+    const SECOND: &str = "00000000000000000000000000000002";
+    for (args, command, key) in [
+        (&["pool", "list"][..], LivePoolAdminCommand::PoolStatus, "pools"),
+        (&["pool", "status"][..], LivePoolAdminCommand::PoolStatus, "pools"),
+        (&["dataset", "list"][..], LivePoolAdminCommand::DatasetList, "items"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let silence = |mut stream: UnixStream| {
+            stream.set_read_timeout(Some(Duration::from_secs(14))).unwrap();
+            // Hold the real accepted connection until the CLI's readout deadline.
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        };
+        let stalled = [("first-stalled", FIRST), ("second-stalled", SECOND)].map(|(name, uuid)| {
+            serve_owner(root.path(), name, uuid, command, LivePoolAdminOutput::MachineJson, silence)
+        });
+        let healthy = [("first-healthy", EXACT), ("second-healthy", WRONG_UUID)].map(|(name, uuid)| {
+            let reply = if command == LivePoolAdminCommand::DatasetList {
+                LivePoolAdminResponse::ok_machine_json(json!({
+                    "ok": true, "pool": name, "pool_name": name, "pool_uuid": uuid,
+                    "items": [{"name": name, "path": "", "type": "filesystem", "pool": name,
+                        "pool_uuid": uuid, "id": "00000000-0000-0000-0000-000000000000"}],
+                }).to_string())
+            } else {
+                status(name, uuid)
+            };
+            serve_owner_with_accept_budget(
+                root.path(), name, uuid, command, LivePoolAdminOutput::MachineJson,
+                Duration::from_secs(16), move |mut stream| {
+                    writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+                },
+            )
+        });
+        // Observe the stock result, not timeout(1)'s eight-second short circuit.
+        let mut cli = inventory_command_with_timeout(root.path(), args, true, "18s");
+        let start = Instant::now();
+        let output = cli.output().unwrap();
+        let elapsed = start.elapsed();
+        for owner in stalled.into_iter().chain(healthy) {
+            owner.join().unwrap_or_else(|_| panic!("owner fixture failed: {output:?}"));
+        }
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        let rows = report[key].as_array().unwrap();
+        let uuids: Vec<_> = rows.iter().map(|row| row["pool_uuid"].as_str().unwrap()).collect();
+        assert_eq!(uuids, [EXACT, WRONG_UUID], "{report}");
+        let errors = report["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2, "{report}");
+        for (error, (name, uuid)) in errors.iter().zip([("first-stalled", FIRST), ("second-stalled", SECOND)]) {
+            let text = error.as_str().unwrap();
+            assert!(text.contains(&format!("{name} ({uuid})")) && text.contains("within five seconds"), "{report}");
+        }
+        eprintln!("{args:?}: {elapsed:?}; two exact refusals and two verified rows");
+        assert!(elapsed < Duration::from_secs(8), "inventory waited for serial owner deadlines: {elapsed:?}");
     }
 }
 
