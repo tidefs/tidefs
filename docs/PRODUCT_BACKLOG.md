@@ -15832,8 +15832,12 @@ passed all 143 boots, without substitutions.
 [Clean dense nonzero shrink](../validation/ordinary-native-vfs/README.md#nonzero-native-shrink)
 passed aligned and unaligned cuts with an unchanged full prefix object,
 recovery and native/FUSE handback in the test-only module. Exact package
-confirmation is pending. Sparse extension and resize over pending writes
-remain open. The claim excludes FUSE-origin funding, shared raw
+confirmation is pending. Next, preserve the prefix and expose verified
+zero bytes when `ftruncate` or pathname `truncate` extends a clean named
+file, including shrink followed by re-extension. Start with a dense
+nonempty predecessor. Extension of an empty or already sparse file,
+writes into the new hole, and resize over pending writes remain open.
+The claim excludes FUSE-origin funding, shared raw
 admission or manifest design, detached lifetime, and optional fallocate.
 
 **Ordinary native exchange fails the installed baseline.** The

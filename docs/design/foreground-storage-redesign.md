@@ -7251,6 +7251,28 @@ visible old suffix, or an unexpected selector advance rejects this plan.
 Sparse extension and resize with retained snapshots require separate
 mounted evidence, not an extrapolation from this case.
 
+**Clean native sparse extension from a dense predecessor.** Reuse the
+same publication suffix and keep full prefix objects and extent IDs. The
+existing sparse layout authorizes holes through absent chunk rows. An
+aligned old EOF thus needs a size and layout publication with no new
+payload. At an unaligned old EOF, retain the proven bytes of that chunk
+and pad only to its new canonical length; do not allocate the rest of the
+hole. Charge only that padding to live data allocation. A proposal that
+extends EOF while retaining a too-short selected chunk violates the reader
+contract. Rebuild the edit from the old layout and the new inode EOF during
+repair and require the complete prepared graph to match.
+
+The earlier installed comparator refused extension with no member writes;
+repeat on a native-grown predecessor and after the newly supported shrink.
+Detect stale tails by using nonzero old bytes, checking EOF and the entire
+zero interval, and reopening through both native VFS and read-only FUSE.
+Test aligned and unaligned old EOF, the first normal selector failure,
+exact recovery, and record and block counts. Retaining full objects does
+not avoid the existing inline manifest scan or establish performance.
+Empty and already sparse predecessors and writes into the new hole need
+their own admission and mounted evidence; no such support is implied.
+
+
 ### Select file ranges, not a serialized allocator
 
 The [paired overwrite census](../../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#attribute-paired-overwrite-bytes-to-raw-member-records)
