@@ -1528,6 +1528,9 @@ member stayed byte-identical across the arms in each run.
 | Warm, before first | `46bc0f8a0e1bc36c341d612dc85c07c09c17287be932eafa37e7d881dbe32f3f` |
 | Warm, compact first | `a869a0162b871f96d207773bd262278c5a8ff796ce106eb746a3c63c9800ced1` |
 
+See the [mounted OpenZFS and CephFS comparison](../owner-cache-scan/README.md#compare-repeated-zero-file-reads-across-mounted-filesystems)
+for the same zero-only workload at the cache layer.
+
 ### Measure backing reads and admission after an overwrite
 
 With room in the dataset, refresh avoided both nine-read window

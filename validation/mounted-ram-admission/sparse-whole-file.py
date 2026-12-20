@@ -33,20 +33,24 @@ def first_data(fd):
         return None
 
 
-def seed(pool, anchors, arrivals):
-    pool.seed()
-    pool.mount('seed-files', '--options', 'noatime')
+def write_files(root, anchors, arrivals):
     for name, body in anchors.items():
-        with (pool.mnt / name).open('xb') as f:
+        with (root / name).open('xb') as f:
             assert f.write(body) == len(body)
     for kind, group in arrivals.items():
         for name, body in group.items():
-            with (pool.mnt / name).open('xb') as f:
+            with (root / name).open('xb') as f:
                 if kind == 'hole':
                     f.truncate(len(body))
                 else:
                     assert f.write(body) == len(body)
-    sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+    sp.run(['sync', '-f', root], check=True, timeout=120)
+
+
+def seed(pool, anchors, arrivals):
+    pool.seed()
+    pool.mount('seed-files', '--options', 'noatime')
+    write_files(pool.mnt, anchors, arrivals)
     pool.export()
 
 
@@ -184,17 +188,25 @@ def payload(kind, index):
     return ZERO
 
 
+def dense_anchors():
+    return {f'anchor-{i}': bytes([i + 1]) * WHOLE for i in range(127)}
+
+
+def arrival_files(kinds):
+    return {kind: {f'{kind}-{i}': payload(kind, i) for i in range(ARRIVALS)} for kind in kinds}
+
+
 def main(args):
     require_private_runtime()
     if args.backing:
         fs = sp.check_output(['findmnt', '-n', '-o', 'FSTYPE', '-T', args.scratch], text=True, timeout=5).strip()
         assert fs == 'ext4', (args.scratch, fs)
     configure('one')
-    anchors = {f'anchor-{i}': bytes([i+1]) * WHOLE for i in range(127)}
+    anchors = dense_anchors()
     kinds = (*KINDS, 'late-nonzero') if args.candidate else KINDS
     if args.arrival_kind:
         kinds = (args.arrival_kind,)
-    arrivals = {kind: {f'{kind}-{i}': payload(kind, i) for i in range(ARRIVALS)} for kind in kinds}
+    arrivals = arrival_files(kinds)
     builds = [('before', args.cli), ('candidate', args.candidate)] if args.candidate else [('single', args.cli)]
     if args.candidate_first:
         builds.reverse()

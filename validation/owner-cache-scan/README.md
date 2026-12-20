@@ -1948,6 +1948,94 @@ and 5,080 file checks after read-only reimport or remount matched.
 | No reclaim first | `1cc77f676999e822f05bf03f8b9a2ec83488616435e53e07e68caeace95544eb` |
 | Reclaim first | `3edbf10af33bfce00d2fcb71c3eb9dd9a4f7fbd4e7fa4d0d4e42092c6c9a37b8` |
 
+### Compare repeated zero-file reads across mounted filesystems
+
+Use the release build before compact zero retention and the build with
+it on a disposable Linux guest. `BEFORE`, `COMPACT`, and the existing
+`SCRATCH` directory must be absolute paths. Use memory-backed scratch
+for this cache-layer comparison, not for measuring device I/O.
+
+```sh
+unshare --mount --propagation private --net bash -ec '
+    mount -t tmpfs -o mode=0755,size=16m tmpfs /run
+    mkdir /run/tidefs
+    exec bash validation/local-read-progress/fixed-ceph-reference.sh \
+        "$1" "$2" 2 --owner-cache-zero-files "$3"
+' sh BEFORE SCRATCH COMPACT
+```
+
+Each arm starts from a fresh read-only mount. Read 127 dense files of
+128 KiB three times, read 16 same-size arrivals three times, then read
+the shuffled dense files and the arrivals once each. Seed four kinds of
+arrival on every filesystem: holes made by extending the file length,
+explicit writes of zeros, dense nonzero writes, and writes whose only
+nonzero byte is last. Run the entire matrix in both carrier, advice,
+and arrival-kind orders.
+
+With discard advice the fixture requires `mincore` to report zero
+resident Linux file pages before each read. For TideFS it also requires
+one owner probe per read. The keep arm uses ordinary buffered `pread`
+without file advice. `mincore` does not fault the file, and the fixture
+checks the observer by faulting a separate file after the counters are
+sampled. Each arm logs `st_blocks` and `SEEK_DATA` for the arrivals;
+neither describes the charge in a carrier cache.
+
+The Linux `7.0.0-44-generic` run used `tidefs/tidefs@6f8981df2c` and
+its compact zero change from `tidefs/tidefs@a103c6dcd7`. OpenZFS used
+module `2.4.1-1ubuntu5.1` with `2.2.2-0ubuntu9.5` tools, default ARC
+limits, 128 KiB records, `compression=off` and `primarycache=all`.
+CephFS `19.2.3` used an isolated loopback cluster with one OSD. The
+FUSE client reports its actual 200 or 16 MiB object-cache target. A
+fresh CephFS mount does not invalidate the OSD cache. Neither these
+targets nor TideFS's 16 MiB dataset limit match memory footprints to
+OpenZFS or to one another.
+
+Both orders produced the same counts after priming. With Linux file
+pages discarded, the table lists the sum across the three arrival passes
+and both returns. Each row uses that carrier's own counter.
+
+| Carrier and counter | Holes | Written zeros | Dense | Last-byte nonzero |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS before, owner misses | 81 | 81 | 81 | 81 |
+| TideFS compact, owner misses | 16 | 16 | 81 | 81 |
+| OpenZFS, demand ARC data misses | 0 | 16 | 16 | 16 |
+| CephFS/FUSE 200 MiB, objecter reads | 16 | 16 | 16 | 16 |
+| CephFS/FUSE 16 MiB, objecter reads | 16 | 77 | 77 | 77 |
+
+Compact TideFS avoided the 16 second-pass misses on the zero files and
+all 49 misses on the dense return without changing either nonzero
+control. It kept 2 MiB of logical zeros with 1,024 extra bytes of table
+charge, no per-file zero payload, and no loss of dense payload. OpenZFS
+recorded no demand data misses for holes and none on either return for
+any workload. The 16 MiB CephFS/FUSE client sent 45 reads on the dense
+return and 16 on the arrival return for each write-seeded workload,
+but none on either return after holes. Kernel CephFS has no comparable
+request counter in this test, so it has no row in the table.
+
+With ordinary buffered reads, the first pass over each set populated
+all of its Linux file pages on TideFS and both CephFS carriers. Those
+pages stayed resident on return. Neither TideFS build recorded an
+owner probe on either return, and neither CephFS/FUSE client sent an
+objecter read. Buffered OpenZFS reads left the Linux file pages empty
+with or without advice; the separate mmap control still faulted all
+32 pages. The ARC demand data counts did not change between arms.
+
+`SEEK_DATA` returned `ENXIO` for both holes and written zeros on TideFS,
+even though `st_blocks` reported 0 for holes and 256 for written zeros.
+OpenZFS reported `ENXIO` only for holes. Both CephFS carriers reported
+`st_blocks=256` and a data offset of 0 for all four creation methods.
+These observations do not establish on-disk extents or cache charge.
+
+Across 96 workload mounts, all 54,912 sweep reads, 1,536 short reads, and
+1,536 EOF checks passed. Another 12 read-only remounts passed 2,304
+whole-file checks. The TideFS member stayed byte-identical across its
+arms. The run did not compare latency, physical I/O, or performance at
+an equal memory footprint.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Both orders, JSONL | `fdec303b13eff01d874a5f5f305de1632333b612504f971316ea0538d8c1e0eb` |
+
 ### Compare the same and sibling FUSE receivers during a scan
 
 Moving the scan to the sibling mount lowered overlapping warm-read

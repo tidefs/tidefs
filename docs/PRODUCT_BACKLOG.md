@@ -35892,10 +35892,13 @@ avoided about 6.46 MiB of guest reads after holes or written zeros and
 and the two nonzero controls had no change in guest read bytes. No
 runtime change.
 
-**Taken — snajpagent, compare mounted zero-file reuse across carriers.**
-Replay the same dense working set and zero or nonzero arrivals on the two
-TideFS builds, OpenZFS, and CephFS. Separate application page residency
-from each carrier's own cache or request counters. No runtime change.
+**Compare mounted zero-file reuse across carriers.** The
+[read-only comparison](../validation/owner-cache-scan/README.md#compare-repeated-zero-file-reads-across-mounted-filesystems)
+separates Linux file pages, TideFS owner misses, OpenZFS ARC demand data
+misses, and CephFS/FUSE object reads. Compact TideFS keeps the dense set
+resident after hole or written-zero arrivals in both discard orders. With
+Linux pages retained, neither TideFS build probes its owner on return.
+The counters measure different layers, not a latency or device-I/O win.
 
 **Retain exact all-zero whole-file read results.** The owner can retain
 verified bytes as a length and a cache slot without a per-file payload
