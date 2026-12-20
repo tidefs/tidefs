@@ -15865,6 +15865,17 @@ mounted refusal and old/prepared/new views, and use the exact package as
 the new baseline. Random writes to nonempty sparse files and full row
 qualification are still open.
 
+**Taken — b851: the next buffered write into a native all-hole file in `generic/014`.**
+The sparse resize on `cd2bde38f` passed the candidate controls; its exact
+QA build, install and matched run are still in progress. The [candidate's
+row replay](../validation/ordinary-native-vfs/README.md#resize-a-selected-native-sparse-file)
+with seed `1797735143` first writes 512 bytes at 245,400,011, then cuts to
+166,321,601. Both calls succeed. The next 512-byte buffered write at
+53,220,604 returns `EOPNOTSUPP` inside that all-hole file. Ext4 completes
+the replay. Scope: one bounded named write on a verified zero-row layout
+with its matching selected empty map. Leave writes into already backed
+sparse files, sync policy, FUSE work, and format changes outside this claim.
+
 **Ordinary native exchange fails the installed baseline.** The
 [matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)
 ran 42 boots on the exact `802936265` package and pinned kernel. Native
