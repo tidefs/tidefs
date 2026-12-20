@@ -654,6 +654,12 @@ changing the member or replacing a file created during staging. An injected
 entries after a kill. Live extraction, send, and power-loss behavior are
 unchanged or untested by this check.
 
+**Taken — a013: overlap bounded reads in aggregate inventory.**
+Check Linux `pool list`, aggregate Pool status, and unscoped dataset lists
+with connected owners that do not answer. Bound the number of simultaneous
+readouts, retain the per-owner deadline and deterministic ordering, and
+keep verified rows and exact owner errors. Do not change named routes.
+
 ## Delivery order
 
 1. **Use and recover a local filesystem.** From an installed `tidefsctl`, create, mount, load a real directory tree, list and read it, fsync, snapshot, export, and reopen. Repeat with two members and loss of power during a mutation. Compare representative extract, read and timed xfstests workloads under the same durability contract. Prove valid writes don't fail with space left, and that snapshots and open files see the right bytes.
