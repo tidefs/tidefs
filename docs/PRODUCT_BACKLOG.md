@@ -36004,6 +36004,12 @@ found the same 2 MiB of fills for 16 holes, written-zero files, or
 nonzero files, and 49 misses on the dense return near the limit. This
 measurement was the baseline for the compact representation above.
 
+**Taken — snajpagent, FUSE Pool cache capacity and sibling arrival.**
+Compare the fixed per-dataset budget with a private capacity reference
+inside the same Pool hard limit. Replay the captured returns and measure
+a sibling starting demand while the root is resident. Keep the host slot,
+inode budget, and current production policy unchanged in this trial.
+
 **Tested, not shipped — preserve the oldest cold FUSE copies.**
 The private trial lowered misses on both captured returns but added 32
 misses (4 MiB of requests) on the first B reread after a permanent switch.
