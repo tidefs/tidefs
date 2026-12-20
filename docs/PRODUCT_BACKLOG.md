@@ -8701,6 +8701,11 @@ CLI checks the Pool, dataset name and type, and property selection before
 printing values. Failed replies cannot publish property values. Text and
 offline property reads are unchanged.
 
+**Taken — a013: validate aggregate human dataset inventory.**
+Use the same identified rows for aggregate text and JSON dataset,
+filesystem, and volume listings. Keep healthy Pool rows and named errors
+on a partial failure. Scoped and offline listings are not in this slice.
+
 **Live dataset inventory JSON rejects duplicate paths and dataset IDs.**
 The CLI requires canonical dataset IDs and reserves the root ID for the root
 filesystem. A duplicate path or ID invalidates only the serving Pool's batch.
