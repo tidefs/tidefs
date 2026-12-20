@@ -24600,12 +24600,12 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
-**Taken — independent native FUSE control receipt (snajpagent).**
-Compare dedicated control receipt with the existing combined READ/control
-fixture when both WRITE buffers and a READ buffer are occupied. Test
-clean disjoint control, exact interruption, same-file ordering, and
-connection loss in disposable Linux. Keep admission bounds separate
-from receipt capacity. No product ABI or runtime change in this trial.
+**Demonstrated in nested Linux — native control receipt separate from READ.**
+The [mounted protocol fixture](design/foreground-storage-redesign.md#reserve-native-fuse-control-receipt-separately-from-read)
+returned a clean disjoint `fsync` while the READ and both WRITE buffers
+stayed occupied. Combined READ/control receipt waited for the READ to
+drain. Exact interruption and connection loss also passed. This does
+not qualify TideFS control dispatch or bound kernel admission.
 
 **Measured with two real Pool owners — classified READ under WRITE pressure.**
 A disjoint READ reached the shared provider while another Pool held the

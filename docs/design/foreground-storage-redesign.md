@@ -15224,6 +15224,45 @@ kernel nor TideFS runtime changed in this experiment.
 | Fixture and model | `b8ec512a2b576f64e1b2ded71b80d6ce5a8a7984973d9b3fbe4be5e58747ded6`, `cd36a31e3eb754096e2e734b635d2c2195e50de9fce307358ba85e82faf0418b` |
 | Forward and reverse serial transcripts | `481fc323fd1ef259cc7b75c80c8d5378f082fd2e32b37ed9ac0fe94efb5f58d6`, `820c14eacd37b7a09305e5f6504d45dde73b6ef7fcf90628f60337bc7f9574ed` |
 
+#### Reserve native FUSE control receipt separately from READ
+
+Clean `fsync` completed while two WRITE buffers and a READ buffer
+stayed full in a diskless nested Linux 7.3.8 test. With the same kernel
+and daemon using combined READ/control receipt, the fixture could not
+serve `fsync` until it released the READ buffer. In both arms another
+WRITE stayed queued behind the two retained WRITEs.
+
+The private split transport classifies `FUSE_FSYNC` at enqueue and
+routes `FUSE_INTERRUPT` to the same reserved control descriptor. READ
+keeps its own descriptor. A classified descriptor still has its own
+stock reply processing queue. If either classified descriptor closes,
+the kernel aborts the connection rather than orphaning its queue.
+The fixture checked that the descriptors belonged to the same
+connection and rejected overlapping or duplicate classifications.
+
+| Arm | Observed outcome in both boot orders |
+| --- | --- |
+| Combined | `fsync` was readable on the occupied READ receiver. The fixture drained READ before taking `fsync`; neither retained WRITE advanced. |
+| Split | The clean disjoint `fsync` returned while both WRITE frames and the READ frame stayed intact. The same-inode `fsync` reached the receiver only after its earlier WRITE returned. |
+| Interrupt | The control receiver named the exact retained WRITE. The original descriptor returned `EINTR`; the second WRITE and READ were still held. |
+| Disconnect | Closing the control descriptor failed all five outstanding calls and reduced the waiting count to zero. |
+
+The abstract model checks class selection, the dependency on an
+older WRITE, original reply identity, and classified close semantics.
+It does not prove the kernel request lifecycle. The raw protocol fixture
+runs a responder, not TideFS's owner or providers. It does not show that
+`FLUSH`, `GETXATTR`, `RELEASE`, or `FORGET` can advance under pressure.
+It also does not bound kernel admission or reserve a second slot when
+control itself is busy. Keep the kernel and private ioctl off the
+product path. The next test must follow actual owner control handlers
+through their dependency and publication checks.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| Kernel and initramfs | `3be0bd55cecee326752bdb7ede4d2651fe61fe4f25a51c1a075f660fd308a3f3`, `979f69c746547c26780feddd21658f5c4e62921e45b9826c40e58862a1a8bafd` |
+| Overlay, fixture, model | `c6fb983ec861c1097d84bf75108ce65515ea0730c888dbf61379eda5f7900954`, `e33a41ce2c6204fc39533dbdcfeb4c9d4bc62ab25244230c411345e25cfab34a`, `a8ff811c7c5f9bdddb9f1a2250f776d43a82054fc464992359d5b59a1f83f358` |
+| Forward and reverse transcripts | `1e125f097dcb4975c0bdef0101a60d9bed35c3174958bdb5141b93e532a08999`, `37d3b585e3f0d2edfd1b0b0d7d1ef4ccb96786fcbaa861975d1582633c72e3f7` |
+
 #### Exercise classified receive with two Pool owners
 
 In a private mounted trial, Pool B completed a disjoint 64 KiB READ
