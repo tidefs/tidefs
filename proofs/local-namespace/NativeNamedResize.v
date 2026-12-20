@@ -106,3 +106,21 @@ Section Transition.
     unfold choose; destruct (live old i); [|reflexivity].
     destruct (_ && _ && _); cbn [live]; [now rewrite H|reflexivity]. Qed.
 End Transition.
+
+(* Dense predecessor: the next canonical boundary is supplied by the
+   admitted grain. These statements do not prove allocation ownership. *)
+Definition padding prior eof boundary := Nat.min (eof - prior) (boundary - prior).
+
+Theorem padding_projects_exact_materialized_prefix prior eof boundary :
+  prior <= eof -> prior <= boundary ->
+  prior + padding prior eof boundary = Nat.min eof boundary.
+Proof.
+  intros E B. unfold padding.
+  destruct (Nat.le_gt_cases eof boundary) as [L | G].
+  - rewrite !Nat.min_l; lia.
+  - rewrite !Nat.min_r; lia.
+Qed.
+
+Theorem aligned_extension_allocates_no_payload prior eof :
+  padding prior eof prior = 0.
+Proof. unfold padding. rewrite Nat.sub_diag. apply Nat.min_0_r. Qed.

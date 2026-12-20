@@ -97,6 +97,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'AuthenticatedMappingResize.aligned_cut_needs_no_boundary_rewrite',
                 'NativeNamedResize.failed_publication_keeps_view',
                 'NativeNamedResize.stale_incarnation_cannot_resize',
+                'NativeNamedResize.padding_projects_exact_materialized_prefix',
+                'NativeNamedResize.aligned_extension_allocates_no_payload',
                 'NativeNamedResize.new_eof_is_exact',
                 'NativeNamedResize.kept_prefix_is_exact',
                 'NativeNamedResize.extension_reads_holes',

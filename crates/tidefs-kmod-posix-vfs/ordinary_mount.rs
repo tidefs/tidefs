@@ -192,7 +192,7 @@ fn verify_published(
 enum Mutation<'a> {
     Create(&'a create::Create<'a>),
     Grow(&'a growth::Extend<'a>),
-    Shrink(&'a growth::Shrink),
+    Resize(&'a growth::Resize),
     Rename(&'a rename::Rename<'a>),
     Unlink(&'a unlink::Unlink<'a>),
     Times(&'a times::Times),
@@ -275,8 +275,8 @@ fn plan_mutation(
             let (graph, birth) = growth::plan(&held, reference, &root, &state, r, key, None)?;
             (graph, Some(birth))
         }
-        Mutation::Shrink(r) => {
-            let (graph, birth) = growth::shrink(&held, reference, &root, &state, r, key, None)?;
+        Mutation::Resize(r) => {
+            let (graph, birth) = growth::resize(&held, reference, &root, &state, r, key, None)?;
             (graph, Some(birth))
         },
         Mutation::Rename(r) => (
@@ -1470,8 +1470,9 @@ unsafe extern "C" fn tidefs_ordinary_truncate(
             let request = times::Times {
                 inode, atime: None, mtime: Some(stamp), ctime: stamp, truncate_birth: Some(birth),
             };
-            let shrink = growth::Shrink { inode, birth, eof, timestamp: stamp };
-            let edit = if eof == 0 { Mutation::Times(&request) } else { Mutation::Shrink(&shrink) };
+            let resize = growth::Resize { inode, birth, eof, timestamp: stamp };
+            let allocated = eof.min(old.size().div_ceil(wire::NATIVE_GROWTH_GRAIN) * wire::NATIVE_GROWTH_GRAIN);
+            let edit = if eof == 0 { Mutation::Times(&request) } else { Mutation::Resize(&resize) };
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
             let mut started = false;
@@ -1480,7 +1481,7 @@ unsafe extern "C" fn tidefs_ordinary_truncate(
                 &mut live.frontier, resident,
             ).and_then(|(ns, writer)| {
                 let (attr, actual_birth, _, _) = ns.truncate_base(inode)?;
-                if birth != actual_birth || !old.matches_truncate(&attr, eof, stamp) {
+                if birth != actual_birth || !old.matches_truncate(&attr, eof, allocated, stamp) {
                     return Err(ordinary::dirty());
                 }
                 *out = attr;
