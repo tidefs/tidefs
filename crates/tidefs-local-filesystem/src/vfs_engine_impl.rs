@@ -18831,6 +18831,69 @@ mod tests {
     }
 
     #[test]
+    fn copy_file_range_capacity_refusal_preserves_pending_reservation() {
+        let size = u64::from(crate::constants::content_chunk_size());
+        let capacity = 2 * size;
+        let (engine, dir) = temp_fs_with_content_capacity(capacity);
+        let root = engine.get_root_inode(&ctx()).unwrap();
+        let (_, source) = engine
+            .create(root, b"source", 0o600, O_RDWR, &ctx())
+            .unwrap();
+        let (_, dest) = engine.create(root, b"dest", 0o600, O_RDWR, &ctx()).unwrap();
+        let (witness_attr, _) = engine
+            .create(root, b"witness", 0o600, O_RDWR, &ctx())
+            .unwrap();
+        let bytes = vec![0x53; size as usize];
+        engine.write(&source, 0, &bytes, &ctx()).unwrap();
+        let before = {
+            let mut fs = engine.fs.borrow_mut();
+            fs.stop_background_scheduler();
+            fs.sync_all().unwrap();
+            fs.set_auto_commit(false).unwrap();
+            assert_eq!(fs.capacity_authority().free_bytes(), size);
+            fs.selected_committed_root_summary().unwrap()
+        };
+        let generation = {
+            let mut fs = engine.fs.borrow_mut();
+            fs.fallocate_keep_size("/witness", 0, size).unwrap();
+            assert!(fs.mutation_delta.is_some());
+            assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+            assert_eq!(fs.capacity_authority().free_bytes(), 0);
+            fs.state.generation
+        };
+
+        for _ in 0..2 {
+            assert_eq!(
+                engine.copy_file_range(&source, 0, &dest, 0, size, &ctx()),
+                Err(Errno::ENOSPC)
+            );
+            let mut fs = engine.fs.borrow_mut();
+            assert_eq!(fs.capacity_authority().free_bytes(), 0);
+            assert_eq!(
+                fs.accounted_extent_bytes(witness_attr.inode_id, 0, size),
+                (0, size)
+            );
+            assert_eq!(fs.effective_file_size(dest.inode_id), 0);
+            assert_eq!(fs.state.generation, generation);
+            assert_eq!(fs.selected_committed_root_summary().unwrap(), before);
+        }
+        engine.fs.borrow_mut().sync_all().unwrap();
+        drop(engine);
+        let reopened = PoolDatasetOwner::open_with_allocator_policy(
+            dir.path(),
+            crate::human::local_filesystem::StoreOptions::default(),
+            crate::types::LocalStorageAllocatorPolicy::new(capacity, 1_000_000),
+        )
+        .unwrap();
+        assert_eq!(
+            reopened.accounted_extent_bytes(witness_attr.inode_id, 0, size),
+            (0, size)
+        );
+        assert_eq!(reopened.read_file("/source").unwrap(), bytes);
+        assert!(reopened.read_file("/dest").unwrap().is_empty());
+    }
+
+    #[test]
     fn copy_file_range_whole_file_publishes_pool_receipts() {
         let dir = tempfile::tempdir().expect("tempdir");
         let data_len = crate::constants::content_chunk_size() as usize;
