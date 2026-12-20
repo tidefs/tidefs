@@ -15869,6 +15869,16 @@ the replay. Scope: one bounded named write on a verified zero-row layout
 with its matching selected empty map. Leave writes into already backed
 sparse files, sync policy, FUSE work, and format changes outside this claim.
 
+**Taken — b851: buffered writes into a backed native sparse file in `generic/014`.**
+After the all-hole correction, the candidate replay of seed `1797735143`
+writes 512 bytes at 53,220,604 and extends EOF to 216,295,916. Its next
+512-byte write at 210,879,314 returns `EOPNOTSUPP`; ext4 completes all
+10,000 iterations. Retain the earlier extent while placing the touched
+rows; verify before/after bytes and native/FUSE recovery, then rerun the
+pinned row. Scope: the clean named VFS write planner and its selected
+extent-map merge. Deferred fsync admission, FUSE writes, the data-only
+intent path, and format changes are outside this claim.
+
 **Ordinary native exchange fails the installed baseline.** The
 [matched native and ext4 check](../validation/ordinary-native-vfs/README.md#native-exchange-baseline)
 ran 42 boots on the exact `802936265` package and pinned kernel. Native
