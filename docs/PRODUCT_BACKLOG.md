@@ -24577,6 +24577,12 @@ held a second WRITE. Both mounts drained and recovered exact contents.
 [The mounted comparison](design/foreground-storage-redesign.md#separate-read-execution-from-native-receive-progress)
 requires a full-slot READ test before choosing a carrier. No runtime change.
 
+**Taken — classified receive with real shared providers (snajpagent).**
+Repeat the disposable transport test through two actual Pool owners and
+common READ and WRITE providers. Preserve descriptor reply custody and
+Pool durability. First isolate admission effects from owner dispatch;
+keep runtime and experimental kernel changes off master pending evidence.
+
 **Demonstrated in nested Linux — classify FUSE requests before receive.**
 A disjoint READ and clean `fsync` completed while two WRITE buffers
 stayed occupied and another WRITE was queued. A same-inode `fsync`
