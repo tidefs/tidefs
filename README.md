@@ -441,7 +441,9 @@ Skipped polls emit no JSON. The next record reports cumulative counts
 since the watch began in `cache_watch.skipped_owner_busy` and
 `cache_watch.skipped_queue_full`. An incomplete sample is still a
 sample, not a skipped poll. Other refusals, connection failures, and
-import ID changes stop the watch with a diagnostic on stderr. Restart
+import ID changes stop the watch with a diagnostic on stderr. On Linux,
+closing the output pipe between samples stops the watch without waiting
+for the next scheduled poll. Restart
 the watch after reimport; do not extend the old counter series.
 
 Each watch record includes `cache_watch.elapsed_ns`, the monotonic time

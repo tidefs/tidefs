@@ -74,7 +74,10 @@ def startup(cli, scratch, control):
                         observer = reader.enter_context(watch(pool, INTERVAL))
                         wait_channel = Path(f'/proc/{observer.pid}/wchan')
                         deadline = monotonic() + 5
-                        while wait_channel.read_text().strip() != 'hrtimer_nanosleep':
+                        while True:
+                            channel = wait_channel.read_text().strip()
+                            if channel == 'hrtimer_nanosleep' or channel.startswith('poll_schedule_timeout'):
+                                break
                             assert not select([observer.stdout, observer.stderr], [], [], .01)[0]
                             assert monotonic() < deadline, 'watch did not reach its poll sleep'
                         paused.enter_context(stopped(observer))

@@ -975,6 +975,12 @@ pub(crate) fn watch_cache_activity(
     #[cfg(not(target_os = "linux"))]
     let skipped_queue_full = 0u64;
     let mut out = io::stdout().lock();
+    #[cfg(target_os = "linux")]
+    let pipe = rustix::fs::fstat(&out).is_ok_and(|stat| {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::Fifo
+    });
+    #[cfg(not(target_os = "linux"))]
+    let pipe = false;
     let origin = Instant::now();
     loop {
         let started = Instant::now();
@@ -1017,7 +1023,7 @@ pub(crate) fn watch_cache_activity(
                 Err(err) => return Err(format!("write cache activity to stdout: {err}")),
                 Ok(()) => (),
             }
-        } else {
+        } else if !pipe {
             // A skipped poll has no write to detect a reader closing the pipe.
             use rustix::event::{poll, PollFd, PollFlags, Timespec};
             let mut fd = [PollFd::new(&out, PollFlags::empty())];
@@ -1032,12 +1038,49 @@ pub(crate) fn watch_cache_activity(
             }
         }
         // Do not catch up with back-to-back samples after a slow reply.
-        std::thread::sleep(
-            interval
-                .checked_sub(started.elapsed())
-                .filter(|wait| !wait.is_zero())
-                .unwrap_or(interval),
-        );
+        let wait = interval
+            .checked_sub(started.elapsed())
+            .filter(|wait| !wait.is_zero())
+            .unwrap_or(interval);
+        #[cfg(target_os = "linux")]
+        if pipe {
+            if wait_for_cache_watch_output_close(&out, wait) {
+                return Ok(());
+            }
+            continue;
+        }
+        std::thread::sleep(wait);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_cache_watch_output_close(out: &io::StdoutLock<'_>, wait: Duration) -> bool {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    use rustix::io::Errno;
+
+    let deadline = Instant::now() + wait;
+    // Do not ask for writable readiness: an open output is usually writable
+    // and would wake before the next poll is due. ERR/HUP need no request.
+    let mut fd = [PollFd::new(out, PollFlags::empty())];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let timeout = Timespec {
+            tv_sec: remaining.as_secs() as i64,
+            tv_nsec: remaining.subsec_nanos().into(),
+        };
+        match poll(&mut fd, Some(&timeout)) {
+            Ok(0) | Err(Errno::INTR) => (),
+            Ok(_) if fd[0].revents().intersects(PollFlags::ERR | PollFlags::HUP) => return true,
+            _ => {
+                // If readiness cannot be observed, keep the cadence and let
+                // the next write report any stdout error as before.
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                return false;
+            }
+        }
     }
 }
 

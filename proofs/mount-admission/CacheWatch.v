@@ -104,3 +104,27 @@ Print Assumptions watch_poll_within_elapsed.
 Print Assumptions watch_elapsed_spans_busy_gap.
 Print Assumptions watch_counts_only_matching_skips.
 Print Assumptions watch_emission_keeps_counts.
+
+(* The wakeup carries no owner sample. A shutdown reported by stdout
+   ends the idle wait; a signal interruption just reuses its deadline. *)
+Inductive WaitWake := OutputClosed | Interrupted | Deadline.
+Inductive WaitStep := EndWatch | WaitAgain (remaining : nat) | PollOwner.
+
+Definition after_wait (deadline now : nat) (wake : WaitWake) : WaitStep :=
+  match wake with
+  | OutputClosed => EndWatch
+  | Interrupted | Deadline =>
+      if now <? deadline then WaitAgain (deadline - now) else PollOwner
+  end.
+
+Theorem no_owner_poll_after_idle_output_close deadline now :
+  after_wait deadline now OutputClosed = EndWatch.
+Proof. reflexivity. Qed.
+
+Theorem idle_interrupt_keeps_deadline deadline now :
+  now < deadline -> after_wait deadline now Interrupted = WaitAgain (deadline - now).
+Proof. intros H. unfold after_wait. now apply Nat.ltb_lt in H; rewrite H. Qed.
+
+Theorem idle_timeout_permits_next_poll deadline now :
+  deadline <= now -> after_wait deadline now Deadline = PollOwner.
+Proof. intros H. unfold after_wait. now apply Nat.ltb_ge in H; rewrite H. Qed.

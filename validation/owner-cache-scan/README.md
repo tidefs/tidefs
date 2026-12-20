@@ -3325,6 +3325,16 @@ A separate watch stops on export; closing the output pipe ends another
 watch cleanly. The fixture checks the exact file after a fresh import
 and compares the exported image byte for byte by digest.
 
+To check shutdown between samples, the fixture reads two records at a
+four-second interval, then closes the pipe. On Linux `7.0.0-44-generic`,
+two runs in opposite build orders observed 4.01–4.03 s from pipe closure
+to exit with `tidefs/tidefs@cb832aa971`, and 32 ms in both runs with the
+fix. A separate trace on the same live owner found another owner
+connection in the stock watch after closing the pipe, and none with
+the fix. Output to a regular file retained the same cadence. The
+full-queue and replacement-import checks still passed. Use
+`--stock-idle-close` to reproduce the delay with the old CLI.
+
 Run `cache_watch_busy.py TIDEFSCTL` in a fresh private runtime to check
 the CLI against scripted socket replies. The watch skips retryable
 Pool status refusals without emitting samples, resumes with the same

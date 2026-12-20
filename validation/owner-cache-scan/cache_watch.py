@@ -12,6 +12,7 @@ from select import select
 import signal
 import subprocess as sp
 import tempfile
+from time import monotonic_ns
 
 from cache_lifecycle import ACTIVITY_FIELDS, scan, status
 from concurrent_warm import tide_mount
@@ -81,7 +82,27 @@ def identity(pool):
     return row['pool_uuid'], row['mounted_read_cache']['import_id']
 
 
-def run(cli, scratch):
+def idle_close(pool, key, stock):
+    with watch(pool, 4000) as observer:
+        first = sample_row(observer, pool, key)
+        second = sample_row(observer, pool, key)
+        gap = second['cache_watch']['elapsed_ns'] - first['cache_watch']['elapsed_ns']
+        assert gap >= 3_900_000_000, (first, second)
+        started = monotonic_ns()
+        observer.stdout.close()
+        if stock:
+            try:
+                observer.wait(timeout=1)
+            except sp.TimeoutExpired:
+                pass
+            else:
+                raise AssertionError('stock watch did not reproduce the shutdown delay')
+        assert observer.wait(timeout=5 if stock else 1) == 0
+        assert not observer.stderr.read()
+        return dict(open_pipe_gap_ns=gap, close_to_exit_ns=monotonic_ns() - started)
+
+
+def run(cli, scratch, stock_idle_close):
     scan.require_private_runtime()
     scan.configure('one')
     help = sp.run([cli, 'pool', 'status', '--help'], capture_output=True, text=True, check=True, timeout=10)
@@ -98,6 +119,7 @@ def run(cli, scratch):
             sealed = digest(pool.member)
             pool.mount('first', '--read-only', '--options', 'noatime')
             first = identity(pool)
+            shutdown = idle_close(pool, first, stock_idle_close)
             # Leave time after each reply to stop the watch between polls.
             with watch(pool, 1000) as observer:
                 before = sample(observer, pool, first)
@@ -143,7 +165,7 @@ def run(cli, scratch):
                 assert (mounted / 'payload').read_bytes() == PAYLOAD
             assert digest(pool.member) == sealed
             print(json.dumps(dict(owner_hits=7, fills=1, changed_import_refused=True, exported_refused=True,
-                                  pipe_close=True, sealed=sealed)))
+                                  pipe_close=True, sealed=sealed, **shutdown)))
         finally:
             pool.close()
 
@@ -152,6 +174,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
+    parser.add_argument('--stock-idle-close', action='store_true',
+                        help='require the old delay between closing the pipe and exiting')
     args = parser.parse_args()
     assert __debug__
-    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))
+    run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.stock_idle_close)
