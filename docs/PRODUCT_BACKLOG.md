@@ -654,11 +654,19 @@ changing the member or replacing a file created during staging. An injected
 entries after a kill. Live extraction, send, and power-loss behavior are
 unchanged or untested by this check.
 
-**Taken — a013: overlap bounded reads in aggregate inventory.**
-Check Linux `pool list`, aggregate Pool status, and unscoped dataset lists
-with connected owners that do not answer. Bound the number of simultaneous
-readouts, retain the per-owner deadline and deterministic ordering, and
-keep verified rows and exact owner errors. Do not change named routes.
+**Aggregate inventory reads up to four owners at once.**
+On Linux `6.8.0-147-generic`, `pool list` on `b8e73560ae` took 10.54 seconds
+with two silent connections and two healthy replies. With the fix, `pool
+list`, aggregate `pool status`, and `dataset list` finished in 5.09–5.55
+seconds. They kept both verified rows and both timeout errors in UUID
+order. Each owner still has its own five-second readout deadline; successive
+batches can still wait separately. Named requests are unchanged.
+
+The 72 focused CLI tests passed. Two real FUSE mounts preserved text and
+JSON ordering, exact file reads, and clean export on both builds. Focused
+Clippy passed with warnings, and Rocq checked `InventoryReadout.v` for the
+batch bound and ordered join. Runtime `79072a954b`; regression `a3b3006500`;
+Linux evidence SHA-256 `c39dc5a1cf430c4543240d4dae42ed4a33e7cec2e5ba29b7d57043b62c2d3fdc`.
 
 ## Delivery order
 
