@@ -36028,11 +36028,12 @@ protected dataset limit until a sharing policy can reclaim borrowed
 capacity from a hot sibling. The [mounted sibling arrival check](../validation/owner-cache-scan/README.md#check-an-idle-sibling-that-starts-reading)
 measures that regression through the live Pool report.
 
-**Taken — snajpagent, recallable FUSE data-cache capacity.**
-Test a one-way recall before protected sibling admission under the same
-Pool cap. The borrowing mount must release real charged bytes and stop
-borrowing before a competing refill can rely on the space. Require stock
-child reread coverage after arrival, a root-only reuse gain, and no new
+**Paused, not shipped — recallable FUSE data-cache capacity.**
+Keep the protected dataset limit. The trial tested releasing borrowed bytes
+before a late-reading sibling admits its own cache entries. The matched
+read-only control did not finish, so the trial does not qualify a policy
+change. Before revisiting, require stock child reread coverage after
+arrival, a root-only reuse gain under the same Pool cap, and no new
 cross-mount waits on ordinary hits.
 
 **Tested, not shipped — preserve the oldest cold FUSE copies.**
