@@ -51514,7 +51514,7 @@ Strict and Writeback driver logs, SHA-256:
 `43a7416817f32d9f249e6c35c5628f97e2643a7e08b658bb3311c2a6ce19ff13` /
 `5a725b8f1f39ada7bfbad845c43da6d780d446e2cfdebf4e3985ea6190468a46`.
 
-**Taken — session three, release near-full named ublk space on a complete raw 2+1 Pool.**
+**Open — release near-full named ublk space on a complete raw 2+1 Pool.**
 The [real mounted discard runner](../validation/named-ublk-geometry/README.md#reproduce-the-complete-21-refusal)
 reproduces the same first refusal in Strict and Writeback. At the refusal,
 only 29,630 bytes of append credit remained above the synced file floor;
@@ -51619,13 +51619,20 @@ Next require distinct, physically funded control and Data placement for
 consecutive selecting turns; neither fewer inventory bytes, discovering more
 retire candidates nor a passing first turn establishes repeatable reuse.
 
-The full 2+1 refill gate remains open. Session three owns the shared raw
-inventory page layout and the matching Store and native checkpoint readers
-and writers (`store/raw_inventory*`, `store/raw_span*`, and
-`kmod/src/ordinary/{checkpoint,rollover}.rs`). This does not claim native VFS
-namespace edits, replica receipt policy, or foreground ingest admission.
-Keep the existing selector and recovery reserve; qualify the format through
-both writer/readers before enabling it. See the
+Session three released this claim on December 25, 2026. The mapped
+candidate remains unpublished: its mounted bootstrap also elects a new
+layout for raw singleton Pools without a matching native reader. Keep
+that path unchanged when qualifying the complete 2+1 fix. The final
+scoped binary still needs the full Strict and Writeback refill matrix,
+selector-cut recovery, and a matched durability comparison. Earlier
+process cuts are not power-loss evidence.
+
+This scope covers the shared raw inventory and matching Store and native
+checkpoint readers and writers (`store/raw_inventory*`, `store/raw_span*`,
+and `kmod/src/ordinary/{checkpoint,rollover}.rs`), not native VFS namespace
+edits, replica receipt policy, or foreground ingest admission. Keep the
+existing selector and recovery reserve; qualify each affected reader and
+writer before enabling a format change. See the
 [complete-roster design](design/pool-writeback-and-reuse.md#fund-named-discard-on-a-complete-raw-erasure-roster)
 for the placement result and the boundary of the runtime fix.
 
