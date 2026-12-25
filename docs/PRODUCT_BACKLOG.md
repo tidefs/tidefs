@@ -23416,7 +23416,7 @@ selector was held, a disjoint direct read waited in the FUSE kernel.
 The candidate must return that read before release without acknowledging
 the blocked sync.
 
-**Taken — snajpagent, park the prepared singleton selector barrier.**
+**Open — park the prepared singleton selector barrier.**
 The [historical host-lane control](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#read-exact-bytes-during-selector-sync)
 returned exact bytes on the same mount during a held selector sync.
 The [current native receiver trial](../validation/performance/hosted-singleton/HOST-SELECTOR-PAIR.md#the-native-receiver-parks-a-file-sync-reply)
@@ -26393,7 +26393,7 @@ master and leave the default window unchanged.
 cut member calls by 11% but improved throughput by only 1–3%. Repeat
 single-file p95 was about 6% worse. Keep the existing one-entry cache.
 
-**Taken — successor architecture and first mounted transaction (snajpagent):**
+**Open — successor architecture and first mounted transaction:**
 Follow the [succession design and acceptance](design/foreground-storage-redesign.md#succession-design-and-acceptance).
 In the [private mounted trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#reuse-across-mounted-owner-loss),
 B synced while A was held. Three fresh owners reused A's unselected range
@@ -26499,7 +26499,7 @@ source drain rejected creation and recovery found no snapshot
 capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
-**Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
+**Open — Pool transaction buffer and shared foreground execution:**
 Use the [ready-prefix writeback handoff](design/transaction-writeback.md#seal-the-ready-prefix-without-waiting-for-a-peer)
 for the next slice. Keep a lone writer progressing without waiting for a
 peer. Maintain one ordered Pool publisher and separate host-wide read
@@ -27272,7 +27272,7 @@ activation. After `fsync`, any one of the three choices recovered the
 exact successor. Losing all three refused import. No read-only arm
 changed the member. Keep this control for proposed publication changes.
 
-**Taken — snajpagent, implement the new-format mounted singleton overwrite and reuse cycle.**
+**Open — implement the new-format mounted singleton overwrite and reuse cycle.**
 Use the selected arena and placement contract below on disposable media.
 Keep both publication barriers until an alternative meets the [cold redo
 recovery contract](design/foreground-storage-redesign.md#keep-an-acknowledged-redo-generation-from-rolling-back).
@@ -29163,7 +29163,7 @@ carrier. Keep the candidate private: concurrent ranges within one append
 still leave the owner waiting. Neither independent files nor matched
 performance are qualified.
 
-**Taken — snajpagent, independent raw install and selection:** on a
+**Open — independent raw install and selection:** on a
 fresh file-backed raw member, the existing relocation encoder installed B
 at its exact range with A held before its install. After B's barrier and
 readback, reopen without selection found only the predecessor; after
