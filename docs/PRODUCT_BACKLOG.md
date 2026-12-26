@@ -26503,7 +26503,15 @@ source drain rejected creation and recovery found no snapshot
 capacity limits, and cross-dataset credit. Existing carrier,
 allocator, repair and membership claims keep their current owners.
 
-**Open — Pool transaction buffer and shared foreground execution:**
+**Taken — snajpagent, Pool transaction buffer and shared foreground execution:**
+Integrate the mounted transaction, independent raw install and reuse,
+selector completion and host execution under one Pool publisher. Hold a
+file's close at its member barrier: another file must accept and serve a
+buffered write and a cold read must finish on that mount. Preserve close
+errors, verify cross-Pool sharing and recover the exact selected state.
+Include the shared block, maintenance and transform paths where they use
+these grants. Existing manifest, mixed-credit, native and carrier claims
+remain separate.
 Use the [ready-prefix writeback handoff](design/transaction-writeback.md#seal-the-ready-prefix-without-waiting-for-a-peer)
 for the next slice. Keep a lone writer progressing without waiting for a
 peer. Maintain one ordered Pool publisher and separate host-wide read
