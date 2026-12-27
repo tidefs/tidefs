@@ -38,3 +38,32 @@ Print Assumptions one_grant_never_uses_the_append_floor.
 Print Assumptions tight_successor_is_ready_at_its_own_watermark.
 Print Assumptions full_successor_keeps_the_four_grant_watermark.
 Print Assumptions pending_grants_do_not_cross_the_selected_delta_bound.
+
+(* Whole alignment units after the existing reserve and stop. A single
+   placement must still fit. Only a smaller donation can change hands. *)
+Definition shared (spare cap grant : nat) :=
+  Nat.min (Nat.min spare cap) (Nat.max grant (spare / 2)).
+
+Theorem shared_same_refusal spare cap grant :
+  grant <= shared spare cap grant <-> grant <= Nat.min spare cap.
+Proof. unfold shared. lia. Qed.
+
+Theorem shared_preserves_paid_floor free floor cap grant :
+  floor <= free ->
+  floor + shared (free - floor) cap grant <= free /\
+  shared (free - floor) cap grant <= cap.
+Proof. unfold shared. lia. Qed.
+
+Theorem shared_keeps_append_peer spare cap grant :
+  grant * 2 <= spare -> 2 * shared spare cap grant <= spare.
+Proof. unfold shared. pose proof (Nat.div_mod spare 2 ltac:(lia)). lia. Qed.
+
+Theorem shared_single_grant spare cap grant :
+  grant <= Nat.min spare cap -> spare < grant * 2 ->
+  shared spare cap grant = grant.
+Proof. unfold shared. pose proof (Nat.div_mod spare 2 ltac:(lia)). lia. Qed.
+
+Print Assumptions shared_same_refusal.
+Print Assumptions shared_preserves_paid_floor.
+Print Assumptions shared_keeps_append_peer.
+Print Assumptions shared_single_grant.

@@ -56,9 +56,20 @@ struct RefillGeometry {
 }
 
 #[cfg(target_os = "linux")]
+fn runway_bytes(spare: u64, grant: u64, share_append: bool) -> Option<u64> {
+    let mut bytes = spare.min(raw_span_wire::MAX_DELTA_RECOVERY_BYTES);
+    // Detached space cannot also admit the next file. Keep an append
+    // peer whenever two grants fit. With less, preserve the one-grant
+    // minimum, so a failed quote still has exactly the same retry key.
+    if share_append { bytes = bytes.min(grant.max(spare / 2)); }
+    let aligned = bytes / raw_span::ALIGN * raw_span::ALIGN;
+    (aligned >= grant).then_some(aligned)
+}
+
+#[cfg(target_os = "linux")]
 impl RunwayQuote {
     fn plan(self, active: raw_span::Active, limit: u64, history: &StoreHistory,
-        held: impl Iterator<Item = Range<u64>>,
+        held: impl Iterator<Item = Range<u64>>, share_append: bool,
     ) -> Result<Option<RefillGeometry>> {
         // Both admission paths require a settled singleton and no mirror
         // omissions. Price before collecting ranges, so an inventory over
@@ -72,9 +83,9 @@ impl RunwayQuote {
         )? else { return Ok(None); };
         let capacity = limit.saturating_sub(raw_span::DATA_START);
         let free = data_append_credit(capacity, window.end.saturating_sub(window.start).saturating_sub(RECORD_HEADER_LEN_U64));
-        let available = free.saturating_sub(self.floor).min(raw_span_wire::MAX_DELTA_RECOVERY_BYTES);
-        let bytes = available / raw_span::ALIGN * raw_span::ALIGN;
-        if bytes < self.bytes { return Ok(None); }
+        let Some(bytes) = runway_bytes(free.saturating_sub(self.floor), self.bytes, share_append) else {
+            return Ok(None);
+        };
         let end = window.end;
         window.end -= bytes;
         Ok(Some(RefillGeometry { descriptor, runway: window.end..end, window, inventory_bytes }))
@@ -104,6 +115,7 @@ pub(crate) struct RawBodyRefill {
     recovered_header: Option<[u8; RECORD_HEADER_LEN]>,
     next_birth: u64,
     quote: RunwayQuote,
+    pub(crate) share_append: bool,
     state: RefillState,
     index: Arc<RwLock<StoreIndex>>,
     history: Arc<RwLock<StoreHistory>>,
@@ -136,7 +148,7 @@ impl RawBodyRefill {
         // No body range can remain outstanding at reservation. Insufficient
         // space is a non-writing result, distinct from a failed transition.
         let Some(geometry) = self.quote.plan(self.active, self.limit,
-            &self.history.read().unwrap(), std::iter::empty())? else {
+            &self.history.read().unwrap(), std::iter::empty(), self.share_append)? else {
             self.state = RefillState::Refused;
             return Ok(());
         };
@@ -803,7 +815,7 @@ impl LocalObjectStore {
         }
         let Some(quote) = self.quote_refill(active, bytes, append_floor) else { return Ok(None); };
         let Some(geometry) = quote.plan(active, self.capacity_bytes(),
-            &self.history.read().unwrap(), self.raw_bodies.ranges())? else {
+            &self.history.read().unwrap(), self.raw_bodies.ranges(), false)? else {
             self.raw_bodies.refused = Some(quote);
             return Ok(None);
         };
@@ -879,7 +891,7 @@ impl LocalObjectStore {
             segment: self.current_segment_id,
             frontier: (self.current_offset, self.next_sequence),
             recovered_header: self.recovered_header(active),
-            next_birth, quote, state: RefillState::Reserved, index: Arc::clone(&self.index), history: Arc::clone(&self.history),
+            next_birth, quote, share_append: false, state: RefillState::Reserved, index: Arc::clone(&self.index), history: Arc::clone(&self.history),
             retired: Arc::clone(&self.retired_raw_births), generation: Arc::clone(&self.raw_read_generation),
             expected_generation: self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK,
             joined: false,

@@ -214,6 +214,9 @@ pub struct HostBodyRefill<'t> {
 
 impl HostBodyRefill<'_> {
     pub fn turn(&self) -> &crate::host_io::CheckpointTurn { self.turn }
+    /// The runtime identified an isolated root before freezing the turn.
+    /// Leave room to admit new file data, without changing its paid floor.
+    pub fn share_root_append(&mut self) { self.member.share_append = true; }
     pub fn run(&mut self) -> Result<()> { self.member.run(self.turn) }
 }
 

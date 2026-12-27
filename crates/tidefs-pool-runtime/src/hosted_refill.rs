@@ -29,12 +29,17 @@ impl PoolRuntime {
         if !self.may_drain_mounted_volume() || !turn.permits_follower() { return Ok(None); }
         let host = turn.publication_host().ok_or(PoolRuntimeError::PublicationRequiresReopen)?;
         let paid = self.held_reclaim_payload_bytes(self.root.file_reservations.total)?;
-        let member = match self.pool.prepare_host_body_refill(paid, turn) {
+        let share_append = self.can_protect_ordinary_root() && self.pending_metadata.is_none()
+            && self.root.catalog.len() == 1 && self.root.dataset_roots.len() == 1
+            && self.root.dataset_roots.contains_key(&super::ROOT_DATASET_ID)
+            && self.root.file_reservations.total == 0;
+        let mut member = match self.pool.prepare_host_body_refill(paid, turn) {
             Ok(Some(member)) => member,
             Ok(None) => return Ok(None),
             Err(StoreError::NoSpace) if !self.pool.mutation_requires_reopen() => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        if share_append { member.share_root_append(); }
         let credit = CheckpointCredit::maintenance(host, PhysicalOperation::Retain);
         self.checkpoint_credit = Some(credit);
         Ok(Some(HostedRefill { member, generation: self.generation(), paid }))

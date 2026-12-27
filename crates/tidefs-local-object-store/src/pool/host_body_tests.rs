@@ -567,11 +567,30 @@ fn physical_chain_saturates_without_foreground_fold_then_warm_recovers_credit() 
 }
 
 #[test]
+fn retaining_inventory_rollover_cannot_donate_an_unsettled_range() {
+    let (_fixture, mut pool) = Fixture::new();
+    pool.put_with_receipt(IoClass::Data, key(b"open ordinary group"), b"open").unwrap();
+    let store = pool.raw_primary_store_mut();
+    assert!(!store.hosted_runway_quiescent());
+    let objects = [(key(b"detached"), b"body".as_slice(), b"receipt".as_slice())];
+    drop(store.reserve_raw_body_batch(&objects).unwrap().unwrap());
+    let old_span = store.test_hosted_span_copies();
+    let plan = store.plan_raw_checkpoint(&[], true, &[], &[], None, false).unwrap().unwrap();
+    assert!(store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 != 0);
+    assert_ne!(store.test_hosted_span_copies(), old_span);
+    // The old gap is stale. No suffix was donated to the new inventory.
+    assert!(!store.raw_hosted_runway_ready(2 << 20));
+    assert!(store.reserve_raw_body_batch(&objects).unwrap().is_none());
+}
+
+#[test]
 fn retaining_inventory_rollover_reuses_paid_births_without_another_fold() {
     let (fixture, mut pool) = Fixture::new();
     let data = key(b"retained ordinary object");
     pool.put_with_receipt(IoClass::Data, data, b"retained").unwrap();
+    pool.sync_all().unwrap();
     let store = pool.raw_primary_store_mut();
+    assert!(store.hosted_runway_quiescent());
     let held = key(b"burned prior birth");
     let batch = store.reserve_raw_body_batch(&[(held, b"body", b"receipt")]).unwrap().unwrap();
     let burned = batch.test_frame_locations().last().unwrap().sequence;

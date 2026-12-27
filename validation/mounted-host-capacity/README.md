@@ -56,8 +56,10 @@ write to reach the limit.
 `events.jsonl` includes create latency, refusal points, accepted sizes
 and scrub results. Check names, file lengths, exact contents and requested
 modification times, including a final read-only import with a new owner
-and provider. A scrub must verify every scanned block. This is not a timed
-comparison with another filesystem.
+and provider. Reap the private provider after every clean export and
+check the new peer on import. The previous one may exit when its last
+Pool releases the service. A scrub must verify every scanned block.
+This is not a timed comparison with another filesystem.
 
 Use `--only reclaim-live-2` for the continuous mount case. It applies the
 same checks to eight fills, but keeps the same owner, member and provider

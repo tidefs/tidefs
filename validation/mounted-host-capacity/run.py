@@ -1714,6 +1714,20 @@ class Trial:
             self.release_roster(self.lock_roster(paths))
         return {'a': ('--with-primitive',), 'b': ('--with-primitive',), 'c': ()}
 
+    def export_reclaim(self):
+        # The last export releases every slot. The idle peer may then exit
+        # cleanly before the next mount. Never accept a peer switch while
+        # mounted or reuse an unchecked replacement between imports.
+        require(self.provider.poll() is None, 'provider died before export')
+        self.export('a')
+        self.provider.kill()
+        rc = self.provider.wait(timeout=3)
+        require(rc in (0, -signal.SIGKILL), f'provider exit after export: {rc}')
+        self.record('provider-retired', pid=self.provider.pid, rc=rc)
+        # The reaped child was the only listener in this private /run.
+        if ADDRESS.is_socket():
+            ADDRESS.unlink()
+
     def exercise_reclaim(self):
         member = self.members['a']
         with member.open('xb') as f:
@@ -1729,16 +1743,11 @@ class Trial:
         report = json.loads(raw)
         self.record('scrub', report=report)
         require(report['pass'] and report['blocks_clean'] == report['blocks_scanned'] > 0, 'unclean scrub')
-        self.export('a')
-        self.kill_service()
-        # Only the reaped provider could have installed this private socket.
-        if ADDRESS.is_socket():
-            ADDRESS.unlink()
+        self.export_reclaim()
         self.start_peer(False)
         self.mount('a', 'cold')
         verify('read-only')
-        self.export('a')
-        self.kill_service()
+        self.export_reclaim()
         if refusal:
             raise RuntimeError(refusal)
 

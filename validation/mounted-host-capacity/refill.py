@@ -79,7 +79,8 @@ def exercise(trial, require):
 
     require(add('protected', GRAIN, True), 'could not seed survivor')
     publish()
-    trial.export('a')
+    trial.export_reclaim()
+    trial.start_peer(False)
     trial.mount('a', 'load')
     verify('seed')
     continuous = trial.case == 'reclaim-live'
@@ -111,7 +112,8 @@ def exercise(trial, require):
         publish()
         verify(f'full-{cycle}')
         if not continuous or cycle + 1 == fills:
-            trial.export('a')
+            trial.export_reclaim()
+            trial.start_peer(False)
             trial.mount('a', f'reopen-{cycle}')
             verify(f'recovered-{cycle}')
     return verify, None

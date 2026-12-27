@@ -287,6 +287,40 @@ respectively. Fresh read-only imports matched all 113, 114 and 113 final
 files. Repeating the three-fill reopen test also recovered exactly.
 These are progress checks, not a throughput or usable-capacity target.
 
+### Share the reclaimed window with the next file
+
+A retaining refill can leave too little room for the next file even
+when all current grants fit. The installed `63200c1eab` stopped at
+31,850,496 new bytes in its seventh fill. In another run with tracing,
+the fifth fill stopped at 37,093,376 bytes. The next claim needed 529,332
+bytes but the append window had 523,652 after other claims. At that
+instant the Store still held 11,120,640 unused bytes for detached worker
+writes. Those bytes cannot also back the file claim. An inventory change,
+not a different `statfs` number, is needed to move the boundary.
+
+Only for a mounted raw root without another dataset or outstanding
+unwritten grant, split the **surplus** of a retaining refill. Keep the
+recovery reserve, stop, ordinary activation floor and every paid claim
+first. A file needs both room to admit its bytes and room to install them.
+Give workers up to half of the surplus, rounded down, still capped at the
+recovery limit. Where one full worker grant fits but half is too small,
+keep that one grant. Leave all rounding and the rest for ordinary append.
+This does not lend a physical address before selection. Failed plans,
+read custody, descriptor ordering, the low-water rule and the retry key
+stay the same because the minimum required for a fold has not changed.
+
+No new walk, image or I/O on reservation. Fewer worker slots per fold
+can require more inventory writes on small fragmented members. Count
+those in the refill cost. The policy does not apply to initial warmup,
+retirement with a prepriced successor, or mixed and named workloads.
+
+Three optimized runs of `reclaim-live-2` with this split admitted
+49,938,432 to 59,637,760 new bytes across 24 fills. Scrub verified all
+1,500 scanned blocks. Fresh read-only imports matched 120, 120 and 122
+files. The three-fill test with a reopen at each boundary also recovered
+exactly. These runs test progress and recovery, not throughput or a
+minimum usable fraction for every layout.
+
 ### Keep selection and retirement ordered
 
 A replacement rename binds both parents and both entries, checks the

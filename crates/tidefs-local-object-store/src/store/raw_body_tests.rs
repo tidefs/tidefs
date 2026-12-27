@@ -128,6 +128,26 @@ fn preferred_retirement_suffix_never_uses_an_unproven_window_or_append_floor() {
 }
 
 #[test]
+fn root_refill_leaves_append_room_without_losing_a_tight_grant() {
+    let grant = LocalObjectStore::max_hosted_grant();
+    let cap = raw_span_wire::MAX_DELTA_RECOVERY_BYTES;
+    for share in [true, false] {
+        assert_eq!(runway_bytes(grant - 1, grant, share), None);
+        assert_eq!(runway_bytes(grant, grant, share), Some(grant));
+        assert_eq!(runway_bytes(u64::MAX, grant, share), Some(cap));
+    }
+    assert_eq!(runway_bytes(2 * grant - 1, grant, true), Some(grant));
+    let spare = 2 * grant + 2 * raw_span::ALIGN - 1;
+    assert_eq!(runway_bytes(spare, grant, true), Some(grant));
+    assert_eq!(runway_bytes(spare, grant, false), Some(2 * grant + raw_span::ALIGN));
+    let spare = 11_120_640;
+    assert_eq!(runway_bytes(spare, grant, false), Some(spare));
+    let detached = runway_bytes(spare, grant, true).unwrap();
+    assert!(detached >= grant && detached <= spare / 2);
+    assert!(523_652 + (spare - detached) >= 529_332);
+}
+
+#[test]
 fn tight_runway_preserves_the_ordinary_floor_without_repeating_the_fold() {
     let (_dir, _, _, _, mut pool) = hosted_store_fixture();
     let store = pool.raw_primary_store_mut();
