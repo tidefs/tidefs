@@ -223,11 +223,47 @@ under a new ticket. If management stops, dropping its watch disarms the
 wake. The existing FUSE deadline fails a stuck request before the edit.
 Do not extend the preference for unrelated Pool work.
 
-Keep one notice per Pool, never a queue of waiting create calls. Repeat
-neither an offer at the same generation nor a completed attempt on the
-root it left behind. A changed root, dirty state, grant, missing manager
-or pressure that cleared gives the ordinary publisher its turn. A lost
-owner still fails the request.
+Keep one notice per Pool, never a queue of waiting create calls. Do not
+renew a spent offer on the same root. An intervening selection requires
+fresh admission. Dirty state, an outstanding grant, a missing manager or
+pressure that cleared lets the publisher proceed. A lost owner still
+fails the request.
+
+A handoff can move the queue without restoring append space. On one
+continuously mounted member at `f794f557a2`, fills three and six accepted
+zero and 256 KiB respectively, despite clean recovery. A delayed idle
+turn exposed the race: the manager handed off 16 entries, left 758 and
+admitted a new name with 250,888 bytes of append credit. Reopening
+between fills had hidden the problem.
+
+The last checkpoint key is a rotation cursor, not a boundary between
+old and new work. New keys can sort before it. In a diagnostic with
+794 entries and the cursor just before the last key, the checkpoint
+wrote 44,021 bytes, retired no entries and left 258,483 bytes of append
+credit. The new file accepted only 128 KiB. If the **whole queue fits**
+in one normal nomination batch, a create turn starts at the beginning.
+Otherwise keep rotating. This changes neither the batch limit nor the
+protection, receipt or placement checks. A retryable transfer failure
+still restores the previous cursor.
+
+Counting entries alone missed another case. With 778 queued entries and
+zero append credit the owner tried the queue turn it owed. No entry
+left the queue, but the next turn could now select an inventory. Giving
+up at that point admitted the empty file and refused its first write.
+
+Give one offer at most four handoffs, enough for two inventory turns and
+their alternating queue turns in either starting order. Continue only
+at or below the mounted low-credit threshold and only when fewer entries
+remain or the same queue has just finished its owed turn. This permits
+one inventory attempt after a clean refusal. It cannot alternate forever
+without removing entries.
+
+Yield the owner and the ticket after each handoff. Record the deferred
+wake before yielding so the unedited create cannot race the next turn.
+Only the existing manager may renew the five-millisecond preference
+after cooldown. Recheck the exact generation, pressure and custody on
+every continuation. No progress, a loan, a fence, an exhausted budget
+or enough space ends this service opportunity.
 
 The offer buys no space. The manager rechecks the clean singleton and
 all ordinary retirement conditions. The dispatcher checks the original
@@ -242,6 +278,13 @@ with matching names, times and bytes. A separate diagnostic delayed the
 manager 850 ms and held the real read lease only across the scheduling
 check. At zero available bytes the owner noticed pressure, rechecked
 after release and made 52,916,224 bytes available by create return.
+
+With the bounded continuation, three optimized `reclaim-live-2` runs
+kept the same mount for eight fills each. All 24 fills accepted between
+37,093,376 and 57,278,464 new bytes. The slowest first create after
+deletion took about 0.62 s. Scrub verified all 429, 438 and 432 blocks
+respectively. Fresh read-only imports matched all 113, 114 and 113 final
+files. Repeating the three-fill reopen test also recovered exactly.
 These are progress checks, not a throughput or usable-capacity target.
 
 ### Keep selection and retirement ordered

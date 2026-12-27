@@ -313,7 +313,8 @@ class Trial:
                              'read-atime-noatime': 'noatime', 'read-atime-wb': 'relatime'}.get(case)
         self.atime_wb = case == 'read-atime-wb'
         self.trace_fuse = self.ro_sibling_case or self.wb_case or self.atime_policy is not None
-        self.single_pool = self.sibling_case or self.trace_fuse or case == 'reclaim'
+        self.reclaim_case = case in ('reclaim', 'reclaim-live')
+        self.single_pool = self.sibling_case or self.trace_fuse or self.reclaim_case
         self.roots = 'a' if self.single_pool else 'ab'
         self.lane_case = self.slot_case or self.single_pool or case in (
             'read-cold', 'read-hot', 'write', 'read-vs-write', 'sync-vs-input')
@@ -1741,9 +1742,9 @@ class Trial:
 
     def execute(self):
         self.record('trial', case=self.case, width=self.width, binary=digest(self.ctl),
-                    injector=None if self.case == 'reclaim' else digest(LANE_GATE if self.lane_case else FAULT),
+                    injector=None if self.reclaim_case else digest(LANE_GATE if self.lane_case else FAULT),
                     kernel=os.uname().release, allowed=sorted(os.sched_getaffinity(0)))
-        if self.case == 'reclaim':
+        if self.reclaim_case:
             return self.exercise_reclaim()
         self.run('compile-lane-gate', ['cc', '-std=c17', '-Wall', '-Wextra', '-Werror',
                                       '-o', self.work / 'lane-gate', LANE_GATE])
@@ -1870,7 +1871,7 @@ MATRIX = [('close', 1), ('close', 2), ('sync', 1), ('sync', 2),
           ('primitive-slots', 2),
           ('read-atime-relatime', 1), ('read-atime-strict', 1),
           ('read-atime-noatime', 1), ('read-atime-wb', 1)]
-PRESSURE = [('reclaim', 2)]
+PRESSURE = [('reclaim', 2), ('reclaim-live', 2)]
 
 
 def isolated(args):
@@ -1951,7 +1952,8 @@ def main():
         args2.extend(['--only', args.only])
     with sp.Popen(args2, start_new_session=True) as child:
         try:
-            rc = child.wait(timeout=600 if args.only == 'reclaim-2' else 300 if args.only else 2100)
+            timeout = 600 if args.only and args.only.startswith('reclaim-') else 300
+            rc = child.wait(timeout=timeout if args.only else 2100)
         finally:
             if child.poll() is None:
                 child.kill()

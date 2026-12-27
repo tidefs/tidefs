@@ -557,7 +557,7 @@ impl SharedPoolDatasetOwner {
 // the same failed create must not force another inventory walk.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CreatePressure {
-    Offered(u64),
+    Offered { generation: u64, remaining: u8 },
     Spent(u64),
 }
 
@@ -568,6 +568,13 @@ impl PoolDatasetOwner {
             && self.store.has_quiescent_raw_singleton_without_file_grants()
             && self.reclaim_queue_depth() != 0
             && self.has_idle_reclaim_work() && !self.mutation_requires_reopen()
+    }
+
+    // The ordered queue turn must run before the next inventory even
+    // when it can't append its own update. It can only advance once
+    // at a fixed depth. Compare the pair, without packing a counter.
+    fn create_reclaim_debt(&self) -> (usize, bool) {
+        (self.reclaim_queue_depth(), self.filesystem.idle_reclaim_turn_owed)
     }
 
     fn offer_create_pressure(&mut self, host: &tidefs_local_object_store::host_io::HostIo) -> bool {
@@ -586,29 +593,48 @@ impl PoolDatasetOwner {
         match self.create_pressure {
             // The short preference is not an acknowledgement. Only this
             // request waits through deferral, under its normal deadline.
-            Some(Offered(g)) if g == generation => return host.refill_pending(),
+            Some(Offered { generation: g, .. }) if g == generation => return host.refill_pending(),
             Some(Spent(g)) if g == generation => return false,
             _ => (),
         }
         host.request_refill();
         if !host.refill_pending() { return false; }
-        self.create_pressure = Some(Offered(generation));
+        // Two inventory and two alternating queue handoffs, in either
+        // order. The first is already scheduled. No new budget on retry.
+        self.create_pressure = Some(Offered { generation, remaining: 3 });
         true
     }
 }
 
 impl SharedPoolOwnerGuard<'_> {
-    pub(super) fn service_create_pressure(&mut self) {
+    /// True owes a deferred management turn, never a right to reuse bytes.
+    #[must_use]
+    pub(super) fn service_create_pressure(&mut self) -> bool {
         use CreatePressure::{Offered, Spent};
-        let Some(Offered(generation)) = self.owner.create_pressure else { return; };
+        let Some(Offered { generation, remaining }) = self.owner.create_pressure else { return false; };
         self.owner.create_pressure = Some(Spent(generation));
-        if self.owner.store.generation() == generation
-            && self.owner.store.pool().has_raw_checkpoint_work_for_files()
-            && self.owner.create_reclaim_eligible()
+        if self.owner.store.generation() != generation
+            || !self.owner.store.pool().has_raw_checkpoint_work_for_files()
+            || !self.owner.create_reclaim_eligible()
         {
-            self.serve_raw_file_checkpoint();
-            self.owner.create_pressure = Some(Spent(self.owner.store.generation()));
+            return false;
         }
+        let before = self.owner.create_reclaim_debt();
+        self.serve_raw_file_checkpoint(IdleReclaimTrigger::BeforeCreate);
+        let generation = self.owner.store.generation();
+        let pool = self.owner.store.pool();
+        // A queue handoff may consume the turn without freeing any body
+        // space. Allow a fresh turn only on real, bounded progress.
+        if remaining != 0 && self.owner.create_reclaim_debt() < before
+            && pool.has_raw_checkpoint_work_for_files() && self.owner.create_reclaim_eligible()
+            && pool.raw_data_append_credit().ok().flatten()
+                .is_some_and(|credit| credit <= super::MOUNTED_RECLAIM_LOW_CREDIT)
+        {
+            self.owner.create_pressure = Some(Offered { generation, remaining: remaining - 1 });
+            return true;
+        }
+        self.owner.create_pressure = Some(Spent(generation));
+        false
     }
 }
 

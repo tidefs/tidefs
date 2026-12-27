@@ -409,6 +409,71 @@ Lemma no_loan_bypass n g c a t : runnable n g c a false t = false.
 Proof. unfold runnable. apply andb_false_r. Qed.
 Lemma released_loan g a : runnable (Offered g) g true a true true = true.
 Proof. unfold runnable, service, demand. rewrite Nat.eqb_refl, orb_true_r. reflexivity. Qed.
+(* The cursor denotes a prefix of the current ordered queue, not proof
+   that keys in it are dead or already processed. Only the nomination
+   changes. Filter the entire result through the same eligibility test. *)
+Definition nominate (keys : list nat) (cursor limit : nat) (create : bool) :=
+  firstn limit (if create && (length keys <=? limit) then keys else skipn cursor keys).
+Lemma current_batch keys cursor limit eligible : length keys <= limit ->
+  filter eligible (nominate keys cursor limit true) = filter eligible keys.
+Proof.
+  intro H. unfold nominate. rewrite (proj2 (Nat.leb_le _ _) H). cbn.
+  rewrite firstn_all2; auto.
+Qed.
+Lemma rotate_large keys cursor limit : limit < length keys ->
+  nominate keys cursor limit true = nominate keys cursor limit false.
+Proof. intro H. unfold nominate. rewrite (proj2 (Nat.leb_gt _ _) H). reflexivity. Qed.
+Lemma bounded_batch keys cursor limit create :
+  length (nominate keys cursor limit create) <= limit.
+Proof. unfold nominate. rewrite firstn_length. apply Nat.le_min_l. Qed.
+Print Assumptions current_batch.
+Print Assumptions rotate_large.
+Print Assumptions bounded_batch.
+
+(* Model the lexicographic pair (entries, queue turn owed) without
+   requiring an extra counter or arithmetic on the real queue length. *)
+Definition rank (entries : nat) (owed : bool) := 2 * entries + if owed then 1 else 0.
+Lemma smaller_queue_or_finished_turn b a w v : rank a v < rank b w <->
+  a < b \/ (a = b /\ w = true /\ v = false).
+Proof. unfold rank. destruct w, v; intuition (try discriminate; lia). Qed.
+Lemma queue_cannot_repeat b a w : rank a w < rank b false -> a < b.
+Proof. rewrite smaller_queue_or_finished_turn. intuition discriminate. Qed.
+Print Assumptions smaller_queue_or_finished_turn.
+Print Assumptions queue_cannot_repeat.
+
+(* Carry only the remaining handoffs, never fresh admission or custody.
+   before and after encode rank. The budget counts handoffs, not bytes.
+   g is the generation after service, read before releasing the owner.
+   stop includes an eligibility failure, loss or credit above low water. *)
+Definition after_service (g before after remaining : nat) (low eligible : bool) :=
+  match remaining with
+  | S k => if (after <? before) && low && eligible
+           then (Offered g, k) else (Spent g, 0)
+  | O => (Spent g, 0)
+  end.
+Lemma strict_continuation g b a r l e h k :
+  after_service g b a r l e = (Offered h, k) ->
+  h = g /\ a < b /\ S k = r /\ l = true /\ e = true.
+Proof.
+  destruct r; unfold after_service; try discriminate.
+  destruct ((a <? b) && l && e) eqn:B; try discriminate.
+  rewrite !andb_true_iff, Nat.ltb_lt in B. intros H. inversion H; subst.
+  repeat split; tauto.
+Qed.
+Lemma exhausted_stops g b a l e : after_service g b a 0 l e = (Spent g, 0).
+Proof. reflexivity. Qed.
+Lemma stalled_stops g b a r l e : b <= a -> after_service g b a r l e = (Spent g, 0).
+Proof. intros H. destruct r; unfold after_service; auto. apply Nat.ltb_ge in H. rewrite H. reflexivity. Qed.
+Lemma still_parked g b a r l e h k w expired :
+  after_service g b a r l e = (Offered h, k) -> pending w = true ->
+  poll (Offered h) g true w expired <> Reprice.
+Proof.
+  intros H. apply strict_continuation in H as [E _]. subst h. apply no_early_edit.
+Qed.
+Print Assumptions strict_continuation.
+Print Assumptions exhausted_stops.
+Print Assumptions stalled_stops.
+Print Assumptions still_parked.
 Print Assumptions pin_cannot_erase_demand.
 Print Assumptions no_loan_bypass.
 Print Assumptions released_loan.

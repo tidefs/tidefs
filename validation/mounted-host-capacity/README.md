@@ -56,6 +56,13 @@ modification times, including a final read-only import with a new owner
 and provider. A scrub must verify every scanned block. This is not a timed
 comparison with another filesystem.
 
+Use `--only reclaim-live-2` for the continuous mount case. It applies the
+same checks to eight fills, but keeps the same owner, member and provider
+through all seven delete and refill boundaries. Check the live image at
+each fill, then export, reopen, verify, scrub and perform the fresh
+read-only check. Reopening between cycles can mask pressure because the
+next owner starts with new reclaim scheduling state.
+
 ## What must be observed
 
 Both foreground owners must identify the same explicitly launched peer via

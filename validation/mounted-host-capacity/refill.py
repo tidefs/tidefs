@@ -82,7 +82,9 @@ def exercise(trial, require):
     trial.export('a')
     trial.mount('a', 'load')
     verify('seed')
-    for cycle in range(3):
+    continuous = trial.case == 'reclaim-live'
+    fills = 8 if continuous else 3
+    for cycle in range(fills):
         if cycle:
             for name in sorted(files.keys() - {'protected'}):
                 (mount / name).unlink()
@@ -104,7 +106,8 @@ def exercise(trial, require):
                 break
         publish()
         verify(f'full-{cycle}')
-        trial.export('a')
-        trial.mount('a', f'reopen-{cycle}')
-        verify(f'recovered-{cycle}')
+        if not continuous or cycle + 1 == fills:
+            trial.export('a')
+            trial.mount('a', f'reopen-{cycle}')
+            verify(f'recovered-{cycle}')
     return verify

@@ -1464,6 +1464,8 @@ const ROOT_DATASET_ID: [u8; 16] = [0u8; 16];
 const LOCAL_RECLAIM_BATCH: usize = 1024;
 const MOUNTED_RECLAIM_DEBT_THRESHOLD: usize = 1024;
 const MOUNTED_RECLAIM_COMMIT_SLICE: usize = 32;
+// Scheduling only. This never reserves, grants or reports free space.
+const MOUNTED_RECLAIM_LOW_CREDIT: u64 = 16 * 1024 * 1024;
 // Bound cold checks separately from the number of eligible retirement keys.
 const SOFT_RECLAIM_STRICT_CHECKS: usize = 16;
 const SOFT_RECLAIM_MANIFEST_ENTRIES: u64 = 4096;
@@ -2723,6 +2725,8 @@ impl VerifiedIdleReclaimEnvelope {
 #[derive(Clone, Copy)]
 enum IdleReclaimTrigger {
     Ordinary,
+    #[cfg(target_os = "linux")]
+    BeforeCreate,
     MountedScheduler,
     BeforeVolumeWrite,
     AfterSyncedTruncate { queued_repack: bool },
@@ -3554,7 +3558,7 @@ impl SharedPoolOwnerGuard<'_> {
             owner.commit_with_cleanup()?;
             owner.finish_mounted_sync()?;
         }
-        self.serve_raw_file_checkpoint();
+        self.serve_raw_file_checkpoint(IdleReclaimTrigger::Ordinary);
         Ok(())
     }
 
@@ -3564,7 +3568,7 @@ impl SharedPoolOwnerGuard<'_> {
         #[cfg(target_os = "linux")]
         if self.owner.selecting.is_some() { return; }
         if !inode.is_some_and(|inode| self.serve_synced_truncate_reclaim(inode)) {
-            self.serve_raw_file_checkpoint();
+            self.serve_raw_file_checkpoint(IdleReclaimTrigger::Ordinary);
         }
     }
 
@@ -3626,10 +3630,10 @@ impl SharedPoolOwnerGuard<'_> {
         true
     }
 
-    /// Run one checkpoint handoff at a clean file durability boundary.
-    /// A mounted writer can consume the whole tail without ever leaving
-    /// the idle worker a turn on an unchanged root.
-    fn serve_raw_file_checkpoint(&mut self) {
+    /// Run one checkpoint handoff on a clean cut, after sync or before
+    /// creating the next file. A mounted writer can consume the whole
+    /// tail without leaving the idle worker a turn on an unchanged root.
+    fn serve_raw_file_checkpoint(&mut self, trigger: IdleReclaimTrigger) {
         let pool = self.owner.store.pool();
         // A mirrored file spending a selected grant needs its old frames
         // reclaimed while the member still has space to install an inventory.
@@ -3651,7 +3655,7 @@ impl SharedPoolOwnerGuard<'_> {
         let open_reads = self.open_reads;
         for _ in 0..8 {
             let Ok(turn) = self.owner.idle_reclaim_slice_with_barrier(
-                16, 256, 4096, Duration::MAX, IdleReclaimTrigger::Ordinary,
+                16, 256, 4096, Duration::MAX, trigger,
                 || { open_reads.lock().unwrap().fill(None); },
             ) else {
                 // The completed file sync is still valid. Idle reclaim has
@@ -5204,7 +5208,13 @@ impl SharedPoolDatasetOwner {
         if owner.selecting.is_some() || owner.store.hosted_exclusive_writer() { return Ok(false); }
         // A metadata request may have ceded this cut before it bought
         // space. Service it under the same ticket, then reprice the body.
-        owner.service_create_pressure();
+        if owner.service_create_pressure() {
+            // Record the debt under the owner and ticket. A retried create
+            // cannot slip between this handoff and the management poll.
+            // As with a pinned reprice, yield both without a preference.
+            host.defer_refill();
+            return Ok(false);
+        }
         if owner.mutation_requires_reopen() { return Ok(true); }
         let owner = self.refill_physical_workspace(owner, &turn)?;
         // Clear only when satisfied or the unchanged quote is impossible.
@@ -10472,18 +10482,23 @@ impl PoolDatasetOwner {
             let mut extent_candidates = BTreeSet::new();
             if file_retirement && repack.is_none() {
                 if let Some(protected) = &authority {
-                    let mut entries = self.filesystem.reclaim_queue.lock().unwrap().dequeue_batch(
-                        self.filesystem.checkpoint_reclaim_cursor.as_ref(),
-                        LOCAL_RECLAIM_BATCH,
-                    );
-                    if entries.is_empty() && self.filesystem.checkpoint_reclaim_cursor.is_some() {
-                        entries = self
-                            .filesystem
-                            .reclaim_queue
-                            .lock()
-                            .unwrap()
-                            .dequeue_batch(None, LOCAL_RECLAIM_BATCH);
-                    }
+                    let entries = {
+                        let queue = self.filesystem.reclaim_queue.lock().unwrap();
+                        // New work may sort before a previous selection's
+                        // cursor. Don't spend a create turn on just the tail
+                        // when we can inspect every entry within the limit.
+                        let after = match trigger {
+                            #[cfg(target_os = "linux")]
+                            IdleReclaimTrigger::BeforeCreate if queue.len() <= LOCAL_RECLAIM_BATCH => None,
+                            _ => previous_cursor.as_ref(),
+                        };
+                        let entries = queue.dequeue_batch(after, LOCAL_RECLAIM_BATCH);
+                        if entries.is_empty() && after.is_some() {
+                            queue.dequeue_batch(None, LOCAL_RECLAIM_BATCH)
+                        } else {
+                            entries
+                        }
+                    };
                     self.filesystem.checkpoint_reclaim_cursor = entries.last().map(|(key, _)| *key);
                     for (id, entry) in entries {
                         let key = ObjectKey::from_bytes(id.0);
@@ -22248,7 +22263,7 @@ impl PoolDatasetOwner {
             && self.store.pool().raw_data_append_credit().ok().flatten().is_some_and(|credit| {
                 // Advisory scheduling threshold, not a quote or admission
                 // to append. Keep the existing path near tail exhaustion.
-                credit > 16 * 1024 * 1024
+                credit > MOUNTED_RECLAIM_LOW_CREDIT
             });
         self.tick_background_services_with_reclaim(reclaim_limit, bounded)?;
 
