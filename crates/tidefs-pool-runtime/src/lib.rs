@@ -909,6 +909,17 @@ pub struct PostedFilesystemCheckpoint {
     host: tidefs_local_object_store::host_io::HostIo,
 }
 
+/// Borrow the original checkpoint through the mounted owner's table service.
+/// The service may advance the reclaim index but not the dataset root.
+#[cfg(target_os = "linux")]
+#[must_use = "complete the file barrier before acknowledging this cut"]
+pub struct PostedFilesystemSync<'a> {
+    job: &'a mut PostedFilesystemCheckpoint,
+    selected: DatasetRootRef,
+    queue: Option<[u8; 32]>,
+    generation: u64,
+}
+
 #[cfg(target_os = "linux")]
 impl PostedFilesystemCheckpoint {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
@@ -2776,10 +2787,15 @@ impl PoolRuntime {
     }
 
     #[cfg(target_os = "linux")]
+    fn owns_posted_checkpoint(&self, job: &PostedFilesystemCheckpoint) -> bool {
+        job.next.is_none() && Arc::ptr_eq(&job.predecessor.owner, &self.pending_payload)
+            && !self.publication_requires_reopen() && !job.host.lost()
+            && job.predecessor.epoch == self.pool.placement_epoch()
+    }
+
+    #[cfg(target_os = "linux")]
     fn require_posted_root(&mut self, job: &PostedFilesystemCheckpoint) -> Result<()> {
-        if job.next.is_some() || !Arc::ptr_eq(&job.predecessor.owner, &self.pending_payload)
-            || self.publication_requires_reopen() || job.host.lost()
-            || job.predecessor.epoch != self.pool.placement_epoch()
+        if !self.owns_posted_checkpoint(job)
             || job.predecessor.generation.checked_add(1) != Some(self.generation())
         {
             return Err(self.fence_hosted_filesystem_checkpoint("final filesystem sync lost its selected root"));
@@ -2809,12 +2825,42 @@ impl PoolRuntime {
         })
     }
 
-    /// The typed root, derivative tables and reclaim queue have all been
-    /// joined. Consume the original full-sync witness, never a new lookup
-    /// at an old selector. The caller still holds the exact checkpoint turn.
+    /// The owner has re-read the typed root and joined its derivative.
+    /// Check the exact selection before the commit tail can service debt.
     #[cfg(target_os = "linux")]
-    pub fn try_finish_posted_filesystem_sync(&mut self, job: &mut PostedFilesystemCheckpoint) -> Result<bool> {
+    pub fn begin_posted_filesystem_sync<'a>(
+        &mut self, job: &'a mut PostedFilesystemCheckpoint,
+    ) -> Result<PostedFilesystemSync<'a>> {
         self.require_posted_root(job)?;
+        let id = job.predecessor.source.dataset_id;
+        let Some(&selected) = self.dataset_root(id) else {
+            return Err(self.fence_hosted_filesystem_checkpoint("missing selected filesystem"));
+        };
+        let queue = self.root.filesystem_reclaim_indexes.get(&id).copied();
+        Ok(PostedFilesystemSync { job, selected, queue, generation: self.generation() })
+    }
+
+    /// Only the synchronous table service runs between these checks, under
+    /// the same owner and checkpoint turn. A queue selection supersedes
+    /// the physical witness, never the file's logical durability obligation.
+    #[cfg(target_os = "linux")]
+    pub fn try_finish_posted_filesystem_sync(&mut self, sync: PostedFilesystemSync<'_>) -> Result<bool> {
+        let PostedFilesystemSync { job, selected, queue, generation } = sync;
+        let id = selected.dataset_id;
+        let queue_changed = self.root.filesystem_reclaim_indexes.get(&id) != queue.as_ref();
+        if !self.owns_posted_checkpoint(job) || self.dataset_root(id) != Some(&selected)
+            || self.generation() < generation || (self.generation() != generation) != queue_changed
+        {
+            return Err(self.fence_hosted_filesystem_checkpoint("filesystem changed during checkpoint service"));
+        }
+        if queue_changed {
+            // Never use the earlier file-only shortcut after a queue commit.
+            self.finish_local_carrier_sync().map_err(PoolRuntimeError::PublicationOutcomeUncertain)?;
+            if !self.owns_posted_checkpoint(job) {
+                return Err(self.fence_hosted_filesystem_checkpoint("lost owner during reclaim barrier"));
+            }
+            return Ok(true);
+        }
         if self.external_mutation_deadline.is_some() || self.pending_metadata.is_some() { return Ok(false); }
         self.pool.try_reuse_hosted_full_sync(&mut job.pending).map_err(|error| {
             self.publication_requires_reopen = true;

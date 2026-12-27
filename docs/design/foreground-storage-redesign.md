@@ -249,6 +249,25 @@ member, generation and credit floor. A timeout does not release a member
 claim. Failure after possible effects fences the shared import. A clean
 unwritten refusal requires positive evidence, not merely a failed syscall.
 
+### A file sync can also drain the reclaim queue
+
+On a 64 MiB singleton at `6d8bfed7ca`, the third fill after two delete
+passes returned `EIO` on `fdatasync`. The file selected Pool generation
+126. Reclaim reduced the queue from 23 to six entries and selected 127
+under the same lock. The final check still expected 126. A fresh import
+returned all 54 previously synced files and the new 1 MiB file intact.
+
+Keep the reclaim turn. Before it runs, require the exact checkpoint and
+the completed derivative, and borrow the posted job through the final
+check. Remember the immutable dataset reference and the selected queue
+digest, not a second copy of the queue. No other publisher can enter
+during this call. At the same generation the full member witness still
+needs its original frontier checks. At a later generation a different
+queue with the **same dataset root** needs a fresh barrier. Never reuse
+the old witness there. A lost owner, changed placement, failed service,
+unexplained advance or uncertain barrier fences the Pool. Do not retry
+through the clean path or charge a second grant for the same work.
+
 ### What happens when a close or maintenance job runs out of room?
 
 A file seal can meet the mutation count limit. A named filesystem can

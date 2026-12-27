@@ -148,6 +148,42 @@ Print Assumptions no_late_append.
 Print Assumptions data_only.
 End FullMemberCompletion.
 
+Module ReclaimTail.
+(* The publisher holds the owner from exact join through the table service
+   and reply. Only the queue may select a successor in this interval. *)
+Inductive duty := Fence | CheckWitness | NewBarrier.
+Definition finish (pre joined final : nat) (authority sameRoot changedQueue : bool) :=
+  if authority && sameRoot && Nat.eqb (S pre) joined then
+    if Nat.eqb joined final then CheckWitness
+    else if Nat.ltb joined final && changedQueue then NewBarrier else Fence
+  else Fence.
+Definition ack (d : duty) (verified fresh : bool) :=
+  match d with Fence => false | CheckWitness => verified | NewBarrier => fresh end.
+Lemma exact_entry p j f a r q v b :
+  ack (finish p j f a r q) v b = true -> a = true /\ r = true /\ S p = j.
+Proof.
+  unfold finish. destruct (a && r && Nat.eqb (S p) j) eqn:E; [|discriminate].
+  rewrite !andb_true_iff, Nat.eqb_eq in E. tauto.
+Qed.
+Lemma no_transfer p j f a r q v b :
+  j <> f -> ack (finish p j f a r q) v b = true -> j < f /\ q = true /\ b = true.
+Proof.
+  intros H. unfold finish. destruct (a && r && Nat.eqb (S p) j); [|discriminate].
+  apply Nat.eqb_neq in H. rewrite H. destruct (Nat.ltb j f && q) eqn:E; [|discriminate].
+  rewrite andb_true_iff, Nat.ltb_lt in E. cbn. tauto.
+Qed.
+Lemma queue_progress p f v :
+  S p < f -> ack (finish p (S p) f true true true) v true = true.
+Proof.
+  intros H. assert (D : S p <> f) by lia.
+  apply Nat.ltb_lt in H. apply Nat.eqb_neq in D.
+  unfold finish. rewrite Nat.eqb_refl, D, H. reflexivity.
+Qed.
+Print Assumptions exact_entry.
+Print Assumptions no_transfer.
+Print Assumptions queue_progress.
+End ReclaimTail.
+
 Module SiblingFile.
 (* Identical logical inode numbers across different engines are ordinary.
    Compare the dataset identities; the lower certificate must still bind

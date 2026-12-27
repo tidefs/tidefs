@@ -675,11 +675,13 @@ impl PostedState {
         self.job.readiness()
     }
 
-    pub(crate) fn try_finish_sync(&mut self, runtime: &mut PoolRuntime) -> Result<bool> {
+    pub(crate) fn begin_sync(
+        &mut self, runtime: &mut PoolRuntime,
+    ) -> Result<tidefs_pool_runtime::PostedFilesystemSync<'_>> {
         if self.phase.is_some() {
             return Err(runtime.fence_hosted_filesystem_checkpoint("unjoined filesystem sync").into());
         }
-        Ok(runtime.try_finish_posted_filesystem_sync(&mut self.job)?)
+        Ok(runtime.begin_posted_filesystem_sync(&mut self.job)?)
     }
 
     pub(crate) fn collect(

@@ -188,7 +188,7 @@ impl Boundary {
         }
     }
 
-    fn finish(self, owner: &mut PoolDatasetOwner, job: Option<&mut persistence::PostedState>,
+    fn finish(self, owner: &mut PoolDatasetOwner, sync: Option<tidefs_pool_runtime::PostedFilesystemSync<'_>>,
         across_sibling: bool) -> Result<()> {
         if let Self::Metadata(ancestors) = self {
             // Same post-commit quota update and no extra member sync,
@@ -203,10 +203,10 @@ impl Boundary {
         // Unlike explicit fsync and rename, this is the commit group's
         // own publication boundary. Do not manufacture a second sync.
         if matches!(self, Self::Forced) { return Ok(()); }
-        // Check only after the actual commit tail. In particular a fresh
-        // orphan pair will have advanced the frontier since selection.
-        if let Some(job) = job {
-            if job.try_finish_sync(&mut owner.store)? {
+        // The orphan pair joined before the service turn. Any subsequent
+        // reclaim publication needs a new member barrier, not its witness.
+        if let Some(sync) = sync {
+            if owner.store.try_finish_posted_filesystem_sync(sync)? {
                 match self {
                     Self::File { inode, started, datasync: true, .. } => owner.ack_inode_datasync(inode, started),
                     Self::File { inode, started, .. } => return owner.record_inode_sync_result(inode, started, Ok(())),
@@ -796,6 +796,10 @@ impl PoolDatasetOwner {
         // derivative deletion. The sole fresh marker, when present, just
         // completed both barriers. Do not retry it via the serial writer.
         if let Some(delta) = &mut fs.mutation_delta { delta.rename_orphan = None; }
+        let sync = match boundary {
+            Boundary::Forced | Boundary::Metadata(_) => None,
+            _ => Some(job.begin_sync(&mut self.store)?),
+        };
         let result = self.install_verified_filesystem_root(publication, &attempt.replayed_data_inodes)
             .and_then(|_| {
                 let quota = self.object_keyspace().scope(quota_table_object_key());
@@ -827,7 +831,7 @@ impl PoolDatasetOwner {
             });
         self.settle_mounted_commit(attempt, result)?;
         let file = boundary.file();
-        boundary.finish(self, Some(&mut job), across_sibling)?;
+        boundary.finish(self, sync, across_sibling)?;
         let clean = younger.is_none();
         if let Some(mut accounting) = younger {
             let fs = &mut *self.filesystem;
