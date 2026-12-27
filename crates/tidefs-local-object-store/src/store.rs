@@ -12176,12 +12176,17 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn raw_named_birth_held(&self, key: ObjectKey) -> bool {
+        self.raw_named_birth_held_except(key, None)
+    }
+
+    fn raw_named_birth_held_except(&self, key: ObjectKey, owned: Option<ObjectLocation>) -> bool {
         let logical = ReclaimObjectKey(*key.as_bytes());
         self.raw_bodies.contains_key(key)
             || self.snapshot_extent_pin_set.is_pinned(&logical)
             || self.dead_object_reclaim_queue.entry(&logical).is_some()
             || self.version_locations(key).iter().any(|location| {
-                self.dead_object_reclaim_queue.entry(&receipt_bound_physical_lifetime_id(key, *location)).is_some()
+                Some(*location) != owned && self.dead_object_reclaim_queue
+                    .entry(&receipt_bound_physical_lifetime_id(key, *location)).is_some()
             })
     }
 

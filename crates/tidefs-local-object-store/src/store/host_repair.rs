@@ -98,22 +98,32 @@ impl Drop for ReservedRepairBody {
 }
 
 impl LocalObjectStore {
-    pub(crate) fn reserve_repair_body(&mut self, host: &HostIo, key: ObjectKey, payload: &[u8])
-        -> Result<Option<ReservedRepairBody>>
-    {
+    pub(crate) fn reserve_repair_body(
+        &mut self, host: &HostIo, target: ReceiptBoundPhysicalLifetime,
+        pending: DeadObjectEntry, payload: &[u8],
+    ) -> Result<Option<ReservedRepairBody>> {
+        let key = target.logical_object_key;
         self.ensure_writable("reserve raw repair body")?;
         self.ensure_pool_raw_mutation_allowed()?;
         Self::ensure_public_pool_key_mutation_allowed(key)?;
         if host.lost() || !host.checkpoint_active() || host.installing() { return Err(invalid()); }
+        // Unlike a new body, this replacement must have a durable death
+        // for its current physical birth. A changed row or target loses
+        // the repair; it must not authorize even an ordinary locked put.
+        if pending.object_id != target.reclaim_object_id || pending.replacement_receipt.is_some()
+            || !pending.eligible || pending.enqueued_at_txg >= pending.death_commit_group
+            || self.receipt_bound_dead_object_entry_pool_internal(&pending.object_id) != Some(pending)
+            || self.current_receipt_bound_physical_lifetime_pool_internal(key)? != target
+        { return Err(invalid()); }
+        let predecessor = target.location;
         if key == crate::pool::Pool::canonical_root_key() || is_public_scan_internal_key(key)
             || is_strict_pool_authority_key(key) || !self.raw_checkpoint_authority_ready()
             || !self.requires_append_only_raw_member() || self.compression_config.is_some()
             || self.fault_injection_config.is_some() || self.options.replica_count() != 0
-            || !self.replicas.is_empty() || self.raw_named_birth_held(key) || self.raw_bodies.contains_key(key)
+            || !self.replicas.is_empty() || self.raw_named_birth_held_except(key, Some(predecessor))
             || self.hosted_prefix_hold.is_some() || self.hosted_checkpoint_hold.is_some()
             || self.prepared_receipt_activation.is_some() || self.funded_prefix_end.is_some()
         { return Ok(None); }
-        let Some(predecessor) = self.index_location(&key) else { return Ok(None); };
         let Some(span) = self.raw_span.filter(|span| span.held_workspace().is_none()) else { return Ok(None); };
         let Some(receipt) = self.raw_receipt_selection else { return Ok(None); };
         let Some(owner) = self.pool_raw_mutation_allowed.clone() else { return Ok(None); };

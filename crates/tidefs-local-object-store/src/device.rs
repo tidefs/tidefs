@@ -3571,12 +3571,13 @@ impl ReservedRepairWrite {
 
 #[cfg(target_os = "linux")]
 impl Device {
-    pub(crate) fn reserve_repair_write(&mut self, host: &crate::host_io::HostIo, key: ObjectKey, payload: &[u8])
-        -> Result<Option<ReservedRepairWrite>>
-    {
+    pub(crate) fn reserve_repair_write(
+        &mut self, host: &crate::host_io::HostIo, target: ReceiptBoundPhysicalLifetime,
+        pending: DeadObjectEntry, payload: &[u8],
+    ) -> Result<Option<ReservedRepairWrite>> {
         let Self::Single(device) = self else { return Ok(None); };
         if device.status.state != DeviceState::Online { return Ok(None); }
-        match device.store.reserve_repair_body(host, key, payload) {
+        match device.store.reserve_repair_body(host, target, pending, payload) {
             Ok(result) => Ok(result.map(ReservedRepairWrite)),
             Err(error) if crate::store::repair_body_is_backpressure(&error) => Err(error),
             Err(error) => device.account_public_put(Err(error)),

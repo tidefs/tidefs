@@ -491,7 +491,9 @@ impl Pool {
                     || self.devices[index].store().receipt_bound_dead_object_entry_pool_internal(
                         &repair.obsolete_target.reclaim_object_id) != Some(repair.pending_entry)
                 { return Err(repair.progress.failure(lost())); }
-                match self.devices[index].reserve_repair_write(host, key, &repair.source_payload) {
+                match self.devices[index].reserve_repair_write(
+                    host, repair.target_lifetime, repair.pending_entry, &repair.source_payload,
+                ) {
                     Ok(Some(write)) => return Ok(RepairStep::Pending(ReservedRepair { write, repair, births: [a, b], turn })),
                     Ok(None) => (),
                     Err(error) => {

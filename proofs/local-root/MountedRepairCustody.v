@@ -42,3 +42,32 @@ Print Assumptions no_second_attempt.
 Print Assumptions receipt_authority.
 Print Assumptions no_guess.
 Print Assumptions no_lifetime_alias.
+
+(* Reserving the append is not a request for a vacant key. The pending
+   row for the old physical birth must itself be present. A logical hold,
+   another queued birth or a published replacement is not that row. *)
+Module RepairHold.
+Inductive Decision := Reject | KeepGuard | LendAppend.
+Definition reserve expected observed (pending other_hold : bool) :=
+  if same expected observed then
+    if granted expected && pending then
+      if other_hold then KeepGuard else LendAppend
+    else Reject
+  else Reject.
+Theorem only_owned_stamp expected observed pending other :
+  reserve expected observed pending other = LendAppend ->
+  expected = observed /\ granted expected = true /\ pending = true /\ other = false.
+Proof.
+  unfold reserve. destruct (same expected observed); try discriminate.
+  destruct (granted expected), pending, other; simpl; try discriminate; auto.
+Qed.
+Theorem own_row_can_proceed expected : granted expected = true ->
+  reserve expected expected true false = LendAppend /\
+  reserve expected expected true true = KeepGuard.
+Proof.
+  intro H. unfold reserve. destruct (same expected expected); try contradiction.
+  rewrite H. auto.
+Qed.
+Print Assumptions only_owned_stamp.
+Print Assumptions own_row_can_proceed.
+End RepairHold.

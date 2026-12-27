@@ -21,6 +21,11 @@ fn scrub_put_uses_the_same_frame_and_live_bookkeeping_as_public_put() {
     store.put(key, &old).unwrap();
     store.sync_strict_pool_authority().unwrap();
     let old_at = store.location_of(key).unwrap();
+    let target = store.current_receipt_bound_physical_lifetime_pool_internal(key).unwrap();
+    let pending = DeadObjectEntry::new(target.reclaim_object_id, id.pool_guid, 2, true, 1);
+    assert!(store.enqueue_pending_receipt_bound_dead_object_pool_internal(pending).unwrap());
+    store.sync_strict_pool_authority().unwrap();
+    assert!(store.raw_named_birth_held(key));
     let expected_birth = store.next_sequence;
     let expected_offset = store.current_offset;
     let old_tombstones = store.tombstone_count;
@@ -33,14 +38,16 @@ fn scrub_put_uses_the_same_frame_and_live_bookkeeping_as_public_put() {
     flock(&claim, FlockOperation::LockShared).unwrap();
     let host = HostIo::join(claim, Some(1), crate::worker_budget::WorkerBudget::unlimited()).unwrap();
     let _turn = host.try_checkpoint().unwrap();
+    let wrong = DeadObjectEntry { death_commit_group: 3, ..pending };
+    assert!(store.reserve_repair_body(&host, target, wrong, &next).is_err());
     let busy = host.reserve(crate::host_io::Lane::Scrub).unwrap().unwrap();
-    assert!(matches!(store.reserve_repair_body(&host, key, &next), Err(ref error)
+    assert!(matches!(store.reserve_repair_body(&host, target, pending, &next), Err(ref error)
         if crate::store::repair_body_is_backpressure(error)));
     assert_eq!(store.next_sequence, expected_birth);
     assert_eq!(store.location_of(key), Some(old_at));
     assert!(!gate.host_selecting());
     drop(busy);
-    let mut work = store.reserve_repair_body(&host, key, &next).unwrap().expect("funded raw repair");
+    let mut work = store.reserve_repair_body(&host, target, pending, &next).unwrap().expect("funded raw repair");
     assert!(gate.host_selecting());
     assert_eq!(store.location_of(key), Some(old_at));
     assert_eq!(store.next_sequence, expected_birth);
@@ -65,9 +72,25 @@ fn scrub_put_uses_the_same_frame_and_live_bookkeeping_as_public_put() {
     assert!(detached == normal, "append wire and zero stop differ from ordinary Store::put");
 
     store.sync_strict_pool_authority().unwrap();
+    // The old row cannot authorize a different birth. An earlier queued
+    // version still excludes detachment even with the correct new row.
+    assert!(store.reserve_repair_body(&host, target, pending, &old).is_err());
+    let enqueue = |store: &mut LocalObjectStore, key| {
+        let target = store.current_receipt_bound_physical_lifetime_pool_internal(key).unwrap();
+        let pending = DeadObjectEntry::new(target.reclaim_object_id, id.pool_guid, 4, true, 3);
+        assert!(store.enqueue_pending_receipt_bound_dead_object_pool_internal(pending).unwrap());
+        store.sync_strict_pool_authority().unwrap();
+        (target, pending)
+    };
+    let (target, pending) = enqueue(&mut store, key);
+    assert!(store.reserve_repair_body(&host, target, pending, &old).unwrap().is_none());
+    let key = ObjectKey::from_name(b"repair body readback");
+    store.put(key, &next).unwrap();
+    store.sync_strict_pool_authority().unwrap();
+    let (target, pending) = enqueue(&mut store, key);
     let last = store.location_of(key).unwrap();
     let cursor = (store.current_offset, store.next_sequence);
-    let mut broken = store.reserve_repair_body(&host, key, &old).unwrap().unwrap();
+    let mut broken = store.reserve_repair_body(&host, target, pending, &old).unwrap().unwrap();
     broken.run();
     store.current_file.write_all_at(&[old[0] ^ 1], cursor.0 + RECORD_HEADER_LEN_U64).unwrap();
     assert!(store.join_repair_body(broken, &old).is_err());

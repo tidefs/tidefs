@@ -115,9 +115,21 @@ with workspace as scratch:
             owner_env['TIDEFS_REPAIR_CUT_AFTER_SYNC'] = '1'
 
     def cli(*row, code=0):
-        p = sp.run([ctl, *row], env=env, text=True, capture_output=True, timeout=60)
-        if host_trial is not None:
-            host_trial.record('cli', argv=list(map(str, row)), rc=p.returncode, stdout=p.stdout, stderr=p.stderr)
+        # Status may explicitly ask for retry while the owner rejoins
+        # maintenance. Never retry a mutation or accept a stale report.
+        deadline = time.monotonic() + 5
+        while True:
+            p = sp.run([ctl, *row], env=env, text=True, capture_output=True, timeout=60)
+            if host_trial is not None:
+                host_trial.record('cli', argv=list(map(str, row)), rc=p.returncode, stdout=p.stdout, stderr=p.stderr)
+            if (host_trial is None or row != ('pool', 'status', name, '--json')
+                    or p.returncode != 1 or time.monotonic() >= deadline):
+                break
+            refusal = json.loads(p.stdout)
+            if (refusal.get('kind') != 'owner_busy' or refusal.get('retryable') is not True
+                    or refusal.get('pool_name') != name or refusal.get('status_facts_accepted') is not False):
+                break
+            time.sleep(.025)
         assert p.returncode == code, (row, p.returncode, p.stderr, p.stdout)
         return json.loads(p.stdout) if '--json' in row else p.stdout
 
@@ -362,7 +374,18 @@ with workspace as scratch:
         export_pool()
         mount_pool(import_env=owner_env)
         assert not threads()
+        # A fresh writable import can finish its own housekeeping after
+        # mount readiness. Establish a stable baseline *before* issuing the
+        # first repair; any change across either clean check still fails.
         before_clean = media_hashes()
+        if host_trial is not None:
+            deadline = time.monotonic() + 10
+            while True:
+                current = media_hashes()
+                if current == before_clean:
+                    break
+                assert time.monotonic() < deadline, 'writable import never settled'
+                before_clean = current
         clean = cli('pool','repair',name,'--json',code=1)
         assert clean.get('state_source') == 'live-owner' and not clean['repair_attempted'], clean
         assert clean['refusal']['code'] == 'no-repair-needed' and clean['initial_scrub']['pass'], clean
