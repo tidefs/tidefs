@@ -1722,7 +1722,7 @@ class Trial:
         until(lambda: not ADDRESS.exists(), 28, 'creation provider did not retire')
         self.start_peer(False)
         self.mount('a', 'seed')
-        verify = runpy.run_path(str(HERE / 'refill.py'))['exercise'](self, require)
+        verify, refusal = runpy.run_path(str(HERE / 'refill.py'))['exercise'](self, require)
         scrub = self.spawn('scrub-a', self.ctl_cmd('scrub', 'a', '--json'), pipe=True)
         raw, _ = scrub.communicate(timeout=120)
         require(scrub.returncode == 0, 'scrub failed')
@@ -1739,6 +1739,8 @@ class Trial:
         verify('read-only')
         self.export('a')
         self.kill_service()
+        if refusal:
+            raise RuntimeError(refusal)
 
     def execute(self):
         self.record('trial', case=self.case, width=self.width, binary=digest(self.ctl),

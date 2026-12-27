@@ -48,7 +48,10 @@ reimport. After removing the new files, sync the directory and immediately
 start the next fill without a delay, retry, extra sync or remount. Repeat
 for three fills in total. Require at least 32 MiB of new data per fill to
 reject an early collapse. This is a regression bound for this fixture,
-not a general free-space guarantee.
+not a general free-space guarantee. Below that limit, stop filling, scrub
+and check the synced prefix on a fresh read-only import. Report the early
+refusal as a failure even if those checks pass. Never retry a refused
+write to reach the limit.
 
 `events.jsonl` includes create latency, refusal points, accepted sizes
 and scrub results. Check names, file lengths, exact contents and requested

@@ -99,8 +99,12 @@ def exercise(trial, require):
             raise RuntimeError('no refusal within member capacity')
         publish()
         verify(f'fill-{cycle}')
-        trial.record('fill', cycle=cycle, accepted=sum(files.values()) - GRAIN)
-        require(sum(files.values()) - GRAIN >= 32 << 20, f'early refusal in cycle {cycle}')
+        accepted = sum(files.values()) - GRAIN
+        trial.record('fill', cycle=cycle, accepted=accepted)
+        if accepted < 32 << 20:
+            # Keep the failed image as-is. Finish the recovery check for
+            # the accepted prefix instead of deleting it in the next cycle.
+            return verify, f'early refusal in cycle {cycle}: {accepted} new bytes'
         for i in range(64):
             if not add(f't{cycle}-{i:05d}', 0, True):
                 break
@@ -110,4 +114,4 @@ def exercise(trial, require):
             trial.export('a')
             trial.mount('a', f'reopen-{cycle}')
             verify(f'recovered-{cycle}')
-    return verify
+    return verify, None
