@@ -613,9 +613,9 @@ fn pressure_reserves_one_turn_after_the_last_install_and_relinquishes_it_on_stop
             assert!(host.try_refill().is_none());
             drop(pending);
             host.request_refill(); // coalesced with the outstanding notice
-            assert!(host.refill_notified());
+            assert!(host.refill_notified() && host.refill_pending());
             let cut = host.try_refill().unwrap();
-            assert!(!host.refill_requested());
+            assert!(!host.refill_requested() && !host.refill_pending());
             assert!(host.try_refill().is_none());
             assert!(host.begin_install().is_none());
             let previous = pool.raw_primary_store().test_hosted_span_copies();
@@ -630,7 +630,7 @@ fn pressure_reserves_one_turn_after_the_last_install_and_relinquishes_it_on_stop
             drop(cut);
             host.defer_refill();
             assert!(host.try_checkpoint().is_some());
-            assert!(!host.refill_notified());
+            assert!(!host.refill_notified() && host.refill_pending());
             watch.retry_deferred();
             assert!(host.refill_notified());
             let cut = host.try_refill().unwrap();
@@ -686,10 +686,11 @@ fn pressure_reserves_one_turn_after_the_last_install_and_relinquishes_it_on_stop
     }
     assert_eq!(folds, 1);
     host.request_refill();
+    assert!(host.refill_pending());
     drop(watch);
     host.request_refill();
     assert!(host.try_checkpoint().is_some());
-    assert!(!host.refill_requested());
+    assert!(!host.refill_requested() && !host.refill_pending());
     drop(pool);
     let cold = fixture.reopen().unwrap();
     for number in 0u64..140 {

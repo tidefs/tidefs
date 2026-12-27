@@ -388,7 +388,7 @@ impl SharedPoolDatasetOwner {
         -> std::result::Result<HostedStep<Selection>, Errno>
     {
         use crate::vfs_engine_impl::VfsLocalFileSystem as Vfs;
-        self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
+        let host = self.host_io().filter(|host| turn.belongs_to(host)).ok_or(Errno::EIO)?;
         let mut guard = match self.try_borrow_checked() {
             Ok(guard) => guard.owner,
             Err(Errno::EBUSY) => return Ok(HostedStep::Busy),
@@ -409,7 +409,14 @@ impl SharedPoolDatasetOwner {
         let current = owner.inode_attr(current);
         if stamp != tidefs_vfs_engine::RenameParent::from(&current) { return Err(Errno::ESTALE); }
         self.open_file_reads.lock().unwrap().fill(None);
-        // Resolve pressure and buy the root before applying the edit.
+        // Yield before even a provisional root purchase. The manager
+        // needs a clean cut, and a funded empty name can still strand
+        // its first write. Retry checks the original parent and price.
+        if matches!(edit, HostedMetadata::Create(_, _, true))
+            && owner.filesystem.staged_checkpoint.is_none() && owner.offer_create_pressure(host)
+        {
+            return Ok(HostedStep::Busy);
+        }
         // A provisional first purchase stays local until a successful
         // mutation. Failure drops it without touching an earlier epoch.
         let funding = owner.metadata_schedule(edit, &current).map_err(|error| map_errno(&error))?;
@@ -543,6 +550,65 @@ impl SharedPoolDatasetOwner {
             Some(flight) => HostedStep::Pending(Selection { owner: self.clone(), flight: Some(flight), _turn: turn }),
             None => HostedStep::Complete,
         })
+    }
+}
+
+// Keep this opportunity with the import, not a FUSE request. Repeating
+// the same failed create must not force another inventory walk.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CreatePressure {
+    Offered(u64),
+    Spent(u64),
+}
+
+impl PoolDatasetOwner {
+    fn create_reclaim_eligible(&self) -> bool {
+        self.filesystem.mounted_dataset_id == ROOT_DATASET_ID
+            && self.parked_filesystems.is_empty() && self.store.dataset_catalog().len() == 1
+            && self.store.has_quiescent_raw_singleton_without_file_grants()
+            && self.reclaim_queue_depth() != 0
+            && self.has_idle_reclaim_work() && !self.mutation_requires_reopen()
+    }
+
+    fn offer_create_pressure(&mut self, host: &tidefs_local_object_store::host_io::HostIo) -> bool {
+        use CreatePressure::{Offered, Spent};
+        let pool = self.store.pool();
+        // The manager can itself hold a read pin across a detached
+        // protection walk. Notice demand even then. Its next turn must
+        // still pass the real file attempt and read-loan checks.
+        if host.maintenance_paused()
+            || !(pool.raw_singleton_checkpoint_needed() || pool.has_raw_checkpoint_work_for_files())
+            || !self.create_reclaim_eligible()
+        {
+            return false;
+        }
+        let generation = self.store.generation();
+        match self.create_pressure {
+            // The short preference is not an acknowledgement. Only this
+            // request waits through deferral, under its normal deadline.
+            Some(Offered(g)) if g == generation => return host.refill_pending(),
+            Some(Spent(g)) if g == generation => return false,
+            _ => (),
+        }
+        host.request_refill();
+        if !host.refill_pending() { return false; }
+        self.create_pressure = Some(Offered(generation));
+        true
+    }
+}
+
+impl SharedPoolOwnerGuard<'_> {
+    pub(super) fn service_create_pressure(&mut self) {
+        use CreatePressure::{Offered, Spent};
+        let Some(Offered(generation)) = self.owner.create_pressure else { return; };
+        self.owner.create_pressure = Some(Spent(generation));
+        if self.owner.store.generation() == generation
+            && self.owner.store.pool().has_raw_checkpoint_work_for_files()
+            && self.owner.create_reclaim_eligible()
+        {
+            self.serve_raw_file_checkpoint();
+            self.owner.create_pressure = Some(Spent(self.owner.store.generation()));
+        }
     }
 }
 

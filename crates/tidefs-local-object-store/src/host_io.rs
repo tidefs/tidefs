@@ -626,7 +626,15 @@ impl HostIo {
         self.0.refill.get().is_some_and(|watch| watch.state.load(Ordering::Acquire) > DEFERRED)
     }
 
-    pub(crate) fn request_refill(&self) {
+    /// Includes a deferred notice. Waiting for the manager to reprice
+    /// must not extend the preference used by physical admission.
+    pub fn refill_pending(&self) -> bool {
+        self.0.refill.get().is_some_and(|watch| watch.state.load(Ordering::Acquire) > WATCHING)
+    }
+
+    /// Wake the existing import manager. This grants no capacity or right
+    /// to checkpoint, and does not extend an outstanding preference.
+    pub fn request_refill(&self) {
         let Some(watch) = self.0.refill.get() else { return; };
         if watch.state.compare_exchange(WATCHING, watch.now().saturating_add(DRAIN_MICROS),
             Ordering::AcqRel, Ordering::Acquire).is_ok()

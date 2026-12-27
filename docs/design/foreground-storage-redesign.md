@@ -183,6 +183,67 @@ times and bytes. Reject any early synchronous reply, erosion of other
 grants, or loss of the held older-file controls. Repeat the installed
 archive and count waits through sync; do not score deferred work as saved.
 
+### Offer a clean cut before reserving a new group
+
+After deleting a full batch on a 64 MiB singleton at `1dff1a3dec`, the
+next ordinary create found 795 queued reclaim entries and zero append
+credit. The directory sync had succeeded. A second directory sync did
+not help. File sync after the refused write or 350 ms of idle time
+allowed the owner to make over 53 MB available. A new dirty group would
+keep the same maintenance turn from running.
+
+Do not wait for zero credit. That version accepted 45,219,840 bytes on
+one refill but the next began with 835,584 bytes available. It could buy
+the root and admit just two 128 KiB writes before blocking reclamation.
+
+A pin is a reason to postpone reuse, not to forget the pressure.
+A real read pin held only across the scheduling check hid 789 queued
+entries at zero credit. Dropping the pin before the edit did not undo
+that decision. Consult the member's pre-pin demand as well as file
+checkpoint eligibility when scheduling. The manager must still meet
+the file attempt budget and pin checks. It need not wait for an
+external reader to finish.
+
+If the clean singleton has a queue to service, let the management loop
+try the existing bounded file checkpoint **before reserving space for
+the first create**. Use its low-water wake, short preference and
+exclusive turn.
+
+The five-millisecond preference is **not** a completion. In a traced run
+an offer on generation 65 was still pending when the retry selected 66.
+A separate 500 ms timeout had the same bug. Delaying the manager 850 ms
+let the create proceed at 501 ms. The new file accepted only 128 KiB
+before `ENOSPC`, then a file sync made 53,301,248 bytes available.
+
+Park the unedited create while the same clean generation needs service
+and the wake is pending, including through a deferred wake. Retain neither
+the owner lock nor the publication ticket. Only management can consume
+the wake while holding both. Retry after consumption checks the result
+under a new ticket. If management stops, dropping its watch disarms the
+wake. The existing FUSE deadline fails a stuck request before the edit.
+Do not extend the preference for unrelated Pool work.
+
+Keep one notice per Pool, never a queue of waiting create calls. Repeat
+neither an offer at the same generation nor a completed attempt on the
+root it left behind. A changed root, dirty state, grant, missing manager
+or pressure that cleared gives the ordinary publisher its turn. A lost
+owner still fails the request.
+
+The offer buys no space. The manager rechecks the clean singleton and
+all ordinary retirement conditions. The dispatcher checks the original
+parent, mutation authority and live price again before installing the
+inode. Count maintenance time against the create. This does not promise
+space for pinned or retained data or change the file allocation policy.
+
+In the [mounted refill test](../../validation/mounted-host-capacity/README.md#immediate-refill)
+three optimized runs on 64 MiB members accepted 44,564,480 to 57,147,392
+new bytes per fill across nine fills. All three survived read-only import
+with matching names, times and bytes. A separate diagnostic delayed the
+manager 850 ms and held the real read lease only across the scheduling
+check. At zero available bytes the owner noticed pressure, rechecked
+after release and made 52,916,224 bytes available by create return.
+These are progress checks, not a throughput or usable-capacity target.
+
 ### Keep selection and retirement ordered
 
 A replacement rename binds both parents and both entries, checks the

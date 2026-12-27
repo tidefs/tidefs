@@ -2564,6 +2564,8 @@ pub struct PoolDatasetOwner {
     dataset_space_scratch: Vec<(DatasetId, (u64, u64))>,
     idle_reclaim: bool,
     #[cfg(target_os = "linux")]
+    create_pressure: Option<hosted_sync::CreatePressure>,
+    #[cfg(target_os = "linux")]
     member_service: Option<tidefs_local_object_store::host_io::HostIo>,
     #[cfg(target_os = "linux")]
     cold_file_scan: Option<ColdFileScan>,
@@ -5200,6 +5202,10 @@ impl SharedPoolDatasetOwner {
         if !host.refill_notified() && !owner.store.host_body_pressure() { return Ok(true); }
         let Some(turn) = host.try_refill() else { return Ok(false); };
         if owner.selecting.is_some() || owner.store.hosted_exclusive_writer() { return Ok(false); }
+        // A metadata request may have ceded this cut before it bought
+        // space. Service it under the same ticket, then reprice the body.
+        owner.service_create_pressure();
+        if owner.mutation_requires_reopen() { return Ok(true); }
         let owner = self.refill_physical_workspace(owner, &turn)?;
         // Clear only when satisfied or the unchanged quote is impossible.
         // This catches both early pins and the later read-generation CAS.
@@ -8955,6 +8961,8 @@ impl PoolDatasetOwner {
             write_chunk_workers: content::WriteChunkLimits::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
             idle_reclaim: false,
+            #[cfg(target_os = "linux")]
+            create_pressure: None,
         };
         fs.apply_write_worker_policy();
 

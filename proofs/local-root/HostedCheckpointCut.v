@@ -343,3 +343,80 @@ Print Assumptions no_old_stamp.
 Print Assumptions unpaid_only_after_selection.
 Print Assumptions no_rebate_to_peer.
 End OpenMetadata.
+
+Module CreatePressure.
+(* One opportunity per selected generation. The notice holds no grant,
+   request, or publisher. Recheck a clean owner, file checkpoint pressure
+   (not a zero price) and current publication custody on the manager. *)
+Inductive notice := Quiet | Offered (g : nat) | Spent (g : nat).
+Definition fresh (n : notice) (g : nat) :=
+  match n with Quiet => true | Offered k | Spent k => negb (k =? g) end.
+Definition offer n g clean pressure watch :=
+  if fresh n g && clean && pressure && watch then Some (Offered g) else None.
+Definition service n (g : nat) clean pressure turn :=
+  match n with
+  | Offered k => (k =? g) && clean && pressure && turn
+  | _ => false
+  end.
+Lemma exact_service n g c f t : service n g c f t = true ->
+  n = Offered g /\ c = true /\ f = true /\ t = true.
+Proof.
+  destruct n; cbn; try discriminate.
+  rewrite !andb_true_iff, Nat.eqb_eq. intros [[[E C] F] T]. subst; auto.
+Qed.
+Lemma no_renewal n g c f w n' : offer n g c f w = Some n' ->
+  forall a b d, offer n' g a b d = None.
+Proof.
+  unfold offer. destruct (_ && w); try discriminate.
+  intros E a b d. inversion E; subst. cbn. rewrite Nat.eqb_refl. reflexivity.
+Qed.
+Lemma attempt_spent g c f t :
+  offer (Spent g) g c f t = None /\ service (Spent g) g c f t = false.
+Proof. unfold offer. cbn. rewrite Nat.eqb_refl. auto. Qed.
+(* A retry spends only actual post-service credit, never the number of
+   nominated bytes. The parent and owner checks are not cached either. *)
+Definition retry (owner parent : bool) (price available : nat) :=
+  owner && parent && (price <=? available).
+Lemma no_speculative_admission a p cost credit : retry a p cost credit = true ->
+  a = true /\ p = true /\ cost <= credit.
+Proof. unfold retry. rewrite !andb_true_iff, Nat.leb_le. tauto. Qed.
+(* The Pool preference may expire or be deferred. Only the manager can
+   consume the wake, under the owner and selector; shutdown disarms it.
+   The request deadline is refusal, not permission to edit. *)
+Inductive edge := Off | Consumed | Deferred | Notified.
+Definition pending w := match w with Deferred | Notified => true | _ => false end.
+Inductive reply := Reject | Park | Reprice.
+Definition poll n (g : nat) live w (expired : bool) :=
+  if expired then Reject else
+  match n with
+  | Offered k => if (k =? g) && live && pending w then Park else Reprice
+  | _ => Reprice
+  end.
+Lemma no_early_edit g w expired : pending w = true ->
+  poll (Offered g) g true w expired <> Reprice.
+Proof. unfold poll. intros E. rewrite Nat.eqb_refl, E. destruct expired; discriminate. Qed.
+Lemma bounded_park n g a w : poll n g a w true = Reject.
+Proof. reflexivity. Qed.
+Lemma stop_releases_offer n g a w : pending w = false -> poll n g a w false = Reprice.
+Proof. unfold poll. intros E. destruct n; try reflexivity. rewrite E, andb_false_r. reflexivity. Qed.
+(* Demand can survive a read loan. A wake is not a reuse decision. *)
+Definition demand (ordinary file : bool) := ordinary || file.
+Definition runnable n g clean ordinary file exclusive :=
+  service n g clean (demand ordinary file) exclusive && file.
+Lemma pin_cannot_erase_demand file : demand true file = true.
+Proof. reflexivity. Qed.
+Lemma no_loan_bypass n g c a t : runnable n g c a false t = false.
+Proof. unfold runnable. apply andb_false_r. Qed.
+Lemma released_loan g a : runnable (Offered g) g true a true true = true.
+Proof. unfold runnable, service, demand. rewrite Nat.eqb_refl, orb_true_r. reflexivity. Qed.
+Print Assumptions pin_cannot_erase_demand.
+Print Assumptions no_loan_bypass.
+Print Assumptions released_loan.
+Print Assumptions no_early_edit.
+Print Assumptions bounded_park.
+Print Assumptions stop_releases_offer.
+Print Assumptions exact_service.
+Print Assumptions no_renewal.
+Print Assumptions attempt_spent.
+Print Assumptions no_speculative_admission.
+End CreatePressure.

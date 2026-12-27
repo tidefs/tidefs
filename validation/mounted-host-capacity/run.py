@@ -313,7 +313,7 @@ class Trial:
                              'read-atime-noatime': 'noatime', 'read-atime-wb': 'relatime'}.get(case)
         self.atime_wb = case == 'read-atime-wb'
         self.trace_fuse = self.ro_sibling_case or self.wb_case or self.atime_policy is not None
-        self.single_pool = self.sibling_case or self.trace_fuse
+        self.single_pool = self.sibling_case or self.trace_fuse or case == 'reclaim'
         self.roots = 'a' if self.single_pool else 'ab'
         self.lane_case = self.slot_case or self.single_pool or case in (
             'read-cold', 'read-hot', 'write', 'read-vs-write', 'sync-vs-input')
@@ -1713,10 +1713,38 @@ class Trial:
             self.release_roster(self.lock_roster(paths))
         return {'a': ('--with-primitive',), 'b': ('--with-primitive',), 'c': ()}
 
+    def exercise_reclaim(self):
+        member = self.members['a']
+        with member.open('xb') as f:
+            os.posix_fallocate(f.fileno(), 0, 64 << 20)
+        self.run('create-a', self.ctl_cmd('create', 'a', '--no-mount', '--file-devices', '--devices', member), 60)
+        until(lambda: not ADDRESS.exists(), 28, 'creation provider did not retire')
+        self.start_peer(False)
+        self.mount('a', 'seed')
+        verify = runpy.run_path(str(HERE / 'refill.py'))['exercise'](self, require)
+        scrub = self.spawn('scrub-a', self.ctl_cmd('scrub', 'a', '--json'), pipe=True)
+        raw, _ = scrub.communicate(timeout=120)
+        require(scrub.returncode == 0, 'scrub failed')
+        report = json.loads(raw)
+        self.record('scrub', report=report)
+        require(report['pass'] and report['blocks_clean'] == report['blocks_scanned'] > 0, 'unclean scrub')
+        self.export('a')
+        self.kill_service()
+        # Only the reaped provider could have installed this private socket.
+        if ADDRESS.is_socket():
+            ADDRESS.unlink()
+        self.start_peer(False)
+        self.mount('a', 'cold')
+        verify('read-only')
+        self.export('a')
+        self.kill_service()
+
     def execute(self):
         self.record('trial', case=self.case, width=self.width, binary=digest(self.ctl),
-                    injector=digest(LANE_GATE if self.lane_case else FAULT),
+                    injector=None if self.case == 'reclaim' else digest(LANE_GATE if self.lane_case else FAULT),
                     kernel=os.uname().release, allowed=sorted(os.sched_getaffinity(0)))
+        if self.case == 'reclaim':
+            return self.exercise_reclaim()
         self.run('compile-lane-gate', ['cc', '-std=c17', '-Wall', '-Wextra', '-Werror',
                                       '-o', self.work / 'lane-gate', LANE_GATE])
         if not self.lane_case:
@@ -1842,6 +1870,7 @@ MATRIX = [('close', 1), ('close', 2), ('sync', 1), ('sync', 2),
           ('primitive-slots', 2),
           ('read-atime-relatime', 1), ('read-atime-strict', 1),
           ('read-atime-noatime', 1), ('read-atime-wb', 1)]
+PRESSURE = [('reclaim', 2)]
 
 
 def isolated(args):
@@ -1855,7 +1884,7 @@ def isolated(args):
            check=True, timeout=5)
     # The cache governor opens tidefs relative to /run with RESOLVE_NO_XDEV.
     # Bind the complete private anchor to preserve ordinary admission.
-    for case, width in MATRIX:
+    for case, width in (MATRIX + PRESSURE if args.only else MATRIX):
         if args.only and args.only != f'{case}-{width}':
             continue
         directory = Path(tempfile.mkdtemp(prefix=f'{case}-{width}-', dir=args.scratch))
@@ -1884,7 +1913,7 @@ def main():
     parser.add_argument('ctl', type=Path)
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--disposable-guest', action='store_true', required=True)
-    parser.add_argument('--only', choices=[f'{case}-{width}' for case, width in MATRIX])
+    parser.add_argument('--only', choices=[f'{case}-{width}' for case, width in MATRIX + PRESSURE])
     parser.add_argument('--parent-ns', help=argparse.SUPPRESS)
     args = parser.parse_args()
     require(sys.platform == 'linux' and os.geteuid() == 0 and sys.version_info >= (3, 11),
@@ -1922,7 +1951,7 @@ def main():
         args2.extend(['--only', args.only])
     with sp.Popen(args2, start_new_session=True) as child:
         try:
-            rc = child.wait(timeout=300 if args.only else 2100)
+            rc = child.wait(timeout=600 if args.only == 'reclaim-2' else 300 if args.only else 2100)
         finally:
             if child.poll() is None:
                 child.kill()

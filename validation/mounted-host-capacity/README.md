@@ -21,8 +21,8 @@ python3 -I -B validation/mounted-host-capacity/run.py /qa/bin/tidefsctl /qa/scra
 ```
 
 Use `--only CASE` to reproduce a single case from the tables below. A single
-width does not establish the contrast. All trials use new sparse file devices
-and new mountpoints. The lane cases also require Linux ptrace syscall-entry
+width does not establish the contrast. All trials use new file devices and
+new mountpoints. The lane cases also require Linux ptrace syscall-entry
 reporting, matching kernel headers, and permission to trace the disposable
 provider child. Do not change host-wide tracing policy for this test.
 The controller uses a private mount and PID namespace, a private `/run` and a
@@ -30,6 +30,31 @@ per-case runtime bind. Only the explicitly started `tidefs-io` child receives
 the compiled `../mounted-close-member-write-failure/fail.c` interposer.
 No device paths or existing Pool names are accepted. This deliberately kills
 owners and providers. Never use a development workstation or shared runner.
+
+## Immediate refill
+
+Add `--only reclaim-2` to the command above. This extra case runs separately
+from the default worker matrix and allows ten minutes. It uses a single
+preallocated 64 MiB member, one root mount with `noatime`, a width-two
+provider and no injection. It checks two failures: a spurious file sync
+error after a reclaim publication and premature `ENOSPC` on the next file
+after a synced deletion.
+
+Keep a 128 KiB survivor. Write new files in 128 KiB pieces, syncing each
+file even after a partial write. Exercise new empty files and timestamp
+changes near capacity. Only create, write and timestamp edits may refuse
+space. Every successful edit must survive directory sync, export and
+reimport. After removing the new files, sync the directory and immediately
+start the next fill without a delay, retry, extra sync or remount. Repeat
+for three fills in total. Require at least 32 MiB of new data per fill to
+reject an early collapse. This is a regression bound for this fixture,
+not a general free-space guarantee.
+
+`events.jsonl` includes create latency, refusal points, accepted sizes
+and scrub results. Check names, file lengths, exact contents and requested
+modification times, including a final read-only import with a new owner
+and provider. A scrub must verify every scanned block. This is not a timed
+comparison with another filesystem.
 
 ## What must be observed
 
