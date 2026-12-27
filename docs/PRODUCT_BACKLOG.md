@@ -51689,6 +51689,18 @@ highest-index member selected first, on injected `EIO` and across the
 acknowledgement boundary. The near-full three-round refill and the OpenZFS
 performance target remain open. See the [VM104 results](../validation/standalone-zvol-read/README.md#overlap-the-three-prepared-selector-activations).
 
+**Taken — snajpagent, mounted root-only raw-singleton FUSE refill.**
+Session three released only the retirement and reuse failure in
+`reclaim-live-2`. On the installed validation build `63200c1eab`, the
+seventh fill on a continuously mounted 64 MiB member stopped at 31,850,496
+new bytes. The live check passed but the test stopped before cold import.
+Keep retirement in Pool/Store under the selected authority. Preserve the
+recovery reserve and all file sync, close and directory sync results.
+Require at least 32 MiB per fill across eight fills, scrub and exact
+read-only recovery. Mapped placement, named and mixed credit, ublk,
+native and the retained-snapshot power-cut work stay with their owners.
+Coordinate any format, selector or cross-carrier contract change separately.
+
 **Taken — session three, repeatable raw body and control turnover.**
 Use the [Pool-selected allocation design](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover)
 for the raw singleton. Pool/Store owns the exact body/receipt release and
