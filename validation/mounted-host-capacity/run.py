@@ -854,7 +854,11 @@ class Trial:
             for pool, handle in (('a', a), ('b', b)):
                 old = self.status(pool)
                 handle.do('base', 6)
-                self.read_route(old, self.status(pool), False)
+                new = self.status(pool)
+                self.read_route(old, new, False)
+                require(self.terminal(new, 'read', 'member_terminal') ==
+                        self.terminal(old, 'read', 'member_terminal') + 1,
+                        'a one-leaf cold file required multiple READ turns')
             fixture = runpy.run_path(str(CLIENT))['contents']
             hits = {k: self.adapter_hits(k) for k in 'ab'}
             gate = WorkerGate(self, 'Read', 'h', fixture('a', 'cold', 'base')[:32].hex())

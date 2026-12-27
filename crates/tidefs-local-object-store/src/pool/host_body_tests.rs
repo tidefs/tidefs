@@ -994,3 +994,66 @@ fn strict_prefix_declines_duplicate_names_without_staging_on_either_side_of_inli
     assert!(!pool.mutation_requires_reopen());
     pool.put_with_receipt(IoClass::Data, keys[0], b"still writable").unwrap();
 }
+
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn adjacent_read_checks_every_frame_and_the_manifest_generation() {
+    let (fixture, mut pool) = Fixture::new();
+    let host = fixture.host();
+    let leaf = key(b"one leaf");
+    let parent = key(b"one manifest");
+    let payload = b"verified one-leaf bytes";
+    let mut body = pool.post_host_file_batch(&host, &[(leaf, payload.as_slice())], parent, 1 << 20,
+        |rows| rows[0].generation.to_le_bytes().to_vec()).unwrap().unwrap();
+    await_worker(&body);
+    let receipts = pool.collect_host_graph(&mut body).unwrap().unwrap();
+    assert_eq!(receipts.len(), 2);
+    drop(body);
+    let generation = receipts[0].generation;
+    let size = payload.len() as u64;
+    let keys = [leaf, placement_receipt_object_key(leaf), parent, placement_receipt_object_key(parent)];
+    let offsets = keys.map(|key| pool.raw_primary_store().location_of(key).unwrap().payload_offset);
+    let source = Arc::new(pool.hosted_member_source().unwrap().unwrap());
+    let file = fixture.member();
+    for corrupt in [None, Some(0), Some(1), Some(2), Some(3), None] {
+        let mut original = [0];
+        if let Some(slot) = corrupt {
+            file.read_exact_at(&mut original, offsets[slot]).unwrap();
+            file.write_all_at(&[original[0] ^ 1], offsets[slot]).unwrap();
+        }
+        let mut read = source.pin_hosted().unwrap();
+        let space = host.reserve_read_result().unwrap();
+        let before = host.read_terminals();
+        assert!(matches!(read.post_parent(&host, parent, 8, leaf, size, &space).unwrap(), HostedMemberPost::Posted));
+        await_completion(read.readiness());
+        let result = read.collect();
+        assert_eq!(host.read_terminals(), (before.0 + 1, before.1));
+        if matches!(corrupt, Some(2 | 3)) {
+            assert!(result.is_err(), "damaged parent exposed");
+        } else {
+            let mut record = result.unwrap().unwrap();
+            assert_eq!(record.bytes(), generation.to_le_bytes());
+            assert_eq!(record.leaf_hint(), Some(leaf));
+            assert!(record.observed_identity().is_none());
+            assert!(read.select_leaf(&mut record, parent, (generation, size)).is_err());
+            assert!(read.select_leaf(&mut record, leaf, (generation + 1, size)).is_err());
+            assert_eq!(record.bytes(), generation.to_le_bytes());
+            let selected = read.select_leaf(&mut record, leaf, (generation, size));
+            if corrupt.is_some() {
+                assert!(selected.is_err(), "damaged leaf exposed");
+                assert_eq!(record.bytes(), generation.to_le_bytes());
+            } else {
+                selected.unwrap();
+                assert_eq!(record.bytes(), payload);
+                assert!(source.hosted_matches(record.stamp()).unwrap());
+                assert!(record.window(&host, 0..payload.len() + 1).is_err());
+                let mut window = record.window(&host, 3..8).unwrap().unwrap();
+                await_completion(window.readiness());
+                let Some(crate::host_io::Completion::Read(bytes)) = window.poll().unwrap() else { panic!("lost window") };
+                assert_eq!(&bytes[..], &payload[3..8]);
+            }
+        }
+        if let Some(slot) = corrupt { file.write_all_at(&original, offsets[slot]).unwrap(); }
+    }
+    host.retire().unwrap();
+}

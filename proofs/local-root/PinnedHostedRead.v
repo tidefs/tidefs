@@ -144,3 +144,31 @@ Proof. destruct r; cbn; lia. Qed.
 Print Assumptions no_duplicate_transfer.
 Print Assumptions no_free_returns.
 End MateHandoff.
+
+(* One host transfer, not one authority. A singleton may have its whole
+   leaf and manifest back-to-back. Bytes in the second range are opaque
+   until the verified first range names their exact birth and receipt. *)
+Module LeafRead.
+Definition adjacent (base bytes next count stop cap : nat) :=
+  (base + bytes =? next) && (next + count =? stop) && (bytes + count <=? cap).
+Theorem charged_union a n b m z limit : adjacent a n b m z limit = true ->
+  a + n = b /\ b + m = z /\ n + m <= limit.
+Proof.
+  unfold adjacent. rewrite !andb_true_iff, !Nat.eqb_eq, Nat.leb_le. tauto.
+Qed.
+Definition covers (wanted sampled gen paid : nat) (manifest leaf match_content : bool) :=
+  manifest && (wanted =? sampled) && (gen =? paid) && leaf && match_content.
+Definition expose (request actual : binding) (view live proof parent_now child_now : bool) :=
+  may_deliver request actual view proof live && parent_now && child_now.
+Theorem exact_double_check r a v l k k' g g' p c content pn cn :
+  expose r a v l (covers k k' g g' p c content) pn cn = true ->
+  a = r /\ v = true /\ l = true /\ k = k' /\ g = g' /\ p = true /\ c = true /\
+  content = true /\ pn = true /\ cn = true.
+Proof.
+  unfold expose. rewrite !andb_true_iff. intros [[H A] B].
+  apply no_stale_or_cancelled_reply in H. unfold covers in H.
+  rewrite !andb_true_iff, !Nat.eqb_eq in H. tauto.
+Qed.
+Print Assumptions charged_union.
+Print Assumptions exact_double_check.
+End LeafRead.

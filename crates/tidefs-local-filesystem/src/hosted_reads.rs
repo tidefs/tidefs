@@ -135,8 +135,9 @@ enum RecordSpace {
 struct VerifiedRecord {
     key: ReadKey,
     body: RecordBody,
-    // Checked once for an inline record, relative to its sealed payload.
-    inline: Option<Range<usize>>,
+    // A checked full-file slice, relative to the verified payload. This
+    // is either an inline record or the sole leaf of a paired manifest.
+    whole_file: Option<Range<usize>>,
     // Kept with the actual image, including a reply which outlives eviction.
     _charge: RecordSpace,
 }
@@ -781,7 +782,7 @@ impl HostedRead {
                         return Ok(HostedReadPoll::Pending);
                     }
                     Ok(Some(record)) => {
-                        let result = self.share(driver.flight.key, record,
+                        let result = self.share(&driver.member, driver.flight.key, record,
                             driver.space.take().expect("funded frame result"));
                         driver.flight.finish(result.clone());
                         result?
@@ -937,7 +938,14 @@ impl HostedRead {
         let Some(space) = self.host.reserve_read_result() else { return Ok(Progress::Busy); };
         let Some(mut member) = self.view.view.source.pin_hosted() else { return Ok(Progress::Busy); };
         let chunk = key.expected.is_some() && cfg!(feature = "data-policy");
-        let posted = member.post_read_result(&self.host, key.key, key.expected, chunk, &space);
+        let leaf = if key.expected.is_none() && self.composite.is_none() && self.view.slot.is_some() {
+            hosted_read::leaf_hint(self.keyspace(), self.view.view.file)
+        } else { None };
+        let posted = if let Some((parent_len, leaf, len)) = leaf {
+            member.post_parent(&self.host, key.key, parent_len, leaf, len, &space)
+        } else {
+            member.post_read_result(&self.host, key.key, key.expected, chunk, &space)
+        };
         match posted.map_err(store_errno)? {
             HostedMemberPost::Posted => {
                 let flight = Arc::new(Flight { key, state: Mutex::default() });
@@ -950,26 +958,40 @@ impl HostedRead {
         }
     }
 
-    fn share(&self, key: ReadKey, mut record: HostedMemberRecord, space: ReadResultSpace)
+    fn share(&self, member: &HostedMemberRead, key: ReadKey, mut record: HostedMemberRecord, space: ReadResultSpace)
         -> Result<Arc<VerifiedRecord>, Errno>
     {
-        let returning = |record, space, inline| Arc::new(VerifiedRecord {
-            key, body: RecordBody::Raw(record), inline, _charge: RecordSpace::Returning { _space: space, _decoded: None },
+        let returning = |record, space, whole_file| Arc::new(VerifiedRecord {
+            key, body: RecordBody::Raw(record), whole_file,
+            _charge: RecordSpace::Returning { _space: space, _decoded: None },
         });
         if key.expected.is_none() {
-            // Manifests use their own cache. Retain only the inline image,
-            // not a second encoded copy of a cached manifest.
-            if hosted_read::is_manifest(record.bytes()) { return Ok(returning(record, space, None)); }
-            let inline = Some(hosted_read::inline_payload(self.view.view.file, record.bytes())
-                .map_err(|error| super::vfs_engine_impl::map_errno(&error))?);
-            if self.view.slot.is_none() { return Ok(returning(record, space, inline)); }
+            let file = self.view.view.file;
+            let whole_file = if hosted_read::is_manifest(record.bytes()) {
+                // An ordinary manifest keeps its own cache and range plan.
+                // For the single contiguous leaf, all joiners instead get
+                // one checked image. Each projects its own requested range.
+                let Some(leaf) = record.leaf_hint() else { return Ok(returning(record, space, None)); };
+                let errno = |error| super::vfs_engine_impl::map_errno(&error);
+                let Some(chunk) = hosted_read::whole_leaf(file, self.keyspace(), leaf, record.bytes()).map_err(errno)?
+                else { return Ok(returning(record, space, None)); };
+                member.select_leaf(&mut record, leaf, chunk.expected).map_err(store_errno)?;
+                match chunk.inspect(file.inode, &record).map_err(errno)? {
+                    hosted_read::InspectedChunk::Plain(payload) if payload.len() as u64 == file.size => Some(payload),
+                    _ => return Err(Errno::EIO),
+                }
+            } else {
+                Some(hosted_read::inline_payload(file, record.bytes())
+                    .map_err(|error| super::vfs_engine_impl::map_errno(&error))?)
+            };
+            if self.view.slot.is_none() { return Ok(returning(record, space, whole_file)); }
             if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
             let bytes = (record.image_len() + std::mem::size_of::<VerifiedRecord>()) as u64;
             let Some(charge) = self.resident_frame_space(bytes) else {
-                return Ok(returning(record, space, inline));
+                return Ok(returning(record, space, whole_file));
             };
             record.release_wide_for_resident();
-            let record = Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), inline, _charge: charge });
+            let record = Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), whole_file, _charge: charge });
             drop(space);
             self.remember_record(&record);
             return Ok(record);
@@ -1001,7 +1023,7 @@ impl HostedRead {
                 };
                 record.release_wide_for_resident();
                 drop(space);
-                Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), inline: None, _charge: charge })
+                Arc::new(VerifiedRecord { key, body: RecordBody::Raw(record), whole_file: None, _charge: charge })
             }
             hosted_read::InspectedChunk::Lz4(payload) => {
                 let bytes = (chunk.len() + std::mem::size_of::<VerifiedRecord>()) as u64;
@@ -1020,7 +1042,7 @@ impl HostedRead {
                 if !self.view.current()? || !self.view.matches(record.stamp())? { return Err(Errno::EAGAIN); }
                 let stamp = record.stamp().clone();
                 drop(record);
-                Arc::new(VerifiedRecord { key, body: RecordBody::Decoded { stamp, image }, inline: None, _charge: charge })
+                Arc::new(VerifiedRecord { key, body: RecordBody::Decoded { stamp, image }, whole_file: None, _charge: charge })
             }
         };
         self.remember_record(&record);
@@ -1124,7 +1146,7 @@ impl HostedRead {
         self.manifest_stamp = Some(stamp.clone());
         let raw = record.bytes();
         let errno = |e| super::vfs_engine_impl::map_errno(&e);
-        if let Some(payload) = &record.inline {
+        if let Some(payload) = &record.whole_file {
             let len = self.composite.as_ref().map_or(self.len, |composite| composite.base_len);
             let range = hosted_read::inline_projection(payload, self.offset, len).ok_or(Errno::EIO)?;
             if let Some(mut composite) = self.composite.take() {

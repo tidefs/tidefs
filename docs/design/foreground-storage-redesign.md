@@ -118,6 +118,34 @@ signed dependency list and typed Pool root. The guarded publisher prices
 its own physical work and uses fresh member frontiers. A turn admitted
 ahead of an unrelated file has no right to take this fallback.
 
+### Read a small file and its authority in one turn
+
+At `377f7b9d36` the first read of 128 small files after the archive cut
+used 256 member transfers. The caller spent 163 of 305 ms waiting between
+submission and collection in a trace. A second reader could join a
+flight, but one reader always waited twice. A wider worker pool cannot
+help a waiter that has not submitted the second request yet.
+
+Use the existing two-range READ when a plain singleton file fits one
+chunk and the index places its current chunk, receipt, manifest and
+receipt consecutively. Ask for the manifest pair first and the adjacent
+pair second. Bound the total by one normal return slot. Pin all four
+locations. Adjacency permits a fetch, never delivery: verify the manifest
+and its receipt, then require a single full row naming that exact chunk.
+Check its generation, receipt, header, size and checksum before sharing
+any data. A different valid layout still uses the manifest as before.
+Never search neighbours, infer a hole, change the wire format or extend
+this decision to replicas. Keep both pairs in the same stamp, so even
+a cache hit must still own the right handle and match both live births.
+Charge the entire sealed image until its last user releases it.
+
+One READ terminal must suffice on that route, including for a short
+interval and a joined request. A later window must return just the
+requested payload. Reject a changed receipt, corrupt leaf or stale
+observer. Rerun the same installed archive through recovery, and compare
+cold and repeat reads separately. A smaller request count without a
+faster read is not a performance result.
+
 ### Pay for the open namespace group
 
 In the 128-file Linux archive trace at `095e09ad19`, 649 member syncs

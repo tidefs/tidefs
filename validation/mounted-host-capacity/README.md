@@ -57,6 +57,14 @@ client cache hit alone is not evidence that the peer ran the request.
 
 ## Native READ and physical WRITE cases
 
+`read-hot` first reads a cold 4 KiB file on each Pool. Require exactly
+one physical READ completion per file: the content manifest and the
+single adjacent chunk arrive together with both placement receipts.
+The next read must use a window, with no new member completion. The
+isolated `adjacent_read_checks_every_frame_and_the_manifest_generation`
+test damages each frame in turn, rejects the wrong generation and checks
+that a short window stays inside the verified chunk.
+
 These cases mount a child dataset of A at a separate path. A and B have
 different owner PIDs but must name the same service. `lane_gate.c` traces only
 that service's named test workers. It stops them at the real `splice` or

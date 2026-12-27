@@ -95,6 +95,35 @@ impl Chunk {
     }
 }
 
+/// Only a full plain first chunk at the inode's current version can use
+/// the combined acquisition. The verified manifest can still disagree.
+pub(in crate) fn leaf_hint(keyspace: FilesystemObjectKeyspace, file: FileContentIdentity)
+    -> Option<(u64, ObjectKey, u64)>
+{
+    if cfg!(feature = "data-policy") || file.size == 0 || file.size > u64::from(content_chunk_size()) {
+        return None;
+    }
+    let key = keyspace.scope(content_chunk_object_key_for_version(file.inode, file.data_version, 0));
+    Some((crate::encoding::manifest_wire_len(1)?, key, crate::encoding::chunk_wire_len(file.size)))
+}
+
+/// Verify the entire parent before interpreting the second range. A
+/// sparse or inherited row remains on the ordinary manifest path.
+pub(in crate) fn whole_leaf(file: FileContentIdentity, keyspace: FilesystemObjectKeyspace,
+    key: ObjectKey, manifest: &[u8],
+) -> Result<Option<Chunk>> {
+    let size = usize::try_from(file.size).map_err(|_| FileSystemError::SizeOverflow { requested: file.size })?;
+    let mut row = None;
+    let supported = composite_chunks(file, manifest, keyspace, 0, size, |chunk, count| {
+        if count != 1 || chunk.key != key || chunk.output != (0..size) || chunk.len() != size {
+            return false;
+        }
+        row = Some(chunk);
+        true
+    })?;
+    Ok(row.filter(|_| supported))
+}
+
 pub(in crate) fn content_key(keyspace: FilesystemObjectKeyspace, file: FileContentIdentity) -> ObjectKey {
     keyspace.scope(content_object_key_for_version(file.inode, file.data_version))
 }
