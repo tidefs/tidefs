@@ -144,6 +144,48 @@ signed dependency list and typed Pool root. The guarded publisher prices
 its own physical work and uses fresh member frontiers. A turn admitted
 ahead of an unrelated file has no right to take this fallback.
 
+### Select an older ready file on the same mount
+
+At `14222afd63`, write B then A on an ordinary root. Close a duplicate
+of B. While its prefix is outstanding, start closing A and stop the WRITE
+worker on its disjoint install. Release B's prefix. In a Linux trial B's
+full FSYNC reached the same FUSE session but never reached prepare in six
+seconds. The two ranges did not overlap. The adapter ordered every file
+sync behind every FLUSH. The owner could exclude another dataset's install
+but could not select the root without also draining A.
+
+Use the existing earlier-write certificate and post-only checkpoint. Do
+not add a lane, a second publisher, a per-file root or a replay record.
+The adapter may propose this cut only for a full file sync behind a single
+pending install on another inode, never a sync with its own pending data.
+The owner must prove that exactly two complete ordinary overwrites account
+for the active epoch. B is materialized; A is the last mutation and still
+owns its grant. Both have a committed predecessor and no size, quota,
+namespace, intent or snapshot dependency. Do not select through a shared
+extent or assume that unrelated handles imply unrelated edits.
+
+Under the owner, project the predecessor of A for the existing checkpoint
+writer. Keep A's grant charged, its allocation live and its committed map
+unchanged. Move, don't copy, its buffer, dirty rows and permit. Exclude its
+version and physical byte charge from B's root. Restore the live A view
+before unlocking, even on a refusal. A refused offer keeps the same group.
+A posted offer transfers A's dirty state, sync notification and undo to the
+next group. Its rollback must preserve B, including B's extent identities,
+accounting and new reclaim queue. A late error fences the Pool; a completed
+B checkpoint cannot acknowledge A. No change to strict close, wire format,
+import, or the two required member barriers.
+
+Require both a crash before A can touch the member (recover old A and new
+B) and a rejoin of that same install (sync A and recover both). Observe
+the actual kernel requests, both barriers and fresh processes. Reject an
+inline rescue, a stale install, an early acknowledgement or a second write
+of A. Keep the existing sibling and dependent controls. This moves a single
+bounded overlay; a shared predecessor, scarce memory or a wider mutation
+set stays ordered. It cannot shorten a lone close. Compare the same mixed
+operation through sync on stock, candidate and OpenZFS, not just the wait
+under an artificial hold. A serial slowdown or unbounded undo invalidates
+the design.
+
 ### Read a small file and its authority in one turn
 
 At `377f7b9d36` the first read of 128 small files after the archive cut

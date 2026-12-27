@@ -306,13 +306,14 @@ class Trial:
         self.members = {k: directory / f'{k}.img' for k in 'ab'}
         self.mounts = {k: directory / f'mnt-{k}' for k in 'ab'}
         self.slot_case = case in ('auto-slots', 'explicit-slots', 'primitive-slots')
-        self.sibling_case = case in ('sibling-fsync-cut', 'sibling-fsync-rejoin')
+        self.same_install = case in ('same-fsync-cut', 'same-fsync-rejoin', 'same-fsync-ordered', 'same-fsync-loss')
+        self.sibling_case = case in ('sibling-fsync-cut', 'sibling-fsync-rejoin') or self.same_install
         self.ro_sibling_case = case == 'ro-sibling-held'
         self.wb_case = case == 'writeback-native'
         self.atime_policy = {'read-atime-relatime': 'relatime', 'read-atime-strict': 'strictatime',
                              'read-atime-noatime': 'noatime', 'read-atime-wb': 'relatime'}.get(case)
         self.atime_wb = case == 'read-atime-wb'
-        self.trace_fuse = self.ro_sibling_case or self.wb_case or self.atime_policy is not None
+        self.trace_fuse = self.same_install or self.ro_sibling_case or self.wb_case or self.atime_policy is not None
         self.reclaim_case = case in ('reclaim', 'reclaim-live')
         self.single_pool = self.sibling_case or self.trace_fuse or self.reclaim_case
         self.roots = 'a' if self.single_pool else 'ab'
@@ -962,14 +963,20 @@ class Trial:
         self.record('TIO4', provider=self.provider.pid)
 
     def exercise_sibling_fsync(self):
-        # Historical letters in this harness: a=root (B), c=attachment (A).
-        # The same basename is seeded in the same order on both mounts.
+        # B is always the earlier root write. A is the outstanding
+        # disjoint install on another inode or on the attached dataset.
         self.require_tio4()
         member = self.members['a']
         root = Handle(self, 'a', 'older', 'dup-writer')
-        child = Handle(self, 'c', 'older', 'dup-writer')
+        child = (Handle(self, 'a', 'younger', 'dup-writer') if self.same_install
+                 else Handle(self, 'c', 'older', 'dup-writer'))
         observers = [Handle(self, k, 'cold', 'reader') for k in ('a', 'c')]
-        require(root.ino == child.ino > 1, 'seed did not reuse the same local inode number')
+        if self.same_install:
+            require(root.ino != child.ino and min(root.ino, child.ino) > 1, 'expected distinct root inodes')
+            observer_a = Handle(self, 'a', 'younger', 'reader')
+            start = self.fuse_trace.stat().st_size
+        else:
+            require(root.ino == child.ino > 1, 'seed did not reuse the same local inode number')
         before_choice, mate, witness = selectors(member)
         require(before_choice == mate == witness and u64(before_choice, 8) and not any(before_choice[48:184]),
                 'seed did not leave a settled choice without intent')
@@ -980,7 +987,8 @@ class Trial:
                     queues={k.hex(): v.hex() for k, v in before_queues.items()})
 
         accepted = self.status('a')
-        for handle in (root, child):
+        reverse = self.case == 'same-fsync-ordered'
+        for handle in ((child, root) if reverse else (root, child)):
             handle.do('write', 5)
         posted = self.status('a')
         require(not posted['selecting'] and not posted['installing'] and
@@ -1004,7 +1012,7 @@ class Trial:
         a_offset, a_length = install.arrived()
         require(a_offset >= 294912 and 4096 < a_length <= 1 << 20 and
                 (a_offset + a_length <= b_offset or b_offset + b_length <= a_offset),
-                'attachment install is not a disjoint reserved range')
+                'second file install is not a disjoint reserved range')
         unchanged_a = read_at(member, a_offset, a_length)
         self.wait_port('a', 'write', posted, child)
         prefix.still_held()
@@ -1023,11 +1031,39 @@ class Trial:
         def prior_still_held():
             install.still_held()
             self.wait_port('a', 'write', posted, child)
-            require(read_at(member, a_offset, a_length) == unchanged_a, 'attachment install spent its range early')
+            require(read_at(member, a_offset, a_length) == unchanged_a, 'second file install spent its range early')
 
         prior_still_held()
-        protected = WorkerGate(self, 'Barrier', 'p', member)
+        protected = None if reverse else WorkerGate(self, 'Barrier', 'p', member)
         root.begin('sync')
+        if self.same_install:
+            chan = self.fuse_ack(start, 25, pid=root.proc.pid)  # FLUSH of B's duplicate
+            until(lambda: any(d == b'Q' and c == chan and op == 20 and pid == root.proc.pid
+                              for d, c, _, op, pid, _, _, _ in self.fuse_events(start)),
+                  3, 'no same-session FSYNC across disjoint FLUSH')
+            prior_still_held()
+            self.record('same-install-sync-received', channel=chan)
+        if reverse:
+            # The first mutation is still in WRITE: no ready prefix. A
+            # cold read must get through this session behind the FSYNC.
+            observers[0].do('base', 4)
+            self.fuse_ack(start, 15, pid=observers[0].proc.pid, fd=chan)
+            prior_still_held()
+            root.blocked()
+            stalled = self.status('a')
+            require(not stalled['selecting'] and stalled['lanes']['barrier']['held'] == 0 and
+                    self.terminal(stalled, 'barrier') == self.terminal(after_seal, 'barrier') and
+                    selectors(member) == (before_choice,) * 3, 'sync skipped an older overwrite')
+            install.release()
+            child.complete(10)
+            root.complete(10)
+            self.fuse_ack(start, 20, pid=root.proc.pid, fd=chan)
+            child.do('sync', 8)
+            self.kill_owner('a')
+            current, left, right = selectors(member)
+            require(current == left == right and current != before_choice, 'ordered sync did not select')
+            self.sibling_cold_choice = current
+            return {'a': ('older', 'younger'), 'c': ()}
         protected.arrived()
         self.wait_port('a', 'barrier', after_seal, root, selecting=True)
         prior_still_held()
@@ -1057,6 +1093,22 @@ class Trial:
         require(selecting['selecting'] and selecting['installing'] and selecting['lanes']['barrier']['held'] == 1 and
                 self.terminal(selecting, 'barrier') == self.terminal(after_seal, 'barrier') + 1 and
                 selectors(member) == (prepared,) * 3, 'full sync did not cover the same selected witness')
+        if self.case == 'same-fsync-loss':
+            # Process-visible selector bytes, not a successful durability
+            # receipt. Neither FSYNC nor FLUSH has its terminal status.
+            self.kill_service()
+            for gate in (protected, install):
+                gate.proc.wait(timeout=4)
+            for h in (root, child):
+                h.complete(6, errors=(errno.EIO,))
+            self.status('a', lost=True)
+            observer_a.begin('sync').complete(6, errors=(errno.EIO,))
+            self.status('a', lost=True)
+            self.kill_owner('a')
+            require(selectors(member) == (prepared,) * 3 and read_at(member, a_offset, a_length) == unchanged_a,
+                    'provider loss changed the observed selector or spent the held range')
+            self.sibling_cold_choice = prepared
+            return {'a': ('older',), 'c': ()}
         protected.release()
         root.complete(8)
         after_root = self.status('a')
@@ -1068,7 +1120,12 @@ class Trial:
                     child_row=b_rows[child_id].hex(), prior_offset=a_offset, prior_length=a_length,
                     prior_sha256=hashlib.sha256(unchanged_a).hexdigest())
 
-        if self.case == 'sibling-fsync-cut':
+        if self.same_install:
+            self.fuse_ack(start, 20, pid=root.proc.pid, fd=chan)
+            observer_a.do('refault-new', 4)
+            self.fuse_ack(start, 15, pid=observer_a.proc.pid, fd=chan)
+            prior_still_held()
+        if self.case in ('same-fsync-cut', 'sibling-fsync-cut'):
             self.kill_owner('a', blocked=child)
             install.still_held()
             # Keep WRITE stopped until the provider is gone. It cannot run
@@ -1087,7 +1144,22 @@ class Trial:
         a_receipt_gens = install_receipt_generations(installed)
         require(not rejoined['installing'] and self.terminal(rejoined, 'write') == self.terminal(posted, 'write') + 1 and
                 installed != unchanged_a and max(a_receipt_gens) < b_receipt_gen,
-                'attachment did not rejoin its original WRITE with older placement generations')
+                'second file did not rejoin its original WRITE with older placement generations')
+        if self.same_install:
+            # The root does not auto-commit on this close. The following
+            # sync must cover A's own install without repeating its WRITE.
+            child.do('sync', 8)
+            self.fuse_ack(start, 20, pid=child.proc.pid, fd=chan)
+            self.kill_owner('a')
+            current, left, right = selectors(member)
+            require(current == left == right and read_at(member, a_offset, a_length) == installed,
+                    'incomplete same-root selection or changed install')
+            gen, _, _, rows, queues = root_refs(member, current)
+            require(gen > new_gen and rows.keys() == b_rows.keys() and
+                    rows[ROOT_DATASET] != b_rows[ROOT_DATASET] and rows[child_id] == b_rows[child_id] and
+                    queues.get(child_id) == b_queues.get(child_id), 'expected another root-only advance')
+            self.sibling_cold_choice = current
+            return {'a': ('older', 'younger'), 'c': ()}
         # Named attachments keep auto-commit. A future resumable commit
         # must still select before close replies, not let a later FSYNC
         # rescue an early acknowledgement. The old/new byte oracle alone
@@ -1877,6 +1949,7 @@ MATRIX = [('close', 1), ('close', 2), ('sync', 1), ('sync', 2),
           ('service-cut', 1), ('owner-cut', 2), ('read-cold', 1), ('read-cold', 2),
           ('read-hot', 1), ('read-hot', 2), ('write', 1), ('write', 2), ('read-vs-write', 1),
           ('sync-vs-input', 1), ('sync-vs-input', 2),
+          ('same-fsync-cut', 1), ('same-fsync-rejoin', 1), ('same-fsync-ordered', 1), ('same-fsync-loss', 1),
           ('sibling-fsync-cut', 1), ('sibling-fsync-rejoin', 1), ('ro-sibling-held', 1), ('writeback-native', 1),
           ('auto-slots', 1), ('auto-slots', 2), ('explicit-slots', 1), ('explicit-slots', 2),
           ('primitive-slots', 2),

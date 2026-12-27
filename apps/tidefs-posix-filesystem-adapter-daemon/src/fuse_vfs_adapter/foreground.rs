@@ -738,6 +738,29 @@ impl FileBarrier {
         owner.post_file_sync(b.handle.inode_id, self.datasync, turn)
     }
 
+    // Only propose a checkpoint. Do not enter the ordinary seal path,
+    // even on refusal: the earlier FLUSH still owns its member transfer.
+    fn before_install(&mut self, owner: &SharedPoolDatasetOwner, adapter: &FuseVfsAdapter,
+        b: Binding, held: InodeId) -> Result<Option<HostedStep<HostedSync>>, Errno>
+    {
+        if adapter.read_only { return Ok(None); }
+        match b.current(adapter) {
+            Err(Errno::EAGAIN) => return Ok(Some(HostedStep::Busy)),
+            result => result?,
+        }
+        let _guard = adapter.write_cache_reconciliation.lock(b.ino);
+        if !adapter.engine.lock().unwrap().local_file_barrier(&b.handle)?
+            || adapter.block_volume.lock().map_err(|_| Errno::EIO)?.is_some()
+        { return Ok(None); }
+        // The guard covers both issue and capture. Issuing cannot join or
+        // reply. Do not start adapter writeback on a clean refusal or Busy.
+        let step = owner.post_before_file_close(b.handle.inode_id, held);
+        if matches!(step, Ok(Some(HostedStep::Pending(_))) | Err(_)) {
+            self.dirty = Some(adapter.capture_file_sync_dirty(b.handle.inode_id));
+        }
+        step
+    }
+
     fn seal_file(&mut self, owner: &SharedPoolDatasetOwner, adapter: &FuseVfsAdapter,
         b: Binding, expired: bool, retry: &mut Option<Instant>) -> Result<bool, Errno>
     {
@@ -1283,6 +1306,10 @@ impl Requests {
         }
         if self.cuts.front().is_some_and(|cut| index >= cut.before) { return false; }
         if matches!(job.kind, EditKind::Sync(_)) {
+            // Only the owner can issue a cut before a posted FLUSH. Once
+            // issued, its collector must keep running even if the earlier
+            // WRITE completes and can no longer be polled for readiness.
+            if matches!(&job.kind, EditKind::Sync(FileBarrier { checkpoint: Some(_), .. })) { return true; }
             // These writes have not been accepted by the filesystem.
             // Synchronous/direct/writeback requests do not qualify. The
             // inode and namespace guards above also apply to this cut.
@@ -1294,6 +1321,44 @@ impl Requests {
         }
         if self.edits[..index].iter().any(|prior| matches!(prior.kind, EditKind::Sync(_))) { return false; }
         !matches!(job.kind, EditKind::Release { .. }) || !self.reading(job.target.fh())
+    }
+
+    fn prior_install(&self, index: usize) -> Option<InodeId> {
+        let [first] = &self.edits[..index] else { return None; };
+        let job = &self.edits[index];
+        if first.target.ino() == job.target.ino() || self.cuts.front().is_some_and(|cut| index >= cut.before)
+            || !matches!(first.kind, EditKind::Flush { .. }) || first.install_readiness().is_none()
+            || !matches!(&job.kind, EditKind::Sync(FileBarrier {
+                datasync: false, sibling_declined: false, checkpoint: None, dirty: None,
+                reply: Some(SyncReply::File(_)), seal: Seal::Start,
+            })) { return None; }
+        Some(InodeId::new(first.target.ino()))
+    }
+
+    fn advance_edit(&mut self, adapter: &mut FuseVfsAdapter, index: usize, collecting: bool) -> bool {
+        let ordered = self.ordered(index);
+        if ordered || (collecting && self.edits[index].preparing()) || self.can_preseal(index) {
+            return self.edits[index].advance(&self.owner, &self.host, adapter, false, ordered);
+        }
+        let Some(held) = self.prior_install(index) else { return false; };
+        let job = &mut self.edits[index];
+        let expired = self.host.lost() || Instant::now() >= job.deadline();
+        let EditKind::Sync(barrier) = &mut job.kind else { unreachable!() };
+        job.retry = None;
+        let step = if expired { Err(Errno::EIO) } else {
+            barrier.before_install(&self.owner, adapter, job.target.handle(), held)
+        };
+        match step {
+            Ok(Some(HostedStep::Pending(work))) => barrier.checkpoint = Some(work),
+            Ok(Some(HostedStep::Busy)) => job.retry = Some(Instant::now() + RETRY),
+            Ok(None) => barrier.sibling_declined = true,
+            Ok(Some(HostedStep::Complete)) => unreachable!("ready prefix requires both barriers"),
+            Err(errno) => {
+                barrier.finish(adapter, job.target.ino(), job.started.elapsed(), Err(errno));
+                return true;
+            }
+        }
+        false
     }
 
     // A direct FSYNC/FDATASYNC can fund the same install as FLUSH, but
@@ -1472,7 +1537,7 @@ impl Requests {
                 wake_at(job.deadline());
                 continue;
             }
-            if !job.preparing() && !self.ordered(i) && !self.can_preseal(i) { continue; }
+            if !job.preparing() && !self.ordered(i) && !self.can_preseal(i) && self.prior_install(i).is_none() { continue; }
             wake_at(job.deadline());
             if let Some(when) = job.retry { wake_at(when); }
             else if let Some(fd) = job.source() { sources.write[i] = Some(fd); }
@@ -1554,10 +1619,8 @@ impl Requests {
             }
             let job = &self.edits[index];
             let due = job.retry.map_or_else(|| job.source().is_none(), |at| now >= at);
-            let ordered = self.ordered(index);
             if (signalled || due || self.host.lost() || now >= job.deadline())
-                && (ordered || job.preparing() || self.can_preseal(index))
-                && self.edits[index].advance(&self.owner, &self.host, adapter, false, ordered)
+                && self.advance_edit(adapter, index, true)
             {
                 self.edits.remove(index);
                 for cut in &mut self.cuts {
@@ -1740,10 +1803,7 @@ impl Requests {
     fn start_edit(&mut self, adapter: &mut FuseVfsAdapter, edit: Edit) {
         let index = self.edits.len();
         self.edits.push(edit);
-        let ordered = self.ordered(index);
-        if (ordered || self.can_preseal(index))
-            && self.edits[index].advance(&self.owner, &self.host, adapter, false, ordered)
-        {
+        if self.advance_edit(adapter, index, false) {
             self.edits.pop();
         }
     }

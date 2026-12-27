@@ -485,3 +485,72 @@ Print Assumptions no_renewal.
 Print Assumptions attempt_spent.
 Print Assumptions no_speculative_admission.
 End CreatePressure.
+
+Module SameRoot.
+(* Exactly two priced overwrites, in admission order. A younger physical
+   grant is still outstanding. The old map for that inode remains selected;
+   the allocator and the high-water mark have already advanced. *)
+Record edit := { file : nat; version : nat; old : nat; charge : nat }.
+Record pair := { first : edit; held : edit; base : nat; high : nat;
+                 complete : bool; grant : bool; separate : bool }.
+Definition offer p :=
+  negb (Nat.eqb (file (first p)) (file (held p))) &&
+  Nat.eqb (version (first p)) (S (base p)) &&
+  Nat.eqb (version (held p)) (S (version (first p))) &&
+  complete p && grant p && separate p.
+Definition visible b a (i : nat) :=
+  if Nat.eqb i (file b) then version b else if Nat.eqb i (file a) then version a else 0.
+Definition before e := {| file := file e; version := old e; old := old e; charge := 0 |}.
+Definition projected p := visible (first p) (before (held p)).
+Definition live p := visible (first p) (held p).
+Inductive decision := Wait | Stop | AckFirst.
+Definition settle p posted (verified : bool) :=
+  if offer p && posted then if verified then AckFirst else Stop else Wait.
+Lemma cut p posted verified : settle p posted verified = AckFirst ->
+  projected p (file (first p)) = version (first p) /\
+  projected p (file (held p)) = old (held p) /\
+  live p (file (held p)) = version (held p) /\
+  version (held p) = S (S (base p)) /\ separate p = true /\ grant p = true /\
+  complete p = true /\ posted = true /\ verified = true.
+Proof.
+  unfold settle, offer. destruct (_ && posted) eqn:E; [destruct verified|]; try discriminate.
+  rewrite !andb_true_iff, negb_true_iff, !Nat.eqb_eq in E.
+  unfold projected, live, visible, before. cbn. rewrite !Nat.eqb_refl.
+  rewrite (Nat.eqb_sym (file (held p)) (file (first p))).
+  assert (D : Nat.eqb (file (first p)) (file (held p)) = false) by tauto.
+  rewrite D. intuition congruence.
+Qed.
+Lemma restore_or_fence p posted : settle p posted false <> AckFirst /\
+  (offer p = true -> posted = true -> settle p posted false = Stop).
+Proof. unfold settle. destruct (offer p), posted; cbn; intuition discriminate. Qed.
+(* Joining B must not retire A's permit, signal its waiter, or resurrect
+   allocator identifiers consumed by either edit when later undoing A. *)
+Definition notify (selected waiting : nat) := Nat.eqb waiting selected.
+Definition rollback p := (projected p, high p).
+Lemma rebase p g :
+  notify g (S g) = false /\ notify (S g) (S g) = true /\
+  charge (first p) + charge (held p) - charge (first p) = charge (held p) /\
+  fst (rollback p) (file (first p)) = version (first p) /\ snd (rollback p) = high p.
+Proof.
+  unfold notify, rollback, projected, visible. cbn. rewrite !Nat.eqb_refl.
+  assert (D : Nat.eqb (S g) g = false) by (apply Nat.eqb_neq; lia).
+  split; [exact D|]. intuition lia.
+Qed.
+Print Assumptions cut.
+Print Assumptions restore_or_fence.
+Print Assumptions rebase.
+End SameRoot.
+
+Module OpenNotification.
+(* On recovery, the first open group and the recovered watermark may
+   coincide. Numeric equality alone neither signals nor moves a waiter. *)
+Definition move (watermark old current next : nat) (delivered : bool) :=
+  (watermark <=? old) && (old =? current) && (S old =? next) && negb delivered.
+Lemma open_only w g i j b : move w g i j b = true ->
+  w <= g /\ i = g /\ j = S g /\ b = false.
+Proof. unfold move. rewrite !andb_true_iff, Nat.leb_le, !Nat.eqb_eq, negb_true_iff. intuition. Qed.
+Lemma recovered g : move g g g (S g) false = true /\ move g g g (S g) true = false.
+Proof. unfold move. rewrite Nat.leb_refl, !Nat.eqb_refl. auto. Qed.
+Print Assumptions open_only.
+Print Assumptions recovered.
+End OpenNotification.

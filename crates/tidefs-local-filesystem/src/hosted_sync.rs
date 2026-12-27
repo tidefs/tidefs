@@ -10,6 +10,8 @@ use tidefs_types_vfs_core::Errno;
 
 #[path = "hosted_drain.rs"]
 mod drain;
+#[path = "hosted_ready.rs"]
+mod ready;
 pub use drain::HostedSync;
 
 #[derive(Debug)]

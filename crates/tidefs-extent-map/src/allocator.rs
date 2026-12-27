@@ -135,6 +135,24 @@ impl ExtentAllocatorUndo {
         }
     }
 
+    /// Two independent inode edits, no bulk edit or shared allocator image.
+    /// A narrower undo cannot be derived from an arbitrary whole rewrite.
+    pub fn separates_pair(&self, first: u64, last: u64) -> bool {
+        first != last && self.whole.is_none() && self.others.len() == 1
+            && self.first.as_ref().is_some_and(|(id, _)| *id == first)
+            && self.others.contains_key(&last)
+    }
+
+    /// The caller sealed `first` alone. Retain the original preimage of
+    /// `last` without rewinding identifiers already used by the sealed map.
+    pub fn keep_successor(&mut self, live: &ExtentAllocator, first: u64, last: u64) -> bool {
+        if !self.separates_pair(first, last) { return false; }
+        self.first = self.others.pop_first();
+        self.next_extent_id = live.next_extent_id;
+        self.next_locator = live.next_locator;
+        true
+    }
+
     /// Restore the original maps and both identity counters. Unlike
     /// `install_inode_edits`, this is only valid before publication.
     pub fn rollback(self, live: &mut Arc<ExtentAllocator>) {
@@ -683,6 +701,31 @@ impl IngestSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transaction_undo_after_prefix_preserves_first_and_both_identity_frontiers() {
+        let mut live = Arc::new(ExtentAllocator::with_initial_locator(8192));
+        let allocator = Arc::get_mut(&mut live).unwrap();
+        for id in 1..=2 {
+            allocator.allocate_extent(id, 0, 4096, None).unwrap();
+            allocator.finalize_data_extent(id, 0, 4096, [1; 32], 11).unwrap();
+        }
+        let older = live.lookup_extents(2, 0, u64::MAX);
+        let mut undo = ExtentAllocatorUndo::begin(&live);
+        for id in 1..=2 {
+            undo.edit_inode(&mut live, id).allocate_extent(id, 0, 4096, None).unwrap();
+        }
+        undo.edit_inode(&mut live, 1).finalize_data_extent(1, 0, 4096, [2; 32], 12).unwrap();
+        let first = live.lookup_extents(1, 0, u64::MAX);
+        let counters = (live.next_extent_id, live.next_locator);
+        assert!(!undo.keep_successor(&live, 2, 1));
+        assert!(undo.keep_successor(&live, 1, 2));
+        assert!(!undo.separates_pair(1, 2));
+        undo.rollback(&mut live);
+        assert_eq!(live.lookup_extents(1, 0, u64::MAX), first);
+        assert_eq!(live.lookup_extents(2, 0, u64::MAX), older);
+        assert_eq!((live.next_extent_id, live.next_locator), counters);
+    }
 
     #[test]
     fn transaction_undo_restores_first_images_and_exact_counters() {

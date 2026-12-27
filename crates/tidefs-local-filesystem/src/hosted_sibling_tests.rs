@@ -740,3 +740,127 @@ fn pressure_selector_keeps_its_group_while_a_paid_disjoint_overwrite_enters_the_
     assert_eq!(cold.read_file("/pressure").unwrap(), vec![0x55; len]);
     assert_eq!(cold.read_file("/next").unwrap(), base);
 }
+
+#[cfg(not(feature = "policy-observation"))]
+#[test]
+#[ignore = "requires isolated Linux root and a running production tidefs-io provider"]
+fn declined_same_root_cut_restores_both_overwrites_before_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        dir.path(), std::slice::from_ref(&member), "tidefs", PoolRedundancyPolicy::default(),
+        StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+    ).unwrap();
+    configure(&mut fs);
+    fs.set_commit_group_throughput_profile().unwrap();
+    let len = (content_chunk_size() as usize).min(4096);
+    let first = fs.create_file("/first", 0o644).unwrap().inode_id;
+    let last = fs.create_file("/last", 0o644).unwrap().inode_id;
+    fs.write_file("/first", 0, &vec![0x31; len]).unwrap();
+    fs.write_file("/last", 0, &vec![0x32; len]).unwrap();
+    fs.sync_all().unwrap();
+    let root = SharedPoolDatasetOwner::new(fs);
+    let fence = File::create(dir.path().join("provider-claim")).unwrap();
+    flock(&fence, FlockOperation::LockShared).unwrap();
+    root.join_host_io(fence, Some(1), true).unwrap();
+    let host = root.host_io().unwrap();
+    let ctx = RequestCtx { uid: 0, gid: 0, pid: 1, umask: 0o022, groups: vec![0] };
+    let engine = crate::vfs_engine_impl::VfsLocalFileSystem::from_shared_filesystem(root.clone());
+    let b = engine.open(first, 0o2, &ctx).unwrap();
+    let a = engine.open(last, 0o2, &ctx).unwrap();
+    assert_eq!(engine.write(&b, 0, &vec![0x41; len], &ctx).unwrap() as usize, len);
+    assert_eq!(engine.write(&a, 0, &vec![0x42; len], &ctx).unwrap() as usize, len);
+    let HostedClosePost::Posted(mut prefix) = root.post_hosted_close(first).unwrap() else { panic!("missing prefix"); };
+    // Existing files need predecessor reads before the two installs.
+    // Leave the prefix terminal with the caller until both have posted.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !root.borrow().store.pool().host_selector_busy() {
+        assert!(Instant::now() < deadline);
+        if let Some(fd) = prefix.readiness() { await_fd(fd); }
+        assert!(matches!(root.collect_hosted_close(&mut prefix, true).unwrap(),
+            HostedClosePoll::Busy | HostedClosePoll::Pending));
+    }
+    let HostedClosePost::Posted(mut later) = root.post_hosted_close(last).unwrap() else { panic!("missing install"); };
+    while later.install_readiness().is_none() {
+        assert!(Instant::now() < deadline);
+        if let Some(fd) = later.readiness() { await_fd(fd); }
+        assert!(matches!(root.collect_hosted_close(&mut later, true).unwrap(),
+            HostedClosePoll::Busy | HostedClosePoll::Pending));
+    }
+    await_fd(later.install_readiness().unwrap());
+    assert!(later.reap_install().unwrap());
+    await_fd(prefix.readiness().unwrap());
+    assert!(matches!(root.collect_hosted_close(&mut prefix, true).unwrap(), HostedClosePoll::Ready(_)));
+    drop(prefix);
+    let snapshot = || {
+        let owner = root.borrow();
+        let fs = &owner.filesystem;
+        let delta = fs.mutation_delta.as_ref().unwrap();
+        assert!(delta.old_extent_allocator.separates_pair(first.get(), last.get()));
+        assert!(fs.pending_permits.contains_key(&first) && fs.pending_permits.contains_key(&last));
+        assert!(owner.has_buffered_file_state(last) && !owner.has_buffered_file_state(first));
+        assert!(owner.inode_has_pending_sync_work(first) && owner.inode_has_pending_sync_work(last));
+        (fs.commit_group.current_commit_group(), fs.commit_group.dirty_bytes, fs.commit_group.dirty_ops,
+            fs.dirty_set.dirty_op_count, fs.dirty_set.metadata_ops, fs.state.generation,
+            fs.state.space_accounting.clone(), fs.buffered_space[&last].claim.reserved_bytes(),
+            delta.old_inodes.clone(), fs.state.inodes[&last].clone(), owner.store.generation())
+    };
+    let old_queue = {
+        let owner = root.borrow();
+        let mut queue = owner.filesystem.reclaim_queue.lock().unwrap();
+        let old = queue.clone();
+        for i in 0..4096_u64 {
+            let key = ObjectKey::from_name(i.to_le_bytes());
+            queue.insert(ReclaimQueueEntry::new(ReclaimObjectKey(*key.as_bytes()), -1,
+                ReclaimQueueFamily::FilesystemMetadata));
+            if queue.encoded_len() > 64 * 1024 { break; }
+        }
+        assert!(queue.encoded_len() > 64 * 1024);
+        old
+    };
+    let before = snapshot();
+    let media = std::fs::read(&member).unwrap();
+    assert!(root.post_before_file_close(first, first).unwrap().is_none());
+    assert!(root.post_before_file_close(first, last).unwrap().is_none());
+    assert!(!host.checkpoint_active() && !host.lost() && host.installing());
+    assert!(std::fs::read(&member).unwrap() == media);
+    assert_eq!(snapshot(), before);
+    *root.borrow().filesystem.reclaim_queue.lock().unwrap() = old_queue;
+    let Some(HostedStep::Pending(mut sync)) = root.post_before_file_close(first, last).unwrap()
+        else { panic!("retry did not post the same prefix"); };
+    assert!(matches!(root.collect_hosted_close(&mut later, true).unwrap(), HostedClosePoll::Busy));
+    for selected in [false, true] {
+        await_fd(sync.readiness().unwrap());
+        let step = sync.collect().unwrap();
+        assert!(if selected { matches!(step, HostedStep::Complete) } else { matches!(step, HostedStep::Pending(())) });
+    }
+    let owner = root.borrow();
+    let fs = &owner.filesystem;
+    assert_eq!(fs.pending_permits.keys().copied().collect::<Vec<_>>(), [last]);
+    assert_eq!(fs.mutation_delta.as_ref().unwrap().old_inodes.keys().copied().collect::<Vec<_>>(), [last]);
+    assert_eq!(fs.state.inodes[&last], before.9);
+    assert_eq!(fs.buffered_space[&last].claim.reserved_bytes(), before.7);
+    drop(owner);
+    // A reuses the already completed WRITE but still needs to finish
+    // its ordered publication. No fresh preparation or install is valid.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(fd) = later.readiness() { await_fd(fd); }
+        match root.collect_hosted_close(&mut later, true).unwrap() {
+            HostedClosePoll::Ready(_) => break,
+            HostedClosePoll::Pending => (),
+            _ => panic!("the original install must rejoin, not restart"),
+        }
+    }
+    drop((later, sync));
+    root.borrow_mut().sync_all().unwrap();
+    engine.abandon_release(&a).unwrap();
+    engine.abandon_release(&b).unwrap();
+    root.borrow_mut().filesystem.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop((engine, root));
+    let cold = read_only_root(dir.path(), &member);
+    assert_eq!(cold.read_file("/first").unwrap(), vec![0x41; len]);
+    assert_eq!(cold.read_file("/last").unwrap(), vec![0x42; len]);
+}

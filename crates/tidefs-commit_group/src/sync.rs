@@ -125,6 +125,21 @@ impl SyncGate {
         );
     }
 
+    /// A ready prefix leaves one accepted overwrite in the next group.
+    /// Move its existing notification, including any waiter that already
+    /// captured it. A new register_dirty would strand those waiters.
+    pub fn defer_dirty(&self, ino: u64, from: CommitGroupId, to: CommitGroupId) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if from.0.checked_add(1) != Some(to.0) || from < inner.durable_commit_group { return false; }
+        let Some(row) = inner.inode_states.get_mut(&ino) else { return false; };
+        // The first open group can start at the recovered watermark.
+        // A fresh unsignalled notification is distinct from a previous
+        // commit of that number. Never move a delivered notification.
+        if row.dirty_commit_group != from || *row.barrier.inner.0.lock().unwrap() { return false; }
+        row.dirty_commit_group = to;
+        true
+    }
+
     /// Notify that `commit_group_id` has been committed (journal record written).
     ///
     /// Wakes all inode-level fsync waiters whose dirty commit_group equals
@@ -265,6 +280,27 @@ impl CommitGroupSync {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn ready_prefix_does_not_notify_or_replace_pending_inode_waiter() {
+        let first = CommitGroupId(1);
+        let gate = SyncGate::with_durable_commit_group(first);
+        let last = CommitGroupId(2);
+        gate.register_dirty(7, first);
+        gate.register_dirty(8, first);
+        let waiter = |ino| gate.inner.lock().unwrap().inode_states[&ino].barrier.clone();
+        let early = waiter(7);
+        let late = waiter(8);
+        assert!(!gate.defer_dirty(8, first, CommitGroupId(4)));
+        assert!(gate.defer_dirty(8, first, last));
+        assert!(!gate.defer_dirty(8, first, last));
+        gate.notify_committed(first);
+        assert!(*early.inner.0.lock().unwrap());
+        assert!(!*late.inner.0.lock().unwrap());
+        assert!(!gate.defer_dirty(7, first, last));
+        gate.notify_committed(last);
+        assert!(*late.inner.0.lock().unwrap());
+    }
 
     #[test]
     fn fsync_no_dirty_data_returns_immediately() {

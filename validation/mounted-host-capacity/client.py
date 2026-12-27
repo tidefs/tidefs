@@ -208,14 +208,14 @@ def main():
                     require(page[:] == contents(pool, name, 'base'), 'wrong mapped input bytes')
                     page[:] = contents(pool, name, 'new')
                     page.flush()
-            elif cmd in ('base', 'new', 'refault-base'):
+            elif cmd in ('base', 'new', 'refault-base', 'refault-new'):
                 # Drop the kernel page without asking the filesystem to
                 # bypass its own buffer cache. The controller checks that
                 # the next syscall actually reaches the selected host lane.
-                if cmd == 'refault-base':
+                if cmd.startswith('refault-'):
                     os.posix_fadvise(fd, 0, BLOCK, os.POSIX_FADV_DONTNEED)
                 data = os.pread(fd, BLOCK, 0)
-                require(data == contents(pool, name, 'base' if cmd == 'refault-base' else cmd),
+                require(data == contents(pool, name, cmd.removeprefix('refault-')),
                         'wrong observed bytes')
             elif cmd == 'sync':
                 os.fsync(fd)

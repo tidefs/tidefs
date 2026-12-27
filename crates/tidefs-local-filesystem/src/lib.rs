@@ -2572,7 +2572,7 @@ pub struct PoolDatasetOwner {
     #[cfg(target_os = "linux")]
     cold_file_scan: Option<ColdFileScan>,
     #[cfg(target_os = "linux")]
-    preparing_file: Option<([u8; 16], tidefs_local_object_store::pool::PreparingFile)>,
+    preparing_file: Option<([u8; 16], InodeId, tidefs_local_object_store::pool::PreparingFile)>,
     #[cfg(target_os = "linux")]
     selecting: Option<hosted_sync::Selecting>,
     write_chunk_workers: content::WriteChunkLimits,

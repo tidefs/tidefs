@@ -79,6 +79,16 @@ impl SharedPoolDatasetOwner {
     /// WRITE. Busy means no candidate yet. None declines this exact cut
     /// before post; the caller must await ordinary exclusion, not spin.
     pub fn post_sibling_file_sync(&self, inode: InodeId) -> Reply<Option<HostedStep<HostedSync>>> {
+        self.post_before_install(inode, None)
+    }
+
+    /// The caller still owns the other inode's posted FLUSH. This cannot
+    /// stage work for either file, consume a close or use a guarded writer.
+    pub fn post_before_file_close(&self, inode: InodeId, held: InodeId) -> Reply<Option<HostedStep<HostedSync>>> {
+        self.post_before_install(inode, Some(held))
+    }
+
+    fn post_before_install(&self, inode: InodeId, held: Option<InodeId>) -> Reply<Option<HostedStep<HostedSync>>> {
         let host = self.host_io().ok_or(Errno::EIO)?;
         let owner = match self.try_borrow_checked() {
             Ok(guard) => guard.owner,
@@ -87,19 +97,15 @@ impl SharedPoolDatasetOwner {
         };
         if host.lost() || owner.mutation_requires_reopen() { return Err(Errno::EIO); }
         if owner.store.pool().host_selector_busy() { return Ok(Some(HostedStep::Busy)); }
-        if !owner.isolated_root_checkpoint() || owner.has_buffered_file_state(inode)
-            || !owner.inode_has_pending_sync_work(inode) || !owner.is_state_dirty()
+        if owner.has_buffered_file_state(inode) || !owner.inode_has_pending_sync_work(inode) || !owner.is_state_dirty()
+            || held.is_none() && !owner.isolated_root_checkpoint()
         { return Ok(None); }
-        let Some((dataset, key)) = owner.preparing_file.as_ref() else { return Ok(None); };
-        if *dataset == self.dataset { return Ok(None); }
+        let Some((dataset, installing, key)) = owner.preparing_file.as_ref() else { return Ok(None); };
+        if (*dataset == self.dataset).then_some(*installing) != held { return Ok(None); }
         let Some(turn) = owner.store.pool().try_host_sibling_checkpoint(host, key)
             else { return Ok(Some(HostedStep::Busy)); };
-        let post = self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
-            let Some((started, prior)) = owner.prepare_inode_sync(inode)? else {
-                return Err(FileSystemError::DirtyAdmissionDeferred);
-            };
-            owner.issue_local_barrier(&turn, Boundary::File { inode, started, prior, datasync: false })
-        });
+        let post = self.scoped_file_change_locked(owner, Some(inode), false, false,
+            |owner| owner.post_ready_prefix(&turn, inode, held));
         match post {
             Ok(Some(flight)) => Ok(Some(HostedStep::Pending(HostedSync(Progress::Selecting(Selection {
                 owner: self.clone(), flight: Some(flight), _turn: turn,

@@ -335,7 +335,7 @@ impl SharedPoolDatasetOwner {
         match patch {
             Some(mut patch) => {
                 if let Some(key) = patch.body.preparing_file() {
-                    selected.preparing_file = Some((self.dataset, key));
+                    selected.preparing_file = Some((self.dataset, inode, key));
                 }
                 patch.keep_base(retained);
                 close.grant = Some(grant);

@@ -232,6 +232,34 @@ its write reply, sync it and recover both new versions after an owner cut.
 This does not authorize passing a selected root, an earlier accepted write
 in B's dependency set, a same-inode request, or a mount-wide sync.
 
+## Full fsync while another file on the same mount is closing
+
+Use `--only same-fsync-cut-1`, `same-fsync-rejoin-1`, `same-fsync-loss-1`
+or `same-fsync-ordered-1`. Like the sibling cases below, these use one
+raw member and one WRITE worker. Here both descriptors belong to the same
+writable root mount. The unrelated attachment supplies a cold read and a
+second dataset whose root and reclaim queue must not change.
+
+Overwrite two distinct existing files, B then A. Stop B's duplicate close
+at its ordinary member append, then stop A's duplicate close on its disjoint
+WRITE. Release B alone. Require B's full FSYNC to reach the original FUSE
+session behind A's FLUSH. Both operations already own their bytes. This is
+not a test of progress past work waiting for input admission.
+
+- **Cut:** require both member barriers and the successful FSYNC reply with
+  A still stopped. Drop the kernel page and read pending A through FUSE from
+  a third handle. Kill the owner and provider without resuming A. A fresh
+  read-only import must return new B and old A.
+- **Rejoin:** instead let the original WRITE finish, then sync A. Check its
+  original receipts and unchanged bytes. Recover both overwrites.
+- **Loss:** kill the provider before the final sync returns. Require `EIO`
+  from B's FSYNC, A's close and a later sync. Both normal selectors and the
+  witness were already visible to the kernel. Recover that exact choice
+  without A. This is process failure, not simulated power loss.
+- **Ordered:** reverse admission. A is now the earlier mutation. A cold read
+  must finish but B's sync must wait, with no barrier activity or selected
+  change. Release A, sync both and recover both.
+
 ## Root fsync across a sibling filesystem's install
 
 Run `--only sibling-fsync-cut-1` and `--only sibling-fsync-rejoin-1`
