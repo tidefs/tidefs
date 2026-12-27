@@ -33717,6 +33717,32 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn raw_erasure_read_recovers_body_checksum_error_within_parity() {
+        check_raw_erasure_body_damage(StoreOptions::default(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root for a trusted host roster and at least two CPUs"]
+    fn raw_erasure_dispatch_obeys_shared_roster_and_does_not_repair_on_read() {
+        use crate::worker_budget::WorkerBudget;
+        assert!(std::thread::available_parallelism().unwrap().get() >= 2);
+        let slots = tempfile::tempdir().unwrap();
+        std::fs::write(slots.path().join("limit"), "3").unwrap();
+        for i in 0..3 {
+            std::fs::File::create(slots.path().join(format!("slot-{i}"))).unwrap();
+        }
+        let bind = || WorkerBudget::new(Some(3)).with_node_slots(slots.path()).unwrap();
+        let other = bind();
+        let options = StoreOptions { worker_budget: bind(), ..StoreOptions::default() };
+        check_raw_erasure_body_damage(options, Some(&other));
+        assert!(other.try_reserve(3).is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_raw_erasure_body_damage(
+        options: StoreOptions,
+        contender: Option<&crate::worker_budget::WorkerBudget>,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let config = PoolConfig {
             name: "raw-erasure-body-checksum".into(),
@@ -33729,13 +33755,16 @@ mod tests {
             redundancy_policy: PoolRedundancyPolicy::erasure(2, 1),
             ..PoolProperties::default()
         };
-        let options = StoreOptions::default();
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let key = ObjectKey::from_name(b"raw erasure body checksum fixture");
         let payload: Vec<u8> = (0..256 * 1024 + 1).map(|i| (i % 251) as u8).collect();
         let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, &payload).unwrap();
         pool.sync_all().unwrap();
         let before = pool.raw_member_next_records();
+        let dispatches = || pool.worker_budget().parity_dispatches();
+        assert_eq!(dispatches(), contender.map(|_| [1, 0]));
+        assert_eq!(pool.get(IoClass::Data, key).unwrap().as_ref(), Some(&payload));
+        assert_eq!(dispatches(), contender.map(|_| [1, 0]));
         let damage = |target: &PlacementReceiptTarget| {
             let idx = pool.resolve_receipt_target(target).unwrap();
             let shard = placement_shard_object_key(key, target.shard_index);
@@ -33767,10 +33796,19 @@ mod tests {
             }
         };
         let restore = damage(&receipt.targets[0]);
+        if let Some(other) = contender {
+            // No local debit. A different Pool budget holds all three
+            // host slots. The ordinary degraded read must still complete.
+            let _all = other.try_reserve(3).unwrap();
+            assert_eq!(pool.get(IoClass::Data, key).unwrap().as_ref(), Some(&payload));
+            assert_eq!(dispatches(), Some([1, 0]));
+        }
         assert_eq!(pool.get(IoClass::Data, key).unwrap(), Some(payload.clone()));
+        assert_eq!(dispatches(), contender.map(|_| [1, 1]));
         assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
 
         let restore_second = damage(&receipt.targets[1]);
+        let within_budget = dispatches();
         assert!(matches!(
             pool.get(IoClass::Data, key),
             Err(StoreError::ChecksumMismatch { .. })
@@ -33778,6 +33816,7 @@ mod tests {
                 | Err(StoreError::ObjectChecksumMismatch { .. })
         ));
         assert!(pool.get_with_current_receipt(IoClass::Data, key).is_err());
+        assert_eq!(dispatches(), within_budget, "not enough verified shards for worker admission");
         restore_second();
         assert!(pool
             .get_erasure_with_repair_receipt(IoClass::Data, key)
