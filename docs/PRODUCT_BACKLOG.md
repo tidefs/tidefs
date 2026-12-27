@@ -52277,7 +52277,15 @@ refill claim.
 
 <a id="raw-singleton-metadata-commit-regression"></a>
 
-**Taken — session three, isolate the raw-singleton FUSE metadata commit regression.**
+**Taken — snajpagent, schedule ordinary raw-singleton FUSE metadata edits.**
+Session three handed this work to the integrated foreground publisher.
+Let an eligible regular create or timestamp change join a funded group
+without forcing a full checkpoint for each reply. Keep close and every
+synchronous result intact. Test pressure, loss and cold recovery. Leave
+buffered write admission, manifest construction, intent selection and
+recovery, named and mixed credit, and placement and reuse with their
+current owners.
+
 After the intent selector cutover, `4dda25e34d` on VM 104 passed the
 second-pass `O_TRUNC` without replacing the inode. The rest of the mixed
 Writeback gate failed: first fill 253,231,104 bytes (required 257,687,552),
